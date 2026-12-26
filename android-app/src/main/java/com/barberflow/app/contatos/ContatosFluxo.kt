@@ -215,10 +215,10 @@ internal class ContatosFluxo : ViewModel() {
                         ResultadoGravacao.EmAndamento -> {
                             ultimasEscolhas = null
                         }
-                        // A permissão foi tirada no meio: nada foi lido nem gravado. A tela de permissão explica o que fazer.
+                        // A permissão foi tirada no meio: nada foi lido nem gravado. Mantém as marcas para quando ela voltar;
+                        // desistir/fechar na tela de permissão chama fechar() e descarta as escolhas.
                         ResultadoGravacao.SemPermissao -> {
                             ultimasEscolhas = null
-                            marcasDaLista = emptyMap()
                             etapa = EtapaContatos.PERMISSAO
                         }
                         ResultadoGravacao.Falhou -> falhouAoSalvar = true

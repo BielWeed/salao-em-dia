@@ -1178,4 +1178,18 @@ class ClientesAcoesTest {
         assertFalse(settings.isConfirmationWarningRecorded("reply:ev-rel-rb"))
         assertEquals(listOf(expectedRogerio), settings.dismissedConfirmationWarnings.map { it.message })
     }
+
+    @Test
+    fun `preBloquearCliente truncates at 120 without splitting surrogate pair`() = runBlocking {
+        dao.saveClient(cliente("c-emoji", "Cliente Emoji", "34996547788", source = "contatos"))
+        assertTrue(acoes.preBloquearCliente("c-emoji", "A".repeat(119) + "\uD83D\uDE0E"))
+        val cortado = requireNotNull(dao.messagingBinding(preBlockId("cliente:c-emoji")))
+        assertEquals("A".repeat(119), cortado.displayLabel)
+        assertFalse(cortado.displayLabel.last().isHighSurrogate())
+
+        dao.saveClient(cliente("c-emoji-ok", "Cliente Emoji Ok", "34996547799", source = "contatos"))
+        assertTrue(acoes.preBloquearCliente("c-emoji-ok", "B".repeat(118) + "\uD83D\uDE0E"))
+        val inteiro = requireNotNull(dao.messagingBinding(preBlockId("cliente:c-emoji-ok")))
+        assertEquals("B".repeat(118) + "\uD83D\uDE0E", inteiro.displayLabel)
+    }
 }

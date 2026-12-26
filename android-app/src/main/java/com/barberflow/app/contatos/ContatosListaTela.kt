@@ -69,6 +69,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -105,6 +106,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.ui.AoLadoOuEmbaixo
@@ -611,6 +615,18 @@ internal fun ContatosListaDialogo(
     val estado = rememberContatosListaEstado(fluxo)
     var tentativa by rememberSaveable { mutableIntStateOf(0) }
     var leitura by remember { mutableStateOf<LeituraContatos?>(null) }
+    val leituraAtual by rememberUpdatedState(leitura)
+    val salvandoAtual by rememberUpdatedState(salvando)
+    val dono = LocalLifecycleOwner.current
+    DisposableEffect(dono) {
+        val observador = LifecycleEventObserver { _, evento ->
+            if (evento == Lifecycle.Event.ON_RESUME && !salvandoAtual && leituraAtual is LeituraContatos.SemPermissao) {
+                tentativa++
+            }
+        }
+        dono.lifecycle.addObserver(observador)
+        onDispose { dono.lifecycle.removeObserver(observador) }
+    }
     LaunchedEffect(fonte, tentativa) {
         leitura = null
         leitura = fonte.ler()

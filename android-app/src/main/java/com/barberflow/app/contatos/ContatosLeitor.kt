@@ -209,7 +209,7 @@ internal class AndroidContatosFonte(
         cursor.use { acumular(it, pessoas) }
         val todos = pessoas.values.mapNotNull { pessoa ->
             if (pessoa.numeros.isEmpty()) return@mapNotNull null
-            val nome = contactDisplayName(pessoa.nome).ifEmpty { pessoa.numeros.first().numero }
+            val nome = pessoa.nome.ifEmpty { pessoa.numeros.first().numero }
             ContatoCelular(pessoa.contactId, pessoa.chave, nome, pessoa.numeros.toList())
         }
         val ordenados = todos.sortedWith(porNome())
@@ -231,11 +231,16 @@ internal class AndroidContatosFonte(
         while (cursor.moveToNext()) {
             if (cursor.isNull(iId)) continue
             val id = cursor.getLong(iId)
-            val pessoa = pessoas.getOrPut(id) {
+            val existente = pessoas[id]
+            val pessoa = if (existente != null) {
+                if (existente.nome.isEmpty()) {
+                    existente.nome = contactDisplayName(cursor.getString(iNome).orEmpty())
+                }
+                existente
+            } else {
                 val chave = cursor.getString(iChave)?.trim().orEmpty().ifEmpty { "id:$id" }
-                PessoaEmLeitura(id, chave, cursor.getString(iNome).orEmpty())
+                PessoaEmLeitura(id, chave, contactDisplayName(cursor.getString(iNome).orEmpty())).also { pessoas[id] = it }
             }
-            if (pessoa.nome.isBlank()) pessoa.nome = cursor.getString(iNome).orEmpty()
             val bruto = cursor.getString(iNumero)?.trim().orEmpty().ifEmpty { cursor.getString(iNormalizado)?.trim().orEmpty() }
             val normalizado = numeroNormalizadoConfiavel(cursor.getString(iNormalizado))
             // NUMBER que o app não entende (sem dígitos, +55 quebrado): vale o formato internacional, se o celular deu um bom.

@@ -24,6 +24,7 @@ import com.barberflow.app.data.reminderClientIdFromRequestKey
 import com.barberflow.app.data.reminderClientKeyRange
 import com.barberflow.app.messaging.ConversationBindings
 import com.barberflow.app.messaging.nextGeneration
+import com.barberflow.app.messaging.safeTake
 import com.barberflow.app.messaging.sharedClientIds
 import com.barberflow.app.ui.finishDespiteRotation
 
@@ -363,7 +364,7 @@ class ClientesAcoes(
      * Repetir é seguro: o mesmo id grava a mesma linha.
      */
     internal suspend fun preBloquearCliente(clientId: String, nomeWhatsApp: String, now: Long = System.currentTimeMillis()): Boolean {
-        val rotulo = contactDisplayName(nomeWhatsApp).take(120)
+        val rotulo = safeTake(contactDisplayName(nomeWhatsApp), 120)
         if (!isMatchableLabel(rotulo)) return false
         return db.withTransaction {
             if (dao.client(clientId) == null) return@withTransaction false

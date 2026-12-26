@@ -395,4 +395,24 @@ class ContatosLeitorTest {
         assertEquals(listOf("99877-1203", "(11) 99877-1203"), contatos.getValue("k-a").numeros.map { it.numero })
         assertEquals(listOf("011 3245-6789,12"), contatos.getValue("k-b").numeros.map { it.numero })
     }
+
+    @Test
+    fun `invisible-only name on earlier rows does not block reading the real name on a later row`() {
+        ContatosProviderFalso.linhas = listOf(
+            linha(1, "k-inv-1", "\u200B\uFEFF\u200E", "(34) 99000-0001"),
+            linha(1, "k-inv-1", "\u200C\u2066\u2069", "(34) 99000-0002"),
+            linha(1, "k-inv-1", "Maria\u00A0Silva", "(34) 99000-0003"),
+            linha(1, "k-inv-1", "Outro Nome", "(34) 99000-0004"),
+            linha(2, "k-so-inv", "\u200B\uFEFF", "(34) 99000-0010"),
+        )
+
+        val contatos = lidos().contatos.associateBy { it.chave }
+
+        assertEquals("Maria Silva", contatos.getValue("k-inv-1").nome)
+        assertEquals(
+            listOf("(34) 99000-0001", "(34) 99000-0002", "(34) 99000-0003", "(34) 99000-0004"),
+            contatos.getValue("k-inv-1").numeros.map { it.numero },
+        )
+        assertEquals("(34) 99000-0010", contatos.getValue("k-so-inv").nome)
+    }
 }

@@ -1051,4 +1051,34 @@ class ClientPresentationTest {
         assertEquals("Ç", nameInitials("c\u0327elia"))
         assertEquals("AS", nameInitials("Ana\u00A0Silva"))
     }
+
+    @Test
+    fun `international 00 prefix matches plus prefix in comparisons and digit queries without breaking 0055 or domestic rules`() {
+        assertTrue(phonesMatchForComparison("00 351 912 345 678", "+351 912 345 678"))
+        assertTrue(phonesMatchForComparison("00351 912 345 678", "+351 912 345 678"))
+        assertTrue(phonesMatchForComparison("001 212 555 0143", "+1 212 555 0143"))
+        assertTrue(phonesMatchForComparison("00 351 912 345 678,12", "+351 912 345 678"))
+        assertFalse(phonesMatchForComparison("00 351 912 345 678", "+351 912 345 679"))
+        assertFalse(phonesMatchForComparison("00 351 912 345 678", "351 912 345 678"))
+        assertFalse(phonesMatchForComparison("00 351 912 345 678", "+00351 912 345 678"))
+        assertFalse(phonesMatchForComparison("00 351 912 345 678", "0055 34 99123-4567"))
+        assertFalse(phonesMatchForComparison("00 1234567", "+1234567"))
+        assertFalse(phonesMatchForComparison("0001234567", "+01234567"))
+
+        assertTrue(phonesMatchForComparison("0055 34 99123-4567", "+55 34 99123-4567"))
+        assertTrue(phonesMatchForComparison("00 55 34 99123-4567", "+55 34 99123-4567"))
+        assertTrue(phonesMatchForComparison("00 55 34 99123-4567", "(34) 99123-4567"))
+        assertTrue(phonesMatchForComparison("0055 34 99123-4567", "34 9123-4567"))
+
+        val pedroPt = ClientEntity("pt", "Pedro PT", "+351 912 345 678")
+        assertEquals(pedroPt, findDuplicateClientByPhone("00 351 912 345 678", listOf(pedroPt)))
+
+        assertTrue(phoneMatchesDigitQuery("00 351 912 345 678", "+351 912"))
+        assertTrue(phoneMatchesDigitQuery("+351 912 345 678", "00 351 912 345"))
+        assertTrue(phoneMatchesDigitQuery("00 351 912 345 678", "00 351 912"))
+        assertFalse(phoneMatchesDigitQuery("00 351 912 345 678", "+00351 912"))
+        assertFalse(phoneMatchesDigitQuery("00 351 912 345 678", "+55 51 912"))
+        assertTrue(phoneMatchesDigitQuery("00 55 34 99123-4567", "+55 34 991"))
+        assertTrue(phoneMatchesDigitQuery("+55 34 99123-4567", "00 55 34 99123-4567"))
+    }
 }

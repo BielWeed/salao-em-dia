@@ -5,15 +5,20 @@ import android.content.pm.PackageManager
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelProvider
 import com.barberflow.app.contatos.ContatoCelular
 import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.contatos.ContatosFluxo
 import com.barberflow.app.contatos.ContatosFonte
 import com.barberflow.app.contatos.ContatosTextos
+import com.barberflow.app.contatos.EtapaContatos
 import com.barberflow.app.contatos.LeituraContatos
+import com.barberflow.app.contatos.MarcaContato
 import com.barberflow.app.contatos.NumeroContato
 import com.barberflow.app.contatos.OrigemCliente
+import com.barberflow.app.contatos.TipoEscolha
 import com.barberflow.app.contatos.decodeOrigem
 import com.barberflow.app.contatos.preBlockId
 import com.barberflow.app.messaging.BarberRequestThrottle
@@ -391,5 +396,72 @@ class ClientesContatosFluxoTest : ClientesTelaHarness() {
 
         mostra(ContatosTextos.NEGOU_TITULO, ContatosTextos.TENTAR_DE_NOVO)
         naoMostra(ContatosTextos.TRAZER_TITULO)
+    }
+
+    private fun voltarAoApp() {
+        val ciclo = activity.lifecycle as LifecycleRegistry
+        ciclo.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        ciclo.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        settle()
+    }
+
+    @Test
+    fun `revoking permission while saving preserves marks and resumes saving after permission is granted again`() {
+        abrirListaDeContatos()
+        marcar("Cliente", "Carlos Mendes")
+        shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.READ_CONTACTS)
+        agenda.leitura = LeituraContatos.SemPermissao
+
+        clicar("Salvar escolhas")
+        esperar("a tela de permissão voltou") { fluxoDaTela().etapa == EtapaContatos.PERMISSAO }
+
+        assertEquals(mapOf("k-carlos" to MarcaContato(TipoEscolha.CLIENTE)), fluxoDaTela().marcasDaLista)
+        darPermissao()
+        agenda.leitura = LeituraContatos.Lidos(listOf(carlos, diego, contatoThiago), truncado = false)
+        voltarAoApp()
+        esperar("a lista voltou com a escolha preservada") {
+            fluxoDaTela().etapa == EtapaContatos.LISTA && texts().contains("Carlos Mendes") && texts().contains("1 cliente")
+        }
+
+        clicar("Salvar escolhas")
+        esperar("o resultado apareceu") { texts().contains("Ver clientes") }
+        assertEquals(1, clientesDoBanco().count { it.name == "Carlos Mendes" })
+        assertTrue(fluxoDaTela().marcasDaLista.isEmpty())
+    }
+
+    @Test
+    fun `canceling on permission screen after SemPermissao discards preserved marks`() {
+        abrirListaDeContatos()
+        marcar("Cliente", "Carlos Mendes")
+        shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.READ_CONTACTS)
+        agenda.leitura = LeituraContatos.SemPermissao
+
+        clicar("Salvar escolhas")
+        esperar("a tela de permissão apareceu") { fluxoDaTela().etapa == EtapaContatos.PERMISSAO && texts().contains("Agora não") }
+        assertEquals(1, fluxoDaTela().marcasDaLista.size)
+
+        clicar("Agora não")
+        assertEquals(EtapaContatos.FECHADO, fluxoDaTela().etapa)
+        assertTrue(fluxoDaTela().marcasDaLista.isEmpty())
+    }
+
+    @Test
+    fun `lista dialogo reloads on ON_RESUME only when showing SemPermissao and preserves marks`() {
+        darPermissao()
+        agenda.leitura = LeituraContatos.SemPermissao
+        semearElenco()
+        abrirTela()
+        clicar("Trazer dos contatos")
+        esperar("a lista mostrou sem acesso") { texts().contains(ContatosTextos.SEM_ACESSO_TITULO) }
+        assertEquals(1, agenda.leituras.get())
+
+        fluxoDaTela().atualizarMarcas(mapOf("k-carlos" to MarcaContato(TipoEscolha.CLIENTE)))
+        agenda.leitura = LeituraContatos.Lidos(listOf(carlos, diego, contatoThiago), truncado = false)
+        voltarAoApp()
+        esperar("ON_RESUME releu a lista sem perder marcas") { texts().contains("Carlos Mendes") && texts().contains("1 cliente") }
+        assertEquals(2, agenda.leituras.get())
+
+        voltarAoApp()
+        assertEquals("com lista lida ON_RESUME não relê", 2, agenda.leituras.get())
     }
 }

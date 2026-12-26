@@ -5080,4 +5080,102 @@ class ContatosImportacaoTest {
             settings.dismissedConfirmationWarnings.map { it.message },
         )
     }
+
+    @Test
+    fun `long contact name with emoji at position 120 does not split surrogate pair in client or block marker`() {
+        val nomeClienteEmoji = "A".repeat(119) + "\uD83D\uDE0E"
+        val nomeBloqueioEmoji = "B".repeat(119) + "\uD83D\uDE0E"
+        val cli = contato("k-emoji-cli", nomeClienteEmoji, "(34) 99111-2233")
+        val bloq = contato("k-emoji-bloq", nomeBloqueioEmoji, "(34) 99111-2244")
+        val agenda = listOf(cli, bloq)
+        fonte.leitura = lidos(agenda)
+
+        val recibo = recibo(gravar(daTela(agenda, cliqueCliente(cli), cliqueBloquear(bloq)), agenda))
+
+        val salvo = runBlocking { clientes.allClients() }.single()
+        assertEquals("A".repeat(119), salvo.name)
+        assertFalse(salvo.name.last().isHighSurrogate())
+        assertEquals("A".repeat(119), origemDe(salvo).nomeNoWhatsApp)
+        val marcador = requireNotNull(runBlocking { dao.messagingBinding(preBlockId(bloq.chave)) })
+        assertEquals("B".repeat(119), marcador.displayLabel)
+        assertFalse(marcador.displayLabel.last().isHighSurrogate())
+
+        val efeito = desfazer(recibo)
+        assertEquals(listOf("A".repeat(119)), efeito.saem)
+        assertEquals(listOf(nomeBloqueioEmoji), efeito.desbloqueados)
+        assertNull(runBlocking { dao.messagingBinding(preBlockId(bloq.chave)) })
+    }
+
+    @Test
+    fun `blocking unnamed contact matched by phone blocks the real conversation without creating a marker and undo restores it`() {
+        val chatUnico = "wa:" + "a1".repeat(32)
+        val semNome = contato("k-sem-nome-1", "(34) 99877-1203", "(34) 99877-1203")
+        runBlocking { dao.saveMessagingBinding(conversa(chatUnico, "+55 34 99877-1203")) }
+        fonte.leitura = lidos(listOf(semNome))
+
+        val recibo = recibo(gravar(daTela(listOf(semNome), cliqueBloquear(semNome)), listOf(semNome)))
+
+        assertEquals(1, recibo.bloqueados)
+        assertTrue(pulados(recibo).isEmpty())
+        assertTrue(runBlocking { dao.messagingBinding(chatUnico) }!!.blocked)
+        assertTrue("não grava marcador com rótulo de telefone", runBlocking { clientes.contactPreBlocks() }.isEmpty())
+        assertEquals(listOf(chatUnico), avisos)
+        val previsao = runBlocking { importacao.preverDesfazer(recibo) }
+        val efeito = desfazer(recibo)
+        assertEquals(previsao, efeito)
+        assertEquals(listOf("(34) 99877-1203"), efeito.desbloqueados)
+        assertFalse(runBlocking { dao.messagingBinding(chatUnico) }!!.blocked)
+
+        // Sem nome e com dois números (só um tem conversa real): bloqueia a conversa alcançada e não cria marcador inválido.
+        val outroBanco = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).build()
+        try {
+            val chatDois = "wa:" + "a2".repeat(32)
+            val semNomeDois = contato("k-sem-nome-2", "(34) 99877-1204", "(34) 99877-1204", "(34) 98811-4455")
+            val semConversa = contato("k-sem-nome-3", "(34) 99777-0000", "(34) 99777-0000")
+            runBlocking { outroBanco.dao().saveMessagingBinding(conversa(chatDois, "+55 34 99877-1204")) }
+            val imp = ContatosImportacao(outroBanco, FonteFalsa(lidos(listOf(semNomeDois, semConversa))), agora = { agora }, novoId = { "sn-${++sequencia}" })
+            val lista = runBlocking {
+                reconhecerContatos(listOf(semNomeDois, semConversa), outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
+            }
+            val escolhas = ContatosEscolhas(
+                escolhasValidas(lista, mapOf(semNomeDois.chave to MarcaContato(TipoEscolha.BLOQUEAR), semConversa.chave to MarcaContato(TipoEscolha.BLOQUEAR))),
+                emptyList(),
+            )
+            val r = (runBlocking { imp.gravar(escolhas) } as ResultadoGravacao.Gravado).recibo
+            assertEquals(1, r.bloqueados)
+            assertTrue(runBlocking { outroBanco.dao().messagingBinding(chatDois) }!!.blocked)
+            assertTrue(runBlocking { outroBanco.clientesDao().contactPreBlocks() }.isEmpty())
+            assertEquals(listOf("(34) 99777-0000" to MotivoPulo.NOME_NAO_SERVE), pulados(r).map { it.nome to it.motivo })
+        } finally {
+            outroBanco.close()
+        }
+    }
+
+    @Test
+    fun `two contacts whose names differ only after character 120 do not receive the same pending nomeNoWhatsApp in one import`() {
+        val prefixo = "A".repeat(120)
+        val primeiro = contato("k-longo-1", "$prefixo Um", "(34) 99200-0001")
+        val segundo = contato("k-longo-2", "$prefixo Dois", "(34) 99200-0002")
+        val emojiA = contato("k-emoji-1", "C".repeat(119) + "\uD83D\uDE0E1", "(34) 99200-0003")
+        val emojiB = contato("k-emoji-2", "C".repeat(119) + "\uD83D\uDE0E2", "(34) 99200-0004")
+        val agenda = listOf(primeiro, segundo, emojiA, emojiB)
+        fonte.leitura = lidos(agenda)
+
+        val recibo = recibo(
+            gravar(daTela(agenda, cliqueCliente(primeiro), cliqueCliente(segundo), cliqueCliente(emojiA), cliqueCliente(emojiB)), agenda),
+        )
+
+        assertEquals(4, recibo.clientesNovos)
+        val salvos = runBlocking { clientes.allClients() }
+        val longos = salvos.filter { it.name == prefixo }
+        assertEquals(2, longos.size)
+        assertEquals(1, longos.count { origemDe(it).nomeNoWhatsApp == prefixo })
+        assertEquals(1, longos.count { origemDe(it).nomeNoWhatsApp == null })
+
+        val comEmoji = salvos.filter { it.name == "C".repeat(119) }
+        assertEquals(2, comEmoji.size)
+        assertEquals(1, comEmoji.count { origemDe(it).nomeNoWhatsApp == "C".repeat(119) })
+        assertEquals(1, comEmoji.count { origemDe(it).nomeNoWhatsApp == null })
+        assertTrue(comEmoji.none { it.name.last().isHighSurrogate() })
+    }
 }
