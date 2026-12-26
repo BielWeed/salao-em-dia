@@ -834,6 +834,7 @@ internal fun BarbeariaScreen(
     }
 
     fun requestCloseProfessionalDetail() {
+        if (host.busy) return
         if (hasUnsavedProDetail) {
             confirmDiscardProDetail = true
         } else {
@@ -841,6 +842,7 @@ internal fun BarbeariaScreen(
         }
     }
 
+    // Mantém enabled durante host.busy: isBackBlocked não cobre a aba Salão, então desligar aqui vazaria o Voltar para AppShell.
     BackHandler(enabled = selectedProfessional != null) {
         requestCloseProfessionalDetail()
     }
@@ -2072,7 +2074,7 @@ private fun ProfessionalDetailView(
     val detailScroll = rememberScrollState()
     val detailErrorScroll = rememberRolagemDeErro(detailScroll)
     Column(Modifier.fillMaxSize()) {
-        SubHeader(title = professional.name, onBack = onBack)
+        SubHeader(title = professional.name, onBack = onBack, backEnabled = !host.busy)
         ScreenColumn(Modifier.areaDeErro(detailErrorScroll), detailScroll) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),

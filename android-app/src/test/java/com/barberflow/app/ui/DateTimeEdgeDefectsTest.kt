@@ -851,4 +851,51 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             TimeZone.setDefault(previousTimeZone)
         }
     }
+
+    @Test
+    fun `ScheduleDate in TeamSchedulePanel disables past days before today`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val today = LocalDate.of(2031, 2, 10)
+        val fakeNow = LocalDateTime.of(today, LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            }
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+            activity.shows("Rafael")
+            activity.click("Rafael")
+            activity.click("Folgas e bloqueios")
+            activity.shows("Data: 10/02/2031")
+            activity.clickPrefix("Data: ")
+            activity.shows("Selecione a data", "10/02/2031", "Selecionar")
+
+            val dayRegex = Regex("(?<!\\d)9(?!\\d)")
+            var day9: SemanticsNode? = null
+            var tries = 0
+            while (day9 == null && tries++ < 40) {
+                day9 = roots(activity).lastOrNull()?.walk()?.firstOrNull { node ->
+                    if (!node.config.contains(SemanticsProperties.Selected)) return@firstOrNull false
+                    val labels = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+                        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                    labels.any { label -> "2031" in label && dayRegex.containsMatchIn(label) }
+                }
+                if (day9 == null) {
+                    Thread.sleep(25)
+                    settle()
+                }
+            }
+            assertTrue("dia passado 09/02/2031 precisa aparecer no seletor", day9 != null)
+            assertTrue("dia passado 09/02/2031 precisa estar desabilitado", day9!!.config.contains(SemanticsProperties.Disabled))
+            day9.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+            settle()
+            val topTexts = activity.topWindowTexts()
+            assertTrue("headline precisa seguir em 10/02/2031; tem: $topTexts", topTexts.contains("10/02/2031"))
+            assertFalse("data passada 09/02/2031 não pode ser selecionada; tem: $topTexts", topTexts.contains("09/02/2031"))
+            activity.click("Selecionar")
+            activity.shows("Data: 10/02/2031")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
 }

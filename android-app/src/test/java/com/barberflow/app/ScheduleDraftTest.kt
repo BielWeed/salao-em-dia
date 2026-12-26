@@ -2,6 +2,9 @@ package com.barberflow.app
 
 import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.Instant
@@ -87,5 +90,92 @@ class ScheduleDraftTest {
 
         val (afternoonStart, afternoonEnd) = scheduleBlockRange(christmas, saoPaulo, allDay = false, start = 12 * 60, end = 24 * 60)
         assertNull(reanchorAllDayTimeBlock(TimeBlockEntity("pm", "p1", afternoonStart, afternoonEnd, "Tarde"), saoPaulo, rioBranco))
+    }
+
+    @Test fun `pendingSaveDraftSignature arms only for new windows without replacingId and runWithSavingDraftSignature clears only matching non-cancellation failures`() = runBlocking {
+        val existing = listOf(WorkingHoursEntity("w1", "p1", 1, 540, 1080))
+
+        // Sem replacingId e com janela ainda ausente -> arma assinatura.
+        val armed = pendingSaveDraftSignature(
+            hours = existing,
+            professionalId = "p1",
+            replacingId = null,
+            dayMask = 1 shl 1, // terça
+            start = 540,
+            end = 1080,
+            breakStart = null,
+            breakEnd = null,
+        )
+        assertEquals("p1:2:540:1080", armed)
+
+        // Sem replacingId mas todas as janelas já existem -> null.
+        assertNull(
+            pendingSaveDraftSignature(
+                hours = existing,
+                professionalId = "p1",
+                replacingId = null,
+                dayMask = 1 shl 0, // segunda já existe
+                start = 540,
+                end = 1080,
+                breakStart = null,
+                breakEnd = null,
+            ),
+        )
+
+        // Com replacingId -> null.
+        assertNull(
+            pendingSaveDraftSignature(
+                hours = existing,
+                professionalId = "p1",
+                replacingId = "w1",
+                dayMask = 1 shl 1,
+                start = 540,
+                end = 1080,
+                breakStart = null,
+                breakEnd = null,
+            ),
+        )
+
+        // Falha comum limpa quando a assinatura atual ainda é a esperada.
+        var currentSig: String? = armed
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                runWithSavingDraftSignature(
+                    expectedSignature = armed,
+                    currentSignature = { currentSig },
+                    clearSignature = { currentSig = null },
+                    mainDispatcher = Dispatchers.Unconfined,
+                ) { throw IllegalStateException("erro de banco") }
+            }
+        }
+        assertNull(currentSig)
+
+        // Falha comum não apaga uma assinatura mais nova armada depois.
+        currentSig = "p1:3:600:1080"
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                runWithSavingDraftSignature(
+                    expectedSignature = armed,
+                    currentSignature = { currentSig },
+                    clearSignature = { currentSig = null },
+                    mainDispatcher = Dispatchers.Unconfined,
+                ) { throw IllegalStateException("erro antigo") }
+            }
+        }
+        assertEquals("p1:3:600:1080", currentSig)
+
+        // CancellationException (rotação) preserva a assinatura para o LaunchedEffect limpar quando o banco emitir.
+        currentSig = armed
+        assertThrows(CancellationException::class.java) {
+            runBlocking {
+                runWithSavingDraftSignature(
+                    expectedSignature = armed,
+                    currentSignature = { currentSig },
+                    clearSignature = { currentSig = null },
+                    mainDispatcher = Dispatchers.Unconfined,
+                ) { throw CancellationException("rotacionou") }
+            }
+        }
+        assertEquals(armed, currentSig)
     }
 }

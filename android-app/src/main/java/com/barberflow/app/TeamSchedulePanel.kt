@@ -34,6 +34,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.room.withTransaction
 import com.barberflow.app.agenda.AgendaTimePickerDialog
 import com.barberflow.app.agenda.agendaNowEpochMs
+import com.barberflow.app.agenda.minDateSelectableDates
 import com.barberflow.app.data.*
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.askOnScreen
@@ -90,6 +91,41 @@ private fun scheduleDraftWindowsSignature(
     return daysFromMask(dayMask).sorted().flatMap { day ->
         ranges.map { (from, until) -> "$professionalId:$day:$from:$until" }
     }.joinToString("|")
+}
+
+internal fun pendingSaveDraftSignature(
+    hours: List<WorkingHoursEntity>,
+    professionalId: String,
+    replacingId: String?,
+    dayMask: Int,
+    start: Int,
+    end: Int,
+    breakStart: Int?,
+    breakEnd: Int?,
+): String? {
+    if (replacingId != null) return null
+    val existingSnapshots = hours.mapTo(HashSet()) { workingHoursSnapshot(it) }
+    return scheduleDraftWindowsSignature(professionalId, dayMask, start, end, breakStart, breakEnd)
+        .takeIf { sig -> sig.split('|').any { it.isNotEmpty() && it !in existingSnapshots } }
+}
+
+internal suspend fun <T> runWithSavingDraftSignature(
+    expectedSignature: String?,
+    currentSignature: () -> String?,
+    clearSignature: () -> Unit,
+    mainDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.Main,
+    block: suspend () -> T,
+): T = try {
+    block()
+} catch (error: Exception) {
+    if (error !is CancellationException) {
+        updateScreenAfterSave(mainDispatcher = mainDispatcher) {
+            if (currentSignature() == expectedSignature) {
+                clearSignature()
+            }
+        }
+    }
+    throw error
 }
 
 private sealed interface PendingScheduleAction {
@@ -479,17 +515,23 @@ fun TeamSchedulePanel(
             val breakFrom = if (lunch) lunchStart else null
             val breakUntil = if (lunch) lunchEnd else null
             val draft = ScheduleDraft(daysFromMask(mask), from, until, breakFrom, breakUntil)
-            val expectedDraftSignature = if (replace == null) {
-                scheduleDraftWindowsSignature(person, mask, from, until, breakFrom, breakUntil).takeIf { sig ->
-                    val existingSnapshots = hours.mapTo(HashSet()) { workingHoursSnapshot(it) }
-                    sig.split('|').any { it.isNotEmpty() && it !in existingSnapshots }
-                }
-            } else {
-                null
-            }
+            val expectedDraftSignature = pendingSaveDraftSignature(
+                hours = hours,
+                professionalId = person,
+                replacingId = replace,
+                dayMask = mask,
+                start = from,
+                end = until,
+                breakStart = breakFrom,
+                breakEnd = breakUntil,
+            )
             savingDraftSignature = expectedDraftSignature
             execute {
-                val (result, bookingGapWarning) = try {
+                val (result, bookingGapWarning) = runWithSavingDraftSignature(
+                    expectedSignature = expectedDraftSignature,
+                    currentSignature = { savingDraftSignature },
+                    clearSignature = { savingDraftSignature = null },
+                ) {
                     // Sobrevive ao giro enquanto grava; na tela recriada, o rascunho limpa quando a jornada chegar do banco.
                     finishDespiteRotation {
                         saveScheduleDraftCheckingBookingGap(
@@ -502,15 +544,6 @@ fun TeamSchedulePanel(
                             force = false,
                         )
                     }
-                } catch (error: Exception) {
-                    if (error !is CancellationException) {
-                        updateScreenAfterSave {
-                            if (savingDraftSignature == expectedDraftSignature) {
-                                savingDraftSignature = null
-                            }
-                        }
-                    }
-                    throw error
                 }
                 when (result) {
                     is ScheduleSaveResult.NeedsConfirmation -> {
@@ -705,7 +738,11 @@ fun TeamSchedulePanel(
             }
         }
     }
-    if (dateDialog) ScheduleDate(LocalDate.parse(dateValue), { dateDialog = false }) { picked ->
+    if (dateDialog) ScheduleDate(
+        value = LocalDate.parse(dateValue),
+        minDate = today,
+        dismiss = { dateDialog = false },
+    ) { picked ->
         savingBlockSignature = null
         datePicked = picked != today
         dateValue = picked.toString()
@@ -805,17 +842,34 @@ fun TeamSchedulePanel(
                                 breakStart = activePending.breakStart,
                                 breakEnd = activePending.breakEnd,
                             )
+                            val expectedDraftSignature = pendingSaveDraftSignature(
+                                hours = hours,
+                                professionalId = activePending.professionalId,
+                                replacingId = activePending.replacingId,
+                                dayMask = activePending.dayMask,
+                                start = activePending.start,
+                                end = activePending.end,
+                                breakStart = activePending.breakStart,
+                                breakEnd = activePending.breakEnd,
+                            )
+                            savingDraftSignature = expectedDraftSignature
                             execute {
-                                val (_, bookingGapWarning) = finishDespiteRotation {
-                                    saveScheduleDraftCheckingBookingGap(
-                                        db = db,
-                                        professional = activePending.professionalId,
-                                        draft = draft,
-                                        replacing = activePending.replacingId,
-                                        zone = zone,
-                                        nowEpochMs = scheduleNowEpochMs(),
-                                        force = true,
-                                    )
+                                val (_, bookingGapWarning) = runWithSavingDraftSignature(
+                                    expectedSignature = expectedDraftSignature,
+                                    currentSignature = { savingDraftSignature },
+                                    clearSignature = { savingDraftSignature = null },
+                                ) {
+                                    finishDespiteRotation {
+                                        saveScheduleDraftCheckingBookingGap(
+                                            db = db,
+                                            professional = activePending.professionalId,
+                                            draft = draft,
+                                            replacing = activePending.replacingId,
+                                            zone = zone,
+                                            nowEpochMs = scheduleNowEpochMs(),
+                                            force = true,
+                                        )
+                                    }
                                 }
                                 updateScreenAfterSave {
                                     workingDraftSaved()
@@ -968,18 +1022,66 @@ private fun ScheduleTimePair(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun ScheduleDate(value: LocalDate, dismiss: () -> Unit, select: (LocalDate) -> Unit) {
+@Composable
+private fun ScheduleDate(
+    value: LocalDate,
+    minDate: LocalDate,
+    dismiss: () -> Unit,
+    select: (LocalDate) -> Unit,
+) {
     val configuration = Configuration(LocalConfiguration.current).apply { setLocale(Locale.forLanguageTag("pt-BR")) }
     CompositionLocalProvider(LocalConfiguration provides configuration) {
-    val state = rememberDatePickerState(initialSelectedDateMillis = value.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
-    DatePickerDialog(onDismissRequest = dismiss,
-        confirmButton = { TextButton(enabled = state.selectedDateMillis != null, onClick = { state.selectedDateMillis?.let { select(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()) } }) { Text("Selecionar") } },
-        dismissButton = { TextButton(onClick = dismiss) { Text("Cancelar") } }) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            DatePicker(state = state, title = { Text("Selecione a data", Modifier.padding(16.dp)) },
-                headline = { Text(state.selectedDateMillis?.let { Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().format(brazilDate) } ?: "Escolha uma data", Modifier.padding(16.dp)) }, showModeToggle = false)
+        // Guarda a data escolhida fora do state para preservá-la (ou avançá-la para hoje) se minDate virar na meia-noite.
+        var currentDateIso by rememberSaveable { mutableStateOf<String?>(value.toString()) }
+        val seedDate = runCatching { currentDateIso?.let(LocalDate::parse) }.getOrNull()?.let { picked ->
+            if (picked.isBefore(minDate)) minDate else picked
+        } ?: minDate
+        val selectableDates = remember(minDate) { minDateSelectableDates(minDate) }
+        // key(minDate) renova o estado e as células do DatePicker na virada do dia (Material3 guarda enabled por dia em cache).
+        val state = key(minDate) {
+            rememberDatePickerState(
+                initialSelectedDateMillis = seedDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+                selectableDates = selectableDates,
+            )
         }
-    }
+        val selectedDate = state.selectedDateMillis?.let {
+            Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()
+        }
+        SideEffect {
+            val next = selectedDate?.toString()
+            if (currentDateIso != next) currentDateIso = next
+        }
+        val canConfirm = selectedDate != null && !selectedDate.isBefore(minDate)
+        DatePickerDialog(
+            onDismissRequest = dismiss,
+            confirmButton = {
+                TextButton(
+                    enabled = canConfirm,
+                    onClick = {
+                        if (selectedDate != null && !selectedDate.isBefore(minDate)) {
+                            select(selectedDate)
+                        }
+                    },
+                ) { Text("Selecionar") }
+            },
+            dismissButton = { TextButton(onClick = dismiss) { Text("Cancelar") } },
+        ) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                key(minDate) {
+                    DatePicker(
+                        state = state,
+                        title = { Text("Selecione a data", Modifier.padding(16.dp)) },
+                        headline = {
+                            Text(
+                                selectedDate?.format(brazilDate) ?: "Escolha uma data",
+                                Modifier.padding(16.dp),
+                            )
+                        },
+                        showModeToggle = false,
+                    )
+                }
+            }
+        }
     }
 }
 

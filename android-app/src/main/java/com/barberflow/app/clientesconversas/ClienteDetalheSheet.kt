@@ -547,8 +547,8 @@ internal fun ClienteDetalheSheet(
             fechamento,
             passoAnterior = when (etapa) {
                 Etapa.DETALHE -> null
-                Etapa.CORRIGIR -> ({ corrigindo = null })
-                Etapa.ESCOLHER -> ({ escolhendo = null })
+                Etapa.CORRIGIR -> ({ erro = null; corrigindo = null })
+                Etapa.ESCOLHER -> ({ erro = null; escolhendo = null })
             },
         )
         when (etapa) {
@@ -591,10 +591,14 @@ internal fun ClienteDetalheSheet(
                         }
                     },
                     onJaTenho = { id ->
+                        erro = null
                         escolhido = null
                         escolhendo = id
                     },
-                    onCorrigir = { id -> corrigindo = id },
+                    onCorrigir = { id ->
+                        erro = null
+                        corrigindo = id
+                    },
                 )
             }
             Etapa.CORRIGIR -> Column(
@@ -611,8 +615,12 @@ internal fun ClienteDetalheSheet(
                     duasConversas = itens.count { !it.bloqueada } > 1,
                     ocupado = host.busy,
                     erro = erro,
-                    onVoltar = { corrigindo = null },
+                    onVoltar = {
+                        erro = null
+                        corrigindo = null
+                    },
                     onOutroCliente = {
+                        erro = null
                         escolhido = null
                         escolhendo = item.id
                     },
@@ -628,7 +636,10 @@ internal fun ClienteDetalheSheet(
                     ocupado = host.busy,
                     erro = erro,
                     onEscolher = { escolhido = it },
-                    onVoltar = { escolhendo = null },
+                    onVoltar = {
+                        erro = null
+                        escolhendo = null
+                    },
                     onConfirmar = confirmar@{
                         val clienteId = escolhido ?: return@confirmar
                         rodar("religar", listOf(id)) {

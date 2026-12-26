@@ -409,4 +409,45 @@ class ClienteEditarSheetTest : ClientesSheetHarness() {
         assertEquals(nomeLongo, clienteNoBanco(legado.id)?.name)
         esperar("a folha fechou") { !aberta }
     }
+
+    @Test
+    fun `phone field caps at 64 chars without splitting surrogate pair emoji`() {
+        abrir(null)
+        digitar("Nome", "Lucas Dias")
+        val truncadoAntesDoEmoji = "1".repeat(63) + "😀"
+        digitar("Telefone", truncadoAntesDoEmoji)
+        assertEquals("1".repeat(63), valorDoCampo("Telefone"))
+        assertFalse(
+            "não pode deixar high surrogate solto no fim",
+            valorDoCampo("Telefone").last().isHighSurrogate(),
+        )
+
+        val validoComEspacos = "+55 34 99123-4567" + " ".repeat(60)
+        digitar("Telefone", validoComEspacos)
+        assertEquals(64, valorDoCampo("Telefone").length)
+        clicar("Adicionar cliente")
+        esperar("gravou telefone limitado e sem espaços") {
+            clientesDoBanco().any { it.name == "Lucas Dias" && it.phone == "+55 34 99123-4567" }
+        }
+        esperar("a folha fechou") { !aberta }
+    }
+
+    @Test
+    fun `editing only name preserves legacy client phone longer than 64 chars`() {
+        val telefoneLongo = "+55 34 99123-4567" + "-".repeat(53)
+        val legado = ClientEntity(
+            id = "c-tel-legado-longo",
+            name = "Nome Antigo",
+            phone = telefoneLongo,
+            source = "whatsapp",
+            nameConfirmed = true,
+        )
+        semear(listOf(legado))
+        abrir(legado)
+        digitar("Nome", "Nome Novo")
+        clicar("Salvar cliente")
+        esperar("o nome mudou") { clienteNoBanco(legado.id)?.name == "Nome Novo" }
+        assertEquals(telefoneLongo, clienteNoBanco(legado.id)?.phone)
+        esperar("a folha fechou") { !aberta }
+    }
 }

@@ -7,7 +7,11 @@ import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ServiceEntity
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,6 +22,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -130,6 +136,120 @@ class ExportBackupTempCleanupTest {
             freshTemp.delete()
             outFile.delete()
             db.close()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `exportBackupToUri preserves supportsRestore false and IOException when caller is cancelled and skips commit on flush failure`() = runBlocking {
+        withTimeout(15_000) {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+            val cacheDir = context.cacheDir.apply { mkdirs() }
+            val outLimit = File(cacheDir, "dest-limit-${System.nanoTime()}.json")
+            val outFlushFail = File(cacheDir, "dest-flush-${System.nanoTime()}.json")
+            try {
+                // 1) supportsRestore = false com cancelamento durante exportação: retorna false e chama onWriteCommitted(false) uma vez.
+                val readingStarted = CompletableDeferred<Unit>()
+                val allowFinish = CompletableDeferred<Unit>()
+                val committedCalls = mutableListOf<Boolean>()
+                var returnedSupportsRestore: Boolean? = null
+                var caughtLimit: Throwable? = null
+                val limitJob = launch(Dispatchers.Default) {
+                    try {
+                        returnedSupportsRestore = exportBackupToUri(
+                            context = context,
+                            db = db,
+                            uri = Uri.fromFile(outLimit),
+                            exportToStream = { output ->
+                                readingStarted.complete(Unit)
+                                allowFinish.await()
+                                output.write("""{"big":true}""".toByteArray(Charsets.UTF_8))
+                                LocalDataTransfer.ExportSummary(byteCount = 26_000_000L, restorableRecordCount = 61_000L, supportsRestore = false)
+                            },
+                            openOutputStream = { _, _ -> FileOutputStream(outLimit) },
+                            deleteDocument = { _, _ -> error("sucesso não pode apagar o destino") },
+                            onWriteCommitted = { committedCalls += it },
+                        )
+                    } catch (error: Throwable) {
+                        caughtLimit = error
+                    }
+                }
+                readingStarted.await()
+                limitJob.cancel()
+                allowFinish.complete(Unit)
+                limitJob.join()
+                assertTrue("não deveria trocar supportsRestore=false por cancelamento; erro=$caughtLimit", caughtLimit == null)
+                assertEquals(false, returnedSupportsRestore)
+                assertEquals(listOf(false), committedCalls)
+                assertTrue(outLimit.length() > 0L)
+
+                // 2) IOException em exportToStream com cancelamento do chamador: relança IOException e não chama onWriteCommitted.
+                val ioStarted = CompletableDeferred<Unit>()
+                val ioAllowFail = CompletableDeferred<Unit>()
+                val ioCommitted = AtomicInteger(0)
+                var caughtIo: Throwable? = null
+                val ioJob = launch(Dispatchers.Default) {
+                    try {
+                        exportBackupToUri(
+                            context = context,
+                            db = db,
+                            uri = Uri.fromFile(outFlushFail),
+                            exportToStream = {
+                                ioStarted.complete(Unit)
+                                ioAllowFail.await()
+                                throw IOException("falha de leitura")
+                            },
+                            openOutputStream = { _, _ -> error("não deve abrir destino") },
+                            deleteDocument = { _, _ -> error("não deve apagar destino") },
+                            onWriteCommitted = { ioCommitted.incrementAndGet() },
+                        )
+                    } catch (error: Throwable) {
+                        caughtIo = error
+                    }
+                }
+                ioStarted.await()
+                ioJob.cancel()
+                ioAllowFail.complete(Unit)
+                ioJob.join()
+                assertTrue("esperava IOException, veio $caughtIo", caughtIo is IOException)
+                assertEquals(0, ioCommitted.get())
+
+                // 3) Falha no flush do destino: apaga destino truncado e não chama onWriteCommitted.
+                var deletedOnFlushFailure = false
+                var flushCommitCount = 0
+                var flushError: Throwable? = null
+                try {
+                    exportBackupToUri(
+                        context = context,
+                        db = db,
+                        uri = Uri.fromFile(outFlushFail),
+                        exportToStream = { output ->
+                            output.write("{}".toByteArray(Charsets.UTF_8))
+                            LocalDataTransfer.ExportSummary(byteCount = 2L, restorableRecordCount = 1L, supportsRestore = true)
+                        },
+                        openOutputStream = { _, _ ->
+                            object : java.io.OutputStream() {
+                                override fun write(b: Int) = Unit
+                                override fun flush() = throw IOException("falha no flush")
+                            }
+                        },
+                        deleteDocument = { _, _ ->
+                            deletedOnFlushFailure = true
+                            true
+                        },
+                        onWriteCommitted = { flushCommitCount += 1 },
+                    )
+                } catch (error: IOException) {
+                    flushError = error
+                }
+                assertTrue(flushError is IOException)
+                assertTrue(deletedOnFlushFailure)
+                assertEquals(0, flushCommitCount)
+            } finally {
+                outLimit.delete()
+                outFlushFail.delete()
+                db.close()
+            }
         }
     }
 }

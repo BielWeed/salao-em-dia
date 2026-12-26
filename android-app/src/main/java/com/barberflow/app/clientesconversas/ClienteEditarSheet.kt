@@ -63,6 +63,7 @@ import com.barberflow.app.barbearia.clientPhoneErrorText
 import com.barberflow.app.barbearia.findDuplicateClientByPhone
 import com.barberflow.app.barbearia.formatDuplicatePhoneWarning
 import com.barberflow.app.barbearia.isValidClientPhone
+import com.barberflow.app.barbearia.limitClientPhone
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
@@ -134,7 +135,8 @@ internal fun ClienteEditarSheet(
     // desfazer o nome novo (mergeEditedClient compara o nome enviado com ESTE, não com o que o banco tem agora).
     val nomeInicial = rememberSaveable(cliente?.id) { cliente?.name.orEmpty() }
     var nome by rememberSaveable { mutableStateOf(nomeInicial) }
-    var telefone by rememberSaveable { mutableStateOf(cliente?.phone.orEmpty()) }
+    val telefoneInicial = rememberSaveable(cliente?.id) { cliente?.phone.orEmpty() }
+    var telefone by rememberSaveable { mutableStateOf(telefoneInicial) }
     var erroNome by rememberSaveable { mutableStateOf(false) }
     var erroTelefone by rememberSaveable { mutableStateOf(false) }
     var erro by rememberSaveable { mutableStateOf<String?>(null) }
@@ -209,7 +211,11 @@ internal fun ClienteEditarSheet(
         } else {
             limitCatalogName(nome).trim()
         }
-        val telefoneLimpo = telefone.trim()
+        val telefoneLimpo = if (cliente != null && telefone.trim() == telefoneInicial.trim()) {
+            telefone.trim()
+        } else {
+            limitClientPhone(telefone).trim()
+        }
         val nomeOk = nomeLimpo.isNotEmpty()
         val telefoneOk = isValidClientPhone(telefoneLimpo)
         erroNome = !nomeOk
@@ -261,7 +267,11 @@ internal fun ClienteEditarSheet(
         } else {
             limitCatalogName(nome).trim()
         }
-        val telefoneLimpo = telefone.trim()
+        val telefoneLimpo = if (cliente != null && telefone.trim() == telefoneInicial.trim()) {
+            telefone.trim()
+        } else {
+            limitClientPhone(telefone).trim()
+        }
         val nomeOk = nomeLimpo.isNotEmpty()
         val telefoneOk = isValidClientPhone(telefoneLimpo)
         erroNome = !nomeOk
@@ -338,9 +348,10 @@ internal fun ClienteEditarSheet(
                 onValueChange = {
                     salvandoAcao = null
                     salvandoAlvoId = null
-                    telefone = it
+                    val limitado = limitClientPhone(it)
+                    telefone = limitado
                     duplicadoId = null
-                    if (erroTelefone && isValidClientPhone(it)) erroTelefone = false
+                    if (erroTelefone && isValidClientPhone(limitado)) erroTelefone = false
                     erro = null
                 },
                 readOnly = host.busy,

@@ -212,6 +212,8 @@ suspend fun saveTimeBlockCheckingConflicts(
 ): ScheduleSaveResult = db.withTransaction {
     val dao = db.dao()
     requireSchedule(dao.professional(professional) != null) { "Profissional não encontrado." }
+    requireSchedule(endsAtEpochMs > startsAtEpochMs) { "O fim do bloqueio deve ser depois do início." }
+    requireSchedule(endsAtEpochMs > nowEpochMs) { "Escolha uma data ou horário futuro para o bloqueio." }
     requireSchedule(dao.blocked(professional, startsAtEpochMs, endsAtEpochMs) == 0) {
         "Já existe um bloqueio nesse período."
     }

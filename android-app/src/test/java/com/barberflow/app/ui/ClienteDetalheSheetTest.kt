@@ -554,4 +554,65 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         settle()
         assertFalse(desligado("Devolver ao robô"))
     }
+
+    @Test
+    fun `erro in detalhe is cleared when opening corrigir`() {
+        val conversaBruno = conversa("b1", "Bruno Lima", bruno, paused = true, pausedAt = at("08:58"))
+        semear(listOf(bruno), listOf(conversaBruno))
+        abrir("Bruno Lima")
+        runBlocking { db.clientesDao().deleteMessagingBinding(conversaBruno.conversationId) }
+
+        clicar("Devolver ao robô")
+        esperar("erro aparece no detalhe") { texts().contains("Não foi possível devolver ao robô.") }
+        clicar("Corrigir")
+        mostra("Corrigir conversa")
+        naoMostra("Não foi possível devolver ao robô.")
+        tocar(nodeWithDescription("Voltar"), "Voltar")
+        naoMostra("Não foi possível devolver ao robô.")
+    }
+
+    @Test
+    fun `erro in detalhe is cleared when opening e um cliente que ja tenho`() {
+        val estranho = conversa("e1", "Thiago", null, paused = true, pausedAt = at("08:40"), lastSeenAt = at("08:40"))
+        semear(listOf(bruno), listOf(estranho))
+        abrir("Thiago")
+        runBlocking { db.clientesDao().deleteMessagingBinding(estranho.conversationId) }
+
+        clicar("Devolver ao robô")
+        esperar("erro aparece no detalhe") { texts().contains("Não foi possível devolver ao robô.") }
+        clicar("É um cliente que já tenho")
+        mostra("É um cliente que já tenho", "Bruno Lima")
+        naoMostra("Não foi possível devolver ao robô.")
+        tocar(nodeWithDescription("Voltar"), "Voltar")
+        naoMostra("Não foi possível devolver ao robô.")
+    }
+
+    @Test
+    fun `erro in escolher is cleared when going back by button or phone back`() {
+        val a = conversa("m1", "Marcos", marcos, paused = true)
+        val b = conversa("m2", "Marcos Silva", marcos, paused = true)
+        semear(listOf(marcos, andre), listOf(a, b))
+        abrir("Marcos Silva")
+        clicar("Corrigir")
+        clicar("É outro cliente")
+        runBlocking { db.clientesDao().deleteMessagingBinding(a.conversationId) }
+
+        // 1) Voltar pelo botão da etapa limpa o erro.
+        clicar("André Souza")
+        clicar("Confirmar")
+        esperar("erro aparece em escolher") { texts().contains("Não foi possível trocar o cliente.") }
+        tocar(nodeWithDescription("Voltar"), "Voltar")
+        mostra("Corrigir conversa")
+        naoMostra("Não foi possível trocar o cliente.")
+
+        // 2) Voltar pelo botão físico do celular também limpa o erro.
+        clicar("É outro cliente")
+        clicar("André Souza")
+        clicar("Confirmar")
+        esperar("erro reaparece em escolher") { texts().contains("Não foi possível trocar o cliente.") }
+        (ShadowDialog.getShownDialogs().last { it.isShowing } as ComponentDialog).onBackPressedDispatcher.onBackPressed()
+        repeat(5) { settle() }
+        mostra("Corrigir conversa")
+        naoMostra("Não foi possível trocar o cliente.")
+    }
 }

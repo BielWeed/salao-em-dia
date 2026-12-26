@@ -89,6 +89,7 @@ import com.barberflow.app.barbearia.findDuplicateClientByPhone
 import com.barberflow.app.barbearia.formatDuplicatePhoneWarning
 import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.barbearia.isValidClientPhone
+import com.barberflow.app.barbearia.limitClientPhone
 import com.barberflow.app.barbearia.sortClientsForDisplay
 import com.barberflow.app.clientesconversas.candidatosDeCliente
 import com.barberflow.app.data.AppDatabase
@@ -755,7 +756,7 @@ internal fun NovoAgendamentoScreen(
                             if (trimmed.isNotEmpty()) {
                                 if (trimmed.all { it.isDigit() || it in " ()-+" }) {
                                     newClientName = ""
-                                    newClientPhone = trimmed
+                                    newClientPhone = limitClientPhone(trimmed)
                                 } else {
                                     newClientName = limitCatalogName(trimmed)
                                     newClientPhone = ""
@@ -1133,7 +1134,7 @@ internal fun NovoAgendamentoScreen(
         fun saveNewClient() {
             if (host.busy) return
             val trimmedName = limitCatalogName(newClientName).trim()
-            val trimmedPhone = newClientPhone.trim()
+            val trimmedPhone = limitClientPhone(newClientPhone).trim()
             newClientSaveError = null
             if (trimmedName.isEmpty()) return
             if (!isValidClientPhone(trimmedPhone)) {
@@ -1232,9 +1233,10 @@ internal fun NovoAgendamentoScreen(
                         onValueChange = {
                             if (host.busy) return@OutlinedTextField
                             savingNewClientId = null
-                            newClientPhone = it
+                            val limitado = limitClientPhone(it)
+                            newClientPhone = limitado
                             duplicateNewClientId = null
-                            if (newClientPhoneError && isValidClientPhone(it)) newClientPhoneError = false
+                            if (newClientPhoneError && isValidClientPhone(limitado)) newClientPhoneError = false
                             newClientSaveError = null
                         },
                         enabled = !host.busy,
@@ -1329,7 +1331,7 @@ internal fun NovoAgendamentoScreen(
                         enabled = !host.busy && newClientName.isNotBlank(),
                         onClick = {
                             if (host.busy) return@TextButton
-                            val trimmedPhone = newClientPhone.trim()
+                            val trimmedPhone = limitClientPhone(newClientPhone).trim()
                             newClientSaveError = null
                             if (!isValidClientPhone(trimmedPhone)) {
                                 newClientPhoneError = true

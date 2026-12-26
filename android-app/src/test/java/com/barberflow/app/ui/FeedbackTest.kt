@@ -1,8 +1,13 @@
 package com.barberflow.app.ui
 
 import androidx.compose.ui.semantics.LiveRegionMode
+import com.barberflow.app.EXPORT_ERROR_MESSAGE
+import com.barberflow.app.EXPORT_LIMIT_WARNING_MESSAGE
+import com.barberflow.app.EXPORT_OUT_OF_MEMORY_MESSAGE
+import com.barberflow.app.OperationalExecutionState
 import com.barberflow.app.RESTORE_PREFERENCES_CLEANUP_NOTICE
 import com.barberflow.app.ScheduleInputException
+import com.barberflow.app.launchExportBackup
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +26,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -609,5 +615,113 @@ class FeedbackTest {
         assertEquals(listOf("Já existe um serviço com esse nome."), overlayErrors)
         assertTrue("erro já entregue à folha não pode duplicar no host; mostrou: $shown", shown.isEmpty())
         assertEquals(listOf(true, false), busyLog)
+    }
+
+    @Test fun `launchExportBackup preserves success, limit warning and failures across rotation and stays silent on pre-commit cancel`() = runBlocking {
+        // 1) Rotação durante exportação com supportsRestore = true -> entrega SUCCESS pendente sem subir failureSeq.
+        val okState = OperationalExecutionState()
+        val okToken = Any()
+        val okShown = mutableListOf<Pair<String, FeedbackKind>>()
+        okState.attach(okToken) { msg, kind -> okShown += msg to kind }
+        val okStarted = CompletableDeferred<Unit>()
+        val okRelease = CompletableDeferred<Unit>()
+        val okJob = Job()
+        launchExportBackup(
+            scope = CoroutineScope(coroutineContext + okJob),
+            executionState = okState,
+            compositionToken = okToken,
+            onBusyOverlap = { error("não deveria colidir") },
+        ) { onWriteCommitted ->
+            withContext(Dispatchers.IO + NonCancellable) {
+                okStarted.complete(Unit)
+                okRelease.await()
+                onWriteCommitted(true)
+                true
+            }
+        }
+        okStarted.await()
+        okState.detach(okToken)
+        okJob.cancel()
+        okRelease.complete(Unit)
+        okJob.join()
+        assertFalse(okState.busy)
+        assertTrue(okShown.isEmpty())
+        assertEquals(0, okState.failureSeq)
+        assertEquals(
+            "Dados exportados no arquivo escolhido." to FeedbackKind.SUCCESS,
+            okState.consumePendingFeedback(),
+        )
+
+        // 2) Rotação com CancellationException pós-escrita e supportsRestore = false (> 25 MB / > 60 mil) -> entrega WARNING uma única vez.
+        val warnState = OperationalExecutionState()
+        val warnToken = Any()
+        val warnShown = mutableListOf<Pair<String, FeedbackKind>>()
+        warnState.attach(warnToken) { msg, kind -> warnShown += msg to kind }
+        val warnJob = Job()
+        launchExportBackup(
+            scope = CoroutineScope(coroutineContext + warnJob),
+            executionState = warnState,
+            compositionToken = warnToken,
+            onBusyOverlap = { error("não deveria colidir") },
+        ) { onWriteCommitted ->
+            warnState.detach(warnToken)
+            onWriteCommitted(false)
+            throw CancellationException("retomada cancelada pela rotação")
+        }
+        warnJob.join()
+        assertFalse(warnState.busy)
+        assertTrue(warnShown.isEmpty())
+        assertEquals(
+            EXPORT_LIMIT_WARNING_MESSAGE to FeedbackKind.WARNING,
+            warnState.consumePendingFeedback(),
+        )
+        assertNull("não pode duplicar aviso pendente", warnState.consumePendingFeedback())
+
+        // 3) Rotação com IOException ou OutOfMemoryError -> entrega ERROR pendente correspondente.
+        for ((failure, expectedMessage) in listOf(
+            IOException("disco cheio") to EXPORT_ERROR_MESSAGE,
+            OutOfMemoryError("sem memoria") to EXPORT_OUT_OF_MEMORY_MESSAGE,
+        )) {
+            val errState = OperationalExecutionState()
+            val errToken = Any()
+            val errJob = Job()
+            launchExportBackup(
+                scope = CoroutineScope(coroutineContext + errJob),
+                executionState = errState,
+                compositionToken = errToken,
+                onBusyOverlap = { error("não deveria colidir") },
+            ) {
+                errState.detach(errToken)
+                errJob.cancel()
+                throw failure
+            }
+            errJob.join()
+            assertFalse(errState.busy)
+            assertEquals(expectedMessage to FeedbackKind.ERROR, errState.consumePendingFeedback())
+        }
+
+        // 4) Cancelamento antes de concluir escrita (onWriteCommitted não chamado) -> sem feedback e sobe failureSeq.
+        val cancelState = OperationalExecutionState()
+        val cancelToken = Any()
+        val cancelStarted = CompletableDeferred<Unit>()
+        val cancelRelease = CompletableDeferred<Unit>()
+        val cancelJob = Job()
+        launchExportBackup(
+            scope = CoroutineScope(coroutineContext + cancelJob),
+            executionState = cancelState,
+            compositionToken = cancelToken,
+            onBusyOverlap = { error("não deveria colidir") },
+        ) {
+            cancelStarted.complete(Unit)
+            cancelRelease.await()
+            true
+        }
+        cancelStarted.await()
+        cancelState.detach(cancelToken)
+        cancelJob.cancel()
+        cancelJob.join()
+        assertFalse(cancelState.busy)
+        assertNull(cancelState.consumePendingFeedback())
+        assertEquals(1, cancelState.failureSeq)
     }
 }

@@ -406,4 +406,63 @@ class SchedulePersistenceTest {
             TimeZone.setDefault(previousTimeZone)
         }
     }
+
+    @Test fun `saveTimeBlockCheckingConflicts rejects blocks entirely in the past or inverted and allows ongoing today blocks`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).build()
+        try {
+            val zone = ZoneId.of("America/Sao_Paulo")
+            val monday = LocalDate.of(2031, 2, 3)
+            fun at(date: LocalDate, hour: Int, minute: Int): Long =
+                LocalDateTime.of(date, LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
+
+            val now = at(monday, 10, 0)
+            val dao = db.dao()
+            dao.saveProfessional(ProfessionalEntity("p1", "Rafael"))
+
+            // Ontem (dia inteiro) -> recusado com force = false e force = true.
+            val (yesterdayStart, yesterdayEnd) = scheduleBlockRange(monday.minusDays(1), zone, allDay = true, start = 0, end = 0)
+            for (force in listOf(false, true)) {
+                try {
+                    saveTimeBlockCheckingConflicts(db, "p1", yesterdayStart, yesterdayEnd, "Folga — dia inteiro", now, force = force)
+                    fail("Esperava recusa para data passada (force=$force)")
+                } catch (expected: ScheduleInputException) {
+                    assertEquals("Escolha uma data ou horário futuro para o bloqueio.", expected.message)
+                }
+            }
+
+            // Bloqueio encerrando exatamente em now -> recusado.
+            val (pastPartialStart, pastPartialEnd) = scheduleBlockRange(monday, zone, allDay = false, start = 8 * 60, end = 10 * 60)
+            try {
+                saveTimeBlockCheckingConflicts(db, "p1", pastPartialStart, pastPartialEnd, "Bloqueio manual", now, force = false)
+                fail("Esperava recusa quando fim == now")
+            } catch (expected: ScheduleInputException) {
+                assertEquals("Escolha uma data ou horário futuro para o bloqueio.", expected.message)
+            }
+
+            // Intervalo invertido -> recusado antes de checar passado.
+            try {
+                saveTimeBlockCheckingConflicts(db, "p1", now + 60_000L, now + 60_000L, "Bloqueio manual", now, force = false)
+                fail("Esperava recusa para intervalo vazio/invertido")
+            } catch (expected: ScheduleInputException) {
+                assertEquals("O fim do bloqueio deve ser depois do início.", expected.message)
+            }
+            assertTrue(dao.allTimeBlocks().isEmpty())
+
+            // Dia inteiro de hoje (iniciou antes de now, mas termina depois) -> permitido.
+            val (todayStart, todayEnd) = scheduleBlockRange(monday, zone, allDay = true, start = 0, end = 0)
+            assertEquals(
+                ScheduleSaveResult.Saved,
+                saveTimeBlockCheckingConflicts(db, "p1", todayStart, todayEnd, "Folga — dia inteiro", now, force = false),
+            )
+            assertEquals(1, dao.allTimeBlocks().size)
+
+            // Bloqueio parcial futuro no dia seguinte -> permitido.
+            val (tomorrowStart, tomorrowEnd) = scheduleBlockRange(monday.plusDays(1), zone, allDay = false, start = 14 * 60, end = 16 * 60)
+            assertEquals(
+                ScheduleSaveResult.Saved,
+                saveTimeBlockCheckingConflicts(db, "p1", tomorrowStart, tomorrowEnd, "Bloqueio manual", now, force = false),
+            )
+            assertEquals(2, dao.allTimeBlocks().size)
+        } finally { db.close() }
+    }
 }

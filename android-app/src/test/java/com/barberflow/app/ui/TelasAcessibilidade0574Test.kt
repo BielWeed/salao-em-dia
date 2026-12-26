@@ -280,6 +280,46 @@ class TelasAcessibilidade0574Test : ClientesHarness() {
         assertFalse(salvo.name.any { it == '\r' || it == '\n' || it == '\t' })
     }
 
+    @Test
+    fun `item 2 Novo cliente caps phone at 64 chars from search and input without splitting emoji`() {
+        val banco = abreBanco()
+        val dados = dadosNovoAgendamento(clients = listOf(ClientEntity("c1", "Carlos", "34991110001")))
+
+        mostrar {
+            NovoAgendamentoScreen(
+                db = banco,
+                data = dados,
+                host = hostAgora(),
+                args = Destination.NovoAgendamento(date = monday.toString()),
+                onBack = {},
+            )
+        }
+        esperar("campo de busca visível") { texts().any { it == "Cadastrar novo cliente" } }
+
+        val busca = campoBuscaCliente()
+        check(busca.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("1".repeat(70))))
+        settle()
+        clicar("Cadastrar novo cliente")
+        esperar("diálogo Novo cliente abriu") { texts().any { it == "Telefone" } }
+        assertEquals("1".repeat(64), campoPorRotulo("Telefone").config[SemanticsProperties.EditableText].text)
+
+        val comEmoji = "1".repeat(63) + "😀" + "2".repeat(5)
+        check(campoPorRotulo("Telefone").config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(comEmoji)))
+        settle()
+        val semSurrogate = campoPorRotulo("Telefone").config[SemanticsProperties.EditableText].text
+        assertEquals("1".repeat(63), semSurrogate)
+        assertFalse("não pode deixar high surrogate solto no fim", semSurrogate.last().isHighSurrogate())
+
+        check(campoPorRotulo("Nome do cliente").config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Pedro Rocha")))
+        check(campoPorRotulo("Telefone").config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("+55 34 99123-4567" + " ".repeat(60))))
+        settle()
+        assertEquals(64, campoPorRotulo("Telefone").config[SemanticsProperties.EditableText].text.length)
+        clicar("Salvar cliente")
+        esperar("cliente salvo com telefone válido") {
+            runBlocking { banco.dao().clients().first().any { it.name == "Pedro Rocha" && it.phone == "+55 34 99123-4567" } }
+        }
+    }
+
     // ---- Itens 3 e 4: ExemploConversaDialog paisagem e avatar decorativo -----------------------------------------
 
     @Config(sdk = [34], qualifiers = "w640dp-h360dp-land-xhdpi")

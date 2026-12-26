@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.activity.compose.setContent
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,15 +26,23 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.AppointmentEntity
+import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.isBackBlocked
 import com.barberflow.app.screens.AppData
 import com.barberflow.app.screens.BarbeariaScreen
 import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.screens.barbeariaNowEpochMs
 import com.barberflow.app.screens.canDismissBarbeariaSheet
+import com.barberflow.app.ui.shell.AppNavigationState
+import com.barberflow.app.ui.shell.AppShell
+import com.barberflow.app.ui.shell.Destination
+import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.app.ui.theme.BarberTheme
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -563,5 +572,88 @@ class BarbeariaSheetBusyDismissTest {
     fun `canDismissBarbeariaSheet blocks closing while busy and allows when idle`() {
         assertFalse(canDismissBarbeariaSheet(busy = true))
         assertTrue(canDismissBarbeariaSheet(busy = false))
+    }
+
+    @Test
+    fun `ProfessionalDetailView blocks header and system back while busy inside AppShell and shows Desativar profissional dialog`() {
+        val startsAt = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+        val futureAppointment = AppointmentEntity("a1", "c1", "p1", "s1", startsAt, startsAt + 1_800_000L, "CONFIRMED")
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L, active = true))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
+            db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
+            db.dao().insertAppointment(futureAppointment)
+        }
+        val data = sampleData().copy(appointments = listOf(futureAppointment))
+        var busy by mutableStateOf(false)
+        var nav by mutableStateOf(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        val releaseCheck = CompletableDeferred<Unit>()
+        val expectedDialogMsg =
+            "Rafael tem 1 horário marcado. Ele continua valendo, mas não poderá ser remarcado enquanto estiver desativado. Desativar mesmo assim?"
+
+        val activity = launch {
+            val scope = rememberCoroutineScope()
+            val runExecute = remember(scope) {
+                operationalExecute(
+                    scope = scope,
+                    onBusyChange = { busy = it },
+                    onFeedback = { _, _ -> },
+                )
+            }
+            AppShell(
+                state = nav,
+                onStateChange = { nav = it },
+                backBlocked = isBackBlocked(busy, nav.destination),
+            ) {
+                when (nav.destination) {
+                    Destination.Tab(MainTab.BARBEARIA) -> BarbeariaScreen(
+                        db = db,
+                        data = data,
+                        host = ScreenHost(
+                            busy = busy,
+                            execute = { block ->
+                                runExecute {
+                                    releaseCheck.await()
+                                    block()
+                                }
+                            },
+                            navigate = {},
+                            onOpenAppointment = {},
+                        ),
+                    )
+                    else -> Text("Aba Hoje stub")
+                }
+            }
+        }
+
+        activity.shows("Equipe", "Rafael")
+        activity.click("Rafael")
+        activity.shows("Aceita novas reservas", "Disponível para novos agendamentos.")
+
+        // Dispara checagem de conflito e mantém host.busy = true.
+        activity.click("Aceita novas reservas")
+        awaitCondition("esperava host.busy = true") { busy }
+
+        val backButton = roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == "Voltar" }
+        }
+        assertNotNull("esperava botão Voltar no cabeçalho do profissional", backButton)
+        assertTrue("botão Voltar precisa ficar desabilitado enquanto host.busy", backButton!!.config.contains(SemanticsProperties.Disabled))
+        backButton.config[SemanticsActions.OnClick].action?.invoke()
+        settle()
+        assertEquals(Destination.Tab(MainTab.BARBEARIA), nav.destination)
+        activity.shows("Aceita novas reservas")
+        activity.doesNotShow("Aba Hoje stub")
+
+        // Voltar do sistema também é absorvido (não fecha o detalhe nem cai para AppShell/Hoje).
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        assertEquals(Destination.Tab(MainTab.BARBEARIA), nav.destination)
+        activity.shows("Aceita novas reservas")
+        activity.doesNotShow("Aba Hoje stub")
+
+        releaseCheck.complete(Unit)
+        activity.shows("Desativar profissional?", expectedDialogMsg, "Desativar", "Cancelar")
     }
 }

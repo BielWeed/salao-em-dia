@@ -83,6 +83,8 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.time.*
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
 internal const val EXPORT_LIMIT_WARNING_MESSAGE =
@@ -372,44 +374,20 @@ internal fun OperationalApp(
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
             val appContext = context.applicationContext ?: context
-            if (!executeInFlight.compareAndSet(false, true)) {
-                showFeedback(EXPORT_ERROR_MESSAGE, FeedbackKind.ERROR)
-            } else {
-                executionState.onBusyChange(true)
-                val job = try {
-                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                        try {
-                            val supportsRestore = exportBackupToUri(appContext, db, uri)
-                            executionState.deliverFeedback(
-                                compositionToken,
-                                if (supportsRestore) "Dados exportados no arquivo escolhido."
-                                else EXPORT_LIMIT_WARNING_MESSAGE,
-                                if (supportsRestore) FeedbackKind.SUCCESS else FeedbackKind.WARNING,
-                            )
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                            throw cancelled
-                        } catch (oom: OutOfMemoryError) {
-                            executionState.deliverFeedback(compositionToken, exportBackupFailureMessage(oom), FeedbackKind.ERROR)
-                        } catch (error: Exception) {
-                            executionState.deliverFeedback(compositionToken, exportBackupFailureMessage(error), FeedbackKind.ERROR)
-                        } finally {
-                            if (executeInFlight.compareAndSet(true, false)) {
-                                executionState.onBusyChange(false)
-                            }
-                        }
-                    }
-                } catch (failure: Throwable) {
-                    if (executeInFlight.compareAndSet(true, false)) {
-                        executionState.onBusyChange(false)
-                    }
-                    throw failure
-                }
-                job.invokeOnCompletion {
-                    if (executeInFlight.compareAndSet(true, false)) {
-                        executionState.onBusyChange(false)
-                    }
-                }
-            }
+            launchExportBackup(
+                scope = scope,
+                executionState = executionState,
+                compositionToken = compositionToken,
+                onBusyOverlap = { showFeedback(EXPORT_ERROR_MESSAGE, FeedbackKind.ERROR) },
+                exportAction = { onWriteCommitted ->
+                    exportBackupToUri(
+                        context = appContext,
+                        db = db,
+                        uri = uri,
+                        onWriteCommitted = onWriteCommitted,
+                    )
+                },
+            )
         }
     }
     val execute = operationalExecute(
@@ -864,6 +842,71 @@ internal fun purgeStaleExportTempFiles(
     }
 }
 
+internal fun launchExportBackup(
+    scope: kotlinx.coroutines.CoroutineScope,
+    executionState: OperationalExecutionState,
+    compositionToken: Any,
+    onBusyOverlap: () -> Unit,
+    exportAction: suspend (onWriteCommitted: (Boolean) -> Unit) -> Boolean,
+) {
+    val executeInFlight = executionState.inFlight
+    if (!executeInFlight.compareAndSet(false, true)) {
+        onBusyOverlap()
+        return
+    }
+    executionState.onBusyChange(true)
+    val completedSupportsRestore = AtomicReference<Boolean?>(null)
+    val delivered = AtomicBoolean(false)
+    fun deliverResult(supportsRestore: Boolean) {
+        if (delivered.compareAndSet(false, true)) {
+            executionState.deliverFeedback(
+                compositionToken,
+                if (supportsRestore) "Dados exportados no arquivo escolhido."
+                else EXPORT_LIMIT_WARNING_MESSAGE,
+                if (supportsRestore) FeedbackKind.SUCCESS else FeedbackKind.WARNING,
+            )
+        }
+    }
+    fun deliverFailure(error: Throwable) {
+        if (delivered.compareAndSet(false, true)) {
+            executionState.deliverFeedback(compositionToken, exportBackupFailureMessage(error), FeedbackKind.ERROR)
+        }
+    }
+    val job = try {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val supportsRestore = exportAction { committedSupportsRestore ->
+                    completedSupportsRestore.set(committedSupportsRestore)
+                    executionState.markCommitted()
+                }
+                deliverResult(supportsRestore)
+            } catch (cancelled: CancellationException) {
+                // Girar a tela cancela a retomada mesmo com o arquivo já gravado: entrega sucesso ou aviso de limite.
+                completedSupportsRestore.get()?.let(::deliverResult)
+                throw cancelled
+            } catch (oom: OutOfMemoryError) {
+                deliverFailure(oom)
+            } catch (error: Exception) {
+                deliverFailure(error)
+            } finally {
+                if (executeInFlight.compareAndSet(true, false)) {
+                    executionState.onBusyChange(false)
+                }
+            }
+        }
+    } catch (failure: Throwable) {
+        if (executeInFlight.compareAndSet(true, false)) {
+            executionState.onBusyChange(false)
+        }
+        throw failure
+    }
+    job.invokeOnCompletion {
+        if (executeInFlight.compareAndSet(true, false)) {
+            executionState.onBusyChange(false)
+        }
+    }
+}
+
 internal suspend fun exportBackupToUri(
     context: Context,
     db: AppDatabase,
@@ -878,44 +921,56 @@ internal suspend fun exportBackupToUri(
         DocumentsContract.deleteDocument(resolver, target)
     },
     now: () -> Long = System::currentTimeMillis,
+    onWriteCommitted: (Boolean) -> Unit = {},
 ): Boolean {
     val appContext = context.applicationContext ?: context
     val resolver = appContext.contentResolver
-    return withContext(Dispatchers.IO + NonCancellable) {
-        // Export to a temporary file in cacheDir first (streaming, without buffering the full backup in RAM)
-        // so a database read failure never truncates or deletes an existing backup chosen for replacement.
-        // Only after staging completes do we open the destination with "wt" and copy the file; only a
-        // destination already truncated is deleted if copying fails.
-        val cacheDir = appContext.cacheDir
-        if (!cacheDir.exists()) {
-            cacheDir.mkdirs()
-        }
-        purgeStaleExportTempFiles(cacheDir, nowMs = now())
-        val tempFile = File.createTempFile(EXPORT_TEMP_PREFIX, EXPORT_TEMP_SUFFIX, cacheDir)
-        var opened = false
-        try {
-            val summary = FileOutputStream(tempFile).use { stagedOutput ->
-                exportToStream(stagedOutput)
+    val outcome = AtomicReference<Result<Boolean>?>(null)
+    try {
+        withContext(Dispatchers.IO + NonCancellable) {
+            // Export to a temporary file in cacheDir first (streaming, without buffering the full backup in RAM)
+            // so a database read failure never truncates or deletes an existing backup chosen for replacement.
+            // Only after staging completes do we open the destination with "wt" and copy the file; only a
+            // destination already truncated is deleted if copying fails.
+            val cacheDir = appContext.cacheDir
+            if (!cacheDir.exists()) {
+                cacheDir.mkdirs()
             }
-            val stream = openOutputStream(resolver, uri) ?: error("Destination unavailable")
-            opened = true
-            stream.use { destination ->
-                FileInputStream(tempFile).use { stagedInput ->
-                    stagedInput.copyTo(destination, bufferSize = EXPORT_COPY_BUFFER_BYTES)
+            purgeStaleExportTempFiles(cacheDir, nowMs = now())
+            val tempFile = File.createTempFile(EXPORT_TEMP_PREFIX, EXPORT_TEMP_SUFFIX, cacheDir)
+            var opened = false
+            try {
+                val summary = FileOutputStream(tempFile).use { stagedOutput ->
+                    exportToStream(stagedOutput)
                 }
-                destination.flush()
+                val stream = openOutputStream(resolver, uri) ?: error("Destination unavailable")
+                opened = true
+                stream.use { destination ->
+                    FileInputStream(tempFile).use { stagedInput ->
+                        stagedInput.copyTo(destination, bufferSize = EXPORT_COPY_BUFFER_BYTES)
+                    }
+                    destination.flush()
+                }
+                val supportsRestore = summary.supportsRestore
+                opened = false
+                outcome.set(Result.success(supportsRestore))
+                onWriteCommitted(supportsRestore)
+            } catch (error: OutOfMemoryError) {
+                if (opened) runCatching { deleteDocument(resolver, uri) }
+                outcome.set(Result.failure(error))
+                throw error
+            } catch (error: Exception) {
+                if (opened) runCatching { deleteDocument(resolver, uri) }
+                outcome.set(Result.failure(error))
+                throw error
+            } finally {
+                runCatching { tempFile.delete() }
             }
-            summary.supportsRestore
-        } catch (error: OutOfMemoryError) {
-            if (opened) runCatching { deleteDocument(resolver, uri) }
-            throw error
-        } catch (error: Exception) {
-            if (opened) runCatching { deleteDocument(resolver, uri) }
-            throw error
-        } finally {
-            runCatching { tempFile.delete() }
         }
+    } catch (cancelled: CancellationException) {
+        if (outcome.get() == null) throw cancelled
     }
+    return outcome.get()!!.getOrThrow()
 }
 
 internal suspend fun restoreBackupFromUri(

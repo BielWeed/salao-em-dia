@@ -2,6 +2,7 @@ package com.barberflow.app.barbearia
 
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.messaging.safeTake
 import java.text.Collator
 import java.text.Normalizer
 import java.time.Instant
@@ -63,8 +64,12 @@ internal fun digitsOnly(value: String): String = buildString(value.length) {
     }
 }
 
+internal const val MAX_PHONE_LENGTH = 64
 internal const val MIN_PHONE_DIGITS = 8
 internal const val MAX_PHONE_DIGITS = 15
+
+/** Limita o telefone ao mesmo teto da restauração de cópia (64 chars), sem partir par substituto (emoji). */
+internal fun limitClientPhone(raw: String, maxChars: Int = MAX_PHONE_LENGTH): String = safeTake(raw, maxChars)
 
 /**
  * Valida o telefone do cliente: vazio continua permitido; se preenchido, não aceita letras
