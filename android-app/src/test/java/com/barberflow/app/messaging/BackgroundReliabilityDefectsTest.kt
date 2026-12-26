@@ -756,6 +756,8 @@ class BackgroundReliabilityDefectsTest {
         assertFalse(state.keepAliveStartRefused)
 
         // 3) Pausa da hora (volta sozinha): sobe KeepAlive no boot tanto em VALID quanto em UNREADABLE.
+        // Limpa a pausa manual da etapa 1 porque pauseForGlobalHourlyLimit() preserva pausa da dona.
+        settings.paused = false
         settings.pauseForGlobalHourlyLimit()
         assertTrue(settings.pausedOnlyForHourlyLimit())
         robotLicenseProvider = { true }
