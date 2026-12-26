@@ -44,9 +44,15 @@ class DanoNoBancoBordasTest {
     private val principal: File get() = context.getDatabasePath("barber-flow.db")
     private val marca get() = context.getSharedPreferences("banco_danificado", Context.MODE_PRIVATE)
     private var aberto: AppDatabase? = null
+    private val reabrirOriginal = BancoDanificado.reabrirApp
+    private val encerrarOriginal = BancoDanificado.encerrarProcesso
+    private val resolverOriginal = BancoDanificado.resolverTelaInicial
 
     @After fun fechar() {
         aberto?.close()
+        BancoDanificado.reabrirApp = reabrirOriginal
+        BancoDanificado.encerrarProcesso = encerrarOriginal
+        BancoDanificado.resolverTelaInicial = resolverOriginal
     }
 
     private fun abrir() = AppDatabase.open(context).also { aberto = it }
@@ -237,6 +243,8 @@ class DanoNoBancoBordasTest {
     }
 
     @Test fun `escolha que nao grava no disco pode ser repetida`() {
+        BancoDanificado.reabrirApp = {}
+        BancoDanificado.encerrarProcesso = {}
         semear()
         estragarCabecalho()
         assertTrue(consultar(abrir()).getOrThrow().isEmpty())

@@ -990,15 +990,11 @@ object UpdateRuntime {
             val awaitingExpired = awaiting != null && isUpdateExpired(awaiting.update, clockMillis())
             synchronized(confirmLock) {
                 isPanelResumed = true
-                if (
-                    awaiting != null &&
-                    !awaitingExpired &&
-                    activeSessionId != -1 &&
-                    pendingConfirmForResume &&
-                    pendingConfirmIntent != null
-                ) {
-                    confirmToLaunch = pendingConfirmIntent
-                    confirmSessionId = activeSessionId
+                if (awaiting != null && !awaitingExpired && pendingConfirmForResume && pendingConfirmIntent != null) {
+                    if (activeSessionId != -1) {
+                        confirmToLaunch = pendingConfirmIntent
+                        confirmSessionId = activeSessionId
+                    }
                     pendingConfirmIntent = null
                     pendingConfirmForResume = false
                 }

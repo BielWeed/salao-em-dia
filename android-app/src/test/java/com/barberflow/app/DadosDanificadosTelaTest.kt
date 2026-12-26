@@ -383,8 +383,9 @@ class DadosDanificadosTelaTest {
         tela.tocar("Começar do zero")
         tela.tocar("Sim, começar do zero")
 
-        esperar({ "a marca não saiu com limpeza pendente" }) { !marca.contains("arquivo") }
-        assertNull(BancoDanificado.observar(context).value)
+        esperar({ "a marca ou o estado de dano não saíram com limpeza pendente" }) {
+            !marca.contains("arquivo") && BancoDanificado.observar(context).value == null
+        }
         assertFalse(textos().toString(), textos().any { it.contains("Não deu para começar do zero") })
     }
 
