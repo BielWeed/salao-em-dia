@@ -708,8 +708,16 @@ class RecorteCameraPaisagemTest {
 
     private fun rolarFolhaPara(encontrar: () -> SemanticsNode) {
         rolavelDaFolha()?.let {
-            it.config[SemanticsActions.ScrollBy].action!!.invoke(0f, -10_000f)
-            settle()
+            val eixo = it.config[SemanticsProperties.VerticalScrollAxisRange]
+            // Nunca passa excesso negativo ao nestedScroll do ModalBottomSheet (arrastaria a folha para baixo/Hidden).
+            if (eixo.value() > 1f) {
+                it.config[SemanticsActions.ScrollBy].action!!.invoke(0f, -eixo.value())
+                repeat(4) {
+                    settle()
+                    val resto = rolavelDaFolha()?.config?.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.value() ?: 0f
+                    if (resto <= 1f) return@let
+                }
+            }
         }
         repeat(12) {
             val folha = roots().last().boundsInRoot
