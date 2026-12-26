@@ -1,12 +1,18 @@
 # Canal de atualização dentro do app
 
-Sem canal configurado no build, a aba **Instalação → Atualizações** informa que as atualizações automáticas ainda não foram ligadas neste aparelho e nenhuma requisição de rede é feita. O build exige as duas variáveis públicas juntas (ou nenhuma):
+Sem chave pública configurada no build, a aba **Instalação → Atualizações** informa que as atualizações automáticas ainda não foram ligadas neste aparelho e nenhuma requisição de rede é feita. As regras variam conforme o build e a distribuição em `android-app/build.gradle.kts`:
+
+- **Variante Google Play (`-Pdistribuicao=play`):** desliga o atualizador próprio por completo (`BuildConfig.SELF_UPDATE_ENABLED = false`), zera `UPDATE_MANIFEST_URL` e `UPDATE_PUBLIC_KEY` nos dois `buildTypes`, dispensa `chave-atualizacao.pub` e remove `INTERNET`, `REQUEST_INSTALL_PACKAGES`, `UpdateInstallReceiver` e `UpdateCheckReceiver` do manifesto mesclado (`src/play/AndroidManifest.xml`).
+- **Build `debug` (APK direto):** nunca lê `chave-atualizacao.pub` de `SALAO_EM_DIA_RELEASE_DIR`; permanece sem canal configurado, salvo quando `SALAO_EM_DIA_UPDATE_PUBLIC_KEY` é informada explicitamente (usando a URL padrão fixa do manifesto ou `SALAO_EM_DIA_UPDATE_MANIFEST_URL`, se definida):
 
 ```powershell
-$env:SALAO_EM_DIA_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/BielWeed/salao-em-dia/canal-atualizacao/manifest.json'
 $env:SALAO_EM_DIA_UPDATE_PUBLIC_KEY = '<chave pública X.509 SPKI em base64 gerada por atualizacao-chaves>'
+# Opcional — se omitida, usa a URL padrão fixa do canal:
+# $env:SALAO_EM_DIA_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/BielWeed/salao-em-dia/canal-atualizacao/manifest.json'
 .\scripts\salao-em-dia.ps1 build
 ```
+
+- **Build `release` (APK direto):** usa a URL padrão fixa (sobrescrevível por `SALAO_EM_DIA_UPDATE_MANIFEST_URL`) e lê `chave-atualizacao.pub` diretamente de `SALAO_EM_DIA_RELEASE_DIR` (com fallback para `SALAO_EM_DIA_UPDATE_PUBLIC_KEY`). O build `release` do APK direto **falha** se não encontrar `release.keystore`/`keystore.properties` nem a chave pública de atualização (e recusa qualquer caminho em `SALAO_EM_DIA_RELEASE_DIR` que contenha `BarberFlow`).
 
 A chave do manifesto de atualização é independente da chave de ativação (`chave-venda.pk8`) e da chave de assinatura Android (`release.keystore`). **Nunca** coloque a chave privada no repositório, em variáveis de build ou no APK.
 
@@ -20,7 +26,10 @@ O repositório GitHub `BielWeed/salao-em-dia` é público:
 
 ## Como funciona dentro do app
 
-1. **Checagem automática silenciosa:** ao abrir o app (no máximo 1 vez a cada 1 hora, somente quando o canal está configurado), `UpdateAutoChecker` consulta o manifesto fora da thread principal; com o robô ligado, `UpdateBackgroundCheck` também consulta em segundo plano no máximo 1 vez a cada 1 hora (aproveitando o vigia do robô). Se houver versão mais nova válida, exibe um aviso discreto na tela inicial (e uma notificação única por versão quando detectada em segundo plano); qualquer falha de rede, validade ou segurança é ignorada silenciosamente na checagem automática e nenhum download começa sozinho.
+1. **Checagem automática silenciosa:**
+   - **Ao abrir o app (`UpdateAutoChecker`):** consulta o manifesto fora da thread principal no máximo 1 vez a cada **1 hora** após uma checagem bem-sucedida, ou após **15 minutos** de espera depois de uma falha (`FAILURE_RETRY_INTERVAL_MS = 15m`), somente quando `SELF_UPDATE_ENABLED = true` e o canal está configurado.
+   - **Em segundo plano (`UpdateCheckReceiver` + `UpdateBackgroundCheck`):** o app arma um alarme inexato próprio (`AlarmManager.setInexactRepeating`, `ELAPSED_REALTIME_WAKEUP`) a cada **~4 horas** (`ALARM_INTERVAL_MS = 4h`), rearmado na abertura do app e em `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` via `UpdateCheckReceiver`, **rodando mesmo com o robô desligado** (e o vigia `RobotWatchdog` também chama `UpdateBackgroundCheck.runIfDue` quando ativo). Respeita teto de 1 vez a cada 1 hora após leitura aceita e nova tentativa em **15 minutos** após falha (`last_background_failure_ms`), sem queimar a janela de 1 hora.
+   - Se houver versão mais nova válida, exibe um aviso discreto na tela inicial e posta uma notificação por versão na bandeja (`UpdateNotification`); qualquer falha de rede, validade ou segurança é ignorada silenciosamente na checagem automática e nenhum download começa sozinho.
 2. **Verificação do manifesto (`UpdateVerifier`):**
    - Envelope JSON com exatamente `payload` e `signature` em Base64 padrão.
    - Assinatura `SHA256withECDSA` (ASN.1 DER, curva EC P-256 / `secp256r1`) sobre os bytes UTF-8 exatos do `payload`.
@@ -37,7 +46,7 @@ O repositório GitHub `BielWeed/salao-em-dia` é público:
 5. **Instalação via `PackageInstaller` (`UpdateInstaller`):**
    - Se o aparelho ainda não liberou "Instalar apps desconhecidos" para o Salão em Dia, a tela leva o usuário para o ajuste do Android e retoma ao voltar.
    - Abandona qualquer sessão pendente anterior (`abandonSession`) antes de criar a nova sessão `MODE_FULL_INSTALL` com `USER_ACTION_REQUIRED` (sempre exige confirmação explícita do usuário na tela oficial do Android; nunca há instalação silenciosa).
-   - No Android 10+, se o app estiver em segundo plano quando `STATUS_PENDING_USER_ACTION` chegar, o `UpdateRuntime` guarda o `confirmIntent` e abre a tela de confirmação do Android uma única vez quando o usuário retornar ao painel de Atualizações (`ON_RESUME`) ou tocar no botão da tela.
+   - No Android 10–16, se o painel de Atualizações não estiver em primeiro plano e interativo (`canLaunchConfirmationFromReceiver` falso) ou se o diálogo de confirmação do sistema não puder ser aberto na hora em que `STATUS_PENDING_USER_ACTION` chegar, o `UpdateRuntime` guarda o `confirmIntent` e o abre uma única vez quando o usuário retornar ao painel de Atualizações (`ON_RESUME`, dentro da validade da oferta) ou tocar no botão da tela.
 
 ## Formato do manifesto
 
@@ -61,8 +70,8 @@ As chaves e o manifesto são gerados localmente pelo módulo `:license-tool`, us
 .\gradlew.bat --no-daemon :license-tool:run --args="atualizacao-chaves"
 ```
 
-- Grava a chave privada EC P-256 em `chave-atualizacao.pk8` dentro do cofre (recusa sobrescrever se já existir).
-- Imprime **apenas** a chave pública X.509 SPKI em base64 (o valor exato para `SALAO_EM_DIA_UPDATE_PUBLIC_KEY`).
+- Grava a chave privada EC P-256 em `chave-atualizacao.pk8` e a chave pública X.509 SPKI Base64 em `chave-atualizacao.pub` dentro do cofre (recusa sobrescrever se qualquer uma já existir).
+- Imprime **apenas** a chave pública X.509 SPKI em base64 (o valor exato para `SALAO_EM_DIA_UPDATE_PUBLIC_KEY` ou conferência).
 
 2. **Gerar e assinar `manifest.json` a partir do APK release e do `output-metadata.json` do Gradle:**
 
@@ -111,15 +120,16 @@ git -C $canal push origin canal-atualizacao
 - Lê `applicationId`, `versionCode` e `versionName` direto do `output-metadata.json` gerado pelo Android Gradle Plugin.
 - Calcula o SHA-256 do APK exato.
 - **Assine na hora de publicar.** Um manifesto assinado ANTES de uma retirada e publicado DEPOIS dela sai com o carimbo `issuedAt` mais velho que o do canal: a partir da 0.5.37, o aparelho que já conhece a oferta mais nova o recusa sem aviso, até a oferta vencer ou ser instalada (da 0.5.40 em diante: até sair um manifesto de carimbo igual ou maior que o mais novo que ele já leu). A ferramenta confere o carimbo antes de assinar e de gravar, mas só contra o arquivo que você passou e só naquele momento: uma retirada feita depois ela não vê. Por isso, em TODA publicação, confira o carimbo de novo logo antes do push, com o canal atualizado (bloco acima). Ela exige `--anterior <manifest.json>` (`versionCode` e `issuedAt` maiores), `--canal <manifest.json>` (confere pacote e exige `issuedAt` maior sem comparar `versionCode`, para retirada ou para reassinar a MESMA versão, por exemplo com a validade vencendo) ou ambos; sem nenhum dos dois recusa, salvo com `--primeira` (apenas na primeira publicação de um canal).
+- **Validação ECDSA das referências e `--chave-publica`:** antes de assinar o novo manifesto, o `UpdateManifestPublisher` também valida a assinatura `SHA256withECDSA` do manifesto passado em `--anterior` e/ou `--canal` contra `chave-atualizacao.pub` (sem exigir janela de validade temporal, pois uma referência antiga pode já ter expirado). A opção `--chave-publica <base64>` permite exigir que a chave pública da pasta (`chave-atualizacao.pub`) coincida exatamente com o valor esperado.
 - Define `issuedAt = agora - 24h` (tolerância a relógios ligeiramente atrasados) e `expiresAt = issuedAt + dias` (padrão 120, máximo 180).
 - Recusa publicar se `--anterior` tiver `versionCode >= novo` ou `issuedAt >= novo`. Para **retirar** uma versão o `versionCode` é, de propósito, menor que o do canal, e então usa-se `--canal` em vez de `--anterior` (ver "Retirar uma versão do canal").
-- Assina com `chave-atualizacao.pk8` (`SHA256withECDSA`) e **auto-confere** o arquivo salvo reabrindo com a chave pública e rodando a mesma regra de validação do app.
+- Confere criptograficamente que `chave-atualizacao.pub` forma par com `chave-atualizacao.pk8`, assina com `chave-atualizacao.pk8` (`SHA256withECDSA`) e **auto-confere** o arquivo salvo reabrindo com a chave pública e rodando a mesma regra de validação do app.
 
 ## Retirar uma versão do canal
 
 Para tirar do ar a versão N (a que está no canal) para quem ainda não atualizou, **publique um manifesto NOVO, assinado agora, da versão anterior (N-1)**. **Nunca** use `git revert` (nem volte um commit) na branch `canal-atualizacao`: isso devolve o manifesto antigo com o carimbo `issuedAt` ANTIGO. A retirada começa SEMPRE apagando a Release da versão retirada (passo R0): enquanto o APK dela existir, um aparelho que leu o manifesto dela na última hora ainda a instala pelo botão "Atualizar agora".
 
-Por quê: o app só tira o aviso "Nova versão" da bandeja quando o manifesto que ele leu prova que a versão saiu do canal, e a prova é o `issuedAt` do manifesto lido ser igual ou posterior ao `issuedAt` guardado junto com o aviso (`clearIfWithdrawn`). Com o carimbo antigo de volta, a leitura parece "mais velha que o aviso" (é o mesmo que um CDN atrasado servindo o manifesto antigo), o aviso da versão retirada fica preso na bandeja, a oferta da versão retirada (com o APK baixado) fica na tela e a dona ainda pode instalá-la. Com um manifesto novo, o app lê um manifesto sem versão nova e de carimbo posterior, tira o aviso da bandeja e a oferta da tela (em até 1 hora, na abertura do app ou em "Procurar atualização").
+Por quê: o app só tira o aviso "Nova versão" da bandeja quando o manifesto que ele leu prova que a versão saiu do canal, e a prova é o `issuedAt` do manifesto lido ser igual ou posterior ao `issuedAt` guardado junto com o aviso (`clearIfWithdrawn`). Ao limpar por retirada, o app preserva `last_notified_version_code` e `last_notified_manifest_issued_at` (para os fallbacks de carimbo) e grava `last_notified_withdrawn_issued_at` com o `issuedAt` do manifesto que retirou a oferta; se essa **mesma versão** for republicada depois com `issuedAt` estritamente maior que `last_notified_withdrawn_issued_at` e `last_notified_manifest_issued_at`, a notificação volta a aparecer na bandeja (`UpdateNotification.notifyIfNew`). Com o carimbo antigo de volta, porém, a leitura parece "mais velha que o aviso" (é o mesmo que um CDN atrasado servindo o manifesto antigo), o aviso da versão retirada fica preso na bandeja, a oferta da versão retirada (com o APK baixado) fica na tela e a dona ainda pode instalá-la. Com um manifesto novo, o app lê um manifesto sem versão nova e de carimbo posterior, tira o aviso da bandeja e a oferta da tela (em até 1 hora, na abertura do app ou em "Procurar atualização").
 
 **A partir da 0.5.40** o aparelho guarda também o MAIOR `issuedAt` de manifesto válido que já leu (`max_manifest_issued_at`), que sobrevive à retirada e ao fim do processo. Todo manifesto mais velho que essa marca é ignorado por inteiro: não oferece versão, não retira, não conta como consulta feita (a próxima abertura lê de novo) e, em "Procurar atualização", a tela fica com a oferta conhecida mais nova ou diz para tentar mais tarde. Por isso o `issuedAt` publicado no canal só pode crescer: um manifesto com carimbo menor que o anterior não faz efeito nenhum nesses aparelhos. Então: assine na hora de publicar, com o relógio do computador certo; nunca use `--primeira` num canal que já existe (ela pula a conferência do carimbo); e, se sair um carimbo menor por engano, assine outro agora, maior que **todos** os já publicados (`--canal` só compara com o que está no ar).
 
@@ -210,6 +220,6 @@ A chave pública (`SALAO_EM_DIA_UPDATE_PUBLIC_KEY`) fica embutida dentro de cada
 
 - Os aparelhos já instalados **não aceitarão** manifestos assinados por uma chave nova — a atualização dentro do app deixará de funcionar nesses aparelhos.
 - A única maneira de recuperar o canal nos aparelhos já instalados é **reinstalação/atualização manual** enviando um novo APK compilado com a nova chave pública (desde que assinado com a mesma `release.keystore` do Android, os dados locais são preservados na atualização manual; se a `release.keystore` também se perder, o Android exigirá desinstalar antes de instalar).
-- Por isso, faça cópia de segurança da pasta inteira `Documents\SalaoEmDia-Licencas` (`release.keystore`, `keystore.properties`, `chave-venda.pk8`, `chave-venda.kid` e `chave-atualizacao.pk8`) em mídia externa guardada fora do computador.
+- Por isso, faça cópia de segurança da pasta inteira `Documents\SalaoEmDia-Licencas` (`release.keystore`, `keystore.properties`, `chave-venda.pk8`, `chave-venda.kid`, `chave-atualizacao.pk8` e `chave-atualizacao.pub`) em mídia externa guardada fora do computador. O arquivo `chave-atualizacao.pub` também é exigido pelo build `release` do APK direto (`SALAO_EM_DIA_RELEASE_DIR`) e pela validação de par no `atualizacao-manifesto`.
 
 Debug e release assinados com chaves Android diferentes não se atualizam mutuamente. Hospedagem/IP e metadados de acesso precisam constar da política de privacidade.

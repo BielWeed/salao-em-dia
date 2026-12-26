@@ -1,34 +1,40 @@
 # Tutorial de configuração do salão
 
-**Versão atual de desenvolvimento:** a ativação por código (vitalícia, offline e presa ao aparelho) tem testes locais. A integração operacional usa ativação, consentimento e vínculo explícito ao cliente. O comportamento real do WhatsApp permanece pendente de validação em aparelho físico. Não há servidor, conta nem pagamento dentro do app; o dono gera os códigos no PC (`Gerar-Codigo-Salao-em-Dia.bat`).
+**Estado atual do aplicativo:** a ativação offline por código (presa ao aparelho, com planos **Permanente**, **Teste grátis** de 1 a 30 dias, planos pagos com prazo de **1, 3 ou 6 meses**, além do código de revisão `--revisor` aceito apenas na variante Google Play) tem testes locais automatizados. A operação do WhatsApp usa ativação, consentimento e vínculo explícito ao cliente. O comportamento real do WhatsApp em cada marca de aparelho deve ser conferido em teste físico no celular de uso. Não há servidor, conta nem pagamento dentro do app; o dono gera os códigos no PC (`Gerar-Codigo-Salao-em-Dia.bat` / `:license-tool`).
 
 ## Testar agora, sem fornecedor externo
 
-1. Instale o APK debug. Em Instalação › Cópia de segurança, adicione os dados de demonstração (nomes identificados como DEMONSTRAÇÃO), ou cadastre serviços, profissionais e expediente na aba **Salão** e clientes na aba **Clientes**.
-2. Em Agenda, crie uma reserva manual usando cliente, profissional, serviço e data/horário dentro do expediente. Confira as visões diária, semanal e completa, cancelamento e reagendamento.
-3. Exportação JSON, restauração e exclusão confirmada ficam em Instalação › Cópia de segurança. O arquivo inclui dados pessoais e respostas; guarde-o em local privado. Restaurar substitui catálogo e agenda, limpa sessões/respostas e mantém automação pausada. Limites: 25 MB e 60 mil registros; versões aceitas em `OPERATIONS.md`. A exportação permanece completa acima desses limites e avisa que não poderá ser restaurada nesta versão. Exporte os dados atuais antes de substituir.
-4. Em Instalação › Mensagens do robô, ajuste saudação, entrada inválida e timeout. Métricas exigem consentimento separado e distinguem simulador de operação. Em Instalação › Funcionamento, salve diagnóstico sem dados pessoais; ele é diferente do backup completo.
-5. Somente para teste físico autorizado, siga `PHYSICAL_TEST_PLAN.md`. O teste técnico responde à frase de teste; o modo operacional separado fica na aba **Clientes** e exige vínculo explícito, ativação e consentimento. Nunca deduza a identidade somente pelo nome exibido.
+1. Instale o APK debug ou a versão configurada. Não há dados de demonstração nem botão para criá-los: cadastre serviços, profissionais, expediente e a opção de encaixe na aba **Salão**, e cadastre ou importe clientes (opcionalmente via contatos do aparelho) na aba **Clientes**.
+2. Em **Agenda**, crie uma reserva manual usando cliente, profissional, serviço e data/horário dentro do expediente (ou fora da grade quando o encaixe estiver habilitado). Confira as visões **diária** e **semanal** (`AgendaViewMode`: apenas `DAY` e `WEEK`), cancelamento e remarcação.
+3. Exportação JSON ("Fazer cópia agora"), restauração ("Restaurar cópia") e exclusão confirmada ("Apagar todos os dados") ficam em **Instalação › Cópia de segurança**. O arquivo inclui dados pessoais e respostas; guarde-o em local privado.
+   - **Limites e versões:** aceita **formatos `2–17`** com até **25 MB** e **60 mil registros** (detalhes em `OPERATIONS.md`). A exportação continua completa acima desses limites e avisa que não poderá ser restaurada nesta versão. Exporte os dados atuais antes de substituir.
+   - **O que a restauração substitui e apaga:** substitui clientes, serviços, equipe, jornadas, bloqueios, agendamentos, preferências de conversa, vínculos de mensagens e configuração de encaixe; apaga lembretes locais, histórico/auditoria, conversas/sessões ativas, fila de saída/entrada e métricas, e mantém o robô **pausado**. Ao trocar de aparelho, é necessário pedir um novo código de ativação para o novo celular.
+   - **Apagar todos os dados:** remove clientes, serviços, equipe, horários e agendamentos deste aparelho.
+4. Em **Instalação › Mensagens do robô**, configure:
+   - **Seu salão:** nome opcional exibido no começo das boas-vindas;
+   - **Jeito de falar:** 4 estilos prontos (Padrão, Formal, Descontraído e Curto e direto) com prévia em "Ver exemplo";
+   - **Pagamento:** "Pagar no salão" ou "Pix" (com validação da chave Pix);
+   - **Mais opções** (recolhido): **Tempo de espera da conversa** (1 a 120 minutos sem resposta, padrão 30) e **contagens locais** (métricas com consentimento separado, sem upload). Não há mais campos livres de saudação/entrada inválida nem simulador de conversa.
+5. Em **Instalação › Funcionamento**, confira os status (**"Robô ligado"**, **"Recebendo mensagens do WhatsApp"**, bateria e respostas pendentes), escolha o **Horário da agenda** (padrão `America/Sao_Paulo` — Horário de Brasília) e, dentro do cartão recolhido **`Ferramentas de suporte`**, salve o diagnóstico sem dados pessoais (diferente da cópia de segurança completa).
+6. Para atendimento e operação, use o passo a passo **Ligar o robô do WhatsApp** (em **Instalação**) e o acompanhamento na aba **Clientes** (que reúne todos os clientes, filtros como **"Com você"** para pedidos aguardando resposta humana e devolução ao robô, bloqueios e vínculos explícitos). Nunca deduza a identidade somente pelo nome exibido.
 
 ## Roteiro de piloto — validações externas obrigatórias
 
-1. **Ativação:** em Instalação › Ativação, copie o código do aparelho e envie a quem vendeu o Salão em Dia (botão "Enviar pelo WhatsApp"). Cole o código de ativação recebido e toque em Ativar; a tela deve mostrar "Ativado neste aparelho ✓". Não precisa de internet nem de conta. Instale no perfil principal do celular, fora de Apps Duplos ou Segundo Espaço.
-2. **Salão:** informe nome, fuso (`America/Sao_Paulo` por padrão) e dados públicos usados nas respostas.
-3. **Profissionais (aba Salão › Equipe):** cadastre cada profissional, jornada, intervalos, folgas e bloqueios.
-4. **Serviços (aba Salão › Serviços):** informe nome (por exemplo, corte, escova, manicure, design de sobrancelha ou limpeza de pele), duração inteira e preço em reais; revise combinações com profissionais.
-5. **Mensagens:** revise os textos determinísticos e o tempo de expiração. Não prometa horários antes da confirmação.
-6. **WhatsApp Business:** instale/configure-o normalmente. No Salão em Dia, leia o consentimento e abra a tela oficial de acesso às notificações. Autorize explicitamente o **Salão em Dia** (serviço **Salão em Dia — mensagens**) e confirme o pacote no diagnóstico.
-7. **Teste:** mantenha o bot pausado, use conversa fictícia e execute `PHYSICAL_TEST_PLAN.md`. Teste também transferência humana e retorno à automação.
-8. **Operação:** faça backup/exportação inicial, ative o bot em horário acompanhado e saiba onde fica o botão de pausa.
+1. **Ativação:** em **Instalação › Ativação**, copie o código do aparelho (botão **"Copiar"**; no APK direto há também **"Enviar pelo WhatsApp"**, ausente na variante Google Play, que exibe o número de suporte `(34) 99958-8039`). Cole o código de ativação recebido (Permanente, Teste grátis, 1/3/6 meses ou `--revisor` na variante Play) e toque em Ativar; a tela deve mostrar **"Ativado neste aparelho ✓"** (no permanente) ou a data de vencimento do plano. Não precisa de internet nem de conta. Instale no perfil principal do celular, fora de Apps Duplos ou Segundo Espaço.
+2. **Salão (aba Salão):** cadastre apenas **Serviços** (nome, duração inteira, preço em reais e profissionais que realizam), **Equipe** (cada profissional, jornada, intervalos, folgas e bloqueios) e a opção de **encaixe**. Nome do salão e pagamento ficam em **Instalação › Mensagens do robô**; fuso horário fica em **Instalação › Funcionamento**.
+3. **Mensagens:** revise nome do salão, jeito de falar, forma de pagamento (no salão ou Pix) e tempo de espera da conversa em **Instalação › Mensagens do robô**.
+4. **Ligar o robô (WhatsApp Business):** instale/configure o WhatsApp Business normalmente. Em **Instalação**, abra o passo a passo **Ligar o robô do WhatsApp**, leia e aceite o consentimento, abra a tela oficial de acesso às notificações e autorize explicitamente o **Salão em Dia** (serviço **Salão em Dia — mensagens**). No topo de **Instalação**, o resumo deve ficar em **"Tudo certo"**; em **Funcionamento** e **Clientes**, os status devem indicar **"Robô ligado"** e **"Recebendo mensagens do WhatsApp"**.
+5. **Teste:** mantenha o robô pausado no interruptor **"Robô ligado"** ou teste com conversa controlada seguindo `PHYSICAL_TEST_PLAN.md`. Confira na aba **Clientes** a transferência para atendimento humano ("Com você") e o retorno ao robô.
+6. **Operação:** faça a cópia de segurança inicial em **Instalação › Cópia de segurança**, ligue o robô em horário acompanhado e saiba onde fica a chave **"Robô ligado"** (em **Instalação** e na aba **Clientes**).
 
 ## Checklist no estabelecimento
 
-- [ ] Aparelho protegido, carregador/rede disponíveis e relógio/fuso corretos.
-- [ ] Serviços, preços, durações, jornadas, intervalos e folgas revisados.
-- [ ] Permissão e diagnóstico saudáveis; otimização de bateria avaliada conscientemente.
-- [ ] Equipe treinada em pausa, atendimento humano e conflito manual.
-- [ ] Testes de criação, consulta, cancelamento e reagendamento aprovados.
-- [ ] Backup/exportação e contato de suporte conhecidos.
-- [ ] Aviso do Google Play Protect (vigia de segurança do Android) liberado na instalação ("Mais detalhes" › "Instalar assim mesmo").
-- [ ] No Android 13 ou mais novo, se aparecer "Acesso negado ao app" ao ligar o acesso a notificações, abrir Configurações › **Salão em Dia** › Informações do app (⋮) › "Permitir configurações restritas" e ligar o **Salão em Dia** (serviço **Salão em Dia — mensagens**) em Acesso a notificações.
-- [ ] Conferido em Instalação que "Serviço conectado" está verde.
+- [ ] Aparelho protegido, carregador/rede disponíveis e relógio/fuso corretos (**Instalação › Funcionamento › Horário da agenda**).
+- [ ] Serviços, preços, durações, jornadas, intervalos, folgas e encaixe revisados na aba **Salão**.
+- [ ] Permissão de notificações e bateria saudáveis em **Instalação › Funcionamento**.
+- [ ] Equipe treinada em ligar/pausar o robô, atendimento humano na aba **Clientes** e conflito manual na **Agenda**.
+- [ ] Testes de criação, consulta, cancelamento e reagendamento aprovados nas visões diária e semanal.
+- [ ] Cópia de segurança exportada e contato de suporte conhecidos.
+- [ ] No APK direto, aviso do Google Play Protect liberado na instalação ("Mais detalhes" › "Instalar assim mesmo"); na variante Google Play, instalada diretamente pela loja.
+- [ ] No Android 13 ou mais novo (APK direto), se aparecer "Acesso negado ao app" ao ligar o acesso a notificações, abrir Configurações › **Salão em Dia** › Informações do app (⋮) › "Permitir configurações restritas" e ligar o **Salão em Dia** (serviço **Salão em Dia — mensagens**) em Acesso a notificações.
+- [ ] Conferido em **Instalação** que o resumo mostra **"Tudo certo"** e em **Funcionamento** que aparecem **"Robô ligado"** e **"Recebendo mensagens do WhatsApp"**.

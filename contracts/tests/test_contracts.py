@@ -1,9 +1,108 @@
+from datetime import datetime
 import json
+import re
 import unittest
+import uuid
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+REVIEW_DEVICE_ID = "7f4c9a2e-3b1d-4e85-9c6a-2d8f1b4e7a39"
+UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+RFC3339_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$"
+)
+
+
+class SchemaValidationError(ValueError):
+    pass
+
+
+def _matches_type(value, expected_type):
+    if expected_type == "object":
+        return isinstance(value, dict)
+    if expected_type == "string":
+        return isinstance(value, str)
+    if expected_type == "null":
+        return value is None
+    if expected_type == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected_type == "boolean":
+        return isinstance(value, bool)
+    if expected_type == "array":
+        return isinstance(value, list)
+    raise SchemaValidationError(f"Unsupported schema type: {expected_type!r}")
+
+
+def _exact_equal(left, right):
+    return type(left) is type(right) and left == right
+
+
+def _validate_format(value, fmt):
+    if not isinstance(value, str):
+        return
+    if fmt == "uuid":
+        if not UUID_RE.fullmatch(value):
+            raise SchemaValidationError(f"Invalid uuid format: {value!r}")
+        try:
+            uuid.UUID(value)
+        except ValueError as exc:
+            raise SchemaValidationError(f"Invalid uuid value: {value!r}") from exc
+    elif fmt == "date-time":
+        if not RFC3339_RE.fullmatch(value):
+            raise SchemaValidationError(f"Invalid date-time format: {value!r}")
+        iso = value[:-1] + "+00:00" if value[-1] in ("Z", "z") else value
+        try:
+            datetime.fromisoformat(iso)
+        except ValueError as exc:
+            raise SchemaValidationError(f"Invalid date-time value: {value!r}") from exc
+    else:
+        raise SchemaValidationError(f"Unsupported schema format: {fmt!r}")
+
+
+def validate_against_schema(instance, schema, path="$"):
+    if "type" in schema:
+        allowed = schema["type"]
+        allowed_types = [allowed] if isinstance(allowed, str) else list(allowed)
+        if not any(_matches_type(instance, item) for item in allowed_types):
+            raise SchemaValidationError(
+                f"{path}: expected type {allowed_types!r}, got {type(instance).__name__}"
+            )
+
+    if "const" in schema and not _exact_equal(instance, schema["const"]):
+        raise SchemaValidationError(f"{path}: expected const {schema['const']!r}, got {instance!r}")
+
+    if "enum" in schema and not any(_exact_equal(instance, item) for item in schema["enum"]):
+        raise SchemaValidationError(f"{path}: value {instance!r} not in enum {schema['enum']!r}")
+
+    if "format" in schema:
+        _validate_format(instance, schema["format"])
+
+    if isinstance(instance, dict):
+        props = schema.get("properties", {})
+        for req in schema.get("required", []):
+            if req not in instance:
+                raise SchemaValidationError(f"{path}: missing required property {req!r}")
+        if schema.get("additionalProperties") is False:
+            extras = set(instance.keys()) - set(props.keys())
+            if extras:
+                raise SchemaValidationError(f"{path}: unexpected properties {sorted(extras)!r}")
+        for key, subschema in props.items():
+            if key in instance:
+                validate_against_schema(instance[key], subschema, f"{path}.{key}")
+
+    if "if" in schema:
+        try:
+            validate_against_schema(instance, schema["if"], path)
+            cond_matched = True
+        except SchemaValidationError:
+            cond_matched = False
+        branch = schema.get("then") if cond_matched else schema.get("else")
+        if branch is not None:
+            validate_against_schema(instance, branch, path)
+
+    for idx, subschema in enumerate(schema.get("allOf", [])):
+        validate_against_schema(instance, subschema, f"{path}[allOf:{idx}]")
 
 
 class ContractFixturesTest(unittest.TestCase):
@@ -31,6 +130,140 @@ class ContractFixturesTest(unittest.TestCase):
         self.assertEqual(rules["trial"]["expiresAt"]["type"], "string")
         self.assertEqual(rules["monthly"]["status"], {"const": "active"})
         self.assertEqual(rules["monthly"]["expiresAt"]["type"], "string")
+
+
+class LicenseClaimsSchemaValidationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.schema = json.loads((ROOT / "license-claims.schema.json").read_text(encoding="utf-8"))
+        cls.device_v8_id = "2b1a5f42-9c83-8f12-9a14-0a1b2c3d4e5f"
+        cls.license_id = "8e6d1c30-4f25-4b78-8e1a-9c7d6e5f4a3b"
+
+    def _base_payload(self, **overrides):
+        payload = {
+            "version": 1,
+            "licenseId": self.license_id,
+            "businessId": self.device_v8_id,
+            "deviceId": self.device_v8_id,
+            "plan": "lifetime",
+            "status": "active",
+            "issuedAt": "2026-12-26T15:00:00Z",
+            "expiresAt": None,
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_accepts_trial_trialing_payload(self):
+        payload = self._base_payload(
+            plan="trial",
+            status="trialing",
+            expiresAt="2027-01-03T02:59:59Z",
+        )
+        validate_against_schema(payload, self.schema)
+
+    def test_accepts_monthly_active_for_1_3_and_6_months(self):
+        expiries = {
+            1: "2027-01-27T02:59:59Z",
+            3: "2027-03-27T02:59:59Z",
+            6: "2027-06-27T02:59:59Z",
+        }
+        for months, expires_at in expiries.items():
+            with self.subTest(months=months):
+                payload = self._base_payload(
+                    plan="monthly",
+                    status="active",
+                    expiresAt=expires_at,
+                )
+                validate_against_schema(payload, self.schema)
+
+    def test_accepts_lifetime_active_with_null_expires_at(self):
+        payload = self._base_payload(
+            plan="lifetime",
+            status="active",
+            expiresAt=None,
+        )
+        validate_against_schema(payload, self.schema)
+
+    def test_accepts_review_device_id_uuid_v4_12_months(self):
+        parsed = uuid.UUID(REVIEW_DEVICE_ID)
+        self.assertEqual(parsed.version, 4)
+        self.assertEqual(parsed.variant, uuid.RFC_4122)
+        payload = self._base_payload(
+            businessId=REVIEW_DEVICE_ID,
+            deviceId=REVIEW_DEVICE_ID,
+            plan="monthly",
+            status="active",
+            expiresAt="2027-12-27T02:59:59Z",
+        )
+        validate_against_schema(payload, self.schema)
+
+    def test_rejects_past_due_status(self):
+        for plan in ("trial", "monthly", "lifetime"):
+            with self.subTest(plan=plan):
+                payload = self._base_payload(
+                    plan=plan,
+                    status="past_due",
+                    expiresAt=None if plan == "lifetime" else "2027-01-27T02:59:59Z",
+                )
+                with self.assertRaises(SchemaValidationError):
+                    validate_against_schema(payload, self.schema)
+
+    def test_rejects_mismatched_plan_and_status_pairs(self):
+        invalid_cases = [
+            ("trial", "active", "2027-01-03T02:59:59Z"),
+            ("monthly", "trialing", "2027-01-27T02:59:59Z"),
+            ("lifetime", "trialing", None),
+        ]
+        for plan, status, expires_at in invalid_cases:
+            with self.subTest(plan=plan, status=status):
+                payload = self._base_payload(plan=plan, status=status, expiresAt=expires_at)
+                with self.assertRaises(SchemaValidationError):
+                    validate_against_schema(payload, self.schema)
+
+    def test_rejects_lifetime_with_non_null_expires_at(self):
+        payload = self._base_payload(
+            plan="lifetime",
+            status="active",
+            expiresAt="2027-01-27T02:59:59Z",
+        )
+        with self.assertRaises(SchemaValidationError):
+            validate_against_schema(payload, self.schema)
+
+    def test_rejects_timed_plans_with_null_expires_at(self):
+        for plan, status in (("trial", "trialing"), ("monthly", "active")):
+            with self.subTest(plan=plan):
+                payload = self._base_payload(plan=plan, status=status, expiresAt=None)
+                with self.assertRaises(SchemaValidationError):
+                    validate_against_schema(payload, self.schema)
+
+    def test_rejects_extra_field(self):
+        payload = self._base_payload(extra="unexpected")
+        with self.assertRaises(SchemaValidationError):
+            validate_against_schema(payload, self.schema)
+
+    def test_rejects_version_different_from_one(self):
+        for bad_version in (0, 2, "1", True, None):
+            with self.subTest(version=bad_version):
+                payload = self._base_payload(version=bad_version)
+                with self.assertRaises(SchemaValidationError):
+                    validate_against_schema(payload, self.schema)
+
+    def test_rejects_invalid_uuid_datetime_and_missing_required_field(self):
+        with self.subTest(case="invalid_uuid"):
+            payload = self._base_payload(deviceId="not-a-uuid")
+            with self.assertRaises(SchemaValidationError):
+                validate_against_schema(payload, self.schema)
+
+        with self.subTest(case="invalid_datetime"):
+            payload = self._base_payload(issuedAt="26/12/2026")
+            with self.assertRaises(SchemaValidationError):
+                validate_against_schema(payload, self.schema)
+
+        with self.subTest(case="missing_required"):
+            payload = self._base_payload()
+            del payload["expiresAt"]
+            with self.assertRaises(SchemaValidationError):
+                validate_against_schema(payload, self.schema)
 
 
 if __name__ == "__main__":

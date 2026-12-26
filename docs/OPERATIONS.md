@@ -6,7 +6,7 @@ Estado de conversa, deduplicação, vínculo operacional e outbox são persistid
 
 ## Backup e restauração
 
-O backup local é versionado. Exporte para destino escolhido conscientemente pelo operador e proteja o arquivo, que contém dados pessoais. A restauração aceita formatos 2–16 com até 25 MB e 60 mil registros, valida antes de gravar e substitui catálogo/agenda em uma transação. Vínculos, sessões, respostas, lembretes e auditoria local não são reativados. Configurações de conversa voltam aos padrões e consentimento/contagens de métricas não são importados. Preserve uma exportação atual antes de substituir e confira a agenda antes de ativar novamente. Arquivos exportados acima dos limites continuam completos, mas a interface informa que esta versão não os restaura. Nunca edite o banco à mão.
+O backup local é versionado. Exporte para destino escolhido conscientemente pelo operador e proteja o arquivo, que contém dados pessoais. A restauração aceita formatos 2–17 com até 25 MB e 60 mil registros, valida antes de gravar e substitui catálogo/agenda em uma transação. Vínculos, sessões, respostas, lembretes e auditoria local não são reativados. Configurações de conversa voltam aos padrões e consentimento/contagens de métricas não são importados. Preserve uma exportação atual antes de substituir e confira a agenda antes de ativar novamente. Arquivos exportados acima dos limites continuam completos, mas a interface informa que esta versão não os restaura. Nunca edite o banco à mão.
 
 ## Atualização segura
 
