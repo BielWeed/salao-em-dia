@@ -139,4 +139,18 @@ class MessageTemplatesTest {
         val keepsFullEmoji = MessageTemplates.render("greeting", "Oi {{client}}!", mapOf("client" to "a".repeat(238) + "😎"))
         assertEquals("Oi ${"a".repeat(238)}😎!", keepsFullEmoji)
     }
+    @Test fun `unknown template key never throws in defaultBody editedBody or render`() {
+        for (unknownKey in listOf("chave_desconhecida", "")) {
+            assertEquals("", MessageTemplates.defaultBody(unknownKey))
+            assertNull(MessageTemplates.editedBody(unknownKey, null))
+            assertNull(MessageTemplates.editedBody(unknownKey, ""))
+            assertEquals("Oi", MessageTemplates.editedBody(unknownKey, "Oi"))
+            assertEquals("", MessageTemplates.render(unknownKey, null, emptyMap()))
+            assertEquals("Texto seguro", MessageTemplates.render(unknownKey, null, mapOf("client" to "Ana"), fallback = "Texto seguro"))
+            assertEquals("", MessageTemplates.render(unknownKey, "Oi {{client}}", mapOf("client" to "Ana")))
+            assertEquals("", MessageTemplates.render(unknownKey, null, mapOf("client" to "Ana"), styleBody = "Oi {{client}}"))
+            assertEquals("", ConversationStyles.body(unknownKey, ConversationStyles.PADRAO, true, false, false))
+        }
+        assertEquals("*Olá!* Que bom ter você por aqui. ✨", MessageTemplates.defaultBody("greeting"))
+    }
 }

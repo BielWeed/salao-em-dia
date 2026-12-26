@@ -98,7 +98,7 @@ object MessageTemplates {
     private fun isFormattingOrInvisible(ch: Char): Boolean =
         ch == '*' || ch == '_' || ch == '~' || ch == '`' ||
             ch == '\uFE0F' || ch in '\u200B'..'\u200F' || ch == '\u2060' || ch == '\uFEFF'
-    fun defaultBody(key: String): String = definitions.first { it.key == key }.body
+    fun defaultBody(key: String): String = definitions.firstOrNull { it.key == key }?.body ?: ""
 
     /** A saved row equal to the factory body is a restore, not an edit: the text style still applies. */
     fun editedBody(key: String, saved: String?): String? = saved?.takeUnless { it == defaultBody(key) }

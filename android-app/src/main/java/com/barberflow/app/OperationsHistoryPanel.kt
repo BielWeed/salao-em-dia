@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -64,7 +65,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -89,6 +92,7 @@ import com.barberflow.app.history.ReminderStatusKind
 import com.barberflow.app.history.buildHistoryScreenModel
 import com.barberflow.app.history.computeReminderDueEpochMs
 import com.barberflow.app.ui.AoLadoOuEmbaixo
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.history.isValidReminderLeadMinutes
 import com.barberflow.app.history.parseCustomReminderLeadMinutes
 import com.barberflow.app.history.reminderCreateFeedback
@@ -848,17 +852,24 @@ private fun ReminderItemCard(
                             text = reminder.clientName,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = if (reminder.canAct) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                         reminder.appointmentLabel?.let { label ->
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                val density = LocalDensity.current
+                                val measurer = rememberTextMeasurer()
+                                val baseStyle = MaterialTheme.typography.bodySmall
+                                val availablePx = constraints.maxWidth
+                                val labelStyle = remember(label, baseStyle, availablePx, density, measurer) {
+                                    estiloSemPartirPalavra(label, baseStyle, availablePx, measurer)
+                                }
+                                Text(
+                                    text = label,
+                                    style = labelStyle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                         Spacer(Modifier.height(2.dp))
                         Surface(
@@ -1012,58 +1023,86 @@ private fun LeadTimeChipGrid(
     onSelectPreset: (Int) -> Unit,
     onSelectCustom: () -> Unit,
 ) {
-    val compact = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
-    if (compact) {
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ReminderLeadOption.entries.forEach { option ->
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val chipStyle = MaterialTheme.typography.labelLarge
+    val forceCompact = density.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val availablePx = constraints.maxWidth
+        val fitsTwoColumns = remember(availablePx, chipStyle, density, measurer) {
+            if (availablePx <= 0 || availablePx == Constraints.Infinity) {
+                false
+            } else {
+                val gapPx = with(density) { 8.dp.roundToPx() }
+                // Padding horizontal do chip (10dp * 2) + ícone de selecionado (16dp) + espaçador (4dp).
+                val chipChromePx = with(density) { (20 + 16 + 4).dp.roundToPx() }
+                val columnPx = (availablePx - gapPx) / 2
+                val maxTextPx = columnPx - chipChromePx
+                maxTextPx > 0 && ReminderLeadOption.entries.all { option ->
+                    measurer.measure(
+                        option.label,
+                        chipStyle,
+                        softWrap = false,
+                        maxLines = 1,
+                    ).size.width <= maxTextPx
+                }
+            }
+        }
+        val compact = forceCompact || !fitsTwoColumns
+        if (compact) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ReminderLeadOption.entries.forEach { option ->
+                    LeadTimeChip(
+                        label = option.label,
+                        isSelected = !customSelected && option.minutes == selectedMinutes,
+                        enabled = enabled,
+                        onClick = { onSelectPreset(option.minutes) },
+                        allowWrap = true,
+                    )
+                }
                 LeadTimeChip(
-                    label = option.label,
-                    isSelected = !customSelected && option.minutes == selectedMinutes,
+                    label = "Outro",
+                    isSelected = customSelected,
                     enabled = enabled,
-                    onClick = { onSelectPreset(option.minutes) },
+                    onClick = onSelectCustom,
                     allowWrap = true,
                 )
             }
-            LeadTimeChip(
-                label = "Outro",
-                isSelected = customSelected,
-                enabled = enabled,
-                onClick = onSelectCustom,
-                allowWrap = true,
-            )
-        }
-    } else {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ReminderLeadOption.entries.chunked(2).forEach { rowOptions ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    rowOptions.forEach { option ->
-                        LeadTimeChip(
-                            label = option.label,
-                            isSelected = !customSelected && option.minutes == selectedMinutes,
-                            enabled = enabled,
-                            onClick = { onSelectPreset(option.minutes) },
-                            modifier = Modifier.weight(1f),
-                        )
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ReminderLeadOption.entries.chunked(2).forEach { rowOptions ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowOptions.forEach { option ->
+                            LeadTimeChip(
+                                label = option.label,
+                                isSelected = !customSelected && option.minutes == selectedMinutes,
+                                enabled = enabled,
+                                onClick = { onSelectPreset(option.minutes) },
+                                modifier = Modifier.weight(1f),
+                                allowWrap = true,
+                            )
+                        }
                     }
                 }
+                LeadTimeChip(
+                    label = "Outro",
+                    isSelected = customSelected,
+                    enabled = enabled,
+                    onClick = onSelectCustom,
+                    modifier = Modifier.fillMaxWidth(),
+                    allowWrap = true,
+                )
             }
-            LeadTimeChip(
-                label = "Outro",
-                isSelected = customSelected,
-                enabled = enabled,
-                onClick = onSelectCustom,
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }

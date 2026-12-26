@@ -46,6 +46,21 @@ class ConversationStylesTest {
         assertFalse(stripped.contains("✂"))
         assertTrue(stripped.contains("1 — Corte"))
     }
+    @Test fun `stripping emojis preserves option keycaps 0 to 10 and removes decorative emojis`() {
+        assertEquals("0️⃣ Menu principal", ConversationStyles.stripEmojis("0️⃣ Menu principal"))
+        assertEquals("🔟 Ver mais", ConversationStyles.stripEmojis("🔟 Ver mais"))
+        assertEquals("0\u20E3 Menu principal", ConversationStyles.stripEmojis("0\u20E3 Menu principal"))
+        val allKeycaps = "0️⃣ 1️⃣ 2️⃣ 3️⃣ 4️⃣ 5️⃣ 6️⃣ 7️⃣ 8️⃣ 9️⃣ 🔟"
+        assertEquals(allKeycaps, ConversationStyles.stripEmojis("$allKeycaps ✨📅⏰💰⏱️👤💸✅😅✂️"))
+        assertEquals("1️⃣ *Confirmar*\n2️⃣ *Corrigir*\n0️⃣ Menu principal", ConversationStyles.stripEmojis("1️⃣ *Confirmar* ✨\n2️⃣ *Corrigir* ✂️\n0️⃣ Menu principal"))
+        assertEquals("1️⃣ Corte", ConversationStyles.stripEmojis("1️⃣✨ Corte"))
+        assertEquals("1 Corte", ConversationStyles.stripEmojis("1\uFE0F✂️\u20E3 Corte"))
+        assertEquals("Oi", ConversationStyles.stripEmojis("Oi 🇧🇷 👨‍💻"))
+        assertEquals("🔟", ConversationStyles.stripEmojis("🔟\uFE0F"))
+        assertEquals("\uE000 0️⃣", ConversationStyles.stripEmojis("\uE000 0️⃣ ✨"))
+        assertEquals("", ConversationStyles.stripEmojis(""))
+        assertEquals("", ConversationStyles.stripEmojis("✨ ✂️ \u20E3 \uFE0F"))
+    }
     @Test fun `every authored body keeps its template valid`() {
         keys.forEach { key ->
             ConversationStyles.presetIds.forEach { preset ->

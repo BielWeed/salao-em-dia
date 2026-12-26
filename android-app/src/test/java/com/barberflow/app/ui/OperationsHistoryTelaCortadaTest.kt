@@ -267,4 +267,36 @@ class OperationsHistoryTelaCortadaTest : ShellHarness() {
         val chip30 = activity.findClickable("30 min antes").boundsInRoot
         assertTrue("em 360dp/1.0x chips 15 min e 30 min continuam lado a lado", abs(chip15.top - chip30.top) < 4f && chip30.left >= chip15.right - 1f)
     }
+
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+    @Test
+    fun `item 7 at fontScale 1_15x and 1_29x on 360dp keeps client, appointment time and lead chips whole`() {
+        val clientName = "Fernanda Albuquerque"
+        val expectedApptLabel = "Horário: $expectedDayLabel às 15:00"
+        seedReminder(clientName)
+
+        for (scale in listOf(1.15f, 1.29f)) {
+            ShellTestActivity.fontScale = scale
+            val activity = if (controller == null) {
+                launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
+            } else {
+                relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
+            }
+            activity.shows("Lembretes de hoje e próximos", clientName, "14:30", expectedDayLabel, expectedApptLabel)
+
+            confereInteiro(activity.findUnmergedTextNode("14:30"), "hora do lembrete ${scale}x")
+            confereInteiro(activity.findUnmergedTextNode(expectedDayLabel), "data do lembrete ${scale}x")
+            confereInteiro(activity.findUnmergedTextNode(clientName), "cliente ${scale}x")
+            confereInteiro(activity.findUnmergedTextNode(expectedApptLabel), "horário completo do agendamento ${scale}x")
+
+            confereInteiro(activity.scrollUntilVisible("15 min antes"), "chip '15 min antes' ${scale}x")
+            activity.scrollUntilClickableVisible("30 min antes")
+            activity.click("30 min antes")
+            assertEquals(true, activity.findClickable("30 min antes").config.getOrNull(SemanticsProperties.Selected))
+            confereInteiro(activity.findUnmergedTextNode("30 min antes"), "chip '30 min antes' selecionado ${scale}x")
+            for (chip in listOf("1 hora antes", "1 dia antes", "Outro")) {
+                confereInteiro(activity.scrollUntilVisible(chip), "chip '$chip' ${scale}x")
+            }
+        }
+    }
 }
