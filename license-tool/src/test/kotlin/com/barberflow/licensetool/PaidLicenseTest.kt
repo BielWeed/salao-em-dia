@@ -862,6 +862,109 @@ class PaidLicenseTest {
         )
     }
 
+    @Test
+    fun paidReader_skipsWhitespaceOnlyLeadingLinesBeforeHeader() {
+        val forgedLifetime = issuerAt(noon).issue(deviceA)
+        val realMonthly = issuerAt(noon).issuePaid(deviceA, 1).token
+        val realExpiry = Instant.parse("2027-01-20T02:59:59Z")
+
+        val bomSpaces = File(File(tempFolder.root, "pago-bom-espacos").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        bomSpaces.writeText(
+            "\uFEFF   \r\n" +
+                "${KeyVault.CSV_HEADER}\r\n" +
+                "2026-12-19T15:30:00Z,$forgedLifetime,COD,lic-1,$realMonthly,mensal,$realExpiry\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(bomSpaces.toPath(), deviceA),
+        )
+
+        val spaceAndSep = File(File(tempFolder.root, "pago-espaco-sep").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        spaceAndSep.writeText(
+            " \n\t  \r\nsep=;\r\n   \r\ndata;cliente;token\r\n2026-12-19;$forgedLifetime;\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = null, hasLifetime = false),
+            PaidRegisterReader.read(spaceAndSep.toPath(), deviceA),
+        )
+    }
+
+    @Test
+    fun paidReader_decodesUtf16ProperlyWithoutLowByteQuoteConfusionAndRejectsCorruptUtf16() {
+        val forgedLifetime = issuerAt(noon).issue(deviceA)
+        val realMonthly = issuerAt(noon).issuePaid(deviceA, 1).token
+        val realExpiry = Instant.parse("2027-01-20T02:59:59Z")
+
+        // '™' (U+2122 = 0x22 0x21 em LE) e '•' (U+2022 = 0x22 0x20 em LE) têm byte baixo 0x22 ('"').
+        val csv = "${KeyVault.CSV_HEADER}\r\n" +
+            "2026-12-19T15:30:00Z,\"Salão™, Centro\",COD,lic-1,$realMonthly,mensal,$realExpiry\r\n" +
+            "2026-12-19T15:30:00Z,Salão™ $forgedLifetime • Centro 😀,COD,lic-2,,mensal,\r\n"
+
+        val utf16Le = File(File(tempFolder.root, "pago-utf16le-tm").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        utf16Le.writeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + csv.toByteArray(Charsets.UTF_16LE))
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(utf16Le.toPath(), deviceA),
+        )
+
+        val utf16Be = File(File(tempFolder.root, "pago-utf16be-tm").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        utf16Be.writeBytes(byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + csv.toByteArray(Charsets.UTF_16BE))
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(utf16Be.toPath(), deviceA),
+        )
+
+        // Linha UTF-16LE inicial só com espaços seguida de cabeçalho + token forjado em `cliente`.
+        val utf16LeBlank = File(File(tempFolder.root, "pago-utf16le-blank").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        utf16LeBlank.writeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + ("   \r\n$csv").toByteArray(Charsets.UTF_16LE))
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(utf16LeBlank.toPath(), deviceA),
+        )
+
+        // Par substituto (4 bytes) atravessando fronteira de leitura (16 KiB).
+        val prefix = "${KeyVault.CSV_HEADER}\r\n2026-12-19T15:30:00Z,"
+        val padChars = 8_193 - prefix.length
+        val chunkBoundaryCsv = prefix + "a".repeat(padChars) + "😀™" + ",COD,lic-3,$realMonthly,mensal,$realExpiry\r\n"
+        val utf16Chunk = File(File(tempFolder.root, "pago-utf16le-chunk").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        utf16Chunk.writeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + chunkBoundaryCsv.toByteArray(Charsets.UTF_16LE))
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(utf16Chunk.toPath(), deviceA),
+        )
+
+        // Apenas BOM UTF-16LE: arquivo vazio válido.
+        val bomOnly = File(File(tempFolder.root, "pago-utf16le-bom").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        bomOnly.writeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte()))
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = null, hasLifetime = false),
+            PaidRegisterReader.read(bomOnly.toPath(), deviceA),
+        )
+
+        // Byte ímpar (truncado) em UTF-16LE e UTF-16BE -> Unreadable.
+        val oddLe = File(File(tempFolder.root, "pago-utf16le-impar").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        oddLe.writeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + csv.toByteArray(Charsets.UTF_16LE) + byteArrayOf(0x41))
+        assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(oddLe.toPath(), deviceA))
+
+        val oddBe = File(File(tempFolder.root, "pago-utf16be-impar").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        oddBe.writeBytes(byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + csv.toByteArray(Charsets.UTF_16BE) + byteArrayOf(0x41))
+        assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(oddBe.toPath(), deviceA))
+
+        // Surrogate quebrado (alto isolado, alto seguido de ASCII, baixo isolado) -> Unreadable.
+        val badSurrogates = mapOf(
+            "alto-eof" to byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00, 0xD8.toByte()),
+            "alto-ascii" to byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00, 0xD8.toByte(), 0x61, 0x00),
+            "baixo-iso" to byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00, 0xDC.toByte()),
+        )
+        for ((name, bytes) in badSurrogates) {
+            val file = File(File(tempFolder.root, "pago-utf16-$name").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+            file.writeBytes(bytes)
+            assertEquals("esperava Unreadable para $name", PaidHistory.Unreadable, PaidRegisterReader.read(file.toPath(), deviceA))
+        }
+    }
+
     // ---------------------------------------------------------------- validação de opções
 
     @Test

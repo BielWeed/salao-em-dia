@@ -1385,6 +1385,108 @@ class UpdateManifestToolTest {
     }
 
     @Test
+    fun validator_blocksLocalPrivateAndReservedHostsAndAcceptsPublicHosts() {
+        val blockedUrls = listOf(
+            "https://localhost/app.apk",
+            "https://LOCALHOST./app.apk",
+            "https://sub.localhost/app.apk",
+            "https://local/app.apk",
+            "https://printer.local/app.apk",
+            "https://127.0.0.1/app.apk",
+            "https://127.0.0.1:443/app.apk",
+            "https://127.1/app.apk",
+            "https://2130706433/app.apk",
+            "https://0x7f000001/app.apk",
+            "https://0177.0.0.1/app.apk",
+            "https://0.0.0.0/app.apk",
+            "https://10.0.0.1/app.apk",
+            "https://100.64.0.1/app.apk",
+            "https://169.254.169.254/app.apk",
+            "https://172.16.0.1/app.apk",
+            "https://192.0.0.1/app.apk",
+            "https://192.168.0.10/app.apk",
+            "https://198.18.0.1/app.apk",
+            "https://224.0.0.1/app.apk",
+            "https://240.0.0.1/app.apk",
+            "https://[::1]/app.apk",
+            "https://[::]/app.apk",
+            "https://[fc00::1]/app.apk",
+            "https://[fd00::1]/app.apk",
+            "https://[fe80::1]/app.apk",
+            "https://[ff02::1]/app.apk",
+            "https://[100::1]/app.apk",
+            "https://[2002:7f00:1::1]/app.apk",
+            "https://[64:ff9b::127.0.0.1]/app.apk",
+            "https://[64:ff9b:1::127.0.0.1]/app.apk",
+            "https://[::ffff:127.0.0.1]/app.apk",
+            "https://[::ffff:7f00:1]/app.apk",
+            "https://[::127.0.0.1]/app.apk",
+            "https://[::ffff:0:127.0.0.1]/app.apk",
+            "https://[fe80::1%25eth0]/app.apk",
+        )
+        for (bad in blockedUrls) {
+            val err = assertThrows("esperava recusa para $bad", IllegalArgumentException::class.java) {
+                UpdateManifestValidator.validateSecureHttpsUri(bad)
+            }
+            assertTrue("mensagem clara esperada para $bad, veio: ${err.message}", err.message!!.contains("rede interna"))
+        }
+
+        val allowedUrls = listOf(
+            "https://github.com/BielWeed/bgod/releases/download/v0.5.0/app.apk",
+            "https://updates.example.com/app.apk",
+            "https://100.63.255.255/app.apk",
+            "https://100.128.0.0/app.apk",
+            "https://172.15.255.255/app.apk",
+            "https://172.32.0.0/app.apk",
+            "https://[2606:2800:220:1:248:1893:25c8:1946]/app.apk",
+            "https://[::ffff:93.184.216.34]/app.apk",
+        )
+        for (ok in allowedUrls) {
+            assertEquals(ok, UpdateManifestValidator.validateSecureHttpsUri(ok).toString())
+        }
+
+        // CLI também recusa host local/privado sem gravar arquivo de saída.
+        val dir = File(tempFolder.root, "cofre-host-bloqueado")
+        val vault = UpdateKeyVault(dir)
+        val publicBase64 = vault.create()
+        val privateKey = vault.loadPrivateKey()
+        val apk = writeFakeApk(File(tempFolder.root, "android-app-release.apk"))
+        val metadata = writeAgpMetadata(File(tempFolder.root, "output-metadata.json"))
+        val output = File(tempFolder.root, "manifest-bloqueado.json")
+        val err = ByteArrayOutputStream()
+        val exitCode = runCli(
+            args = arrayOf(
+                "atualizacao-manifesto",
+                "--apk", apk.absolutePath,
+                "--metadata", metadata.absolutePath,
+                "--url", "https://127.0.0.1/app.apk",
+                "--primeira",
+                "--saida", output.absolutePath,
+                "--pasta", dir.absolutePath,
+            ),
+            out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+            err = PrintStream(err, true, Charsets.UTF_8),
+            clock = { fixedNow },
+        )
+        assertEquals(1, exitCode)
+        assertTrue(err.toString(Charsets.UTF_8).contains("rede interna"))
+        assertFalse(output.exists())
+
+        // Envelope assinado com downloadUrl local também é recusado em verifyEnvelope.
+        val badPayload = """{"packageName":"com.barberflow.app","versionCode":6,"versionName":"0.5.0","issuedAt":1000,"expiresAt":2000,"downloadUrl":"https://192.168.0.10/app.apk","sha256":"${"a".repeat(64)}"}"""
+            .toByteArray(Charsets.UTF_8)
+        val badSig = Signature.getInstance("SHA256withECDSA").run {
+            initSign(privateKey)
+            update(badPayload)
+            sign()
+        }
+        val badEnvelope = """{"payload":"${Base64.getEncoder().encodeToString(badPayload)}","signature":"${Base64.getEncoder().encodeToString(badSig)}"}"""
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestValidator.verifyEnvelope(badEnvelope, "com.barberflow.app", publicBase64, 1500L)
+        }
+    }
+
+    @Test
     fun cli_atualizacaoManifesto_validatesReferenceSignaturesAndAcceptsExpiredPrevious() {
         val dir = File(tempFolder.root, "cofre-assinatura-ref")
         val otherDir = File(tempFolder.root, "cofre-outra-ref")
@@ -1607,6 +1709,92 @@ class UpdateManifestToolTest {
             UpdateManifestValidator.readIssuedAtFromManifest(badEnvelope, "com.barberflow.app")
         }
         assertTrue("erro esperado de UTF-8 inválido em --canal, veio: ${canalErr.message}", canalErr.message!!.contains("UTF-8"))
+    }
+
+    @Test
+    fun validator_checksEnvelopeSizeBeforeSingleBomAndRejectsDoubleBomConsistently() {
+        val dir = File(tempFolder.root, "cofre-bom-duplo")
+        val vault = UpdateKeyVault(dir)
+        val publicBase64 = vault.create()
+        val publicKey = vault.loadPublicKey()
+        val apk = writeFakeApk(File(tempFolder.root, "android-app-release.apk"))
+        val meta6 = writeAgpMetadata(File(tempFolder.root, "meta-6.json"), versionCode = 6, versionName = "0.5.0")
+        val meta7 = writeAgpMetadata(File(tempFolder.root, "meta-7.json"), versionCode = 7, versionName = "0.6.0")
+        val manifestFile = File(tempFolder.root, "manifest-bom.json")
+
+        UpdateManifestPublisher(vault, clock = { fixedNow }).publish(
+            UpdateManifestRequest(
+                apkFile = apk,
+                metadataFile = meta6,
+                downloadUrl = releaseUrl,
+                outputFile = manifestFile,
+                firstPublication = true,
+            ),
+        )
+        val raw = Files.readString(manifestFile.toPath(), Charsets.UTF_8)
+
+        // BOM duplo é recusado consistentemente por todos os leitores e pela CLI (--anterior).
+        val doubleBom = "\uFEFF\uFEFF$raw"
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestValidator.readVersionCodeFromManifest(doubleBom, "com.barberflow.app")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestValidator.readPreviousManifest(doubleBom, "com.barberflow.app")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestValidator.readIssuedAtFromManifest(doubleBom, "com.barberflow.app")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestValidator.verifyReferenceSignature(doubleBom, publicKey, "manifesto anterior")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestValidator.verifyEnvelope(doubleBom, "com.barberflow.app", publicBase64, fixedNow.toEpochMilli())
+        }
+
+        val doubleBomFile = File(tempFolder.root, "anterior-bom-duplo.json").apply {
+            writeText(doubleBom, Charsets.UTF_8)
+        }
+        val outFile = File(tempFolder.root, "saida-bom-duplo.json")
+        val exitCode = runCli(
+            args = arrayOf(
+                "atualizacao-manifesto",
+                "--apk", apk.absolutePath,
+                "--metadata", meta7.absolutePath,
+                "--url", releaseUrl,
+                "--anterior", doubleBomFile.absolutePath,
+                "--saida", outFile.absolutePath,
+                "--pasta", dir.absolutePath,
+            ),
+            out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+            err = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+            clock = { fixedNow.plusSeconds(1) },
+        )
+        assertEquals(1, exitCode)
+        assertFalse(outFile.exists())
+
+        // BOM único no teto exato (MAX_ENVELOPE_BYTES incluindo os 3 bytes do BOM): aceito.
+        val rawByteLen = raw.toByteArray(Charsets.UTF_8).size
+        val exactWithBom = "\uFEFF" + raw + " ".repeat(UpdateManifestValidator.MAX_ENVELOPE_BYTES - rawByteLen - 3)
+        assertEquals(UpdateManifestValidator.MAX_ENVELOPE_BYTES, exactWithBom.toByteArray(Charsets.UTF_8).size)
+        assertEquals(6, UpdateManifestValidator.readVersionCodeFromManifest(exactWithBom, "com.barberflow.app"))
+        UpdateManifestValidator.verifyReferenceSignature(exactWithBom, publicKey, "manifesto anterior")
+
+        // BOM único com 1 byte acima do teto (corpo sem BOM ainda cabe no limite): recusado antes de remover o BOM.
+        val overByOneWithBom = exactWithBom + " "
+        assertEquals(UpdateManifestValidator.MAX_ENVELOPE_BYTES + 1, overByOneWithBom.toByteArray(Charsets.UTF_8).size)
+        assertTrue(overByOneWithBom.removePrefix("\uFEFF").toByteArray(Charsets.UTF_8).size <= UpdateManifestValidator.MAX_ENVELOPE_BYTES)
+        val prevErr = assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestValidator.readPreviousManifest(overByOneWithBom, "com.barberflow.app")
+        }
+        val canalErr = assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestValidator.readIssuedAtFromManifest(overByOneWithBom, "com.barberflow.app")
+        }
+        val sigErr = assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestValidator.verifyReferenceSignature(overByOneWithBom, publicKey, "manifesto anterior")
+        }
+        assertTrue(prevErr.message!!.contains("tamanho máximo"))
+        assertTrue(canalErr.message!!.contains("tamanho máximo"))
+        assertTrue(sigErr.message!!.contains("tamanho máximo"))
     }
 
     @Test

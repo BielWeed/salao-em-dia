@@ -1,5 +1,11 @@
 package com.barberflow.licensetool
 
+import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CharsetDecoder
+import java.nio.charset.CodingErrorAction
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
@@ -55,35 +61,141 @@ internal object RegisterCsvReader {
             return ScanOutcome.Unreadable
         }
 
-        val state = ScannerState(failOnLongLine, failOnOversizedToken, onToken)
         return try {
             input.use { stream ->
-                val buffer = ByteArray(READ_BUFFER_BYTES)
-                var totalBytes = 0L
-                while (true) {
-                    val read = stream.read(buffer)
+                val header = ByteArray(2)
+                var headerLen = 0
+                while (headerLen < 2) {
+                    val read = stream.read(header, headerLen, 2 - headerLen)
                     if (read == -1) break
-                    totalBytes += read
-                    if (totalBytes > MAX_FILE_BYTES) return ScanOutcome.Unreadable
-                    for (i in 0 until read) {
-                        val b = buffer[i]
-                        // Os NULs saem sem boxing para o arquivo "Unicode" do Excel (UTF-16) virar ASCII.
-                        if (b == 0.toByte()) continue
-                        if (!state.feed((b.toInt() and 0xFF).toChar())) {
-                            return ScanOutcome.Unreadable
-                        }
-                    }
+                    headerLen += read
                 }
+                if (headerLen.toLong() > MAX_FILE_BYTES) return ScanOutcome.Unreadable
+
+                val utf16Charset = when {
+                    headerLen == 2 && header[0] == 0xFF.toByte() && header[1] == 0xFE.toByte() -> Charsets.UTF_16LE
+                    headerLen == 2 && header[0] == 0xFE.toByte() && header[1] == 0xFF.toByte() -> Charsets.UTF_16BE
+                    else -> null
+                }
+                val state = ScannerState(
+                    failOnLongLine = failOnLongLine,
+                    failOnOversizedToken = failOnOversizedToken,
+                    isUtf16 = utf16Charset != null,
+                    onToken = onToken,
+                )
+                val ok = if (utf16Charset != null) {
+                    scanUtf16(stream, utf16Charset, initialBytes = headerLen.toLong(), state = state)
+                } else {
+                    scanRaw(stream, header, headerLen, state)
+                }
+                if (!ok || !state.finish()) ScanOutcome.Unreadable else ScanOutcome.Completed(state.skippedLongLine)
             }
-            if (!state.finish()) ScanOutcome.Unreadable else ScanOutcome.Completed(state.skippedLongLine)
         } catch (_: Exception) {
             ScanOutcome.Unreadable
         }
     }
 
+    private fun scanRaw(
+        stream: InputStream,
+        header: ByteArray,
+        headerLen: Int,
+        state: ScannerState,
+    ): Boolean {
+        for (i in 0 until headerLen) {
+            val b = header[i]
+            if (b == 0.toByte()) continue
+            if (!state.feed((b.toInt() and 0xFF).toChar())) return false
+        }
+        val buffer = ByteArray(READ_BUFFER_BYTES)
+        var totalBytes = headerLen.toLong()
+        while (true) {
+            val read = stream.read(buffer)
+            if (read == -1) break
+            totalBytes += read
+            if (totalBytes > MAX_FILE_BYTES) return false
+            for (i in 0 until read) {
+                val b = buffer[i]
+                if (b == 0.toByte()) continue
+                if (!state.feed((b.toInt() and 0xFF).toChar())) return false
+            }
+        }
+        return true
+    }
+
+    private fun scanUtf16(
+        stream: InputStream,
+        charset: Charset,
+        initialBytes: Long,
+        state: ScannerState,
+    ): Boolean {
+        val decoder = charset.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        // Folga de 4 bytes preserva um surrogate alto (2 bytes) + 1 byte parcial do baixo entre leituras.
+        val inBuf = ByteBuffer.allocate(READ_BUFFER_BYTES + 4)
+        val outBuf = CharBuffer.allocate(READ_BUFFER_BYTES)
+        var totalBytes = initialBytes
+
+        while (true) {
+            val read = stream.read(inBuf.array(), inBuf.position(), inBuf.remaining())
+            if (read == -1) break
+            if (read == 0) continue
+            totalBytes += read
+            if (totalBytes > MAX_FILE_BYTES) return false
+            inBuf.position(inBuf.position() + read)
+            inBuf.flip()
+            if (!decodeIntoState(decoder, inBuf, outBuf, endOfInput = false, state = state)) {
+                return false
+            }
+            inBuf.compact()
+        }
+
+        inBuf.flip()
+        if (!decodeIntoState(decoder, inBuf, outBuf, endOfInput = true, state = state)) {
+            return false
+        }
+        while (true) {
+            outBuf.clear()
+            val flushResult = decoder.flush(outBuf)
+            outBuf.flip()
+            if (!feedCharBuffer(outBuf, state)) return false
+            if (flushResult.isError) return false
+            if (flushResult.isUnderflow) break
+        }
+        return true
+    }
+
+    private fun decodeIntoState(
+        decoder: CharsetDecoder,
+        inBuf: ByteBuffer,
+        outBuf: CharBuffer,
+        endOfInput: Boolean,
+        state: ScannerState,
+    ): Boolean {
+        while (true) {
+            outBuf.clear()
+            val result = decoder.decode(inBuf, outBuf, endOfInput)
+            outBuf.flip()
+            if (!feedCharBuffer(outBuf, state)) return false
+            if (result.isError) return false
+            if (result.isUnderflow) return true
+        }
+    }
+
+    private fun feedCharBuffer(outBuf: CharBuffer, state: ScannerState): Boolean {
+        val chars = outBuf.array()
+        val end = outBuf.limit()
+        for (i in outBuf.position() until end) {
+            if (!state.feed(chars[i])) return false
+        }
+        outBuf.position(end)
+        return true
+    }
+
     private class ScannerState(
         private val failOnLongLine: Boolean,
         private val failOnOversizedToken: Boolean,
+        private val isUtf16: Boolean,
         private val onToken: (String) -> Unit,
     ) {
         private var mode = Mode.DETECTING
@@ -159,8 +271,8 @@ internal object RegisterCsvReader {
 
         private fun handlePhysicalLine(rawLine: String): Boolean {
             if (mode == Mode.DETECTING) {
-                val clean = stripRawBom(rawLine)
-                if (clean.isEmpty()) return true
+                val clean = if (isUtf16) rawLine else stripRawBom(rawLine)
+                if (clean.isBlank()) return true
                 // trim() removeria '\t' (whitespace), impedindo reconhecer "sep=\t".
                 val normalized = clean.trimStart().trimEnd(' ').lowercase(Locale.ROOT)
                 val declaredDelimiter = when (normalized) {

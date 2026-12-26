@@ -614,6 +614,59 @@ class TrialLicenseTest {
         assertEquals(TrialHistory.Found(latestIssuedAt = jan, count = 1), vaultOf(headerlessClosedAtEol).previousTrials(deviceA))
     }
 
+    @Test
+    fun reader_skipsWhitespaceOnlyLeadingLinesBeforeHeader() {
+        val forged = trialToken(deviceA, Instant.parse("2026-12-18T12:00:00Z"))
+        val real = trialToken(deviceA, jan)
+
+        val bomSpaces = registerFile("leitor-bom-espacos")
+        bomSpaces.writeText(
+            "\uFEFF   \r\n" +
+                "${KeyVault.CSV_HEADER}\r\n" +
+                "2026-12-10T12:00:00Z,$forged,COD,lic-1,,teste,\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(TrialHistory.None, vaultOf(bomSpaces).previousTrials(deviceA))
+
+        val spaceThenHeader = registerFile("leitor-espaco-antes-cab")
+        spaceThenHeader.writeText(
+            " \n\t \r\n" +
+                "${KeyVault.CSV_HEADER}\r\n" +
+                "2026-12-10T12:00:00Z,$forged,COD,lic-1,$real,teste,\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(TrialHistory.Found(latestIssuedAt = jan, count = 1), vaultOf(spaceThenHeader).previousTrials(deviceA))
+    }
+
+    @Test
+    fun reader_decodesUtf16ProperlyWithoutLowByteQuoteConfusionAndRejectsCorruptUtf16() {
+        val forged = trialToken(deviceA, Instant.parse("2026-12-18T12:00:00Z"))
+        val real = trialToken(deviceA, jan)
+        val csv = "${KeyVault.CSV_HEADER}\r\n" +
+            "2026-12-10T12:00:00Z,\"Salão™, Centro\",COD,lic-1,$real,teste,\r\n" +
+            "2026-12-10T12:00:00Z,Salão™ $forged • Centro,COD,lic-2,,teste,\r\n"
+
+        val utf16Le = registerFile("leitor-utf16le-tm")
+        utf16Le.writeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + csv.toByteArray(Charsets.UTF_16LE))
+        assertEquals(TrialHistory.Found(latestIssuedAt = jan, count = 1), vaultOf(utf16Le).previousTrials(deviceA))
+
+        val utf16Be = registerFile("leitor-utf16be-tm")
+        utf16Be.writeBytes(byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + csv.toByteArray(Charsets.UTF_16BE))
+        assertEquals(TrialHistory.Found(latestIssuedAt = jan, count = 1), vaultOf(utf16Be).previousTrials(deviceA))
+
+        val oddLe = registerFile("leitor-utf16le-impar")
+        oddLe.writeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + csv.toByteArray(Charsets.UTF_16LE) + byteArrayOf(0x41))
+        assertEquals(TrialHistory.Unknown, vaultOf(oddLe).previousTrials(deviceA))
+
+        val oddBe = registerFile("leitor-utf16be-impar")
+        oddBe.writeBytes(byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + csv.toByteArray(Charsets.UTF_16BE) + byteArrayOf(0x41))
+        assertEquals(TrialHistory.Unknown, vaultOf(oddBe).previousTrials(deviceA))
+
+        val badSurrogate = registerFile("leitor-utf16le-surrogate")
+        badSurrogate.writeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00, 0xD8.toByte(), 0x61, 0x00))
+        assertEquals(TrialHistory.Unknown, vaultOf(badSurrogate).previousTrials(deviceA))
+    }
+
     // ---------------------------------------------------------------- apoio
 
     private class Run(val code: Int, val out: String, val err: String)
