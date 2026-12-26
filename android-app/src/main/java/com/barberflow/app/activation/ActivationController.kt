@@ -337,6 +337,8 @@ class ActivationController internal constructor(
             when (val stored = classifySafely(raw, id)) {
                 is Classified.Lifetime -> return ActivationResult.PAID_ALREADY_PERMANENT
                 is Classified.Paid -> storedPaid = stored
+                // Sem id do aparelho não dá para confirmar se uma licença válida já gravada pertence a outro aparelho ou a este.
+                Classified.WrongDevice -> if (id == null) return ActivationResult.NO_DEVICE_ID
                 else -> Unit // teste (ativo ou vencido), vazio, lixo, de outro aparelho: pode ser coberto
             }
         }

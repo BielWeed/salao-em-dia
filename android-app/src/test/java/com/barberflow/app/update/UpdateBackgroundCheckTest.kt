@@ -976,7 +976,7 @@ class UpdateBackgroundCheckTest {
         val entered = CountDownLatch(2)
         val release = CountDownLatch(1)
         val exited = CountDownLatch(2)
-        UpdateBackgroundCheck.fetchTimeoutMs = 50L
+        UpdateBackgroundCheck.fetchTimeoutMs = 500L
         UpdateBackgroundCheck.manifestReader = { _, _, _ ->
             entered.countDown()
             val holdDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)

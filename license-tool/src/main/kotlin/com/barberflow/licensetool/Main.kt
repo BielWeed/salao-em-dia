@@ -606,7 +606,8 @@ private fun isAlternateDash(ch: Char): Boolean =
 private fun normalizeDeviceCodeText(raw: String): String {
     val cleaned = StringBuilder(raw.length)
     for (ch in raw) {
-        if (ch.category == CharCategory.FORMAT) continue
+        // Preserva \u200B e \uFEFF para EMBEDDED_DEVICE_CODE_REGEX continuar tratando-os como separadores entre grupos.
+        if (ch.category == CharCategory.FORMAT && ch != '\u200B' && ch != '\uFEFF') continue
         cleaned.append(if (isAlternateDash(ch)) '-' else ch)
     }
     return cleaned.toString()

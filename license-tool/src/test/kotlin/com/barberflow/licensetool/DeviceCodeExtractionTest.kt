@@ -80,6 +80,8 @@ class DeviceCodeExtractionTest {
         assertEquals(firstDeviceId, parseDeviceCodeInput("Código:\u200E $withBidiInside\u200F"))
         assertEquals(firstDeviceId, parseDeviceCodeInput(withFormatChars))
         assertEquals(firstDeviceId, parseDeviceCodeInput(withAlternateDashes))
+        assertEquals(firstDeviceId, parseDeviceCodeInput(firstCode.replace("-", "\u200B")))
+        assertEquals(firstDeviceId, parseDeviceCodeInput(firstCode.replace("-", "\uFEFF")))
         assertNull(parseDeviceCodeInput("X\u200E$firstCode"))
         assertNull(parseDeviceCodeInput("\u200E$firstCode\u200F\n\u200E$secondCode\u200F"))
     }

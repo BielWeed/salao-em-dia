@@ -743,5 +743,22 @@ class ActivationControllerTest {
         vendaStored.initialize()
         assertFalse(vendaStored.view().automationAllowed)
         assertEquals(ActivationProblem.NO_DEVICE_ID, vendaStored.view().problem)
+
+        // Sem deviceId, não sobrescreve licença válida já gravada (LIFETIME ou PAID) com token de revisor.
+        for (existing in listOf(validToken(device), keys.issuer(issuedAt = t0).issuePaid(device, 1).token)) {
+            val protectedStore = FakeStore(existing)
+            val protectedPlay = reviewController(protectedStore, acceptReviewCode = true, id = { null }) { t0 }
+            protectedPlay.initialize()
+            assertEquals(ActivationResult.NO_DEVICE_ID, protectedPlay.activate(review.token))
+            assertEquals(existing, protectedStore.value)
+            assertEquals(0, protectedStore.writes)
+        }
+
+        // Lixo inválido no disco continua podendo ser substituído pelo token válido do revisor.
+        val garbageStore = FakeStore("lixo-invalido")
+        val garbagePlay = reviewController(garbageStore, acceptReviewCode = true, id = { null }) { t0 }
+        garbagePlay.initialize()
+        assertEquals(ActivationResult.ACTIVATED, garbagePlay.activate(review.token))
+        assertEquals(review.token, garbageStore.value)
     }
 }
