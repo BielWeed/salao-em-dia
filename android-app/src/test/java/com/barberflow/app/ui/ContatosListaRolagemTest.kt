@@ -22,6 +22,7 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 class ContatosListaRolagemTest : ClientesHarness() {
+    override val desabilitarAnimacoes: Boolean = false
     private val nomes = (1..14).map { "Zap Teste ${it.toString().padStart(2, '0')}" }
 
     private fun abrirContatos() {
