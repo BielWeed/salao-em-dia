@@ -302,11 +302,17 @@ class UpdateNotificationNavigationTest {
             val paidNotice = requireNotNull(shadowOf(notifications).getNotification(PaidReminder.NOTIFICATION_ID))
             val tapPaid = Intent(shadowOf(requireNotNull(paidNotice.contentIntent)).savedIntent)
 
-            // 3) RobotAlerts ATIVACAO vs DESCONECTADO -> URIs distintas por kind
+            // 3) RobotAlerts ATIVACAO vs TESTE_VENCIDO vs DESCONECTADO -> URIs distintas por kind
             val alerts = RobotAlerts(context, now = { clock }, zone = { saoPaulo })
             assertTrue(alerts.raise(RobotAlertKind.ATIVACAO))
             val ativacaoNotice = requireNotNull(shadowOf(notifications).getNotification(RobotAlerts.NOTIFICATION_ID))
             val tapAtivacao = Intent(shadowOf(requireNotNull(ativacaoNotice.contentIntent)).savedIntent)
+            alerts.clear()
+
+            clock += 40L * 60_000L
+            assertTrue(alerts.raise(RobotAlertKind.TESTE_VENCIDO))
+            val testeVencidoNotice = requireNotNull(shadowOf(notifications).getNotification(RobotAlerts.NOTIFICATION_ID))
+            val tapTesteVencido = Intent(shadowOf(requireNotNull(testeVencidoNotice.contentIntent)).savedIntent)
             alerts.clear()
 
             clock += 40L * 60_000L
@@ -317,10 +323,13 @@ class UpdateNotificationNavigationTest {
             assertEquals("salao://notif/trial", tapTrial.dataString)
             assertEquals("salao://notif/paid", tapPaid.dataString)
             assertEquals("salao://notif/robot/ativacao", tapAtivacao.dataString)
+            assertEquals("salao://notif/robot/teste_vencido", tapTesteVencido.dataString)
             assertEquals("salao://notif/robot/desconectado", tapDesconectado.dataString)
             assertNotEquals(tapTrial.dataString, tapPaid.dataString)
+            assertNotEquals(tapAtivacao.dataString, tapTesteVencido.dataString)
             assertNotEquals(tapAtivacao.dataString, tapDesconectado.dataString)
             assertFalse("TrialReminder e PaidReminder não podem colidir em filterEquals", tapTrial.filterEquals(tapPaid))
+            assertFalse("ATIVACAO e TESTE_VENCIDO não podem colidir em filterEquals", tapAtivacao.filterEquals(tapTesteVencido))
             assertFalse("ATIVACAO e DESCONECTADO não podem colidir em filterEquals", tapAtivacao.filterEquals(tapDesconectado))
             assertTrue(
                 "reenvio do mesmo tipo mantém URI determinística para FLAG_UPDATE_CURRENT",
@@ -329,6 +338,10 @@ class UpdateNotificationNavigationTest {
             assertTrue(
                 "reenvio do mesmo tipo mantém URI determinística para FLAG_UPDATE_CURRENT",
                 tapPaid.filterEquals(MainActivity.openActivationIntent(context, source = "paid")),
+            )
+            assertTrue(
+                "reenvio do mesmo kind mantém URI determinística para FLAG_UPDATE_CURRENT",
+                tapTesteVencido.filterEquals(MainActivity.openActivationIntent(context, source = "robot/teste_vencido")),
             )
 
             // 4) TrialReminder -> Voltar -> morte de processo -> PaidReminder abre Ativação (não colide).
@@ -372,7 +385,7 @@ class UpdateNotificationNavigationTest {
             paidAgainController.pause().stop().saveInstanceState(afterPaidAgain).destroy()
             controller = null
 
-            // 5) ATIVACAO -> Voltar -> morte de processo -> DESCONECTADO abre RoboGuia (não colide).
+            // 5) ATIVACAO -> Voltar -> morte de processo -> TESTE_VENCIDO -> Voltar -> morte de processo -> DESCONECTADO (sem colisão).
             val ativacaoController = Robolectric.buildActivity(MainActivity::class.java, Intent(tapAtivacao)).setup(afterPaidAgain)
             controller = ativacaoController
             val ativacaoActivity = ativacaoController.get()
@@ -386,7 +399,20 @@ class UpdateNotificationNavigationTest {
             ativacaoController.pause().stop().saveInstanceState(afterAtivacao).destroy()
             controller = null
 
-            val desconectadoController = Robolectric.buildActivity(MainActivity::class.java, Intent(tapDesconectado)).setup(afterAtivacao)
+            val testeVencidoController = Robolectric.buildActivity(MainActivity::class.java, Intent(tapTesteVencido)).setup(afterAtivacao)
+            controller = testeVencidoController
+            val testeVencidoActivity = testeVencidoController.get()
+            shows(testeVencidoActivity, "Ativação", "Código deste aparelho")
+            assertFalse(MainActivity.wantsOpenActivation(testeVencidoActivity.intent))
+
+            testeVencidoActivity.onBackPressedDispatcher.onBackPressed()
+            settle(testeVencidoActivity)
+            shows(testeVencidoActivity, "Para o robô funcionar")
+            val afterTesteVencido = Bundle()
+            testeVencidoController.pause().stop().saveInstanceState(afterTesteVencido).destroy()
+            controller = null
+
+            val desconectadoController = Robolectric.buildActivity(MainActivity::class.java, Intent(tapDesconectado)).setup(afterTesteVencido)
             controller = desconectadoController
             val desconectadoActivity = desconectadoController.get()
             shows(desconectadoActivity, "Ligar o robô do WhatsApp", "3 passos rápidos. Leva 1 minuto.")

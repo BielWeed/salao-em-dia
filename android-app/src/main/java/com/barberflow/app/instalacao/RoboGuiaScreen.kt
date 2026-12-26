@@ -84,6 +84,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 private const val POLL_INTERVAL_MS = 1_500L
 
@@ -159,14 +160,16 @@ fun RoboGuiaScreen(
     // `atualizarEstados`, fora da thread principal: antes era recalculado a cada recomposição e lia o SharedPreferences toda vez (K4i).
     var acaoAvisos by remember(context) { mutableStateOf(currentAlertsAction(context, avisosLigados)) }
     val actionState = rememberRoboGuiaActionState()
+    // Identifica esta visita à tela: sobrevive à rotação (mesmo id), muda ao sair com Voltar e reabrir.
+    val visitId = rememberSaveable { UUID.randomUUID().toString() }
     var demorandoConectar by rememberSaveable { mutableStateOf(false) }
     // A instrução fica na tela ao girar o celular e ao voltar das configurações: só sai quando o passo muda ou o atalho abre.
     var erroPasso by rememberSaveable { mutableStateOf<String?>(null) }
     var passoDoErro by rememberSaveable { mutableStateOf<Int?>(null) }
     var erroLigar by rememberSaveable { mutableStateOf<String?>(null) }
     var erroLoja by rememberSaveable { mutableStateOf<String?>(null) }
-    // Janela de avisos aberta por este botão: segura o segundo toque mesmo se a tela girar.
-    // ON_RESUME e a resposta da janela voltam para false para o botão nunca nascer preso.
+    // Janela de avisos aberta por este botão: segura o segundo toque se a tela recriar sem passar por ON_RESUME (andResume = false).
+    // Se voltar ou relançar passando por ON_RESUME (ou quando a janela responde), volta para false para o botão nunca nascer preso.
     var perguntandoAvisos by rememberSaveable { mutableStateOf(false) }
 
     val atualizarEstados: suspend () -> Unit = {
@@ -228,26 +231,30 @@ fun RoboGuiaScreen(
         }
     }
 
-    LaunchedEffect(actionState.resultadoTermo) {
-        val resultado = actionState.resultadoTermo ?: return@LaunchedEffect
+    LaunchedEffect(actionState.resultadoTermo, visitId) {
+        val entrega = actionState.resultadoTermo ?: return@LaunchedEffect
         actionState.resultadoTermo = null
-        termoAceito = resultado.first
-        pausado = resultado.second
+        if (entrega.visitId != visitId) return@LaunchedEffect
+        termoAceito = entrega.value.first
+        pausado = entrega.value.second
         erroPasso = null
     }
 
-    LaunchedEffect(actionState.erroTermo) {
-        val erro = actionState.erroTermo ?: return@LaunchedEffect
+    LaunchedEffect(actionState.erroTermo, visitId) {
+        val entrega = actionState.erroTermo ?: return@LaunchedEffect
         actionState.erroTermo = null
-        if (progresso.passoAtual == erro.second) {
-            erroPasso = erro.first
-            passoDoErro = erro.second
+        if (entrega.visitId != visitId) return@LaunchedEffect
+        if (progresso.passoAtual == entrega.value.second) {
+            erroPasso = entrega.value.first
+            passoDoErro = entrega.value.second
         }
     }
 
-    LaunchedEffect(actionState.resultadoLigar) {
-        val resultado = actionState.resultadoLigar ?: return@LaunchedEffect
+    LaunchedEffect(actionState.resultadoLigar, visitId) {
+        val entrega = actionState.resultadoLigar ?: return@LaunchedEffect
         actionState.resultadoLigar = null
+        if (entrega.visitId != visitId) return@LaunchedEffect
+        val resultado = entrega.value
         termoAceito = resultado.termo
         notificacoesLiberadas = resultado.notificacoes
         servicoConectado = resultado.servico
@@ -257,11 +264,12 @@ fun RoboGuiaScreen(
         erroLigar = resultado.erro
     }
 
-    LaunchedEffect(actionState.erroLigar) {
-        val erro = actionState.erroLigar ?: return@LaunchedEffect
+    LaunchedEffect(actionState.erroLigar, visitId) {
+        val entrega = actionState.erroLigar ?: return@LaunchedEffect
         actionState.erroLigar = null
+        if (entrega.visitId != visitId) return@LaunchedEffect
         if (progresso.estadoFinal == EstadoFinalRoboGuia.PRONTO_PARA_LIGAR) {
-            erroLigar = erro
+            erroLigar = entrega.value
         }
     }
 
@@ -362,7 +370,7 @@ fun RoboGuiaScreen(
                             }
                         }
                     }
-                    actionState.resultadoLigar = resultado
+                    actionState.resultadoLigar = RoboGuiaVisitDelivery(visitId, resultado)
                     termoAceito = resultado.termo
                     notificacoesLiberadas = resultado.notificacoes
                     servicoConectado = resultado.servico
@@ -374,7 +382,7 @@ fun RoboGuiaScreen(
                     throw cancelled
                 } catch (_: Exception) {
                     val mensagem = "Não foi possível ligar agora. Tente de novo."
-                    actionState.erroLigar = mensagem
+                    actionState.erroLigar = RoboGuiaVisitDelivery(visitId, mensagem)
                     erroLigar = mensagem
                 } finally {
                     actionState.releaseLigar(token)
@@ -531,7 +539,7 @@ fun RoboGuiaScreen(
                                                         settings.operationalEnabled to settings.paused
                                                     }
                                                 }
-                                                actionState.resultadoTermo = atualizado to pausadoAgora
+                                                actionState.resultadoTermo = RoboGuiaVisitDelivery(visitId, atualizado to pausadoAgora)
                                                 termoAceito = atualizado
                                                 pausado = pausadoAgora
                                                 erroPasso = null
@@ -539,7 +547,7 @@ fun RoboGuiaScreen(
                                                 throw cancelled
                                             } catch (_: Exception) {
                                                 val mensagem = "Não foi possível salvar agora. Tente de novo."
-                                                actionState.erroTermo = mensagem to progresso.passoAtual
+                                                actionState.erroTermo = RoboGuiaVisitDelivery(visitId, mensagem to progresso.passoAtual)
                                                 erroPasso = mensagem
                                                 passoDoErro = progresso.passoAtual
                                             } finally {
@@ -759,18 +767,24 @@ internal data class LigarRoboResultado(
     val erro: String?,
 )
 
+internal data class RoboGuiaVisitDelivery<T>(
+    val visitId: String,
+    val value: T,
+)
+
 /**
  * Estado em memória das ações assíncronas de [RoboGuiaScreen], mantido num [ViewModel] da [ComponentActivity].
  * Assim, girar durante `finishDespiteRotation` segura o botão enquanto a gravação corre, mas garante volta a `false`
  * e entrega do resultado/erro assim que ela termina — e nunca nasce preso após morte de processo.
+ * As entregas carregam o `visitId` da tela para que Voltar + reabrir nunca exiba resultado ou erro da visita anterior.
  */
 internal class RoboGuiaActionState {
     var salvandoTermo: Boolean by mutableStateOf(false)
     var ligandoRobo: Boolean by mutableStateOf(false)
-    var resultadoTermo: Pair<Boolean, Boolean>? by mutableStateOf(null)
-    var erroTermo: Pair<String, Int?>? by mutableStateOf(null)
-    var resultadoLigar: LigarRoboResultado? by mutableStateOf(null)
-    var erroLigar: String? by mutableStateOf(null)
+    var resultadoTermo: RoboGuiaVisitDelivery<Pair<Boolean, Boolean>>? by mutableStateOf(null)
+    var erroTermo: RoboGuiaVisitDelivery<Pair<String, Int?>>? by mutableStateOf(null)
+    var resultadoLigar: RoboGuiaVisitDelivery<LigarRoboResultado>? by mutableStateOf(null)
+    var erroLigar: RoboGuiaVisitDelivery<String>? by mutableStateOf(null)
 
     private val lock = Any()
     private var termoToken: Long = 0L
