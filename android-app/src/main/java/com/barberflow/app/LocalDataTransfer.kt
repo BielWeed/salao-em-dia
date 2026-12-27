@@ -2048,7 +2048,11 @@ class LocalDataTransfer(
         return bytes
     }
 
-    internal suspend fun erase(context: Context? = null, manterGuardados: Boolean = false): RestoreCompletion = withContext(Dispatchers.IO) {
+    internal suspend fun erase(
+        context: Context? = null,
+        manterGuardados: Boolean = false,
+        beforeTransactionCommit: () -> Unit = {},
+    ): RestoreCompletion = withContext(Dispatchers.IO) {
         DataMaintenanceLock.withMaintenance {
             // "Apagar tudo" leva também os arquivos danificados já guardados; a foto é de ANTES, para não levar um que nasça agora.
             val alvo = resolveContext(context)
@@ -2059,6 +2063,7 @@ class LocalDataTransfer(
                 for (name in WIPE_TABLES) {
                     writable.execSQL("DELETE FROM $name")
                 }
+                beforeTransactionCommit()
             }
             // Rebuild the file and then fold the write-ahead log into it, so deleted client data does not
             // linger in old pages. The rows are already gone at this point: a failure here (database busy)

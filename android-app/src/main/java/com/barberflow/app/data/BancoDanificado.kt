@@ -26,6 +26,13 @@ internal data class DanoNoBanco(val hora: Long, val arquivo: String)
  */
 internal object BancoDanificado {
     private const val PREFERENCIAS = "banco_danificado"
+    private const val CHAVE_RECUPERACAO_EM_CURSO = "recuperacao_em_curso"
+    private const val CHAVE_POS_TRABALHO_CONCLUIDO = "pos_trabalho_concluido"
+    const val PREFIXO_SENTINELA_RECUPERACAO = "dano_recuperado:"
+    internal const val SENTINELA_ERASE = 0L
+    internal const val SENTINELA_RESTORE_ENCAIXE_TRUE = 1L
+    internal const val SENTINELA_RESTORE_ENCAIXE_FALSE = 2L
+    internal const val SENTINELA_RESTORE_ENCAIXE_NULL = 3L
     private const val SUFIXO = ".danificado-"
     private val LADOS = listOf("-wal", "-shm", "-journal")
     private const val CONJUNTOS_GUARDADOS = 2
@@ -105,6 +112,66 @@ internal object BancoDanificado {
         estado
     }
 
+    internal fun chaveSentinelaRecuperacao(vista: DanoNoBanco): String =
+        "$PREFIXO_SENTINELA_RECUPERACAO${vista.hora}:${vista.arquivo}"
+
+    internal fun codigoSentinelaRestore(permitirEncaixe: Boolean?): Long = when (permitirEncaixe) {
+        true -> SENTINELA_RESTORE_ENCAIXE_TRUE
+        false -> SENTINELA_RESTORE_ENCAIXE_FALSE
+        null -> SENTINELA_RESTORE_ENCAIXE_NULL
+    }
+
+    /** Marca a intenção de recuperação em disco antes de `trabalho()`, preservando `hora`/`arquivo`/`mover_falhou = false`. */
+    internal fun marcarRecuperacaoEmCurso(context: Context, vista: DanoNoBanco): Boolean {
+        return synchronized(trava) {
+            if (ler(context) != vista) return@synchronized false
+            gravar(context, vista, moverFalhou = false, recuperacaoEmCurso = true, posTrabalhoConcluido = false)
+        }
+    }
+
+    /** Limpa apenas `recuperacao_em_curso` quando a tentativa falhou antes do commit, mantendo [vista]. */
+    internal fun limparRecuperacaoEmCurso(context: Context, vista: DanoNoBanco): Boolean {
+        return synchronized(trava) {
+            if (ler(context) != vista) return@synchronized false
+            gravar(context, vista, moverFalhou = false, recuperacaoEmCurso = false, posTrabalhoConcluido = false)
+        }
+    }
+
+    /** Registra que o pós-trabalho (incluindo `AvisoLimpezaPosDano`) terminou antes de chamar [tirar]. */
+    internal fun marcarPosTrabalhoConcluido(context: Context, vista: DanoNoBanco): Boolean {
+        return synchronized(trava) {
+            if (ler(context) != vista || !lerRecuperacaoEmCurso(context)) return@synchronized false
+            gravar(context, vista, moverFalhou = false, recuperacaoEmCurso = true, posTrabalhoConcluido = true)
+        }
+    }
+
+    internal fun temRecuperacaoEmCurso(context: Context, vista: DanoNoBanco): Boolean {
+        return synchronized(trava) {
+            ler(context) == vista && lerRecuperacaoEmCurso(context)
+        }
+    }
+
+    internal fun recuperacaoEmCurso(context: Context): DanoNoBanco? {
+        return synchronized(trava) {
+            ler(context)?.takeIf { lerRecuperacaoEmCurso(context) }
+        }
+    }
+
+    internal fun posTrabalhoConcluido(context: Context, vista: DanoNoBanco): Boolean {
+        return synchronized(trava) {
+            ler(context) == vista && lerRecuperacaoEmCurso(context) && lerPosTrabalhoConcluido(context)
+        }
+    }
+
+    /** Grava a sentinela na mesma transação SQLite já aberta apenas se [vista] ainda estiver em recuperação. */
+    internal fun gravarSentinelaSeRecuperando(context: Context, db: AppDatabase, vista: DanoNoBanco, codigo: Long) {
+        if (recuperacaoEmCurso(context) != vista) return
+        db.openHelper.writableDatabase.execSQL(
+            "INSERT OR REPLACE INTO inbound_events(eventKey, receivedAt) VALUES (?, ?)",
+            arrayOf<Any>(chaveSentinelaRecuperacao(vista), codigo),
+        )
+    }
+
     /** Tira a marca só se ainda for a que a dona viu: um dano novo no meio do caminho fica. */
     fun tirar(context: Context, vista: DanoNoBanco): Boolean {
         val precisaReabrir: Boolean
@@ -165,7 +232,7 @@ internal object BancoDanificado {
             estado.value = danoAtual
         }
         try {
-            mover(principal, destino)
+            mover(principal, destino) { gravar(context, danoAtual, moverFalhou = true) }
         } catch (falha: Throwable) {
             if (danoAtual != vista && runCatching { gravar(context, vista, moverFalhou = true) }.getOrDefault(false)) {
                 estado.value = vista
@@ -208,18 +275,39 @@ internal object BancoDanificado {
     private fun lerMoverFalhou(context: Context): Boolean =
         preferencias(context).getBoolean("mover_falhou", false)
 
-    private fun gravar(context: Context, dano: DanoNoBanco?, moverFalhou: Boolean = false): Boolean {
+    private fun lerRecuperacaoEmCurso(context: Context): Boolean =
+        preferencias(context).getBoolean(CHAVE_RECUPERACAO_EM_CURSO, false)
+
+    private fun lerPosTrabalhoConcluido(context: Context): Boolean =
+        preferencias(context).getBoolean(CHAVE_POS_TRABALHO_CONCLUIDO, false)
+
+    private fun gravar(
+        context: Context,
+        dano: DanoNoBanco?,
+        moverFalhou: Boolean = false,
+        recuperacaoEmCurso: Boolean = false,
+        posTrabalhoConcluido: Boolean = false,
+    ): Boolean {
         val anterior = ler(context)
         val anteriorMoverFalhou = lerMoverFalhou(context)
-        fun montar(valor: DanoNoBanco?, pendente: Boolean) = preferencias(context).edit().clear().apply {
+        val anteriorRecuperacaoEmCurso = lerRecuperacaoEmCurso(context)
+        val anteriorPosTrabalhoConcluido = lerPosTrabalhoConcluido(context)
+        fun montar(
+            valor: DanoNoBanco?,
+            pendente: Boolean,
+            emCurso: Boolean,
+            posConcluido: Boolean,
+        ) = preferencias(context).edit().clear().apply {
             if (valor != null) {
                 putLong("hora", valor.hora).putString("arquivo", valor.arquivo)
                 if (pendente) putBoolean("mover_falhou", true)
+                if (emCurso) putBoolean(CHAVE_RECUPERACAO_EM_CURSO, true)
+                if (posConcluido) putBoolean(CHAVE_POS_TRABALHO_CONCLUIDO, true)
             }
         }
-        if (montar(dano, moverFalhou).commit()) return true
+        if (montar(dano, moverFalhou, recuperacaoEmCurso, posTrabalhoConcluido).commit()) return true
         // O commit que falha muda a memória e não desfaz: sem repor, a segunda tentativa da dona não faria nada.
-        montar(anterior, anteriorMoverFalhou).commit()
+        montar(anterior, anteriorMoverFalhou, anteriorRecuperacaoEmCurso, anteriorPosTrabalhoConcluido).commit()
         return false
     }
 
@@ -235,10 +323,13 @@ internal object BancoDanificado {
         val destino = File(principal.path + SUFIXO + hora)
         val anterior = ler(context)
         val anteriorMoverFalhou = lerMoverFalhou(context)
+        val anteriorRecuperacaoEmCurso = lerRecuperacaoEmCurso(context)
+        val anteriorPosTrabalhoConcluido = lerPosTrabalhoConcluido(context)
         val dano = DanoNoBanco(hora, destino.name)
         var efeitoIrreversivel = false
         var fechouAberta = false
         var moveu = false
+        var copiaMarcada = false
         try {
             // Ordem que importa: marca durável, robô desligado e só então mexer no arquivo.
             if (!gravar(context, dano)) throw SQLiteException("Não deu para registrar o dano; nada foi movido")
@@ -254,11 +345,17 @@ internal object BancoDanificado {
             fechouAberta = aberta
             // O SQLite pode já ter consumido o -wal ao fechar a conexão com defeito (as páginas válidas vão para o
             // arquivo principal). Guarda o que existir neste momento.
-            mover(principal, destino)
+            mover(principal, destino) {
+                copiaMarcada = true
+                gravar(context, dano, moverFalhou = true)
+            }
             moveu = true
             if (aberta) {
                 tratadas.add(db)
                 trocadoEmUso = true
+            }
+            if (copiaMarcada && !gravar(context, dano, moverFalhou = false)) {
+                throw SQLiteException("Não deu para atualizar o registro do arquivo danificado")
             }
         } catch (falha: Throwable) {
             if (efeitoIrreversivel) {
@@ -271,7 +368,13 @@ internal object BancoDanificado {
                 estado.value = dano
                 runCatching { RobotAlerts(context).raiseDataDamaged() }
             } else {
-                gravar(context, anterior, anteriorMoverFalhou)
+                gravar(
+                    context,
+                    anterior,
+                    anteriorMoverFalhou,
+                    anteriorRecuperacaoEmCurso,
+                    anteriorPosTrabalhoConcluido,
+                )
                 estado.value = anterior
             }
             throw falha
@@ -291,9 +394,10 @@ internal object BancoDanificado {
     }
 
     /** Tudo ou nada: renomeia; o que não renomear é copiado e só some depois de TODAS as cópias darem certo. */
-    private fun mover(de: File, para: File) {
+    private fun mover(de: File, para: File, aoIniciarCopia: () -> Boolean = { true }) {
         val renomeados = mutableListOf<Pair<File, File>>()
         val copiados = mutableListOf<Pair<File, File>>()
+        var copiaMarcada = false
         try {
             for (lado in listOf("") + LADOS) {
                 val par = File(de.path + lado) to File(para.path + lado)
@@ -301,6 +405,12 @@ internal object BancoDanificado {
                 if (renomear(par.first, par.second)) {
                     renomeados += par
                 } else {
+                    if (!copiaMarcada) {
+                        if (!aoIniciarCopia()) {
+                            throw SQLiteException("Não deu para registrar início da cópia do arquivo danificado")
+                        }
+                        copiaMarcada = true
+                    }
                     copiados += par
                     par.first.copyTo(par.second)
                 }

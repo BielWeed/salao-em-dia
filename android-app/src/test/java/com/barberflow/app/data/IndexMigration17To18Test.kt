@@ -398,7 +398,8 @@ class IndexMigration17To18Test {
                 "AND NOT (eventKey >= 'varios:' AND eventKey < 'varios;') " +
                 "AND NOT (eventKey >= 'marcado:' AND eventKey < 'marcado;') " +
                 "AND NOT (eventKey >= 'junto:' AND eventKey < 'junto;') " +
-                "AND NOT (eventKey >= 'outra:' AND eventKey < 'outra;')",
+                "AND NOT (eventKey >= 'outra:' AND eventKey < 'outra;') " +
+                "AND NOT (eventKey >= 'dano_recuperado:' AND eventKey < 'dano_recuperado;')",
         )
         assertTrue("Plano pruneOldInboundEvents sem índice esperado: $prunePlan", prunePlan.contains("index_inbound_events_receivedAt"))
     }
