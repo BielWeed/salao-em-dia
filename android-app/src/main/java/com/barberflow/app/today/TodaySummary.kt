@@ -65,9 +65,14 @@ fun buildTodaySummary(
     val clientsById = clients.associateBy { it.id }
     val professionalsById = professionals.associateBy { it.id }
 
+    val dayStartMs = today.atStartOfDay(zone).toInstant().toEpochMilli()
+    val dayEndMs = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+
     val dayEntries = appointments
         .mapNotNull { appointment ->
-            val startZoned = Instant.ofEpochMilli(appointment.startsAtEpochMs).atZone(zone)
+            val startsAtMs = appointment.startsAtEpochMs
+            if (startsAtMs < dayStartMs || startsAtMs >= dayEndMs) return@mapNotNull null
+            val startZoned = Instant.ofEpochMilli(startsAtMs).atZone(zone)
             if (startZoned.toLocalDate() != today) return@mapNotNull null
             val endZoned = Instant.ofEpochMilli(appointment.endsAtEpochMs).atZone(zone)
             val service = servicesById[appointment.serviceId]

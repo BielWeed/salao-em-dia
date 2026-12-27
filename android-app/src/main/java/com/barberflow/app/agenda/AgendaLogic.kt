@@ -382,12 +382,20 @@ internal fun buildAgendaWeekStrip(
     if (daysCount <= 0) return emptyList()
     val endExclusive = weekStart.plusDays(daysCount.toLong())
     val filter = professionalFilterId?.takeIf { it.isNotBlank() }
+    val weekStartMs = weekStart.atStartOfDay(zone).toInstant().toEpochMilli()
+    val weekEndMs = endExclusive.atStartOfDay(zone).toInstant().toEpochMilli()
 
-    val datesWithConfirmed = appointments.asSequence()
-        .filter { it.status == STATUS_CONFIRMED && (filter == null || it.professionalId == filter) }
-        .map { Instant.ofEpochMilli(it.startsAtEpochMs).atZone(zone).toLocalDate() }
-        .filter { !it.isBefore(weekStart) && it.isBefore(endExclusive) }
-        .toSet()
+    val datesWithConfirmed = HashSet<LocalDate>(daysCount.coerceAtMost(16))
+    for (appointment in appointments) {
+        val startsAtMs = appointment.startsAtEpochMs
+        if (startsAtMs < weekStartMs || startsAtMs >= weekEndMs) continue
+        if (appointment.status != STATUS_CONFIRMED) continue
+        if (filter != null && appointment.professionalId != filter) continue
+        val date = Instant.ofEpochMilli(startsAtMs).atZone(zone).toLocalDate()
+        if (!date.isBefore(weekStart) && date.isBefore(endExclusive)) {
+            datesWithConfirmed.add(date)
+        }
+    }
 
     return (0 until daysCount).map { offset ->
         val date = weekStart.plusDays(offset.toLong())
@@ -566,15 +574,19 @@ internal fun filterAgendaAppointments(
     }
     val filter = professionalFilterId?.takeIf { it.isNotBlank() }
     val today = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
+    val periodStartMs = startDate.atStartOfDay(zone).toInstant().toEpochMilli()
+    val periodEndMs = endDate.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
 
     val clientsById = clients.associateBy { it.id }
     val professionalsById = professionals.associateBy { it.id }
     val servicesById = services.associateBy { it.id }
 
     val matching = appointments
-        .filter { filter == null || it.professionalId == filter }
         .mapNotNull { appointment ->
-            val startZoned = Instant.ofEpochMilli(appointment.startsAtEpochMs).atZone(zone)
+            if (filter != null && appointment.professionalId != filter) return@mapNotNull null
+            val startsAtMs = appointment.startsAtEpochMs
+            if (startsAtMs < periodStartMs || startsAtMs >= periodEndMs) return@mapNotNull null
+            val startZoned = Instant.ofEpochMilli(startsAtMs).atZone(zone)
             val date = startZoned.toLocalDate()
             if (date.isBefore(startDate) || date.isAfter(endDate)) return@mapNotNull null
             val endZoned = Instant.ofEpochMilli(appointment.endsAtEpochMs).atZone(zone)
