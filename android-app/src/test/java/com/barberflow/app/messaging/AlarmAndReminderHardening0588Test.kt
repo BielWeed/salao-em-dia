@@ -327,10 +327,11 @@ class AlarmAndReminderHardening0588Test {
             FakeConnection(503, "").also { conn -> opened.set(conn) }
         }
 
-        assertFalse(UpdateBackgroundCheck.runIfDue(context, maxTimeoutMs = 150L))
+        assertFalse(UpdateBackgroundCheck.runIfDue(context, maxTimeoutMs = 1_500L))
         val connection = requireNotNull(opened.get())
-        assertEquals(150, connection.connectTimeout)
-        assertEquals(150, connection.readTimeout)
+        assertEquals(1_500, connection.connectTimeout)
+        assertEquals(1_500, connection.readTimeout)
+        assertEquals("network", updateStore.readLastBackgroundDiagnostic())
     }
 
     @Test(timeout = 30_000)
