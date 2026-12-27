@@ -1,5 +1,6 @@
 package com.barberflow.app.instalacao
 
+import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -134,15 +135,17 @@ internal fun FuncionamentoPanel(
                     dismissedWarnings = dismissed
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
+                } catch (error: Exception) {
                     // Mantém os últimos valores conhecidos em caso de falha transitória.
+                    Log.w("FuncionamentoScreen", "não consegui ler diagnóstico do robô: ${error.javaClass.simpleName}")
                 }
                 try {
                     stoppedWithoutWarning = withContext(Dispatchers.IO) { StoppedWithoutWarning.read(context) }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
+                } catch (error: Exception) {
                     // Sem o contador a linha some; o resto da tela segue.
+                    Log.w("FuncionamentoScreen", "não consegui ler contador de parada sem aviso: ${error.javaClass.simpleName}")
                 }
                 diagnosticNowMs = System.currentTimeMillis()
                 delay(3_000L)

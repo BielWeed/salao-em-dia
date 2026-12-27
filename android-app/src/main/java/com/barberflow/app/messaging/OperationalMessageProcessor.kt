@@ -1,6 +1,7 @@
 package com.barberflow.app.messaging
 
 import android.os.Build
+import android.util.Log
 import com.barberflow.app.data.DataMaintenanceLock
 import androidx.room.withTransaction
 import androidx.sqlite.db.SimpleSQLiteQuery
@@ -1771,8 +1772,9 @@ class OperationalMessageProcessor(
             onBlindOverdue(batch.identityHash, displayName, blindFrom)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             // O aviso é um extra: nunca pausa nem derruba o robô.
+            Log.w(TAG, "aviso de cliente sem resposta na queda falhou: ${error.javaClass.simpleName}")
         }
         return true
     }
@@ -1783,8 +1785,9 @@ class OperationalMessageProcessor(
                 onOwnerNotice(notice)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 // O aviso é um extra: nunca pausa nem derruba o robô.
+                Log.w(TAG, "aviso ao dono falhou: ${error.javaClass.simpleName}")
             }
         }
     }
@@ -2075,6 +2078,7 @@ class OperationalMessageProcessor(
     }
 
     companion object {
+        private const val TAG = "OperationalMessageProcessor"
         // The service may be recreated while a callback is finishing. Serialize all instances in this process.
         internal const val LOOP_BREAKER_LIMIT = 3
         private const val NOT_UNDERSTOOD_REASON =

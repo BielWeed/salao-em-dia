@@ -2,6 +2,7 @@ package com.barberflow.app
 
 import android.app.Application
 import android.content.Context
+import android.util.Log
 import com.barberflow.app.contatos.AndroidContatosFonte
 import com.barberflow.app.contatos.FonteDeContatos
 import com.barberflow.app.data.AppDatabase
@@ -21,7 +22,8 @@ class BarberFlowApplication : Application() {
         // Contador "parou sem avisar" (só lê/grava um arquivo pequeno; nunca lança e nunca impede o app de abrir).
         try {
             StoppedWithoutWarning.onAppCreate(this, BuildConfig.VERSION_CODE)
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w("BarberFlow", "contador de parada sem aviso falhou: ${error.javaClass.simpleName}")
         }
         // De onde o reconhecimento na primeira mensagem lê a agenda do celular (só leitura; sem a permissão nada é lido).
         FonteDeContatos.atual = AndroidContatosFonte(contentResolver)

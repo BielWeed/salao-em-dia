@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.database.sqlite.SQLiteException
+import android.util.Log
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
@@ -319,8 +320,9 @@ internal object BancoDanificado {
                         if (original.isFile && original.length() == guardado.length()) {
                             guardado.delete()
                         }
-                    } catch (_: Exception) {
+                    } catch (error: Exception) {
                         // Mantém o arquivo guardado intacto se a cópia de volta falhar.
+                        Log.w("BancoDanificado", "não consegui restaurar arquivo do banco no rollback: ${error.javaClass.simpleName}")
                     }
                 }
             }

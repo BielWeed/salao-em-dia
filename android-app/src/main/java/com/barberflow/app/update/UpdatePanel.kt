@@ -1,5 +1,6 @@
 package com.barberflow.app.update
 
+import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -86,8 +87,9 @@ fun UpdatePanel() {
             UpdateRuntime.runStartupTasks(context)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             // Checagem automática nunca trava a tela nem exibe erro de rede.
+            Log.w("UpdatePanel", "checagem automática de atualização no painel falhou: ${error.javaClass.simpleName}")
         }
     }
 

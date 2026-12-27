@@ -207,6 +207,7 @@ internal object RobotWatchdog {
                 watchState.keepAliveStartRefused = false
                 // Robô desligado de vez (ou dados apagados): um aviso de parada que sobrou na bandeja perdeu o sentido.
                 RobotAlerts(app).clear()
+                BlindWindowNotice(app).clear()
                 BatteryReminder.cancel(app)
                 return
             }
@@ -682,7 +683,9 @@ class RobotWatchdogReceiver : BroadcastReceiver() {
                 // saber que não há mais alarme armado mesmo se o executor estiver travado.
                 try {
                     RobotWatchState(context).recordNextTick(at = 0L, elapsed = 0L)
-                } catch (_: Exception) { }
+                } catch (error: Exception) {
+                    Log.w("RobotWatchdog", "não consegui zerar carimbo do próximo vigia: ${error.javaClass.simpleName}")
+                }
             }
             // goAsync mantém o receptor vivo enquanto a thread de fundo termina; fora de uma entrega real do Android
             // (chamada direta nos testes) ele devolve null.

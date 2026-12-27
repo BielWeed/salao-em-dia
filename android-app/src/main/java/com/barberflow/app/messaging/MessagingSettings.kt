@@ -658,7 +658,9 @@ class MessagingSettings internal constructor(
             try {
                 val watch = RobotWatchState(appContext, now = now)
                 if (watch.lastAliveAt > 0L) watch.recordAlive(now(), force = true)
-            } catch (_: RuntimeException) { }
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "não consegui renovar sinal de vida após manutenção: ${error.javaClass.simpleName}")
+            }
         }
     }
 
@@ -1116,7 +1118,8 @@ internal suspend fun recordUnsentConfirmationWarning(
         settings.recordUnsentConfirmationWarningIfNew(clientName, ids)
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: Exception) {
+    } catch (error: Exception) {
         // A gravação no banco já valeu; falha ao registrar o aviso não pode fazer a ação parecer falhada.
+        Log.w("MessagingSettings", "não consegui registrar aviso de confirmação não enviada: ${error.javaClass.simpleName}")
     }
 }

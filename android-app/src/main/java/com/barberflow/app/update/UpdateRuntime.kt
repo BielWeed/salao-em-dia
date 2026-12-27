@@ -3,6 +3,7 @@ package com.barberflow.app.update
 import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
+import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -2057,8 +2058,9 @@ internal fun rememberAvailableUpdate(): State<VerifiedUpdate?> {
             UpdateRuntime.runStartupTasks(context)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             // Checagem automática nunca trava a tela nem exibe erro de rede.
+            Log.w("UpdateRuntime", "checagem automática de atualização falhou: ${error.javaClass.simpleName}")
         }
     }
     val rawState = UpdateRuntime.availableBannerUpdate.collectAsState()

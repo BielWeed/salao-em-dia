@@ -1,5 +1,6 @@
 package com.barberflow.app.screens
 
+import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -320,8 +321,9 @@ internal fun ClientesTela(
                         AppStartup.rebindListenerIfDisconnected(appContext)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (_: Exception) {
+                    } catch (error: Exception) {
                         // Melhor esforço: a tela segue mostrando o estado do robô.
+                        Log.w("ClientesScreen", "não consegui pedir religação do ouvinte em Clientes: ${error.javaClass.simpleName}")
                     }
                 }
             }

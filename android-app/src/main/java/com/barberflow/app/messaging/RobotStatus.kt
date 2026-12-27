@@ -3,6 +3,7 @@ package com.barberflow.app.messaging
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -246,8 +247,9 @@ suspend fun readRobotStatus(
         }
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: RuntimeException) {
+    } catch (error: RuntimeException) {
         // O aviso é um extra: nunca derruba a leitura do estado.
+        Log.w("RobotStatus", "não consegui entregar aviso na leitura do estado do robô: ${error.javaClass.simpleName}")
     }
     val (counts, contagemConferida) = try {
         conversationStatusCounts(db.dao().allMessagingBindings(), db.dao().allConversations(), now) to true

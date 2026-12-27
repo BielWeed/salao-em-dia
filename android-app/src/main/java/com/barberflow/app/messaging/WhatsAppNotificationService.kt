@@ -871,7 +871,9 @@ class WhatsAppNotificationService : NotificationListenerService() {
         try {
             watchState().clearBlindWindow()
             BlindWindowNotice(applicationContext).clear()
-        } catch (_: RuntimeException) { }
+        } catch (error: RuntimeException) {
+            Log.w("BarberFlow", "não consegui limpar janela de cegueira na manutenção: ${error.javaClass.simpleName}")
+        }
     }
     @Volatile private var serviceDestroyed = false
     @Volatile private var fatalPauseFailed = false
@@ -895,7 +897,9 @@ class WhatsAppNotificationService : NotificationListenerService() {
             // Sem horário: o relógio é lido dentro da trava do sinal de vida (ver [RobotWatchState.recordAlive]).
             state.recordAlive(force = force)
             state.clearBlindWindowIfExpired(clock())
-        } catch (_: RuntimeException) { }
+        } catch (error: RuntimeException) {
+            Log.w("BarberFlow", "não consegui gravar sinal de vida do ouvinte: ${error.javaClass.simpleName}")
+        }
     }
 
     /** Costura de teste: atrasos das releituras quando activeNotifications falha ou vem nulo na reconexão ou ao esgotar tentativas. */
@@ -1519,7 +1523,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
             if (wakeLock != null) {
                 try {
                     if (wakeLock.isHeld) wakeLock.release()
-                } catch (_: RuntimeException) {
+                } catch (error: RuntimeException) {
+                    Log.w("BarberFlow", "não consegui soltar wake lock da resposta: ${error.javaClass.simpleName}")
                 }
             }
         }
@@ -1694,7 +1699,9 @@ class WhatsAppNotificationService : NotificationListenerService() {
                         } else {
                             NotificationListenerService.requestRebind(component)
                         }
-                    } catch (_: RuntimeException) { }
+                    } catch (error: RuntimeException) {
+                        Log.w("BarberFlow", "não consegui pedir religação do ouvinte: ${error.javaClass.simpleName}")
+                    }
                 }
             },
         )

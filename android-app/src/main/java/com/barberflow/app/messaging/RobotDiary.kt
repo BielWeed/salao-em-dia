@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.PowerManager
+import android.util.Log
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -143,7 +144,9 @@ internal class RobotDiary(context: Context, private val now: () -> Long = System
     private inline fun guard(block: () -> Unit) {
         try {
             synchronized(LOCK) { block() }
-        } catch (_: RuntimeException) { }
+        } catch (error: RuntimeException) {
+            Log.w("RobotDiary", "falha ao gravar diário do robô: ${error.javaClass.simpleName}")
+        }
     }
 
     internal data class Event(val at: Long, val type: String, val value: Long = 0L, val extra: Long = 0L) {
