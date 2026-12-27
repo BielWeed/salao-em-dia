@@ -177,11 +177,11 @@ internal class ClientesBase internal constructor(
     }
 
     private val queEscreveramOrdenados: List<PessoaBase> by lazy {
+        val porNome = comparadorPorNome()
         semCadastroVisiveis.filter { !it.blocked }
             .sortedWith(
                 compareByDescending<MessagingBindingEntity> { it.lastSeenAt }
-                    .thenBy { contactDisplayName(it.displayLabel) }
-                    .thenBy { it.conversationId },
+                    .thenBy(porNome) { pessoaPorConversa.getValue(it.conversationId) },
             )
             .map { pessoaPorConversa.getValue(it.conversationId) }
     }
@@ -505,7 +505,8 @@ private fun pessoaSemCadastro(
     zone: ZoneId,
 ): PessoaBase {
     val rotulo = contactDisplayName(binding.displayLabel)
-    val nome = if (rotulo.isEmpty() || rotulo.startsWith("wa:", ignoreCase = true)) CONTATO_SEM_NOME else rotulo
+    val sonda = rotulo.replace("\u200D", "").trim()
+    val nome = if (sonda.isEmpty() || sonda.startsWith("wa:", ignoreCase = true)) CONTATO_SEM_NOME else rotulo
     val marcador = isContactPreBlock(binding)
     val ids = if (marcadorAbsorvido == null) listOf(binding.conversationId) else listOf(binding.conversationId, marcadorAbsorvido.conversationId)
     val extrasProvisorio = if (clienteProvisorio != null) {

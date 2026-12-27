@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 /** Quem aparece em "Esperando atendimento" e como o tempo é escrito (plano 18/12, parte B). */
 class WaitingForBarberTest {
@@ -142,5 +143,32 @@ class WaitingForBarberTest {
         val sessions = listOf(session("loop-human", at = pausedAt), session("explicit-ask", at = pausedAt))
         val list = waitingForBarber(bindings, sessions, clients, now = now)
         assertEquals(listOf("explicit-ask"), list.map { it.conversationId })
+    }
+
+    @Test fun `equal requestedAt ties break by pt-BR collation and conversationId even under Turkish locale`() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            val sameAt = now - 10 * 60_000L
+            val atila = binding("c-atila", null, label = "Átila")
+            val igor = binding("c-igor", null, label = "Igor")
+            val zelia = binding("c-zelia", null, label = "Zélia")
+            val sessions = listOf(atila, igor, zelia).map { session(it.conversationId, at = sameAt) }
+
+            val list1 = waitingForBarber(listOf(zelia, igor, atila), sessions, emptyList(), now = now)
+            val list2 = waitingForBarber(listOf(igor, zelia, atila), sessions, emptyList(), now = now)
+            assertEquals(listOf("Átila", "Igor", "Zélia"), list1.map { it.name })
+            assertEquals(list1.map { it.conversationId }, list2.map { it.conversationId })
+
+            // Empate só de caixa (SECONDARY) e empate idêntico desempatam por nome exato e conversationId.
+            val mariaB = binding("b-maria", null, label = "Maria")
+            val mariaA = binding("a-maria", null, label = "Maria")
+            val igorLower = binding("z-igor", null, label = "igor")
+            val tieSessions = listOf(igor, igorLower, mariaB, mariaA).map { session(it.conversationId, at = sameAt) }
+            val tieList = waitingForBarber(listOf(igorLower, mariaB, igor, mariaA), tieSessions, emptyList(), now = now)
+            assertEquals(listOf("c-igor", "z-igor", "a-maria", "b-maria"), tieList.map { it.conversationId })
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 }

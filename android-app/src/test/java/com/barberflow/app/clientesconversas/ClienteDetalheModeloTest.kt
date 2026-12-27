@@ -547,4 +547,20 @@ class ClienteDetalheModeloTest {
         )
         assertFalse(comResposta.status.texto.contains("Se ninguém responder"))
     }
+
+    @Test
+    fun `non-client in com voce with zero lastSeenAt shows antes instead of epoch hour 21 00`() {
+        val corrigidaSemHora = conversa("z1", "Visitante Sem Hora", null, lastSeenAt = 0L, paused = true, pausedAt = 0L)
+        val dCorrigida = detalhe(Mundo(emptyList(), listOf(corrigidaSemHora)), "Visitante Sem Hora")
+        assertEquals(listOf("Escreveu antes · não é cliente"), dCorrigida.subtitulos)
+        assertFalse(dCorrigida.subtitulos.single().contains("21:00"))
+
+        val pedidoSemHora = conversa("z2", "Pedido Sem Hora", null, lastSeenAt = 0L, paused = false, pausedAt = 0L)
+        val dPedido = detalhe(
+            Mundo(emptyList(), listOf(pedidoSemHora), listOf(humana(pedidoSemHora, at("09:06")))),
+            "Pedido Sem Hora",
+        )
+        assertEquals(listOf("Escreveu antes · não é cliente"), dPedido.subtitulos)
+        assertFalse(dPedido.subtitulos.single().contains("21:00"))
+    }
 }

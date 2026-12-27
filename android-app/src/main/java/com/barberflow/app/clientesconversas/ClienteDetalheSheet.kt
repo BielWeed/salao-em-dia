@@ -302,8 +302,12 @@ private fun subtitulos(
     if (cliente == null) {
         val real = minhas.firstOrNull { !isContactPreBlock(it) }
             ?: return listOf(ClientesTextos.ORIGEM_CONTATOS)
-        // Em Com você o desenho diz a hora ("às 08:40"); fora dele, quanto tempo faz ("há 5 min").
-        val quando = if (estado.estaComVoce) "às ${horaCurta(real.lastSeenAt, zone)}" else quandoEscreveu(real.lastSeenAt, now, zone)
+        // Em Com você o desenho diz a hora ("às 08:40"); fora dele (ou sem hora válida), quanto tempo faz ("há 5 min" / "antes").
+        val quando = if (estado.estaComVoce && real.lastSeenAt > 0L) {
+            "às ${horaCurta(real.lastSeenAt, zone)}"
+        } else {
+            quandoEscreveu(real.lastSeenAt, now, zone)
+        }
         return listOf(ClientesTextos.escreveuNaoECliente(quando))
     }
     val origem = when (decodeOrigem(cliente.source)) {

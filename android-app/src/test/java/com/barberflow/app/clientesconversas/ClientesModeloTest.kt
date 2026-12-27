@@ -12,6 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.Locale
 
 /**
  * O modelo da tela Clientes (lógica pura). Elenco inventado das telas 01 a 03d; agora são 09:10 de 20/12/2026 em São
@@ -942,5 +943,60 @@ class ClientesModeloTest {
         for (filtro in ordemAlternada) {
             assertEquals(montar(filtro = filtro), base.montar(filtro = filtro))
         }
+    }
+
+    @Test
+    fun `strangers with the same lastSeenAt sort by displayed name with pt-BR collation`() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            val mesmoInstante = at("09:00")
+            val carlos = conversa("t1", "Carlos", null, mesmoInstante)
+            val brunoMin = conversa("t2", "bruno", null, mesmoInstante)
+            val atila = conversa("t3", "Átila", null, mesmoInstante)
+            val tecnico = conversa("t4", "wa:" + "9".repeat(20), null, mesmoInstante)
+            val zelia = conversa("t5", "Zélia", null, mesmoInstante)
+
+            val m1 = montar(
+                clientes = emptyList(),
+                conversas = listOf(zelia, tecnico, carlos, brunoMin, atila),
+                sessoes = emptyList(),
+                horarios = emptyList(),
+            )
+            val m2 = montar(
+                clientes = emptyList(),
+                conversas = listOf(carlos, atila, zelia, tecnico, brunoMin),
+                sessoes = emptyList(),
+                horarios = emptyList(),
+            )
+            assertEquals(listOf("Átila", "bruno", "Carlos", "Contato", "Zélia"), m1.queEscreveram.map { it.nome })
+            assertEquals(m1.queEscreveram.map { it.chave }, m2.queEscreveram.map { it.chave })
+        } finally {
+            Locale.setDefault(previous)
+        }
+    }
+
+    @Test
+    fun `zwj-only labels become Contato while visible labels with zwj stay intact`() {
+        val zwj = conversa("z1", "\u200D", null, at("09:05"))
+        val zwjEspacos = conversa("z2", " \u200D ", null, at("09:04"))
+        val zwjTecnico = conversa("z3", "\u200Dwa:" + "9".repeat(20), null, at("09:03"))
+        val emojiComZwj = "\uD83D\uDC68\u200D\u2702\uFE0F"
+        val barbeiro = conversa("z4", emojiComZwj, null, at("09:02"))
+        val m = montar(
+            clientes = emptyList(),
+            conversas = listOf(zwj, zwjEspacos, zwjTecnico, barbeiro),
+            sessoes = emptyList(),
+            horarios = emptyList(),
+        )
+        assertEquals(listOf("Contato", "Contato", "Contato", emojiComZwj), m.queEscreveram.map { it.nome })
+        val buscaContato = montar(
+            clientes = emptyList(),
+            conversas = listOf(zwj, zwjEspacos, zwjTecnico, barbeiro),
+            sessoes = emptyList(),
+            horarios = emptyList(),
+            busca = "contato",
+        )
+        assertEquals(3, buscaContato.queEscreveram.size)
     }
 }

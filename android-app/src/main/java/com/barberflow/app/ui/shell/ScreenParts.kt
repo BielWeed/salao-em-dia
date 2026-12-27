@@ -34,9 +34,13 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.estiloSemPartirPalavra
+import java.util.Locale
 
 /** Margem lateral das telas do desenho. */
 private val ScreenMargin = 24.dp
+private val LOCALE_PT_BR: Locale = Locale.forLanguageTag("pt-BR")
+
+internal fun formatTabOverline(overline: String): String = overline.uppercase(LOCALE_PT_BR)
 
 /** Pílula "Instalação" (engrenagem + texto): o único caminho para o que é técnico. */
 @Composable
@@ -67,7 +71,7 @@ fun TabHeader(overline: String, title: String, onOpenInstalacao: () -> Unit, mod
     AoLadoOuEmbaixo(
         principal = {
             Column(Modifier.padding(end = 12.dp)) {
-                Text(overline.uppercase(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(formatTabOverline(overline), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
             }
         },

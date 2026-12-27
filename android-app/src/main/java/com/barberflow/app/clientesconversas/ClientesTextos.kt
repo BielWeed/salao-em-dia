@@ -1,5 +1,9 @@
 package com.barberflow.app.clientesconversas
 
+import java.util.Locale
+
+private val LOCALE_PT_BR: Locale = Locale.forLanguageTag("pt-BR")
+
 /**
  * "Pediu atendimento" volta sozinho depois de 1 hora? NÃO. A espera sem prazo foi decisão do dono em 18/12/2026: o robô só
  * volta quando o dono devolve. A tela mostra essa verdade. A tarefa opcional T-R (só com OK do dono) muda o robô e liga
@@ -199,7 +203,8 @@ internal object ClientesTextos {
     const val CORRIGIR_TITULO = "Corrigir conversa"
     fun corrigirIntro(nome: String): String =
         "$nome tem 2 conversas no WhatsApp. Para ninguém ver o horário de outra pessoa, o robô parou nas duas."
-    fun corrigirEstaConversa(nomeNoWhatsApp: String): String = "ESTA CONVERSA APARECE COMO “${nomeNoWhatsApp.uppercase()}”"
+    fun corrigirEstaConversa(nomeNoWhatsApp: String): String =
+        "ESTA CONVERSA APARECE COMO “${nomeNoWhatsApp.uppercase(LOCALE_PT_BR)}”"
     const val OUTRO_CLIENTE = "É outro cliente"
     const val OUTRO_CLIENTE_SUB = "Escolher o cliente certo"
     const val SEPARAR = "Separar"

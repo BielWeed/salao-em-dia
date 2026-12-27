@@ -8,6 +8,10 @@ import com.barberflow.app.messaging.ConversationDisplayState
 import com.barberflow.app.messaging.conversationDisplayState
 import com.barberflow.app.messaging.isLoopBreakerHumanWait
 import com.barberflow.app.messaging.sharedClientIds
+import java.text.Collator
+import java.util.Locale
+
+private val LOCALE_PT_BR: Locale = Locale.forLanguageTag("pt-BR")
 
 private const val MIN_PLAUSIBLE_EPOCH_MS = 1_577_836_800_000L // 2020-01-01T00:00:00Z
 private const val MINUTE_MS = 60_000L
@@ -41,6 +45,15 @@ internal fun waitingForBarber(
     if (humanByConversation.isEmpty()) return emptyList()
     val shared = sharedClientIds(bindings)
     val clientsById = clients.associateBy { it.id }
+    val collator = Collator.getInstance(LOCALE_PT_BR).apply {
+        strength = Collator.SECONDARY
+        decomposition = Collator.CANONICAL_DECOMPOSITION
+    }
+    val byName = Comparator<WaitingForBarber> { a, b ->
+        collator.compare(a.name, b.name).takeIf { it != 0 }
+            ?: a.name.compareTo(b.name).takeIf { it != 0 }
+            ?: a.conversationId.compareTo(b.conversationId)
+    }
     return bindings.asSequence()
         .filter { binding ->
             val session = humanByConversation[binding.conversationId] ?: return@filter false
@@ -65,7 +78,7 @@ internal fun waitingForBarber(
         .sortedWith(
             compareBy<WaitingForBarber> { it.resumesAt != null }
                 .thenBy { it.requestedAt ?: Long.MAX_VALUE }
-                .thenBy { it.name.lowercase() },
+                .then(byName),
         )
         .toList()
 }
