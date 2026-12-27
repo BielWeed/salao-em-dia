@@ -25,7 +25,7 @@ adbc_sh am start -n "$MAIN" >/dev/null
 sleep 3
 
 echo "[ciclo] regra do listener (R9): verificando ServiceRecord..."
-sr=$(adbc_sh dumpsys activity services "$PKG" | grep -c ServiceRecord || true)
+sr=$(adbc_sh dumpsys activity services "$PKG" | grep -c 'ServiceRecord.*WhatsAppNotificationService' || true)
 if [[ "${sr:-0}" -eq 0 ]]; then
   echo "[ciclo] 0 ServiceRecord → reativando listener (R7)..."
   adbc_sh cmd notification disallow_listener "$LISTENER"; sleep 2

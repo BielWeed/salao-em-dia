@@ -75,8 +75,8 @@ Formato de cada receita: Objetivo / Pré-requisitos / Comandos / Verificação d
 
 ## R13 — Painel de decisão (comunicação com o Gabriel)
 - Objetivo: pedir aprovação/escolha ao Gabriel por uma página HTML com botões (em vez de perguntas de chat).
-- Comandos: `bash scripts/painel/abrir-painel.sh "Pergunta?" "Opção A" "Opção B" [--timeout N]`
-- Abre automaticamente no navegador do PC. Servidor TcpListener em `127.0.0.1:8777` (loopback), DETACHED fora da sandbox (via `Start-Process`), com token aleatório por sessão (`-TokenFile`, apagado logo após leitura) exigido via `?token=` ou header `X-Painel-Token`. (Não expõe mais em `0.0.0.0` na rede local.)
+- Comandos: `bash scripts/painel/abrir-painel.sh "Pergunta?" "Opção A" "Opção B" [--timeout N] [--port P]`
+- Abre automaticamente no navegador do PC. Servidor TcpListener em `127.0.0.1` (loopback) com porta dinâmica por padrão (`-Port 0`, gravada em `-PortFile` e apagada após leitura), DETACHED fora da sandbox (via `Start-Process`). Autenticação em duas etapas por sessão: `POST /auth` valida `token=` no corpo (gravado em `-TokenFile` com ACL restrita e apagado após leitura) e emite cookie `painel_token` (`HttpOnly; SameSite=Lax`); `GET /` exige o cookie e injeta o token CSRF na página/header `X-Painel-Token`; `GET /decidir` exige o cookie e `X-Painel-Token`. (Não usa mais porta fixa `8777`, `?token=` nem `0.0.0.0`.)
 - Verificação: saída JSON `{"decisao": "...", "hora": "..."}` (também em `.adb/painel/decisao.json`).
 - Quando usar: ANTES de qualquer ação no celular físico que o Gabriel não tenha pedido explicitamente; decisões de produto (estilo, mensagens); aviso de teste final.
 - Fallback: TIMEOUT → NÃO agir no celular; relatar no chat e seguir o trabalho no emulador.

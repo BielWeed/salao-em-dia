@@ -13,9 +13,12 @@ adbc exec-out screencap -p > "$DIR_VER/$tag.png"
 # 2) Dump de UI com retentativas (falha com "null root node" em animação — padrão conhecido)
 rm -f "$DIR_VER/$tag.xml" "$DIR_VER/$tag.idx" "$DIR_VER/$tag.txt"
 ok=0
+adbc_sh "rm -f /sdcard/adb-copiloto-uidump.xml" >/dev/null 2>&1 || true
 for i in 1 2 3 4 5; do
+  adbc_sh "rm -f /sdcard/adb-copiloto-uidump.xml" >/dev/null 2>&1 || true
   out="$(adbc_sh "uiautomator dump /sdcard/adb-copiloto-uidump.xml" 2>&1 || true)"
   if echo "$out" | grep -qi "null root node\|could not get idle state"; then sleep 1; continue; fi
+  if ! echo "$out" | grep -qiE "UI (hierchary|hierarchy) dumped to"; then sleep 1; continue; fi
   if adbc_sh "cat /sdcard/adb-copiloto-uidump.xml" 2>/dev/null > "$DIR_VER/$tag.xml" \
      && [[ -s "$DIR_VER/$tag.xml" ]]; then ok=1; break; fi
   sleep 1

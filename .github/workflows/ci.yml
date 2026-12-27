@@ -132,7 +132,7 @@ jobs:
   # classe em duas. Sem isto, uma fatia que sumisse deixaria um pedaco da suite sem rodar com o resto verde.
   android-tests-completas:
     needs: [android-tests, android-tests-nativos]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -257,7 +257,6 @@ jobs:
         # So os testes escritos para as duas distribuicoes: os do atualizador e do religar por WRITE_SECURE_SETTINGS
         # descrevem o APK de venda (na Play eles nao existem) e rodam nos jobs android-tests (fatias) e android-tests-nativos.
         run: |
-          chmod +x gradlew
           ./gradlew --console=plain --continue -Pdistribuicao=play \
             :android-app:testDebugUnitTest \
               --tests 'com.barberflow.app.DistributionFlagsTest' \
@@ -271,7 +270,7 @@ jobs:
             :android-app:lintDebug :android-app:lintVitalRelease :android-app:assembleDebug
       - name: Play merged manifest has no forbidden permission or component
         run: |
-          m=$(find android-app/build/intermediates -path '*debug*' -name AndroidManifest.xml -path '*merged_manifest*' | head -1)
+          m=$(find android-app/build/intermediates -path '*/merged_manifest/debug/*/AndroidManifest.xml' | head -1)
           test -n "$m" || { echo "manifesto mesclado da Play nao encontrado"; exit 1; }
           echo "manifesto: $m"
           grep -o 'android:targetSdkVersion="[0-9]*"' "$m" | grep -q '"36"' || { echo "targetSdk da Play nao e 36"; exit 1; }
@@ -324,7 +323,10 @@ jobs:
           zero_sha="0000000000000000000000000000000000000000"
           resolve_against_main() {
             if ! git rev-parse --verify origin/main >/dev/null 2>&1; then
-              git fetch --no-tags origin main:refs/remotes/origin/main >/dev/null 2>&1 || true
+              if ! git fetch --no-tags origin main:refs/remotes/origin/main; then
+                echo "Erro: falha ao buscar origin/main para calcular o range do gitleaks." >&2
+                return 1
+              fi
             fi
             if git rev-parse --verify origin/main >/dev/null 2>&1; then
               local base

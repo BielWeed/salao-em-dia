@@ -5,9 +5,18 @@ set -Eeuo pipefail
 source "$(dirname "$0")/_env.sh"
 garantir_1_dispositivo
 
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+
 prev=""; iguais=0
 for i in $(seq 1 30); do
-  h=$(adbc exec-out screencap -p 2>/dev/null | md5sum | awk '{print $1}')
+  if ! adbc exec-out screencap -p > "$tmp" 2>/dev/null || [[ ! -s "$tmp" ]]; then
+    iguais=0
+    prev=""
+    sleep 0.4
+    continue
+  fi
+  h="$(md5sum "$tmp" | awk '{print $1}')"
   if [[ "$h" == "$prev" ]]; then
     iguais=$((iguais+1))
     [[ "$iguais" -ge 2 ]] && exit 0   # 3 hashes iguais (atual + 2 repetições)
