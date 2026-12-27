@@ -104,7 +104,7 @@ class PersistentConversationCoord0590Test {
         }
     }
 
-    private fun assertMainMenu(chat: String, result: ProcessResult) {
+    private suspend fun assertMainMenu(chat: String, result: ProcessResult) {
         assertEquals(Step.SERVICE, result.session.step)
         assertFalse(result.unrecognizedInput)
         assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
