@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -63,12 +64,29 @@ internal suspend fun <T> acknowledgeUncertainAndWarnings(
 internal suspend fun writeDiagnosticJsonToUri(
     captureReport: suspend () -> DiagnosticSnapshot,
     openOutput: () -> OutputStream?,
+    deleteDestination: () -> Boolean = { false },
 ): DiagnosticSnapshot = finishDespiteRotation {
     val report = captureReport()
     val payload = report.toJson().toByteArray(Charsets.UTF_8)
     withContext(Dispatchers.IO) {
-        val stream = openOutput() ?: error("Destination unavailable")
-        stream.use { it.write(payload) }
+        // Payload já materializado em RAM antes de abrir "wt"; se write, flush ou close falhar
+        // após a abertura, remove o destino já truncado/vazio sem mascarar a falha original.
+        var opened = false
+        try {
+            val stream = openOutput() ?: error("Destination unavailable")
+            opened = true
+            stream.use { output ->
+                output.write(payload)
+                output.flush()
+            }
+            opened = false
+        } catch (error: OutOfMemoryError) {
+            if (opened) runCatching { deleteDestination() }
+            throw error
+        } catch (error: Exception) {
+            if (opened) runCatching { deleteDestination() }
+            throw error
+        }
     }
     report
 }
@@ -213,6 +231,9 @@ fun HealthPanel(
                             writeDiagnosticJsonToUri(
                                 captureReport = { capture(appContext) },
                                 openOutput = { appContext.contentResolver.openOutputStream(uri, "wt") },
+                                deleteDestination = {
+                                    DocumentsContract.deleteDocument(appContext.contentResolver, uri)
+                                },
                             )
                         } catch (cancelled: CancellationException) {
                             throw cancelled
