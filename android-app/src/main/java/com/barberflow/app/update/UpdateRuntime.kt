@@ -895,8 +895,8 @@ object UpdateRuntime {
 
     /**
      * Reconcilia na abertura do app uma sessão `PackageInstaller` persistida antes de o processo morrer:
-     * abandona e limpa sessões instaladas/vencidas/retiradas ou já descartadas pelo sistema; restaura sessões
-     * ainda vivas para evitar sessão órfã e manter a tela coerente.
+     * abandona e limpa sessões instaladas/vencidas/retiradas ou órfãs sem `pendingConfirmIntent`; se ainda
+     * válida e sem oferta válida em cache, reoferece como `Available` preservando o APK no disco.
      */
     private fun reconcilePersistedInstallSession(appContext: Context) {
         var abandoned: AbandonedSession? = null
@@ -929,20 +929,18 @@ object UpdateRuntime {
                 }
                 return@synchronized
             }
-            val sessionStillExists = runCatching {
-                appContext.packageManager.packageInstaller.getSessionInfo(persisted.sessionId) != null
-            }.getOrDefault(true)
-            if (!sessionStillExists) {
-                runCatching { ActiveInstallSessionStore.clear(appContext) }
-                return@synchronized
-            }
-            activeSessionId = persisted.sessionId
-            activeInstallUpdate = persisted.update
-            rememberOfferStamp(persisted.update.versionCode, stamp)
+            // Após morte do processo/reinício não há pendingConfirmIntent: limpa e abandona a sessão órfã
+            // fora da trava, preservando o APK no disco e reoferecendo Available quando não há oferta válida
+            // no cache (se houver, hydrateCachedUpdate promove o cache logo em seguida).
+            runCatching { ActiveInstallSessionStore.clear(appContext) }
+            abandoned = AbandonedSession(target = appContext, previousId = persisted.sessionId, persistedId = -1)
             if (!isOperationRunningLocked() &&
+                validCachedOfferLocked(store) == null &&
                 (_state.value is UpdateCheckState.NotConfigured || _state.value is UpdateCheckState.Idle)
             ) {
-                _state.value = UpdateCheckState.AwaitingConfirmation(persisted.update)
+                rememberOfferStamp(persisted.update.versionCode, stamp)
+                _availableBannerUpdate.value = persisted.update
+                _state.value = UpdateCheckState.Available(persisted.update)
             }
         }
         abandonSessionsOutsideLock(abandoned)
@@ -1496,6 +1494,8 @@ object UpdateRuntime {
             }
             if (canInstallChecker(appContext)) {
                 beginDownloadVerifyAndInstallLocked(appContext, available)
+            } else {
+                _state.value = UpdateCheckState.NeedsPermission(available, permissionStillDenied = true)
             }
             null
         }

@@ -374,7 +374,7 @@ class UpdatePresentationTest {
 
     @Test(timeout = 30_000)
     fun `no state exposes technical jargon or browser references to the user`() {
-        val forbidden = listOf("url", "chave", "assinatura", "sha", "manifesto", "apk", "bytes", "http", "navegador", "browser")
+        val forbidden = listOf("url", "chave", "assinatura", "sha", "manifesto", "apk", "bytes", "http", "navegador", "browser", "download")
         val states = buildList<UpdateCheckState> {
             add(UpdateCheckState.NotConfigured)
             add(UpdateCheckState.Idle)
@@ -415,5 +415,9 @@ class UpdatePresentationTest {
                 }
             }
         }
+        assertEquals(
+            "Não deu certo: a internet falhou ao baixar a atualização.",
+            formatInstallFailureMessage(UpdateFailureReason.DOWNLOAD_NETWORK),
+        )
     }
 }

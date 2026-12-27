@@ -13,7 +13,9 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -85,16 +87,26 @@ internal fun rememberAskAlertsPermission(onAnswered: () -> Unit = {}): () -> Uni
     }
 }
 
+/** Costura de teste para simular indisponibilidade da tela de notificações nos ajustes do aparelho. */
+@Volatile
+internal var notificationSettingsOpener: (Context) -> Boolean = ::openAppNotificationSettings
+
 /** O botão "Ligar avisos": pergunta se o Android ainda deixa, senão abre a configuração do app. Nunca insiste sozinho. */
 @Composable
-internal fun rememberEnableAlerts(onAnswered: () -> Unit = {}): () -> Unit {
+internal fun rememberEnableAlerts(
+    onOpenSettingsFailed: () -> Unit = {},
+    onAnswered: () -> Unit = {},
+): () -> Unit {
     val context = LocalContext.current
     val ask = rememberAskAlertsPermission(onAnswered = onAnswered)
+    val currentOnOpenSettingsFailed by rememberUpdatedState(onOpenSettingsFailed)
     return remember(context, ask) {
         {
             when (currentAlertsAction(context, alertsEnabled = false)) {
                 AlertsAction.ASK -> ask()
-                AlertsAction.OPEN_SETTINGS -> openAppNotificationSettings(context)
+                AlertsAction.OPEN_SETTINGS -> if (!notificationSettingsOpener(context)) {
+                    currentOnOpenSettingsFailed()
+                }
                 AlertsAction.NONE -> Unit
             }
         }

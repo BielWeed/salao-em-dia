@@ -1474,7 +1474,8 @@ class UpdateRuntimeTest {
         assertNull("sessão expirada deve ser limpa", ActiveInstallSessionStore.read(app))
         assertEquals(UpdateCheckState.Available(valid7), UpdateRuntime.state.value)
 
-        // Controle: sessão persistida viva no PackageInstaller é restaurada e tem APK preservado.
+        // Controle: sessão persistida viva após morte do processo é abandonada (sem pendingConfirmIntent),
+        // limpa do disco e volta para Available(live9) preservando 9.apk quando não há oferta válida no cache.
         val (apk9, sha9) = writeCachedApk(9, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 9))
         val live9 = sampleUpdate(versionCode = 9, sha256 = sha9)
         val realSession = UpdateInstaller.install(app, apk9, expectedVersionCode = 9)
@@ -1486,9 +1487,38 @@ class UpdateRuntimeTest {
 
         UpdateRuntime.ensureStartupCleanup(app)
 
-        assertEquals(UpdateCheckState.AwaitingConfirmation(live9), UpdateRuntime.state.value)
-        assertTrue("APK da sessão viva restaurada deve ser mantido", apk9.exists())
-        assertNotNull(ActiveInstallSessionStore.read(app))
+        assertEquals(UpdateCheckState.Available(live9), UpdateRuntime.state.value)
+        assertEquals(live9, UpdateRuntime.availableBannerUpdate.value)
+        assertTrue("APK da sessão viva abandonada deve ser mantido", apk9.exists())
+        assertNull("sessão órfã deve ser limpa após morte do processo", ActiveInstallSessionStore.read(app))
+        assertNull(
+            "sessão órfã deve ser abandonada no PackageInstaller",
+            app.packageManager.packageInstaller.getSessionInfo(realSession),
+        )
+
+        // Controle 2: sessão persistida viva de v9 com v10 válida no cache abandona v9, apaga 9.apk,
+        // mantém 10.apk e promove Available(v10) em vez de voltar para a oferta mais velha.
+        val (apk10, sha10) = writeCachedApk(10, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 10))
+        val v10 = sampleUpdate(versionCode = 10, sha256 = sha10)
+        val realSessionWithCache = UpdateInstaller.install(app, apk9, expectedVersionCode = 9)
+        SharedPrefsUpdateCheckStore(app).writeCachedUpdate(v10, 3_000L)
+        ActiveInstallSessionStore.save(app, sessionId = realSessionWithCache, update = live9, createdAtMs = nowMs)
+        UpdateRuntime.resetForTest()
+        UpdateRuntime.configProvider = { testConfig }
+        UpdateRuntime.clockMillis = { nowMs }
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
+
+        UpdateRuntime.ensureStartupCleanup(app)
+
+        assertEquals(UpdateCheckState.Available(v10), UpdateRuntime.state.value)
+        assertEquals(v10, UpdateRuntime.availableBannerUpdate.value)
+        assertFalse("9.apk da sessão substituída por v10 deve ser apagado", apk9.exists())
+        assertTrue("10.apk válido em cache deve ser mantido", apk10.exists())
+        assertNull("sessão órfã de v9 deve ser limpa", ActiveInstallSessionStore.read(app))
+        assertNull(
+            "sessão órfã de v9 deve ser abandonada no PackageInstaller",
+            app.packageManager.packageInstaller.getSessionInfo(realSessionWithCache),
+        )
     }
 
     @Test(timeout = 30_000)

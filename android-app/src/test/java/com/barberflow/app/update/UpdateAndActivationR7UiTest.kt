@@ -15,6 +15,7 @@ import android.view.ViewGroup
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -28,6 +29,7 @@ import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotAlerts
 import com.barberflow.app.messaging.RobotWatchState
 import com.barberflow.app.messaging.RobotWatchdog
+import com.barberflow.app.messaging.notificationSettingsOpener
 import com.barberflow.app.messaging.robotLicenseProvider
 import com.barberflow.app.ui.FreshSandboxRunner
 import org.junit.After
@@ -70,6 +72,7 @@ class UpdateAndActivationR7UiTest {
     private val originalKeepAliveEnabled = KeepAlive.enabled
     private val originalKeepAliveStarter = KeepAlive.starter
     private val originalWatchdogBackground = RobotWatchdog.background
+    private val originalNotificationSettingsOpener = notificationSettingsOpener
 
     private var controller: ActivityController<MainActivity>? = null
     private lateinit var testConfig: UpdateConfiguration
@@ -131,6 +134,7 @@ class UpdateAndActivationR7UiTest {
         KeepAlive.enabled = originalKeepAliveEnabled
         KeepAlive.starter = originalKeepAliveStarter
         RobotWatchdog.background = originalWatchdogBackground
+        notificationSettingsOpener = originalNotificationSettingsOpener
 
         notifications.cancelAll()
         notifications.deleteNotificationChannel(UpdateNotification.CHANNEL_ID)
@@ -314,6 +318,66 @@ class UpdateAndActivationR7UiTest {
         second.resume()
         awaitCondition(secondActivity) { texts(secondActivity).none { it.contains(UPDATE_ALERTS_OFF_TEXT) } }
         doesNotShow(secondActivity, UPDATE_ALERTS_OFF_TEXT, UPDATE_ALERTS_ACTION_LABEL)
+    }
+
+    @Test(timeout = 30_000)
+    fun `L4 UpdatePanel shows assertive error when opening notification settings fails and clears it when alerts return`() {
+        context.getSharedPreferences("onboarding", Context.MODE_PRIVATE).edit().putBoolean("completed", true).commit()
+        notifications.deleteNotificationChannel(UpdateNotification.CHANNEL_ID)
+        notifications.createNotificationChannel(
+            NotificationChannel(
+                UpdateNotification.CHANNEL_ID,
+                UpdateNotification.CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_NONE,
+            ),
+        )
+        notificationSettingsOpener = { false }
+        try {
+            val started = Robolectric.buildActivity(MainActivity::class.java, MainActivity.openUpdatesIntent(context)).setup()
+            controller = started
+            val activity = started.get()
+            shows(activity, "Versão do app", UPDATE_ALERTS_OFF_TEXT, UPDATE_ALERTS_ACTION_LABEL)
+            doesNotShow(activity, UPDATE_ALERTS_SETTINGS_UNAVAILABLE_TEXT)
+
+            click(activity, UPDATE_ALERTS_ACTION_LABEL)
+            shows(activity, UPDATE_ALERTS_SETTINGS_UNAVAILABLE_TEXT)
+            assertNull("opener com falha não deve iniciar tela externa", shadowOf(activity).nextStartedActivity)
+            val errorNode = roots(activity)
+                .flatMap { it.walk().toList() }
+                .firstOrNull { node ->
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any {
+                        it.text == UPDATE_ALERTS_SETTINGS_UNAVAILABLE_TEXT
+                    }
+                }
+            assertNotNull("erro ao abrir ajustes deve estar na árvore semântica", errorNode)
+            assertEquals(
+                LiveRegionMode.Assertive,
+                errorNode!!.config.getOrNull(SemanticsProperties.LiveRegion),
+            )
+
+            // Ao reativar os alertas e voltar (ON_RESUME), aviso e erro desaparecem.
+            started.pause()
+            settle(activity)
+            notifications.deleteNotificationChannel(UpdateNotification.CHANNEL_ID)
+            started.resume()
+            awaitCondition(activity) { texts(activity).none { it.contains(UPDATE_ALERTS_OFF_TEXT) } }
+            doesNotShow(
+                activity,
+                UPDATE_ALERTS_OFF_TEXT,
+                UPDATE_ALERTS_SETTINGS_UNAVAILABLE_TEXT,
+                UPDATE_ALERTS_ACTION_LABEL,
+            )
+
+            // Se os alertas voltarem a ficar desligados, o erro antigo não reaparece (foi resetado).
+            started.pause()
+            settle(activity)
+            shadowOf(notifications).setNotificationsEnabled(false)
+            started.resume()
+            shows(activity, UPDATE_ALERTS_OFF_TEXT, UPDATE_ALERTS_ACTION_LABEL)
+            doesNotShow(activity, UPDATE_ALERTS_SETTINGS_UNAVAILABLE_TEXT)
+        } finally {
+            notificationSettingsOpener = originalNotificationSettingsOpener
+        }
     }
 
     @Test(timeout = 30_000)

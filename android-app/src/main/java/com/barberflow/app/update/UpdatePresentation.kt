@@ -67,6 +67,9 @@ internal const val UPDATE_ALERTS_OFF_TEXT =
 
 internal const val UPDATE_ALERTS_ACTION_LABEL = "Ligar avisos"
 
+internal const val UPDATE_ALERTS_SETTINGS_UNAVAILABLE_TEXT =
+    "Não foi possível abrir os ajustes de avisos. Abra Configurações › Apps › Salão em Dia › Notificações."
+
 /** Mensagem interna lançada por [UpdateVerifier.verify] quando a verificação de segurança falha. */
 private const val VERIFIER_REJECTION_MESSAGE = "Update manifest rejected"
 
@@ -204,7 +207,7 @@ internal fun formatDownloadProgress(bytesDownloaded: Long, totalBytes: Long?): P
 /** Formata falha de download/instalação no padrão "Não deu certo: <motivo simples>". */
 internal fun formatInstallFailureMessage(reason: UpdateFailureReason): String {
     val detail = when (reason) {
-        UpdateFailureReason.DOWNLOAD_NETWORK -> "a internet falhou durante o download."
+        UpdateFailureReason.DOWNLOAD_NETWORK -> "a internet falhou ao baixar a atualização."
         UpdateFailureReason.DOWNLOAD_UNAVAILABLE ->
             "o arquivo da atualização não está disponível agora. Toque em Tentar de novo para procurar outra vez."
         UpdateFailureReason.DOWNLOAD_TIMEOUT -> "demorou demais para baixar."

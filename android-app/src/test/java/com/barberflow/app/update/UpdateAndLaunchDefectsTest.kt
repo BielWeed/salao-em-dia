@@ -550,14 +550,33 @@ class UpdateAndLaunchDefectsTest : CacaK4UpdateBase() {
             assertNotNull(store.readPendingPermissionReturn())
         }
 
-        // 2) Permissao negada na volta: nao comeca nada e apaga a marca (liberar depois tambem nao comeca).
+        // 2) Permissao negada na volta apos morte do processo: orienta que ainda nao foi liberada, apaga a marca
+        //    e preserva o aviso na rotacao sem auto-baixar (nem mesmo se o processo morrer de novo e depois liberar).
         requestPermissionFor(v52)
         simulateProcessDeath(clock + 2 * 60_000L, canInstall = false, installCalls = installCalls, downloadCalls = downloadCalls)
         UpdateRuntime.onResumeInUpdatePanel(app)
+        assertEquals(
+            UpdateCheckState.NeedsPermission(v52, permissionStillDenied = true),
+            UpdateRuntime.state.value,
+        )
         assertNull("permissao negada consome/apaga a marca", store.readPendingPermissionReturn())
-        UpdateRuntime.canInstallChecker = { true }
+        assertEquals(0, downloadCalls.get())
+        assertEquals(0, installCalls.get())
+        UpdateRuntime.onPauseInUpdatePanel()
         UpdateRuntime.onResumeInUpdatePanel(app)
         Thread.sleep(200)
+        assertEquals(
+            UpdateCheckState.NeedsPermission(v52, permissionStillDenied = true),
+            UpdateRuntime.state.value,
+        )
+        assertEquals(0, downloadCalls.get())
+        assertEquals(0, installCalls.get())
+        simulateProcessDeath(clock + 60_000L, canInstall = true, installCalls = installCalls, downloadCalls = downloadCalls)
+        UpdateRuntime.ensureStartupCleanup(app)
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        Thread.sleep(200)
+        assertEquals(UpdateCheckState.Available(v52), UpdateRuntime.state.value)
+        assertEquals(0, downloadCalls.get())
         assertEquals(0, installCalls.get())
 
         // 3) Oferta trocada para v53 antes da volta: nao comeca nada e apaga a marca.

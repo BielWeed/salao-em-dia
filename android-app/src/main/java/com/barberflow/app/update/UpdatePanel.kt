@@ -69,18 +69,28 @@ fun UpdatePanel() {
     var updateAlertsEnabled by remember(context) {
         mutableStateOf(true)
     }
+    var alertsSettingsUnavailable by remember(context) {
+        mutableStateOf(false)
+    }
     LaunchedEffect(context) {
-        updateAlertsEnabled = withContext(Dispatchers.IO) {
+        val enabled = withContext(Dispatchers.IO) {
             UpdateNotification.areAlertsEnabled(context)
         }
+        updateAlertsEnabled = enabled
+        if (enabled) alertsSettingsUnavailable = false
     }
-    val enableAlerts = rememberEnableAlerts {
-        scope.launch {
-            updateAlertsEnabled = withContext(Dispatchers.IO) {
-                UpdateNotification.areAlertsEnabled(context)
+    val enableAlerts = rememberEnableAlerts(
+        onOpenSettingsFailed = { alertsSettingsUnavailable = true },
+        onAnswered = {
+            scope.launch {
+                val enabled = withContext(Dispatchers.IO) {
+                    UpdateNotification.areAlertsEnabled(context)
+                }
+                updateAlertsEnabled = enabled
+                if (enabled) alertsSettingsUnavailable = false
             }
-        }
-    }
+        },
+    )
 
     LaunchedEffect(Unit) {
         try {
@@ -99,9 +109,11 @@ fun UpdatePanel() {
                 Lifecycle.Event.ON_RESUME -> {
                     val resumeEpoch = UpdateRuntime.markPanelResumed()
                     scope.launch {
-                        updateAlertsEnabled = withContext(Dispatchers.IO) {
+                        val enabled = withContext(Dispatchers.IO) {
                             UpdateNotification.areAlertsEnabled(context)
                         }
+                        updateAlertsEnabled = enabled
+                        if (enabled) alertsSettingsUnavailable = false
                     }
                     scope.launch {
                         UpdateRuntime.onResumeInUpdatePanelFromUi(context, resumeEpoch)
@@ -130,6 +142,7 @@ fun UpdatePanel() {
             presentation = presentation,
             statusLiveRegion = statusLiveRegion(state),
             showAlertsOffNotice = showUpdateAlertsOffNotice(updateAlertsEnabled),
+            alertsSettingsUnavailable = alertsSettingsUnavailable,
             onEnableAlerts = enableAlerts,
         )
 
@@ -205,6 +218,7 @@ private fun UpdateVersionCard(
     presentation: UpdatePresentation,
     statusLiveRegion: LiveRegionMode?,
     showAlertsOffNotice: Boolean,
+    alertsSettingsUnavailable: Boolean,
     onEnableAlerts: () -> Unit,
 ) {
     val dotColor = statusDotColor(presentation.statusTone)
@@ -301,6 +315,16 @@ private fun UpdateVersionCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (alertsSettingsUnavailable) {
+                        Text(
+                            text = UPDATE_ALERTS_SETTINGS_UNAVAILABLE_TEXT,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier
+                                .padding(top = 6.dp)
+                                .semantics { liveRegion = LiveRegionMode.Assertive },
+                        )
+                    }
                     TextButton(
                         onClick = onEnableAlerts,
                         modifier = Modifier.heightIn(min = 48.dp),
