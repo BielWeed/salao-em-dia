@@ -694,7 +694,10 @@ fun RoboGuiaScreen(
                                             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                         )
                                         OutlinedButton(
-                                            onClick = { tentativaLicenca++ },
+                                            onClick = {
+                                                licencaErro = false
+                                                tentativaLicenca++
+                                            },
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .heightIn(min = 48.dp),

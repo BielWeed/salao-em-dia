@@ -141,7 +141,7 @@ internal fun GuiaAllDoneBannerCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .semantics { liveRegion = LiveRegionMode.Polite },
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
         shape = GuiaCardShape,
         color = GuiaAllDoneBannerBackground,
         border = BorderStroke(1.dp, GuiaAllDoneBannerBorder),

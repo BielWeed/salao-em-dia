@@ -419,6 +419,11 @@ class UiA11yEstados0598Test : ClientesSheetHarness() {
             it.config.getOrNull(SemanticsProperties.LiveRegion) == LiveRegionMode.Polite
         }
         assertNotNull("esperava LiveRegionMode.Polite em GuiaAllDoneBannerCard", politeNode)
+        val politeTexts = politeNode!!.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+        assertTrue(
+            "nó LiveRegionMode.Polite precisa conter o título 'Tudo pronto!' e o corpo; textos=$politeTexts",
+            politeTexts.contains("Tudo pronto!") && politeTexts.contains("Robô ligado e respondendo."),
+        )
     }
 
     // ---- 6. Headings nos 4 títulos de seção ----
