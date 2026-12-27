@@ -118,10 +118,16 @@ internal class RobotAlerts(
             val notification = build(kind, resumeAt, current, channel, zoneOverride)
             deliver(notification)
             // Só marca depois de entregar: uma falha do sistema não deixa estado preso nem gasta a guarda de som.
+            val effectiveRings = rings && isChannelAudible(context, channel)
+            val soundAt = when {
+                effectiveRings -> current
+                lastSound > current -> 0L
+                else -> null
+            }
             state.recordActiveAlert(
                 kind = kind.name,
-                resumeAt = resumeAt ?: 0L,
-                soundAt = if (rings) current else null,
+                resumeAt = if (kind == RobotAlertKind.PAUSA_HORA) resumeAt ?: 0L else 0L,
+                soundAt = soundAt,
             )
             true
         } catch (error: Exception) {
@@ -453,6 +459,20 @@ internal class RobotAlerts(
                 NotificationManager.IMPORTANCE_NONE
         } catch (_: Exception) {
             false
+        }
+
+        /**
+         * O canal ainda pode tocar som (`importance >= IMPORTANCE_DEFAULT`)? Canal que ainda não existe, ou uma falha ao
+         * perguntar ao sistema, contam como audíveis: na dúvida, mantém a guarda de som como sempre manteve.
+         */
+        internal fun isChannelAudible(context: Context, channelId: String): Boolean = try {
+            context.getSystemService(NotificationManager::class.java)
+                ?.getNotificationChannel(channelId)
+                ?.importance
+                ?.let { it >= NotificationManager.IMPORTANCE_DEFAULT }
+                ?: true
+        } catch (_: Exception) {
+            true
         }
 
         /**
