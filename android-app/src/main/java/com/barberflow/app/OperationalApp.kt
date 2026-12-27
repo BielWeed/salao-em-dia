@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -170,6 +171,7 @@ fun OperationalApp(
     openTab: MainTab? = null,
     openRoboGuiaRequest: Int = 0,
     openBateriaRequest: Int = 0,
+    onInitialStateConsumed: () -> Unit = {},
 ) {
     val defaultFlows = remember(db) { OperationalDataFlows.from(db) }
     OperationalApp(
@@ -182,6 +184,7 @@ fun OperationalApp(
         openTab = openTab,
         openRoboGuiaRequest = openRoboGuiaRequest,
         openBateriaRequest = openBateriaRequest,
+        onInitialStateConsumed = onInitialStateConsumed,
     )
 }
 
@@ -196,6 +199,7 @@ internal fun OperationalApp(
     openTab: MainTab? = null,
     openRoboGuiaRequest: Int = 0,
     openBateriaRequest: Int = 0,
+    onInitialStateConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val executionState = rememberOperationalExecutionState()
@@ -253,6 +257,12 @@ internal fun OperationalApp(
     val onboardingPreferences = remember { context.getSharedPreferences("onboarding", android.content.Context.MODE_PRIVATE) }
     var nav by rememberSaveable(stateSaver = AppNavigationState.Saver) {
         mutableStateOf(initialState ?: AppNavigationState(showOnboarding = !onboardingPreferences.getBoolean("completed", false)))
+    }
+    // Só limpa o destino inicial pendente da MainActivity depois que `nav` foi montado (nunca enquanto DadosDanificadosTela ocupa a tela).
+    val hadInitialState = remember { initialState != null }
+    val currentOnInitialStateConsumed by rememberUpdatedState(onInitialStateConsumed)
+    LaunchedEffect(Unit) {
+        if (hadInitialState) currentOnInitialStateConsumed()
     }
     // Sobrevive à recriação (e a erro temporário de leitura) para atender cada aviso uma vez só.
     var handledOpenUpdatesRequest by rememberSaveable { mutableIntStateOf(0) }
@@ -1133,7 +1143,8 @@ internal suspend fun eraseAllLocalData(
             afterErase()
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Throwable) {
+        } catch (error: Exception) {
+            Log.w("OperationalApp", "afterErase falhou: ${error.javaClass.simpleName}")
         }
         completion
     }

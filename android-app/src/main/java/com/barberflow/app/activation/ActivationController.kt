@@ -1,5 +1,6 @@
 package com.barberflow.app.activation
 
+import android.util.Log
 import com.barberflow.app.licensing.LicenseVerifier
 import com.barberflow.app.licensing.VerifiedLicense
 import com.barberflow.licensing.DeviceCode
@@ -580,12 +581,18 @@ class ActivationController internal constructor(
     private fun loadClock() {
         val loaded = try {
             clockStore.read()
-        } catch (_: Exception) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w("ActivationController", "falha ao ler relógio/salto: ${error.javaClass.simpleName}")
             null // ilegível = ausente
         }
         val loadedJump = try {
             clockStore.readPendingJump()
-        } catch (_: Exception) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w("ActivationController", "falha ao ler relógio/salto: ${error.javaClass.simpleName}")
             null // ilegível = ausente
         }
         synchronized(clockStateLock) {

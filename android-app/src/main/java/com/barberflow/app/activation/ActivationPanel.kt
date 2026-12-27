@@ -4,6 +4,7 @@ import com.barberflow.app.BuildConfig
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -152,6 +153,9 @@ internal fun activationDeviceCodeHint(playDistribution: Boolean): String =
 internal const val ACTIVATION_NO_DEVICE_CODE_HINT =
     "Sem o código deste aparelho, não dá para ativar agora. Feche e abra o app de novo ou reinicie o celular."
 
+internal fun hasVisibleActivationChars(text: String): Boolean =
+    text.any { !(it.isWhitespace() || Character.isSpaceChar(it) || it.isISOControl() || it.category == CharCategory.FORMAT) }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ActivationPanel(
@@ -297,6 +301,7 @@ fun ActivationPanel(
         if (!permanent && (deviceCode != null || playDistribution)) {
             OutlinedTextField(
                 value = input,
+                enabled = !busy,
                 onValueChange = {
                     if (it != input) {
                         input = it
@@ -327,7 +332,7 @@ fun ActivationPanel(
             ) {
                 OutlinedButton(enabled = !busy, onClick = {
                     val pasted = clipboard.getText()?.text.orEmpty()
-                    if (pasted.isBlank()) {
+                    if (!hasVisibleActivationChars(pasted)) {
                         feedback = "Nada para colar. Copie o código de ativação primeiro."
                         feedbackIsError = true
                     } else {
@@ -336,10 +341,10 @@ fun ActivationPanel(
                         feedbackIsError = false
                     }
                 }) { Text("Colar") }
-                Button(enabled = !busy && input.isNotBlank(), onClick = ativar@{
+                Button(enabled = !busy && hasVisibleActivationChars(input), onClick = ativar@{
                     val active = controller ?: return@ativar
                     val candidate = input
-                    if (busy || candidate.isBlank()) return@ativar
+                    if (busy || !hasVisibleActivationChars(candidate)) return@ativar
                     val attemptId = ActivationUiAttemptState.start()
                     pendingAttemptId = attemptId
                     busy = true
@@ -363,8 +368,9 @@ fun ActivationPanel(
                                                     reconcileRobotExtras(appContext)
                                                 } catch (cancelled: CancellationException) {
                                                     throw cancelled
-                                                } catch (_: Exception) {
+                                                } catch (error: Exception) {
                                                     // Melhor esforço: a ativação já foi gravada e a próxima abertura reconcilia.
+                                                    Log.w("ActivationPanel", "reconciliação pós-ativação falhou: ${error.javaClass.simpleName}")
                                                 }
                                             }
                                         }

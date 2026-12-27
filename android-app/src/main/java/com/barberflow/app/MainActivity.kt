@@ -18,6 +18,7 @@ import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import dagger.hilt.android.AndroidEntryPoint
+import java.util.UUID
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -29,6 +30,7 @@ class MainActivity : ComponentActivity() {
     private var openBateriaRequest by mutableIntStateOf(0)
     private var openTabRequest by mutableIntStateOf(0)
     private var openTabName by mutableStateOf<String?>(null)
+    private var pendingInitialDestinationKey by mutableStateOf<String?>(null)
     private var consumedNotificationKey: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,21 +43,20 @@ class MainActivity : ComponentActivity() {
             openBateriaRequest = savedInstanceState.getInt(STATE_OPEN_BATERIA_REQUEST, 0)
             openTabRequest = savedInstanceState.getInt(STATE_OPEN_TAB_REQUEST, 0)
             openTabName = savedInstanceState.getString(STATE_OPEN_TAB_NAME)
+            pendingInitialDestinationKey = savedInstanceState.getString(STATE_PENDING_INITIAL_DESTINATION)
             consumedNotificationKey = savedInstanceState.getString(STATE_CONSUMED_NOTIFICATION_KEY)
         }
         val request = readNotificationRequest(intent, checkHistoryFlag = true)
-        val initialOpenUpdates = savedInstanceState == null && request?.openUpdates == true
-        val initialOpenActivation = savedInstanceState == null && request?.openActivation == true
-        val initialOpenRoboGuia = savedInstanceState == null && request?.openRoboGuia == true
-        val initialOpenBateria = savedInstanceState == null && request?.openBateria == true
-        val initialOpenTab = if (savedInstanceState == null) request?.openTab else null
         if (request != null) {
             clearNotificationExtras(intent)
             if (savedInstanceState == null || request.key != consumedNotificationKey) {
                 consumedNotificationKey = request.key
-                // Após morte de processo (savedInstanceState != null), OperationalApp restaura `nav` salvo
-                // e ignora `initialDestination`: o destino precisa chegar pelos contadores de pedido.
-                if (savedInstanceState != null) {
+                if (savedInstanceState == null) {
+                    // Persiste o destino inicial até OperationalApp montar `nav` (evita perder o destino ao girar sobre DadosDanificadosTela).
+                    pendingInitialDestinationKey = encodeInitialDestination(request)
+                } else {
+                    // Após morte de processo (savedInstanceState != null), OperationalApp restaura `nav` salvo
+                    // e ignora `initialDestination`: o destino precisa chegar pelos contadores de pedido.
                     applyNotificationRequest(request)
                 }
             }
@@ -77,20 +78,18 @@ class MainActivity : ComponentActivity() {
         setContent {
             AppEntry(
                 db = database,
-                initialDestination = when {
-                    initialOpenUpdates -> Destination.InstalacaoItem(InstallItem.ATUALIZACOES)
-                    initialOpenActivation -> Destination.InstalacaoItem(InstallItem.ATIVACAO)
-                    initialOpenRoboGuia -> Destination.RoboGuia
-                    initialOpenBateria -> Destination.Bateria
-                    initialOpenTab != null -> Destination.Tab(initialOpenTab)
-                    else -> null
-                },
+                initialDestination = decodeInitialDestination(pendingInitialDestinationKey),
                 openUpdatesRequest = openUpdatesRequest,
                 openActivationRequest = openActivationRequest,
                 openTabRequest = openTabRequest,
                 openTab = openTabName?.let { name -> MainTab.entries.firstOrNull { it.name == name } },
                 openRoboGuiaRequest = openRoboGuiaRequest,
                 openBateriaRequest = openBateriaRequest,
+                onInitialStateConsumed = {
+                    if (pendingInitialDestinationKey != null) {
+                        pendingInitialDestinationKey = null
+                    }
+                },
             )
         }
     }
@@ -103,10 +102,12 @@ class MainActivity : ComponentActivity() {
         outState.putInt(STATE_OPEN_BATERIA_REQUEST, openBateriaRequest)
         outState.putInt(STATE_OPEN_TAB_REQUEST, openTabRequest)
         outState.putString(STATE_OPEN_TAB_NAME, openTabName)
+        outState.putString(STATE_PENDING_INITIAL_DESTINATION, pendingInitialDestinationKey)
         outState.putString(STATE_CONSUMED_NOTIFICATION_KEY, consumedNotificationKey)
     }
 
     private fun applyNotificationRequest(request: NotificationRequest) {
+        pendingInitialDestinationKey = null
         if (request.openUpdates) {
             openUpdatesRequest += 1
         }
@@ -132,7 +133,13 @@ class MainActivity : ComponentActivity() {
         private const val STATE_OPEN_BATERIA_REQUEST = "open_bateria_request"
         private const val STATE_OPEN_TAB_REQUEST = "open_tab_request"
         private const val STATE_OPEN_TAB_NAME = "open_tab_name"
+        private const val STATE_PENDING_INITIAL_DESTINATION = "pending_initial_destination"
         private const val STATE_CONSUMED_NOTIFICATION_KEY = "consumed_notification_key"
+        private const val INITIAL_DEST_UPDATES = "UPDATES"
+        private const val INITIAL_DEST_ACTIVATION = "ACTIVATION"
+        private const val INITIAL_DEST_ROBO_GUIA = "ROBO_GUIA"
+        private const val INITIAL_DEST_BATERIA = "BATERIA"
+        private const val INITIAL_DEST_TAB_PREFIX = "TAB:"
 
         private data class NotificationRequest(
             val openUpdates: Boolean,
@@ -141,9 +148,31 @@ class MainActivity : ComponentActivity() {
             val openBateria: Boolean,
             val openTab: MainTab?,
             val dataString: String?,
+            val token: String?,
         ) {
             val key: String
-                get() = "u=$openUpdates|a=$openActivation|r=$openRoboGuia|b=$openBateria|t=${openTab?.name.orEmpty()}|d=${dataString.orEmpty()}"
+                get() = "u=$openUpdates|a=$openActivation|r=$openRoboGuia|b=$openBateria|t=${openTab?.name.orEmpty()}|d=${dataString.orEmpty()}|k=${token.orEmpty()}"
+        }
+
+        private fun encodeInitialDestination(request: NotificationRequest): String? = when {
+            request.openUpdates -> INITIAL_DEST_UPDATES
+            request.openActivation -> INITIAL_DEST_ACTIVATION
+            request.openRoboGuia -> INITIAL_DEST_ROBO_GUIA
+            request.openBateria -> INITIAL_DEST_BATERIA
+            request.openTab != null -> "$INITIAL_DEST_TAB_PREFIX${request.openTab.name}"
+            else -> null
+        }
+
+        private fun decodeInitialDestination(raw: String?): Destination? = when {
+            raw == INITIAL_DEST_UPDATES -> Destination.InstalacaoItem(InstallItem.ATUALIZACOES)
+            raw == INITIAL_DEST_ACTIVATION -> Destination.InstalacaoItem(InstallItem.ATIVACAO)
+            raw == INITIAL_DEST_ROBO_GUIA -> Destination.RoboGuia
+            raw == INITIAL_DEST_BATERIA -> Destination.Bateria
+            raw != null && raw.startsWith(INITIAL_DEST_TAB_PREFIX) -> {
+                val tabName = raw.removePrefix(INITIAL_DEST_TAB_PREFIX)
+                MainTab.entries.firstOrNull { it.name == tabName }?.let { Destination.Tab(it) }
+            }
+            else -> null
         }
 
         private fun readNotificationRequest(intent: Intent?, checkHistoryFlag: Boolean): NotificationRequest? {
@@ -166,6 +195,7 @@ class MainActivity : ComponentActivity() {
                 openBateria = openBateria,
                 openTab = openTab,
                 dataString = intent.dataString,
+                token = intent.getStringExtra(EXTRA_NOTIFICATION_TOKEN),
             )
         }
 
@@ -175,12 +205,14 @@ class MainActivity : ComponentActivity() {
             intent?.removeExtra(EXTRA_OPEN_ROBO_GUIA)
             intent?.removeExtra(EXTRA_OPEN_BATERIA)
             intent?.removeExtra(EXTRA_OPEN_TAB)
+            intent?.removeExtra(EXTRA_NOTIFICATION_TOKEN)
         }
 
         const val EXTRA_OPEN_UPDATES: String = "com.salaoemdia.app.EXTRA_OPEN_UPDATES"
         const val EXTRA_OPEN_ACTIVATION: String = "com.salaoemdia.app.EXTRA_OPEN_ACTIVATION"
         const val EXTRA_OPEN_ROBO_GUIA: String = "com.salaoemdia.app.EXTRA_OPEN_ROBO_GUIA"
         const val EXTRA_OPEN_BATERIA: String = "com.salaoemdia.app.EXTRA_OPEN_BATERIA"
+        const val EXTRA_NOTIFICATION_TOKEN: String = "com.salaoemdia.app.EXTRA_NOTIFICATION_TOKEN"
 
         /** Nome de uma aba ([MainTab.name]) que a notificação quer abrir (Clientes para o pedido do barbeiro, Hoje para horários). */
         const val EXTRA_OPEN_TAB: String = "com.barberflow.app.EXTRA_OPEN_TAB"
@@ -189,6 +221,7 @@ class MainActivity : ComponentActivity() {
         fun openTabIntent(context: Context, tab: MainTab, data: Uri? = null): Intent =
             Intent(context, MainActivity::class.java)
                 .putExtra(EXTRA_OPEN_TAB, tab.name)
+                .putExtra(EXTRA_NOTIFICATION_TOKEN, UUID.randomUUID().toString())
                 .setData(data)
                 .addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -209,6 +242,7 @@ class MainActivity : ComponentActivity() {
         fun openUpdatesIntent(context: Context): Intent =
             Intent(context, MainActivity::class.java)
                 .putExtra(EXTRA_OPEN_UPDATES, true)
+                .putExtra(EXTRA_NOTIFICATION_TOKEN, UUID.randomUUID().toString())
                 .setData(notificationUri(null, "update"))
                 .addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -222,6 +256,7 @@ class MainActivity : ComponentActivity() {
         fun openActivationIntent(context: Context, source: String? = null): Intent =
             Intent(context, MainActivity::class.java)
                 .putExtra(EXTRA_OPEN_ACTIVATION, true)
+                .putExtra(EXTRA_NOTIFICATION_TOKEN, UUID.randomUUID().toString())
                 .setData(notificationUri(source, "activation"))
                 .addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -235,6 +270,7 @@ class MainActivity : ComponentActivity() {
         fun openRoboGuiaIntent(context: Context, source: String? = null): Intent =
             Intent(context, MainActivity::class.java)
                 .putExtra(EXTRA_OPEN_ROBO_GUIA, true)
+                .putExtra(EXTRA_NOTIFICATION_TOKEN, UUID.randomUUID().toString())
                 .setData(notificationUri(source, "robo-guia"))
                 .addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -248,6 +284,7 @@ class MainActivity : ComponentActivity() {
         fun openBateriaIntent(context: Context): Intent =
             Intent(context, MainActivity::class.java)
                 .putExtra(EXTRA_OPEN_BATERIA, true)
+                .putExtra(EXTRA_NOTIFICATION_TOKEN, UUID.randomUUID().toString())
                 .setData(notificationUri(null, "battery"))
                 .addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or

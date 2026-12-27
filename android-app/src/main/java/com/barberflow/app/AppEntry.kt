@@ -57,6 +57,8 @@ internal suspend fun runAppBootSteps(appContext: Context) {
     runBootStep("BlindWindowNotice.retryPending") {
         if (MessagingSettings(appContext).operationalEnabled) {
             BlindWindowNotice(appContext).retryPending()
+        } else {
+            BlindWindowNotice(appContext).clear()
         }
     }
     // Se o app abriu já na versão avisada (ou superior), limpa a notificação de atualização da bandeja.
@@ -86,6 +88,8 @@ internal fun runAppResumeSteps(appContext: Context) {
     runBootStep("BlindWindowNotice.retryPending") {
         if (MessagingSettings(appContext).operationalEnabled) {
             BlindWindowNotice(appContext).retryPending()
+        } else {
+            BlindWindowNotice(appContext).clear()
         }
     }
     runBootStep("UpdateBackgroundCheck.ensureAlarmArmed") {
@@ -110,6 +114,7 @@ fun AppEntry(
     openTab: MainTab? = null,
     openRoboGuiaRequest: Int = 0,
     openBateriaRequest: Int = 0,
+    onInitialStateConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext ?: context
@@ -160,6 +165,7 @@ fun AppEntry(
             openTab = openTab,
             openRoboGuiaRequest = openRoboGuiaRequest,
             openBateriaRequest = openBateriaRequest,
+            onInitialStateConsumed = onInitialStateConsumed,
         )
     }
 }

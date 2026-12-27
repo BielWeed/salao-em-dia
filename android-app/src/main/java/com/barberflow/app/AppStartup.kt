@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
+import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.WhatsAppNotificationService
@@ -76,7 +77,9 @@ internal object AppStartup {
             val component = componentName.flattenToString()
             try {
                 requestRebindRequester(componentName)
-            } catch (_: RuntimeException) { }
+            } catch (error: RuntimeException) {
+                Log.w("AppStartup", "requestRebind falhou: ${error.javaClass.simpleName}")
+            }
             if (!playDistribution()) {
                 try {
                     if (context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED) {
@@ -91,7 +94,9 @@ internal object AppStartup {
                             Settings.Secure.putString(resolver, "enabled_notification_listeners", withSelf)
                         }
                     }
-                } catch (_: RuntimeException) { }
+                } catch (error: RuntimeException) {
+                    Log.w("AppStartup", "toggle do listener falhou: ${error.javaClass.simpleName}")
+                }
             }
         }
     }

@@ -181,7 +181,8 @@ class UpdateNotificationNavigationTest {
     @Test(timeout = 30_000)
     fun `recreating with a copy of the same already-consumed notification intent does not re-open the destination`() {
         context.getSharedPreferences("onboarding", Context.MODE_PRIVATE).edit().putBoolean("completed", false).commit()
-        val started = Robolectric.buildActivity(MainActivity::class.java, MainActivity.openUpdatesIntent(context)).setup()
+        val originalUpdatesIntent = MainActivity.openUpdatesIntent(context)
+        val started = Robolectric.buildActivity(MainActivity::class.java, Intent(originalUpdatesIntent)).setup()
         controller = started
         val activity = started.get()
 
@@ -198,7 +199,7 @@ class UpdateNotificationNavigationTest {
         controller = null
         val recreatedController = Robolectric.buildActivity(
             MainActivity::class.java,
-            MainActivity.openUpdatesIntent(context),
+            Intent(originalUpdatesIntent),
         ).setup(savedState)
         controller = recreatedController
         val recreated = recreatedController.get()

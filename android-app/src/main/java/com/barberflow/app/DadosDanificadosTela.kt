@@ -114,19 +114,22 @@ internal fun DadosDanificadosTela(
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (erro: Throwable) {
+                    } catch (erro: Exception) {
                         novaFalha = vistaAtual to falha(erro)
                     }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (erro: Throwable) {
+            } catch (erro: Exception) {
                 val atual = BancoDanificado.observar(context).value ?: vista
                 novaFalha = atual to falha(erro)
             } finally {
-                withContext(NonCancellable + Dispatchers.Main) {
-                    if (novaFalha != null) SaidaDoDano.falha = novaFalha
-                    SaidaDoDano.emCurso = false
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    try {
+                        if (novaFalha != null) SaidaDoDano.falha = novaFalha
+                    } finally {
+                        SaidaDoDano.emCurso = false
+                    }
                 }
             }
         }
