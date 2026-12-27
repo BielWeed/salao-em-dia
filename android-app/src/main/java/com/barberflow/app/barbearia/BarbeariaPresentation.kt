@@ -17,7 +17,7 @@ private val BARBEARIA_LOCALE_PT_BR: Locale = Locale.forLanguageTag("pt-BR")
 private val CATALOG_COMBINING_DIACRITICS = Regex("\\p{InCombiningDiacriticalMarks}+")
 private val CATALOG_WHITESPACE = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 private val CATALOG_INVISIBLE_MARKS = Regex(
-    "[\\u200B-\\u200F\\uFEFF\\u202A-\\u202E\\u2066-\\u2069\\uFE0E\\uFE0F\\u20E3]+",
+    "[\\u00AD\\u061C\\u200B-\\u200F\\u202A-\\u202E\\u2060\\u2063\\u2066-\\u2069\\uFE0E\\uFE0F\\u20E3\\uFEFF]+",
 )
 private const val STATUS_CONFIRMED = "CONFIRMED"
 

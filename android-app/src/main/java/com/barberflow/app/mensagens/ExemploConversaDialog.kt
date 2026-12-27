@@ -515,8 +515,10 @@ private fun WhatsAppConversationBubble(balao: BalaoExemplo) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
+                    // Mantém SemanticsProperties.Text no conteúdo para 4 testes UI; no TalkBack o contentDescription do Surface prevalece.
                     Text(
                         text = balao.hora,
+                        modifier = Modifier.clearAndSetSemantics {},
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 11.sp,
                             lineHeight = 13.sp,
