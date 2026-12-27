@@ -1,8 +1,10 @@
 package com.barberflow.licensetool
 
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.charset.Charset
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -116,12 +118,38 @@ class KeyVault internal constructor(
             )
         }
 
-        val kid = Files.readString(kidFile.toPath(), Charsets.UTF_8).trimStart('\uFEFF').trim()
+        val kidPath = kidFile.toPath()
+        val kidSize = try {
+            Files.size(kidPath)
+        } catch (_: Exception) {
+            throw IllegalStateException("O arquivo $KID_FILE está vazio ou inválido.")
+        }
+        if (kidSize > MAX_KID_FILE_BYTES) {
+            throw IllegalStateException("O arquivo $KID_FILE está vazio ou inválido.")
+        }
+        val kid = try {
+            decodeStrictUtf8(Files.readAllBytes(kidPath), KID_FILE, subject = "Arquivo")
+                .trimStart('\uFEFF')
+                .trim()
+        } catch (e: IllegalArgumentException) {
+            throw IllegalStateException("O arquivo $KID_FILE está vazio ou inválido (UTF-8 inválido).", e)
+        } catch (_: Exception) {
+            throw IllegalStateException("O arquivo $KID_FILE está vazio ou inválido.")
+        }
         if (!isValidKid(kid)) {
             throw IllegalStateException("O arquivo $KID_FILE está vazio ou inválido.")
         }
 
-        val privateBytes = Files.readAllBytes(privateKeyFile.toPath())
+        val privateKeyPath = privateKeyFile.toPath()
+        val privateSize = try {
+            Files.size(privateKeyPath)
+        } catch (_: Exception) {
+            throw IllegalStateException("Não foi possível ler a chave de venda em ${dir.absolutePath}.")
+        }
+        if (privateSize !in 1L..MAX_PRIVATE_KEY_FILE_BYTES) {
+            throw IllegalStateException("Não foi possível ler a chave de venda em ${dir.absolutePath}.")
+        }
+        val privateBytes = Files.readAllBytes(privateKeyPath)
         val privateKey = try {
             val generated = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(privateBytes))
             generated as? ECPrivateKey
@@ -170,18 +198,92 @@ class KeyVault internal constructor(
             ).use { channel ->
                 channel.lock().use {
                     val size = channel.size()
-                    val needsHeader = size == 0L
-                    val needsLeadingNewline = if (needsHeader) {
-                        false
-                    } else {
-                        val lastByte = ByteBuffer.allocate(1)
-                        val read = channel.read(lastByte, size - 1)
-                        read == 1 && lastByte.get(0) != LF_BYTE && lastByte.get(0) != CR_BYTE
+                    val encoding: RegisterEncoding
+                    val needsHeader: Boolean
+                    val needsLeadingNewline: Boolean
+                    when {
+                        size == 0L -> {
+                            encoding = RegisterEncoding.UTF8
+                            needsHeader = true
+                            needsLeadingNewline = false
+                        }
+                        size == 1L -> {
+                            encoding = RegisterEncoding.UTF8
+                            needsHeader = false
+                            val lastByte = ByteBuffer.allocate(1)
+                            readFullyAt(channel, lastByte, 0L)
+                            val b = lastByte.get(0)
+                            needsLeadingNewline = b != LF_BYTE && b != CR_BYTE
+                        }
+                        else -> {
+                            val headerLen = minOf(size, 4L).toInt()
+                            val header = ByteBuffer.allocate(headerLen)
+                            readFullyAt(channel, header, 0L)
+                            val b0 = header.get(0)
+                            val b1 = header.get(1)
+                            val isUtf32Le = headerLen == 4 &&
+                                b0 == 0xFF.toByte() &&
+                                b1 == 0xFE.toByte() &&
+                                header.get(2) == 0x00.toByte() &&
+                                header.get(3) == 0x00.toByte()
+                            val isUtf32Be = headerLen == 4 &&
+                                b0 == 0x00.toByte() &&
+                                b1 == 0x00.toByte() &&
+                                header.get(2) == 0xFE.toByte() &&
+                                header.get(3) == 0xFF.toByte()
+                            if (isUtf32Le || isUtf32Be) {
+                                throw IllegalStateException(
+                                    "O arquivo $REGISTER_FILE usa UTF-32, formato não suportado. Nada foi gravado.",
+                                )
+                            }
+                            encoding = when {
+                                b0 == 0xFF.toByte() && b1 == 0xFE.toByte() -> RegisterEncoding.UTF16_LE
+                                b0 == 0xFE.toByte() && b1 == 0xFF.toByte() -> RegisterEncoding.UTF16_BE
+                                else -> RegisterEncoding.UTF8
+                            }
+                            if (encoding == RegisterEncoding.UTF8) {
+                                needsHeader = false
+                                val lastByte = ByteBuffer.allocate(1)
+                                readFullyAt(channel, lastByte, size - 1L)
+                                val last = lastByte.get(0)
+                                needsLeadingNewline = last != LF_BYTE && last != CR_BYTE
+                            } else {
+                                if (size % 2L != 0L) {
+                                    throw IllegalStateException(
+                                        "O arquivo $REGISTER_FILE em ${encoding.charset.name()} está desalinhado (tamanho ímpar em bytes). Nada foi gravado.",
+                                    )
+                                }
+                                if (size == 2L) {
+                                    // Arquivo contém apenas o BOM UTF-16: escreve cabeçalho + linha sem repetir o BOM.
+                                    needsHeader = true
+                                    needsLeadingNewline = false
+                                } else {
+                                    needsHeader = false
+                                    val lastTwo = ByteBuffer.allocate(2)
+                                    readFullyAt(channel, lastTwo, size - 2L)
+                                    val u0 = lastTwo.get(0).toInt() and 0xFF
+                                    val u1 = lastTwo.get(1).toInt() and 0xFF
+                                    val lastUnit = if (encoding == RegisterEncoding.UTF16_LE) {
+                                        u0 or (u1 shl 8)
+                                    } else {
+                                        (u0 shl 8) or u1
+                                    }
+                                    if (lastUnit.toChar().isHighSurrogate()) {
+                                        throw IllegalStateException(
+                                            "O arquivo $REGISTER_FILE em ${encoding.charset.name()} termina com caractere incompleto. Nada foi gravado.",
+                                        )
+                                    }
+                                    needsLeadingNewline = lastUnit != '\n'.code && lastUnit != '\r'.code
+                                }
+                            }
+                        }
                     }
 
                     val payload = buildString {
                         if (needsHeader) {
-                            append(UTF8_BOM)
+                            if (encoding == RegisterEncoding.UTF8) {
+                                append(UTF8_BOM)
+                            }
                             append(CSV_HEADER)
                             append('\n')
                         } else if (needsLeadingNewline) {
@@ -204,7 +306,8 @@ class KeyVault internal constructor(
                     }
 
                     channel.position(size)
-                    val buffer = ByteBuffer.wrap(payload.toByteArray(Charsets.UTF_8))
+                    // UTF_8, UTF_16LE e UTF_16BE nunca emitem BOM em toByteArray().
+                    val buffer = ByteBuffer.wrap(payload.toByteArray(encoding.charset))
                     while (buffer.hasRemaining()) {
                         channel.write(buffer)
                     }
@@ -226,6 +329,23 @@ class KeyVault internal constructor(
      * vira [PaidHistory.Unreadable] e quem chama não deve gerar o código.
      */
     fun paidHistory(deviceId: UUID): PaidHistory = PaidRegisterReader.read(registerFile.toPath(), deviceId)
+
+    private fun readFullyAt(channel: FileChannel, buffer: ByteBuffer, position: Long) {
+        var pos = position
+        while (buffer.hasRemaining()) {
+            val read = channel.read(buffer, pos)
+            if (read == -1) {
+                throw IOException("Leitura incompleta de $REGISTER_FILE na posição $pos.")
+            }
+            pos += read
+        }
+    }
+
+    private enum class RegisterEncoding(val charset: Charset) {
+        UTF8(Charsets.UTF_8),
+        UTF16_LE(Charsets.UTF_16LE),
+        UTF16_BE(Charsets.UTF_16BE),
+    }
 
     private fun isValidKid(kid: String): Boolean =
         kid.isNotBlank() &&
@@ -265,5 +385,7 @@ class KeyVault internal constructor(
         private const val UTF8_BOM = "\uFEFF"
         private const val LF_BYTE: Byte = 0x0A
         private const val CR_BYTE: Byte = 0x0D
+        private const val MAX_KID_FILE_BYTES = 4096L
+        private const val MAX_PRIVATE_KEY_FILE_BYTES = 4096L
     }
 }

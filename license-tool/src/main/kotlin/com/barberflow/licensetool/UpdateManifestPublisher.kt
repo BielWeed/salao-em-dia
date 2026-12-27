@@ -524,7 +524,8 @@ class UpdateManifestPublisher(
         require(Files.size(metadataPath) <= MAX_METADATA_BYTES) {
             "Arquivo output-metadata.json excede o tamanho máximo permitido (256 KB)."
         }
-        val raw = Files.readString(metadataPath, Charsets.UTF_8).trimStart('\uFEFF')
+        val raw = decodeStrictUtf8(Files.readAllBytes(metadataPath), "output-metadata.json", subject = "Arquivo")
+            .trimStart('\uFEFF')
         val root = try {
             SimpleJson.parseObject(raw)
         } catch (e: Exception) {
@@ -633,7 +634,11 @@ class UpdateManifestPublisher(
             require(Files.size(previousFile.toPath()) <= UpdateManifestValidator.MAX_ENVELOPE_BYTES.toLong()) {
                 "Manifesto anterior excede o tamanho máximo permitido."
             }
-            val loadedPrevious = Files.readString(previousFile.toPath(), Charsets.UTF_8)
+            val loadedPrevious = decodeStrictUtf8(
+                Files.readAllBytes(previousFile.toPath()),
+                "manifesto anterior",
+                subject = "Arquivo",
+            )
             val (previousVersionCode, previousIssuedAt) = UpdateManifestValidator.readPreviousManifest(
                 envelope = loadedPrevious,
                 expectedPackageName = metadata.applicationId,
@@ -653,7 +658,11 @@ class UpdateManifestPublisher(
             require(Files.size(channelFile.toPath()) <= UpdateManifestValidator.MAX_ENVELOPE_BYTES.toLong()) {
                 "Manifesto do canal excede o tamanho máximo permitido."
             }
-            val loadedChannel = Files.readString(channelFile.toPath(), Charsets.UTF_8)
+            val loadedChannel = decodeStrictUtf8(
+                Files.readAllBytes(channelFile.toPath()),
+                "manifesto do canal",
+                subject = "Arquivo",
+            )
             val channelIssuedAt = UpdateManifestValidator.readIssuedAtFromManifest(
                 envelope = loadedChannel,
                 expectedPackageName = metadata.applicationId,
@@ -737,7 +746,11 @@ class UpdateManifestPublisher(
         val tempPath = Files.createTempFile(parentPath, "manifest-", ".tmp")
         try {
             Files.writeString(tempPath, envelopeJson, Charsets.UTF_8)
-            val reopenedTemp = Files.readString(tempPath, Charsets.UTF_8)
+            val reopenedTemp = decodeStrictUtf8(
+                Files.readAllBytes(tempPath),
+                "arquivo temporário do manifesto",
+                subject = "Arquivo",
+            )
             val verifiedTemp = UpdateManifestValidator.verifyEnvelope(
                 envelope = reopenedTemp,
                 expectedPackageName = metadata.applicationId,
@@ -753,7 +766,11 @@ class UpdateManifestPublisher(
         }
 
         // Reabre o arquivo final gravado e confirma novamente com a chave pública.
-        val finalContent = Files.readString(targetPath, Charsets.UTF_8)
+        val finalContent = decodeStrictUtf8(
+            Files.readAllBytes(targetPath),
+            "manifesto final",
+            subject = "Arquivo",
+        )
         val finalVerified = UpdateManifestValidator.verifyEnvelope(
             envelope = finalContent,
             expectedPackageName = metadata.applicationId,
@@ -812,14 +829,18 @@ class UpdateManifestPublisher(
     }
 }
 
-private fun decodeStrictUtf8(bytes: ByteArray, label: String): String = try {
+internal fun decodeStrictUtf8(
+    bytes: ByteArray,
+    label: String,
+    subject: String = "Payload do",
+): String = try {
     Charsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT)
         .onUnmappableCharacter(CodingErrorAction.REPORT)
         .decode(ByteBuffer.wrap(bytes))
         .toString()
 } catch (error: CharacterCodingException) {
-    throw IllegalArgumentException("Payload do $label não é UTF-8 válido.", error)
+    throw IllegalArgumentException("$subject $label não é UTF-8 válido.", error)
 }
 
 internal fun moveManifestAtomically(

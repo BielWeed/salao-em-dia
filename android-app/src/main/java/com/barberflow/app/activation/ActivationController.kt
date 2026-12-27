@@ -3,6 +3,8 @@ package com.barberflow.app.activation
 import android.util.Log
 import com.barberflow.app.licensing.LicenseVerifier
 import com.barberflow.app.licensing.VerifiedLicense
+import com.barberflow.app.licensing.decodeStrictUtf8
+import com.barberflow.app.update.StrictManifestJson
 import com.barberflow.licensing.DeviceCode
 import java.time.Duration
 import java.time.Instant
@@ -16,7 +18,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 enum class ActivationProblem { NO_DEVICE_ID, STORAGE, INVALID_CODE, WRONG_DEVICE, TRIAL_EXPIRED, PAID_EXPIRED }
 
@@ -826,9 +827,12 @@ class ActivationController internal constructor(
 
     /** Lê (sem confiar) o aparelho e o `issuedAt` que o código diz ter; quem confere é o [LicenseVerifier]. */
     private fun declaredClaims(token: String): Declared? = try {
-        val payload = token.split('.')[1]
-        val json = JSONObject(String(Base64.getUrlDecoder().decode(payload), Charsets.UTF_8))
-        Declared(UUID.fromString(json.getString("deviceId")), Instant.parse(json.getString("issuedAt")))
+        val parts = token.split('.')
+        if (parts.size != 3) return null
+        val json = StrictManifestJson.parseObject(decodeStrictUtf8(Base64.getUrlDecoder().decode(parts[1])))
+        val deviceId = json["deviceId"] as? String ?: return null
+        val issuedAt = json["issuedAt"] as? String ?: return null
+        Declared(UUID.fromString(deviceId), Instant.parse(issuedAt))
     } catch (_: Exception) {
         null
     }

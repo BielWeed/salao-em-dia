@@ -66,6 +66,13 @@ Na raiz do repositório, execute:
 python3 -B -m unittest discover -s contracts/tests -v
 ```
 
+No Windows, quando `python3` não estiver disponível, use `python` ou `py -3`:
+
+```powershell
+py -3 -B -m unittest discover -s contracts/tests -v
+# ou: python -B -m unittest discover -s contracts/tests -v
+```
+
 Os testes validam tanto a estrutura quanto payloads reais contra `license-claims.schema.json`
 usando apenas a biblioteca padrão do Python (campos fechados, `version == 1`, `status` restrito
 a `trialing`/`active` sem `past_due`, combinações `plan`/`status`/`expiresAt` para `trial`,

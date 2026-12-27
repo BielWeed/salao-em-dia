@@ -1,7 +1,10 @@
 package com.barberflow.app.licensing
 
-import java.security.PublicKey
+import com.barberflow.app.update.StrictManifestJson
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.security.AlgorithmParameters
+import java.security.PublicKey
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
@@ -10,8 +13,6 @@ import java.time.Instant
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
-import org.json.JSONObject
-import org.json.JSONTokener
 
 data class VerifiedLicense(val licenseId: UUID, val businessId: UUID, val deviceId: UUID,
     val plan: String, val status: String, val issuedAt: Instant, val expiresAt: Instant?)
@@ -26,7 +27,7 @@ class LicenseVerifier(keys: Map<String, PublicKey>) {
         val parts = token.split('.')
         require(parts.size == 3)
         val header = json(decode(parts[0]))
-        require(header.keys().asSequence().toSet() == setOf("alg", "typ", "kid"))
+        require(header.keys == HEADER_KEYS)
         require(header.text("alg") == "ES256" && header.text("typ") == "JWT")
         val key = trustedKeys[header.text("kid")] as? ECPublicKey ?: error("Untrusted key")
         val p256 = AlgorithmParameters.getInstance("EC").apply { init(ECGenParameterSpec("secp256r1")) }
@@ -42,8 +43,9 @@ class LicenseVerifier(keys: Map<String, PublicKey>) {
         }
         require(valid)
         val claims = json(decode(parts[1]))
-        require(claims.keys().asSequence().toSet() == setOf("version", "licenseId", "businessId", "deviceId", "plan", "status", "issuedAt", "expiresAt"))
-        require(claims.opt("version") == 1)
+        require(claims.keys == CLAIM_KEYS)
+        // StrictManifestJson decodifica inteiros JSON como Long.
+        require(claims["version"] == 1L)
         val id = claims.uuid("licenseId")
         val business = claims.uuid("businessId")
         val device = claims.uuid("deviceId")
@@ -54,7 +56,7 @@ class LicenseVerifier(keys: Map<String, PublicKey>) {
         require(status in setOf("trialing", "active", "past_due"))
         val issued = Instant.parse(claims.text("issuedAt"))
         require(!issued.isAfter(now.plusSeconds(300)))
-        val expiry = if (claims.isNull("expiresAt")) null else Instant.parse(claims.text("expiresAt"))
+        val expiry = if (claims["expiresAt"] == null) null else Instant.parse(claims.text("expiresAt"))
         if (plan == "lifetime") require(status == "active" && expiry == null)
         else require(expiry != null && expiry.isAfter(now) && expiry.isAfter(issued))
         VerifiedLicense(id, business, device, plan, status, issued, expiry)
@@ -70,16 +72,13 @@ class LicenseVerifier(keys: Map<String, PublicKey>) {
         return decoded
     }
 
-    private fun json(bytes: ByteArray): JSONObject {
-        val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-        val parser = JSONTokener(text)
-        val result = parser.nextValue() as? JSONObject ?: error("Expected object")
-        require(parser.nextClean() == '\u0000')
-        return result
-    }
+    private fun json(bytes: ByteArray): Map<String, Any?> =
+        StrictManifestJson.parseObject(decodeStrictUtf8(bytes))
 
-    private fun JSONObject.text(name: String): String = opt(name) as? String ?: error("Expected string")
-    private fun JSONObject.uuid(name: String): UUID {
+    private fun Map<String, Any?>.text(name: String): String =
+        this[name] as? String ?: error("Expected string")
+
+    private fun Map<String, Any?>.uuid(name: String): UUID {
         val raw = text(name)
         val result = UUID.fromString(raw)
         require(result.toString() == raw.lowercase(Locale.ROOT))
@@ -97,4 +96,16 @@ class LicenseVerifier(keys: Map<String, PublicKey>) {
         val values = integer(0) + integer(32)
         return byteArrayOf(0x30, values.size.toByte()) + values
     }
+
+    private companion object {
+        val HEADER_KEYS = setOf("alg", "typ", "kid")
+        val CLAIM_KEYS = setOf("version", "licenseId", "businessId", "deviceId", "plan", "status", "issuedAt", "expiresAt")
+    }
 }
+
+internal fun decodeStrictUtf8(bytes: ByteArray): String =
+    Charsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(bytes))
+        .toString()

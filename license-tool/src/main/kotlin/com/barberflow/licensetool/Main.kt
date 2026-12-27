@@ -583,8 +583,9 @@ private fun handleGenerate(
         expiresAt = paid.expiresAt
         recordType = paidRecordType(paidMonths)
     } else if (trialDays == null) {
-        issuedAt = clock()
-        token = issuer.issue(deviceId)
+        val lifetime = issuer.issueLifetime(deviceId)
+        token = lifetime.token
+        issuedAt = lifetime.issuedAt
         recordType = KeyVault.TYPE_PERMANENT
     } else {
         // A conferência vem ANTES de gravar a linha nova, senão o teste de agora se acusaria a si mesmo.

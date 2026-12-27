@@ -149,7 +149,7 @@ private fun Map<String, Any?>.strictLong(key: String): Long = when (val value = 
  * Não depende de `org.json.JSONTokener`/`JSONObject` porque, no Android, `nextClean()` ignora
  * comentários (`//`, `/* */`, `#`) e `JSONObject` aceita chaves duplicadas silenciosamente.
  */
-private object StrictManifestJson {
+internal object StrictManifestJson {
     private const val MAX_DEPTH = 32
 
     fun parseObject(json: String): LinkedHashMap<String, Any?> {
