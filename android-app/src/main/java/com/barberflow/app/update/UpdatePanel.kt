@@ -143,7 +143,10 @@ fun UpdatePanel() {
             statusLiveRegion = statusLiveRegion(state),
             showAlertsOffNotice = showUpdateAlertsOffNotice(updateAlertsEnabled),
             alertsSettingsUnavailable = alertsSettingsUnavailable,
-            onEnableAlerts = enableAlerts,
+            onEnableAlerts = {
+                alertsSettingsUnavailable = false
+                enableAlerts()
+            },
         )
 
         val installAction = presentation.installAction

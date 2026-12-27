@@ -1476,6 +1476,7 @@ class UpdateRuntimeTest {
 
         // Controle: sessão persistida viva após morte do processo é abandonada (sem pendingConfirmIntent),
         // limpa do disco e volta para Available(live9) preservando 9.apk quando não há oferta válida no cache.
+        SharedPrefsUpdateCheckStore(app).writeCachedUpdate(null)
         val (apk9, sha9) = writeCachedApk(9, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 9))
         val live9 = sampleUpdate(versionCode = 9, sha256 = sha9)
         val realSession = UpdateInstaller.install(app, apk9, expectedVersionCode = 9)

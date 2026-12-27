@@ -355,7 +355,24 @@ class UpdateAndActivationR7UiTest {
                 errorNode!!.config.getOrNull(SemanticsProperties.LiveRegion),
             )
 
-            // Ao reativar os alertas e voltar (ON_RESUME), aviso e erro desaparecem.
+            // Se o 2o toque conseguir abrir os Ajustes, limpa o erro mesmo voltando sem ativar os alertas.
+            var openedSecondTap = false
+            notificationSettingsOpener = {
+                openedSecondTap = true
+                true
+            }
+            click(activity, UPDATE_ALERTS_ACTION_LABEL)
+            assertTrue("2o toque deve invocar notificationSettingsOpener", openedSecondTap)
+            started.pause()
+            settle(activity)
+            started.resume()
+            shows(activity, UPDATE_ALERTS_OFF_TEXT, UPDATE_ALERTS_ACTION_LABEL)
+            doesNotShow(activity, UPDATE_ALERTS_SETTINGS_UNAVAILABLE_TEXT)
+
+            // Nova falha exibe o erro novamente; ao reativar os alertas e voltar (ON_RESUME), aviso e erro desaparecem.
+            notificationSettingsOpener = { false }
+            click(activity, UPDATE_ALERTS_ACTION_LABEL)
+            shows(activity, UPDATE_ALERTS_SETTINGS_UNAVAILABLE_TEXT)
             started.pause()
             settle(activity)
             notifications.deleteNotificationChannel(UpdateNotification.CHANNEL_ID)
