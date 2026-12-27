@@ -452,15 +452,8 @@ internal fun runCli(
     } catch (e: IllegalStateException) {
         err.println(e.message ?: "Não foi possível concluir a operação.")
         1
-    } catch (e: FileSystemException) {
-        val path = e.file?.takeIf { it.isNotBlank() }
-        err.println(
-            if (path != null) {
-                "Não foi possível acessar ou gravar o arquivo ou pasta '$path'."
-            } else {
-                "Não foi possível acessar ou gravar um arquivo ou pasta no disco."
-            },
-        )
+    } catch (_: FileSystemException) {
+        err.println("Não foi possível acessar ou gravar o arquivo ou pasta informado.")
         1
     } catch (_: IOException) {
         err.println("Não foi possível ler ou gravar um arquivo necessário para concluir a operação.")

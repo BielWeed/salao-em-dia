@@ -80,13 +80,14 @@ class LicenseToolMainIoError05100Test {
 
         assertEquals(1, code)
         assertEquals("", out)
-        assertTrue("mensagem pt-BR esperada: $err", err.contains("Não foi possível acessar ou gravar"))
+        assertEquals("Não foi possível acessar ou gravar o arquivo ou pasta informado.", err.trim())
+        assertFalse("não pode vazar caminho da saída: $err", err.contains("saida-como-pasta"))
         assertNoLeakOrStacktrace(err)
         assertEquals("intacto", sentinel.readText(Charsets.UTF_8))
     }
 
     @Test
-    fun cli_atualizacaoManifesto_saidaParentIsExistingFileIncludesPathWithoutStacktrace() {
+    fun cli_atualizacaoManifesto_saidaParentIsExistingFileWithoutLeakingPathOrStacktrace() {
         val vaultDir = File(tempFolder.root, "cofre-pai-arquivo")
         UpdateKeyVault(vaultDir).create()
         val (apk, metadata) = prepareReleaseInputs("release-pai-arquivo")
@@ -105,13 +106,14 @@ class LicenseToolMainIoError05100Test {
 
         assertEquals(1, code)
         assertEquals("", out)
-        assertTrue("mensagem pt-BR esperada: $err", err.contains("Não foi possível acessar ou gravar"))
-        assertTrue("deve incluir caminho do arquivo conflitante: $err", err.contains(blockingFile.absolutePath))
+        assertEquals("Não foi possível acessar ou gravar o arquivo ou pasta informado.", err.trim())
+        assertFalse("não pode vazar caminho do arquivo conflitante: $err", err.contains("arquivo-no-caminho"))
+        assertFalse("não pode vazar caminho absoluto: $err", err.contains(blockingFile.absolutePath))
         assertNoLeakOrStacktrace(err)
     }
 
     @Test
-    fun cli_novaChave_pastaIsExistingFileIncludesPathWithoutStacktrace() {
+    fun cli_novaChave_pastaIsExistingFileWithoutLeakingPathOrStacktrace() {
         val notADir = tempFolder.newFile("cofre-como-arquivo")
 
         val (code, out, err) = runCliCapture(
@@ -122,8 +124,9 @@ class LicenseToolMainIoError05100Test {
 
         assertEquals(1, code)
         assertEquals("", out)
-        assertTrue("mensagem pt-BR esperada: $err", err.contains("Não foi possível acessar ou gravar"))
-        assertTrue("deve incluir caminho conflitante: $err", err.contains(notADir.absolutePath))
+        assertEquals("Não foi possível acessar ou gravar o arquivo ou pasta informado.", err.trim())
+        assertFalse("não pode vazar caminho do arquivo conflitante: $err", err.contains("cofre-como-arquivo"))
+        assertFalse("não pode vazar caminho absoluto: $err", err.contains(notADir.absolutePath))
         assertNoLeakOrStacktrace(err)
     }
 

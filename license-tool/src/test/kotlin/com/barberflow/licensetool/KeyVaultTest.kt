@@ -743,7 +743,7 @@ class KeyVaultTest {
         assertEquals(1, code)
         assertEquals("", out.toString(Charsets.UTF_8))
         val errText = err.toString(Charsets.UTF_8)
-        assertEquals("Ocorreu um erro inesperado ao executar a ferramenta.", errText.trim())
+        assertEquals("Não foi possível acessar ou gravar o arquivo ou pasta informado.", errText.trim())
         assertFalse("não pode vazar nome de classe Java: $errText", errText.contains("FileAlreadyExistsException"))
         assertFalse("não pode vazar caminho/mensagem crua: $errText", errText.contains("caminho-secreto-cliente"))
     }
