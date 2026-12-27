@@ -246,16 +246,7 @@ internal object RobotWatchdog {
                 // A dona pode ter ativado o aparelho durante licenseRound: confere de novo antes de avisar e desligar.
                 if (!robotLicenseProvider(app)) {
                     if (shouldAlert) {
-                        val kind = when {
-                            view?.trialExpired == true -> RobotAlertKind.TESTE_VENCIDO
-                            view?.paidExpired == true -> RobotAlertKind.PLANO_VENCIDO
-                            else -> RobotAlertKind.ATIVACAO
-                        }
-                        RobotAlerts(app).raise(kind) {
-                            settings.alertStillApplies(kind) &&
-                                robotShouldRunForPause(settings) &&
-                                !robotLicenseProvider(app)
-                        }
+                        raiseLicenseAlert(app, settings, view) { !robotLicenseProvider(app) }
                     }
                     if (!robotLicenseProvider(app)) {
                         // Data do celular ainda em dúvida: o alarme fica. É ele que confirma o vencimento ou, corrigida a data,
@@ -577,6 +568,25 @@ internal object RobotWatchdog {
     private fun shouldStartKeepAlive(settings: MessagingSettings): Boolean =
         KeepAlive.enabled() && robotShouldRunForPause(settings)
 
+    private fun raiseLicenseAlert(
+        app: Context,
+        settings: MessagingSettings,
+        view: ActivationView?,
+        stillInvalid: () -> Boolean,
+    ) {
+        if (!RobotAlerts.canPost(app)) return
+        val kind = when {
+            view?.trialExpired == true -> RobotAlertKind.TESTE_VENCIDO
+            view?.paidExpired == true -> RobotAlertKind.PLANO_VENCIDO
+            else -> RobotAlertKind.ATIVACAO
+        }
+        RobotAlerts(app).raise(kind) {
+            settings.alertStillApplies(kind) &&
+                robotShouldRunForPause(settings) &&
+                stillInvalid()
+        }
+    }
+
     /**
      * Celular reiniciado ou app atualizado: rearma o vigia, liga o modo "robô ligado" e já tenta religar o ouvinte se
      * ele ainda está desconectado com permissão ([AppStartup.recover]). Se a dona já tinha dado a permissão, o primeiro
@@ -669,12 +679,32 @@ internal object RobotWatchdog {
                 }
                 RobotLicenseRead.INVALID -> {
                     val unconfirmedClock = expiredByUnconfirmedClock(app)
-                    if (!unconfirmedClock) cancel(app)
-                    state.setKeepAliveLicenseState(
-                        stoppedForLicense = true,
-                        stoppedForUnconfirmedClock = unconfirmedClock,
-                        startRefused = false,
-                    )
+                    if (unconfirmedClock) {
+                        state.setKeepAliveLicenseState(
+                            stoppedForLicense = true,
+                            stoppedForUnconfirmedClock = true,
+                            startRefused = false,
+                        )
+                    } else {
+                        // Não usa shouldStartKeepAlive: no modo Play e na pausa horária o robô ainda precisa avisar.
+                        val shouldAlert = robotShouldRunForPause(settings) && RobotAlerts.canPost(app)
+                        val view = if (shouldAlert) licenseRound(app) else null
+                        if (!shouldAlert || readRobotLicenseStatus(app) == RobotLicenseRead.INVALID) {
+                            if (shouldAlert) {
+                                raiseLicenseAlert(app, settings, view) {
+                                    readRobotLicenseStatus(app) == RobotLicenseRead.INVALID
+                                }
+                            }
+                            if (!shouldAlert || readRobotLicenseStatus(app) == RobotLicenseRead.INVALID) {
+                                cancel(app)
+                                state.setKeepAliveLicenseState(
+                                    stoppedForLicense = true,
+                                    stoppedForUnconfirmedClock = false,
+                                    startRefused = false,
+                                )
+                            }
+                        }
+                    }
                 }
             }
             if (disconnectedWithAccess) {

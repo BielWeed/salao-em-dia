@@ -10,8 +10,10 @@ import android.provider.Settings
 import com.barberflow.app.AppStartup
 import com.barberflow.app.BuildConfig
 import com.barberflow.app.activation.ActivationController
+import com.barberflow.app.activation.ActivationProblem
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.ActivationView
 import com.barberflow.app.activation.MemoryActivationStore
 import com.barberflow.app.activation.MemoryClockStore
 import com.barberflow.app.activation.TestKeys
@@ -748,6 +750,269 @@ class RobotWatchdogBordasTest {
             UpdateRuntime.resetForTest()
             UpdateBackgroundCheck.resetForTest()
             updatePrefs.edit().clear().commit()
+            RobotWatchdog.cancel(context)
+        }
+    }
+
+    // ---------- Lote 0.5.95: alerta de licença confirmadamente inválida no boot/atualização ----------
+
+    @Test fun `onBootOrUpdate raises TESTE_VENCIDO PLANO_VENCIDO and ATIVACAO on confirmed INVALID for boot and update`() {
+        val state = RobotWatchState(context)
+        val cases = listOf(
+            Triple(
+                RobotAlertKind.TESTE_VENCIDO,
+                RobotAlerts.TEXT_TESTE_VENCIDO,
+                ActivationView(
+                    initialized = true,
+                    deviceCode = "ABCD-EFGH",
+                    activated = false,
+                    problem = ActivationProblem.TRIAL_EXPIRED,
+                ),
+            ),
+            Triple(
+                RobotAlertKind.PLANO_VENCIDO,
+                RobotAlerts.TEXT_PLANO_VENCIDO,
+                ActivationView(
+                    initialized = true,
+                    deviceCode = "ABCD-EFGH",
+                    activated = false,
+                    problem = ActivationProblem.PAID_EXPIRED,
+                ),
+            ),
+            Triple(
+                RobotAlertKind.ATIVACAO,
+                RobotAlerts.TEXT_ATIVACAO,
+                null,
+            ),
+        )
+        try {
+            ActivationRuntime.resetForTest()
+            robotLicenseProvider = { false }
+            for (action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) {
+                for ((expectedKind, expectedText, view) in cases) {
+                    notifications.cancelAll()
+                    context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
+                    RobotAlerts.resetBootAlertClearedForTest()
+                    RobotWatchdog.arm(context)
+                    assertEquals(1, alarms().size)
+                    RobotWatchdog.licenseRoundRunner = { view }
+
+                    RobotWatchdogReceiver().onReceive(context, Intent(action))
+
+                    val label = "$action/${expectedKind.name}"
+                    assertEquals(label, expectedKind.name, state.activeAlertKind)
+                    assertEquals(
+                        label,
+                        expectedText,
+                        requireNotNull(alert()).extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString(),
+                    )
+                    assertTrue(label, alarms().isEmpty())
+                    assertTrue(label, state.keepAliveStoppedForLicense)
+                    assertFalse(label, state.keepAliveStoppedForUnconfirmedClock)
+                    assertFalse(label, state.keepAliveStartRefused)
+                }
+            }
+        } finally {
+            ActivationRuntime.resetForTest()
+            RobotWatchdog.cancel(context)
+        }
+    }
+
+    @Test fun `onBootOrUpdate re-alerts on confirmed INVALID when keepAliveStoppedForLicense was already true and in Play mode`() {
+        val state = RobotWatchState(context)
+        try {
+            ActivationRuntime.resetForTest()
+            KeepAlive.enabled = { false }
+            robotLicenseProvider = { false }
+            RobotWatchdog.licenseRoundRunner = {
+                ActivationView(
+                    initialized = true,
+                    deviceCode = "ABCD-EFGH",
+                    activated = false,
+                    problem = ActivationProblem.PAID_EXPIRED,
+                )
+            }
+            for (action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) {
+                notifications.cancelAll()
+                context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
+                assertTrue(RobotAlerts(context).raise(RobotAlertKind.PLANO_VENCIDO))
+                notifications.cancelAll() // reinício/atualização esvazia a bandeja
+                RobotAlerts.resetBootAlertClearedForTest()
+                state.setKeepAliveLicenseState(
+                    stoppedForLicense = true,
+                    stoppedForUnconfirmedClock = false,
+                    startRefused = false,
+                )
+                RobotWatchdog.arm(context)
+
+                RobotWatchdogReceiver().onReceive(context, Intent(action))
+
+                assertEquals(action, RobotAlertKind.PLANO_VENCIDO.name, state.activeAlertKind)
+                assertEquals(
+                    action,
+                    RobotAlerts.TEXT_PLANO_VENCIDO,
+                    requireNotNull(alert()).extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString(),
+                )
+                assertTrue(action, alarms().isEmpty())
+                assertTrue(action, state.keepAliveStoppedForLicense)
+                assertFalse(action, state.keepAliveStoppedForUnconfirmedClock)
+            }
+        } finally {
+            ActivationRuntime.resetForTest()
+            RobotWatchdog.cancel(context)
+        }
+    }
+
+    @Test fun `onBootOrUpdate skips licenseRound and alert when paused or POST_NOTIFICATIONS denied but alerts during hourly pause`() {
+        val settings = MessagingSettings(context)
+        val state = RobotWatchState(context)
+        var roundCalls = 0
+        try {
+            ActivationRuntime.resetForTest()
+            robotLicenseProvider = { false }
+            RobotWatchdog.licenseRoundRunner = {
+                roundCalls++
+                ActivationView(
+                    initialized = true,
+                    deviceCode = "ABCD-EFGH",
+                    activated = false,
+                    problem = ActivationProblem.PAID_EXPIRED,
+                )
+            }
+
+            // 1) Pausado pela dona: não chama licenseRoundRunner e não alerta.
+            settings.paused = true
+            roundCalls = 0
+            RobotWatchdog.arm(context)
+            RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+            assertEquals("pausado pela dona não chama licenseRound", 0, roundCalls)
+            assertNull(alert())
+            assertNull(state.activeAlertKind)
+            assertTrue(alarms().isEmpty())
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertFalse(state.keepAliveStoppedForUnconfirmedClock)
+
+            // 2) Parado por segurança: também não chama licenseRoundRunner e não alerta.
+            settings.setPausedByOwner(context, false)
+            assertTrue(settings.pauseForSafety())
+            RobotAlerts.resetBootAlertClearedForTest()
+            roundCalls = 0
+            RobotWatchdog.arm(context)
+            RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+            assertEquals("parado por segurança não chama licenseRound", 0, roundCalls)
+            assertNull(alert())
+            assertNull(state.activeAlertKind)
+            assertTrue(alarms().isEmpty())
+            assertTrue(state.keepAliveStoppedForLicense)
+
+            // 3) POST_NOTIFICATIONS negado: não chama licenseRoundRunner e não alerta.
+            settings.setPausedByOwner(context, false)
+            shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            RobotAlerts.resetBootAlertClearedForTest()
+            roundCalls = 0
+            RobotWatchdog.arm(context)
+            RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+            assertEquals("sem POST_NOTIFICATIONS não chama licenseRound", 0, roundCalls)
+            assertNull(alert())
+            assertNull(state.activeAlertKind)
+            assertTrue(alarms().isEmpty())
+            assertTrue(state.keepAliveStoppedForLicense)
+
+            // 4) Pausa horária com permissão: chama licenseRoundRunner e alerta.
+            shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            settings.pauseForGlobalHourlyLimit()
+            RobotAlerts.resetBootAlertClearedForTest()
+            roundCalls = 0
+            RobotWatchdog.arm(context)
+            RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+            assertEquals("pausa horária ainda chama licenseRound", 1, roundCalls)
+            assertEquals(RobotAlertKind.PLANO_VENCIDO.name, state.activeAlertKind)
+            assertEquals(
+                RobotAlerts.TEXT_PLANO_VENCIDO,
+                requireNotNull(alert()).extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString(),
+            )
+            assertTrue(alarms().isEmpty())
+            assertTrue(state.keepAliveStoppedForLicense)
+        } finally {
+            ActivationRuntime.resetForTest()
+            RobotWatchdog.cancel(context)
+        }
+    }
+
+    @Test fun `onBootOrUpdate keeps alarm armed and skips alert and licenseRound when INVALID is unconfirmedClock`() {
+        val keysDir = File(context.cacheDir, "wd-boot-unconfirmed-${System.nanoTime()}").apply { mkdirs() }
+        val state = RobotWatchState(context)
+        var roundCalls = 0
+        try {
+            val t0 = Instant.parse("2026-03-18T15:00:00Z")
+            var fakeNow = t0
+            val keys = TestKeys(keysDir)
+            val device = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val controller = ActivationController(MemoryActivationStore(), keys.verifier, { device }, MemoryClockStore(), uptime = { 0L }) { fakeNow }
+            runBlocking { controller.initialize() }
+            ActivationRuntime.setForTest(controller)
+            robotLicenseProvider = ::readLicenseFromActivation
+            RobotWatchdog.licenseRoundRunner = { roundCalls++; null }
+            val issued = keys.issuer(issuedAt = t0).issuePaid(device, 1, null)
+            assertEquals(ActivationResult.ACTIVATED, runBlocking { controller.activate(issued.token) })
+            fakeNow = issued.expiresAt.plus(Duration.ofDays(3))
+            assertTrue(controller.expiredByUnconfirmedClock())
+
+            RobotWatchdog.cancel(context)
+            RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+
+            assertEquals("data não confirmada não roda licenseRound no boot", 0, roundCalls)
+            assertNull("data não confirmada não levanta alerta no boot", alert())
+            assertNull(state.activeAlertKind)
+            assertEquals("data não confirmada mantém alarme armado", 1, alarms().size)
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertTrue(state.keepAliveStoppedForUnconfirmedClock)
+        } finally {
+            ActivationRuntime.resetForTest()
+            RobotWatchdog.cancel(context)
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test fun `onBootOrUpdate keeps alarm armed and skips alert and cancel when license becomes VALID during licenseRound or stillInvalid`() {
+        val state = RobotWatchState(context)
+        try {
+            ActivationRuntime.resetForTest()
+            var roundCalls = 0
+            RobotWatchdog.licenseRoundRunner = {
+                roundCalls++
+                ActivationView(
+                    initialized = true,
+                    deviceCode = "ABCD-EFGH",
+                    activated = false,
+                    problem = ActivationProblem.PAID_EXPIRED,
+                )
+            }
+
+            // 1) Volta a VALID durante licenseRound.
+            var reads = 0
+            robotLicenseProvider = { ++reads >= 2 }
+            RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+            assertEquals(1, roundCalls)
+            assertNull(alert())
+            assertNull(state.activeAlertKind)
+            assertEquals(1, alarms().size)
+            assertFalse(state.keepAliveStoppedForLicense)
+
+            // 2) Volta a VALID durante stillInvalid dentro de raiseLicenseAlert.
+            RobotAlerts.resetBootAlertClearedForTest()
+            state.clearKeepAliveFlags(clearPermanentFailure = true)
+            roundCalls = 0
+            reads = 0
+            robotLicenseProvider = { ++reads >= 3 }
+            RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+            assertEquals(1, roundCalls)
+            assertNull(alert())
+            assertNull(state.activeAlertKind)
+            assertEquals(1, alarms().size)
+            assertFalse(state.keepAliveStoppedForLicense)
+        } finally {
+            ActivationRuntime.resetForTest()
             RobotWatchdog.cancel(context)
         }
     }

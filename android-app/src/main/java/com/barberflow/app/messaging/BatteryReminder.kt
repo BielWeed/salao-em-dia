@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.SharedPreferences
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.barberflow.app.MainActivity
@@ -40,7 +42,7 @@ internal class BatteryReminder(
             ensureChannel()
             if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) return@synchronized
             deliver(build())
-            prefs.edit().putLong(KEY_LAST_REMINDED_AT, current).apply()
+            persist(prefs.edit().putLong(KEY_LAST_REMINDED_AT, current))
         } catch (error: Exception) {
             Log.w(TAG, "lembrete de bateria não saiu: ${error.javaClass.simpleName}")
         }
@@ -94,6 +96,10 @@ internal class BatteryReminder(
         private const val TAG = "BatteryReminder"
         private val LOCK = Any()
 
+        private fun persist(editor: SharedPreferences.Editor) {
+            if (Looper.myLooper() == Looper.getMainLooper()) editor.apply() else editor.commit()
+        }
+
         /** Tira o lembrete da bandeja (robô desligado, licença acabou, dados apagados). Nunca lança. */
         fun cancel(context: Context) = synchronized(LOCK) {
             try {
@@ -112,10 +118,11 @@ internal class BatteryReminder(
                 } catch (error: Exception) {
                     Log.w(TAG, "não consegui cancelar o lembrete de bateria: ${error.javaClass.simpleName}")
                 }
-                app.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
-                    .edit()
-                    .remove(KEY_LAST_REMINDED_AT)
-                    .apply()
+                persist(
+                    app.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+                        .edit()
+                        .remove(KEY_LAST_REMINDED_AT),
+                )
             } catch (error: Exception) {
                 Log.w(TAG, "não consegui reiniciar o lembrete de bateria: ${error.javaClass.simpleName}")
             }
