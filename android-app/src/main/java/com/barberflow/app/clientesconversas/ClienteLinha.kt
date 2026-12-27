@@ -124,7 +124,7 @@ internal fun ClienteLinha(
                 .padding(start = 16.dp, end = 14.dp, top = 11.dp, bottom = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Avatar(linha)
+            Avatar(linha, medidor)
             Spacer(Modifier.width(16.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -248,7 +248,7 @@ private fun Selo(texto: String, icone: ConversaIcone?, medidor: TextMeasurer) {
 }
 
 @Composable
-private fun Avatar(linha: ClienteLinhaModelo) {
+private fun Avatar(linha: ClienteLinhaModelo, medidor: TextMeasurer) {
     val cores = MaterialTheme.colorScheme
     val fundo: Color = if (linha.dataDeHoje) cores.primaryContainer else cores.surfaceVariant
     val tom: Color = when {
@@ -265,6 +265,7 @@ private fun Avatar(linha: ClienteLinhaModelo) {
                 iniciais = linha.iniciais,
                 estiloBase = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
                 diametro = 40.dp,
+                medidor = medidor,
             )
             Text(
                 text = linha.iniciais,

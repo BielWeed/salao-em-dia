@@ -370,9 +370,6 @@ private fun BotaoResolver(destino: Destination, busy: Boolean, onResolver: (Dest
 private val LINHA_TEXTO = 20.sp
 private val LINHA_MOTIVO = 20.sp
 
-/** A partir daqui os dois botões vão um embaixo do outro (o mesmo critério de `ConfirmacaoPilula`). */
-private const val ESCALA_BOTOES_EMPILHADOS = 1.3f
-
 /**
  * Tela 05b. Caixa de texto de 272 dp (cartão de 312 com 20 dp de cada lado), título 20 em negrito, texto 15, botões de 48 dp
  * lado a lado; se o rótulo não cabe na metade (letra grande), os botões ficam um sobre o outro com a largura toda.

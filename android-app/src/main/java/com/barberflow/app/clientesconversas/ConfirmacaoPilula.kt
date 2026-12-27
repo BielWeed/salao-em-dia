@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 
 /** A partir daqui os dois botões vão um embaixo do outro (o desenho empilha quando o texto não cabe lado a lado). */
-private const val ESCALA_BOTOES_EMPILHADOS = 1.3f
+internal const val ESCALA_BOTOES_EMPILHADOS = 1.3f
 
 /**
  * A confirmação das folhas da tela Clientes, como no desenho (05, 04h): título, explicação e dois botões em pílula,

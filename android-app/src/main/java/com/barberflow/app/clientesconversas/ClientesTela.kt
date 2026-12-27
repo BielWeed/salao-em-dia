@@ -24,7 +24,7 @@ internal fun nomeNoWhatsAppDe(cliente: ClientEntity, bindings: List<MessagingBin
     return (decodeOrigem(cliente.source) as? OrigemCliente.Contatos)?.nomeNoWhatsApp?.let(::rotuloVisivelDoWhatsApp)
 }
 
-private fun rotuloVisivelDoWhatsApp(raw: String): String? {
+internal fun rotuloVisivelDoWhatsApp(raw: String): String? {
     val semControle = buildString(raw.length) {
         for (c in raw) {
             if (!c.isISOControl() || c.isWhitespace()) append(c)

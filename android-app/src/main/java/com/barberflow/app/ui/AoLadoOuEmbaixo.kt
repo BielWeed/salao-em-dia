@@ -145,9 +145,9 @@ internal fun rememberAvatarInitialsStyle(
     estiloBase: TextStyle,
     diametro: Dp,
     maxFontScale: Float = 1.2f,
+    medidor: TextMeasurer = rememberTextMeasurer(),
 ): TextStyle {
     val densidade = LocalDensity.current
-    val medidor = rememberTextMeasurer()
     val larguraUtilPx = with(densidade) { (diametro - 8.dp).coerceAtLeast(16.dp).roundToPx() }
     val alturaMaxPx = with(densidade) { (diametro - 4.dp).coerceAtLeast(16.dp).roundToPx() }
     return remember(iniciais, estiloBase, larguraUtilPx, alturaMaxPx, densidade, medidor, maxFontScale) {

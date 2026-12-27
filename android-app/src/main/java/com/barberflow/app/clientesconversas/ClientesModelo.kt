@@ -11,7 +11,6 @@ import com.barberflow.app.barbearia.normalizeSearchText
 import com.barberflow.app.barbearia.phoneMatchesDigitQuery
 import com.barberflow.app.barbearia.sortClientsForDisplay
 import com.barberflow.app.contatos.OrigemCliente
-import com.barberflow.app.contatos.contactDisplayName
 import com.barberflow.app.contatos.contactNameKey120
 import com.barberflow.app.contatos.decodeOrigem
 import com.barberflow.app.contatos.isContactPreBlock
@@ -489,7 +488,7 @@ private fun pessoaCliente(
         dataVisita = visita.first,
         dataVisitaHoje = visita.second,
         dataConversa = dataDaConversa(maisRecente, now, zone),
-        busca = conversas.map { contactDisplayName(it.displayLabel) }.filterNot { it.startsWith("wa:", ignoreCase = true) },
+        busca = conversas.mapNotNull { rotuloVisivelDoWhatsApp(it.displayLabel) },
         clienteNomeNormalizado = normalizeSearchText(nome),
         clienteTelefone = cliente.phone,
         clienteTelefoneNormalizado = normalizeSearchText(cliente.phone),
@@ -504,9 +503,7 @@ private fun pessoaSemCadastro(
     now: Long,
     zone: ZoneId,
 ): PessoaBase {
-    val rotulo = contactDisplayName(binding.displayLabel)
-    val sonda = rotulo.replace("\u200D", "").trim()
-    val nome = if (sonda.isEmpty() || sonda.startsWith("wa:", ignoreCase = true)) CONTATO_SEM_NOME else rotulo
+    val nome = rotuloVisivelDoWhatsApp(binding.displayLabel) ?: CONTATO_SEM_NOME
     val marcador = isContactPreBlock(binding)
     val ids = if (marcadorAbsorvido == null) listOf(binding.conversationId) else listOf(binding.conversationId, marcadorAbsorvido.conversationId)
     val extrasProvisorio = if (clienteProvisorio != null) {

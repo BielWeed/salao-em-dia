@@ -162,9 +162,7 @@ private fun hasValidDoubleZeroBrazilDdiDigits(digits: String): Boolean =
  */
 private fun explicitBrazilDdiLength(trimmed: String, digits: String): Int = when {
     startsWithExplicitBrazilDdi(trimmed, digits) -> 2
-    trimmed.startsWith("00") &&
-        digits.startsWith("0055") &&
-        trimmed.drop(2).trimStart { it.isWhitespace() || it == '(' || it == '\u00A0' || it == '\u2007' || it == '\u202F' }.startsWith("55") -> 4
+    startsWithDoubleZeroBrazilDdi(trimmed, digits) -> 4
     else -> 0
 }
 

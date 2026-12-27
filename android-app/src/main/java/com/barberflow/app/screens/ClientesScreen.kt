@@ -147,6 +147,7 @@ import com.barberflow.app.ui.DicaDaBusca
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.LocalFeedbackBottomReserve
 import com.barberflow.app.ui.finishDespiteRotation
+import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import com.barberflow.app.ui.rememberLugarDaLinha
 import com.barberflow.app.ui.updateScreenAfterSave
 import com.barberflow.app.ui.shell.TabHeader
@@ -1126,9 +1127,14 @@ private fun WaitingForBarberRow(
                 modifier = Modifier.size(40.dp).clip(CircleShape).background(BarberColors.WaitingAvatar),
                 contentAlignment = Alignment.Center,
             ) {
+                val initialsStyle = rememberAvatarInitialsStyle(
+                    iniciais = initials,
+                    estiloBase = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                    diametro = 40.dp,
+                )
                 Text(
                     text = initials,
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                    style = initialsStyle,
                     color = BarberColors.WaitingTitle,
                     maxLines = 1,
                     softWrap = false,

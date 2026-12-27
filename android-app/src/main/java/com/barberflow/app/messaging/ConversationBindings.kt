@@ -2,6 +2,7 @@ package com.barberflow.app.messaging
 
 import com.barberflow.app.contatos.LeituraContatos
 import com.barberflow.app.contatos.bloquearAoMudarRotulo
+import com.barberflow.app.contatos.contactDisplayName
 import com.barberflow.app.contatos.devolvidaEventKey
 import com.barberflow.app.contatos.ehConversaReconhecivel
 import com.barberflow.app.contatos.gravarEscolhaDoDono
@@ -134,11 +135,14 @@ class ConversationBindings(
             reconhecerNaPrimeiraMensagem(db, id, label, vistoEm, current, agenda)
         ) return@withTransaction ObserveOutcome()
         if (current == null && dao.unknownBindingCount() >= 100) return@withTransaction ObserveOutcome()
-        val incomingLabel = safeTake(label, 120)
+        val rawIncomingLabel = safeTake(label, 120)
+        val cleanIncomingLabel = visibleLabelOrEmpty(rawIncomingLabel)
+        val incomingLabel = if (cleanIncomingLabel.isEmpty()) "" else rawIncomingLabel
+        val cleanCurrentLabel = current?.displayLabel?.let(::visibleLabelOrEmpty)
         val keepCurrentLabel = current != null &&
-            (incomingLabel.isBlank() || incomingLabel == "Conversa") &&
-            current.displayLabel.isNotBlank() &&
-            current.displayLabel != "Conversa"
+            (cleanIncomingLabel.isEmpty() || cleanIncomingLabel == "Conversa") &&
+            !cleanCurrentLabel.isNullOrEmpty() &&
+            cleanCurrentLabel != "Conversa"
         val preservedLabel = if (keepCurrentLabel) current.displayLabel else incomingLabel
         val labelForBlocking = if (keepCurrentLabel) current.displayLabel else label
         if (current != null && !current.blocked) {
@@ -571,3 +575,14 @@ internal fun effectiveOwnClockMark(mark: Long, now: Long): Long =
     } else {
         mark
     }
+
+private fun visibleLabelOrEmpty(raw: String): String {
+    val withoutControl = buildString(raw.length) {
+        for (c in raw) {
+            if (!c.isISOControl() || c.isWhitespace()) append(c)
+        }
+    }
+    val clean = contactDisplayName(withoutControl)
+    val probe = clean.replace("\u200D", "").trim()
+    return if (probe.isEmpty()) "" else clean
+}

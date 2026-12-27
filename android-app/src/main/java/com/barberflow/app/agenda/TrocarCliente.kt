@@ -68,6 +68,7 @@ import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.DicaDaBusca
 import com.barberflow.app.ui.ladosLivres
+import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -306,15 +307,21 @@ internal fun TrocarClienteStep(
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
+                            val initialsStyle = rememberAvatarInitialsStyle(
+                                iniciais = initials,
+                                estiloBase = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                diametro = 36.dp,
+                            )
                             Text(
                                 text = initials,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
+                                style = initialsStyle,
                                 color = if (isCurrent) {
                                     MaterialTheme.colorScheme.onPrimaryContainer
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                         Spacer(Modifier.width(12.dp))
