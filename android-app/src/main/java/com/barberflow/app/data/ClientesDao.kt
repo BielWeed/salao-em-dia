@@ -55,6 +55,10 @@ data class RobotStatusAttentionRow(
     /**
      * Linhas enxutas para calcular `(needsYou, blocked)` sem ler `displayLabel`, `bookingKey`,
      * conversas ativas comuns nem sessões fora de `HUMAN` (como `COMPLETE`).
+     *
+     * O 2º ramo soma duas buscas disjuntas (`blocked < 0` e `blocked > 0`) pelo índice de cobertura
+     * `index_messaging_bindings_blocked_lastSeenAt` para evitar varredura completa (`blocked != 0`)
+     * sem perder valores crus não-zero (como `blocked = 2` ou negativos).
      */
     @Query(
         "SELECT b.blocked AS blocked, b.clientId AS clientId, b.paused AS paused, b.invalidStreak AS invalidStreak, " +
@@ -78,9 +82,9 @@ data class RobotStatusAttentionRow(
             ") " +
             "UNION ALL " +
             "SELECT 1 AS blocked, CAST(NULL AS TEXT) AS clientId, 0 AS paused, 0 AS invalidStreak, " +
-            "0 AS pausedAt, CAST(NULL AS TEXT) AS sessionStep, COUNT(*) AS rowCount " +
-            "FROM messaging_bindings " +
-            "WHERE blocked != 0",
+            "0 AS pausedAt, CAST(NULL AS TEXT) AS sessionStep, " +
+            "(SELECT COUNT(*) FROM messaging_bindings WHERE blocked < 0) + " +
+            "(SELECT COUNT(*) FROM messaging_bindings WHERE blocked > 0) AS rowCount",
     )
     suspend fun robotStatusAttentionRows(loopBreakerLimit: Int): List<RobotStatusAttentionRow>
     @Query("UPDATE clients SET phone=:phone WHERE id=:id") suspend fun updateClientPhone(id: String, phone: String): Int

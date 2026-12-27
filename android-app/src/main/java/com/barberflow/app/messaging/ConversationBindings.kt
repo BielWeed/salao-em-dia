@@ -194,9 +194,9 @@ class ConversationBindings(
         val relogioAtras = current != null && current.lastSeenAt > now && current.lastSeenAt - now <= FUTURE_GENERATION_TOLERANCE_MS
         val vistoEm = if (relogioAtras) current.lastSeenAt else now
         dao.pruneUnknownBindings(now - 7 * 86_400_000L)
-        dao.pruneOldInboundEvents(now - 30L * 86_400_000L)
         val ranHeavyPrunes = shouldPruneNow(db, now)
         if (ranHeavyPrunes) {
+            dao.pruneOldInboundEvents(now - 30L * 86_400_000L)
             dao.pruneOldTerminalOutbox(1_000)
             dao.pruneOldNonHumanSessions(now - 30L * 86_400_000L)
             dao.pruneOldAuditEvents(now - 90L * 86_400_000L, 1_000)
