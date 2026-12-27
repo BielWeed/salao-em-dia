@@ -27,11 +27,11 @@ Os modelos ficam no banco local e entram na exportação explícita de dados. Co
 
 ## Roteiro de conferência no aparelho
 
-1. Personalize as boas-vindas inserindo Nome do cliente por toque; salve e envie `menu` da conversa de teste.
-2. Edite a confirmação inserindo Data/Horário por arraste; confirme a posição na prévia. Apague uma etiqueta e verifique remoção integral.
-3. Percorra uma reserva somente com números nas listas; confirme data/horário e confira a Agenda.
-4. Consulte a reserva, reagende e cancele pelo fluxo numerado, conferindo cada resultado na Agenda.
-5. Teste `voltar`, entrada inválida e transferência humana. Confirme que a pausa continua impedindo respostas.
-6. Restaure um único texto ao padrão e verifique que os outros textos continuam personalizados.
+1. Em **Instalação › Mensagens do robô**, preencha **Nome do salão** e toque em **Salvar nome**; confira o nome na prévia em **Ver exemplo**.
+2. Em **Jeito de falar** (**Tom das respostas**), alterne entre os 4 estilos prontos (**Padrão**, **Formal**, **Descontraído**, **Curto e direto**), confira a conversa de amostra em **Ver exemplo** e toque em **Salvar**.
+3. Em **Pagamento**, alterne entre **Pagar no salão** e **Pix** (testando chave válida e inválida em **Sua chave Pix** para confirmar a validação) e toque em **Salvar**.
+4. Expanda **Mais opções**, ajuste **Minutos sem resposta** em **Tempo de espera da conversa** com **Salvar tempo**, teste **Voltar para 30 minutos** e confira o consentimento em **Contagens neste aparelho**.
+5. Altere algum campo sem salvar e tente voltar para confirmar o diálogo **"Sair sem salvar?"**.
+6. No WhatsApp de teste, envie `menu`, percorra agendamento, consulta, reagendamento e cancelamento por números, e teste `voltar`, entrada inválida e transferência humana, conferindo cada resultado na **Agenda** e confirmando que a pausa continua impedindo respostas.
 
 Não use reservas reais para esse roteiro. O teste físico deste incremento precisa de registro próprio; os testes anteriores não o substituem.

@@ -8,11 +8,13 @@ Use aparelho de teste, conta/conversa sem dados reais, WhatsApp Business suporta
 
 ## Procedimento base
 
-1. Instale o APK, abra **Instalação › Ligar o robô do WhatsApp** e confira o estado inicial pausado (também visível em **Instalação › Funcionamento**).
+> Nota: o antigo painel de **"Teste técnico"** (`testRepliesEnabled`) foi removido da interface no redesenho; hoje o `TestReplyProcessor` (`teste salão em dia` / `teste salao em dia`) é exercitado apenas via testes automatizados ou modo interno (aceitar o termo em **Instalação › Ligar o robô do WhatsApp** grava `operationalEnabled = true` e força `test_replies = false` em `MessagingSettings.kt`). A validação física no aparelho segue diretamente pelo fluxo operacional real abaixo (ver também **Modo operacional — pendente em aparelho**).
+
+1. Instale o APK, abra **Instalação › Ativação** e **Instalação › Ligar o robô do WhatsApp** e confira o estado inicial pausado (também visível em **Instalação › Funcionamento**).
 2. Conceda acesso às notificações ao **Salão em Dia** (serviço **Salão em Dia — mensagens**) nas configurações do Android; confirme estado na UI.
-3. Em **Instalação › Ligar o robô do WhatsApp**, aceite o termo do robô (passo 1), libere as notificações (passo 2) e aguarde o serviço conectar (passo 3). O pacote permitido é `com.whatsapp.w4b`.
-4. Envie o texto exato `teste salão em dia` (ou `teste salao em dia`) em conversa individual de outro aparelho. Esta ação deve ser feita pelo testador autorizado, não pelo agente de desenvolvimento.
-5. Confirme no máximo uma resposta determinística. Este SPIKE não cria agendamentos. O diagnóstico não deve incluir nome, telefone ou mensagem.
+3. Ative o aparelho em **Instalação › Ativação** e conclua os 3 passos de **Instalação › Ligar o robô do WhatsApp** (1. aceitar o termo do robô, 2. liberar as notificações, 3. conectar o serviço) até tocar em **Ligar o robô agora**. O pacote permitido é `com.whatsapp.w4b`.
+4. Em conversa individual de outro aparelho (e em **Clientes** com observação autorizada e cliente vinculado/retomado), envie uma mensagem inicial (`menu` ou `oi`) pelo testador autorizado (nunca pelo agente de desenvolvimento).
+5. Confirme no máximo uma resposta determinística do fluxo operacional e que o diagnóstico em **Instalação › Funcionamento** não inclui nome, telefone ou conteúdo de mensagem.
 6. Repita a mesma notificação/atualização e confirme deduplicação.
 7. Pause; envie mensagem; confirme ausência de resposta e preservação do diagnóstico seguro.
 

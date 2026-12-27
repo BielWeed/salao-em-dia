@@ -3,7 +3,7 @@
 Atualizado em 16/12/2026 para o produto **Salão em Dia** (`com.salaoemdia.app`), derivado do Barber Flow.
 O histórico anterior continua no git (`git log -- PROXIMO-PASSO.md`).
 
-## Como o produto funciona agora (venda única, sem servidor)
+## Como o produto funciona agora (ativação offline, sem servidor)
 
 - O salão compra **uma vez**. Não existe login, mensalidade nem servidor.
 - O app abre direto na agenda. O **robô do WhatsApp** só liga depois que o app é **ativado**.
@@ -121,8 +121,8 @@ WhatsApp, e-mail ou nuvem).
 
 ## O que já está pronto
 
-- Ativação offline por código (venda única) no app, com a tela **Instalação › Ativação**; o app abre
-  sem login.
+- Ativação offline por código (permanente, teste grátis de 1–30 dias ou plano pago de 1, 3 ou 6
+  meses) no app, com a tela **Instalação › Ativação**; o app abre sem login.
 - Identidade própria do **Salão em Dia**: `applicationId = com.salaoemdia.app`, nome e ícone novos,
   paleta clara em vinho/nude/berinjela, `User-Agent: SalaoEmDia`.
 - Variáveis `SALAO_EM_DIA_*` com trava no Gradle que bloqueia qualquer caminho contendo `BarberFlow`,
