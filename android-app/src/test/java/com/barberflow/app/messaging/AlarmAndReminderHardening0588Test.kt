@@ -701,7 +701,7 @@ class AlarmAndReminderHardening0588Test {
         assertNotNull(updateStore.readPendingPermissionReturn())
         assertNotNull(notification(UpdateNotification.NOTIFICATION_ID))
 
-        MessagingSettings(context).operationalEnabled = true
+        MessagingSettings(context).apply { operationalEnabled = true; paused = false }
         UpdateRuntime.selfUpdateEnabled = { false }
         RobotWatchdog.onBootOrUpdate(context, packageReplaced = false)
         assertTrue(

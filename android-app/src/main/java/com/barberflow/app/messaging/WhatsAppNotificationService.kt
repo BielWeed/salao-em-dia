@@ -801,6 +801,7 @@ internal suspend fun findOperationalPendingRetryAt(
     db: AppDatabase,
     batch: OperationalBatch,
     carriedOutboxId: String? = null,
+    allowZeroNextAttempt: Boolean = false,
 ): Long? {
     val batchOutboxIds = batch.events.asSequence()
         .filter { !it.own && !it.media }
@@ -818,7 +819,7 @@ internal suspend fun findOperationalPendingRetryAt(
                 HumanWaiting.isNotice(it.deduplicationKey) ||
                 (activePromptSession &&
                     !it.deduplicationKey.startsWith(PersistentConversationCoordinator.CONFIRMATION_DEDUP_PREFIX))
-            matchesBatch && it.attempts in 0..2 && it.nextAttemptAt > 0L
+            matchesBatch && it.attempts in 0..2 && (it.nextAttemptAt > 0L || (allowZeroNextAttempt && it.nextAttemptAt == 0L))
         }
         ?.nextAttemptAt
 }
@@ -1117,9 +1118,14 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
     }
 
-    private suspend fun deliverPendingAlertSuspend() {
+    /** Costura de teste: executada no `finally` de [processOperationalAttempt], logo antes de `takeAlertSignal()`. */
+    @Volatile
+    internal var beforeTakeAlertSignalForTest: (() -> Unit)? = null
+
+    private suspend fun deliverPendingAlertSuspend(beforeTakeAlertSignal: (() -> Unit)? = null) {
         if (!currentCoroutineContext().isActive) return
         val signal = try {
+            beforeTakeAlertSignal?.invoke()
             settings.takeAlertSignal()
         } catch (error: RuntimeException) {
             Log.w("BarberFlow", "Aviso do robô não entregue: ${error.javaClass.simpleName}")
@@ -1155,7 +1161,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             // A 3ª falha ou a 301ª resposta da hora acabaram de pausar o robô dentro da trava: agora, fora dela, avisa.
             // Não deixa CancellationException de saída de NonCancellable sobrescrever falha fatal do Room.
             try {
-                deliverPendingAlertSuspend()
+                deliverPendingAlertSuspend(beforeTakeAlertSignal = beforeTakeAlertSignalForTest)
             } catch (cancelled: CancellationException) {
                 val caught = primary
                 if (caught != null) {
@@ -1466,7 +1472,12 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 val stillNeedsLateSweep = result == null || (
                     result is SendResult.Unavailable &&
                         !MessagingSettings.isQuotaUnavailable(result) &&
-                        findOperationalPendingRetryAt(db, batch, processor.lastCarriedOutboxId) != null
+                        findOperationalPendingRetryAt(
+                            db,
+                            batch,
+                            processor.lastCarriedOutboxId,
+                            allowZeroNextAttempt = unreadableInSend,
+                        ) != null
                     )
                 if (stillNeedsLateSweep && authorized()) {
                     scheduleTraySweep()
