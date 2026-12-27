@@ -12,6 +12,7 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
@@ -26,6 +27,15 @@ class OutboxSend(
     val outboxId: String,
     val partnerIds: List<String> = emptyList(),
 ) : AbstractCoroutineContextElement(OutboxSend) {
+    /** Marcado imediatamente antes do efeito externo irreversível (`PendingIntent.send()`). */
+    val sendStarted: AtomicBoolean = AtomicBoolean(false)
+
+    /** Marcado quando a leitura da bandeja falhou (`Unreadable` / `SecurityException`) antes do envio. */
+    val trayUnreadable: AtomicBoolean = AtomicBoolean(false)
+
+    /** Marcado por adaptadores que controlam explicitamente [sendStarted] (ex.: `OperationalAndroidAdapter`). */
+    val tracksSendStart: AtomicBoolean = AtomicBoolean(false)
+
     companion object Key : CoroutineContext.Key<OutboxSend>
 }
 
@@ -96,42 +106,85 @@ class OutboxDispatcher(
             } ?: return null
             val message = claim.message
             val claimedPartners = claim.partners
+            var partners: List<OutboxEntity> = claimedPartners
+            var bodyOverwritten = false
             suspend fun forGroup(action: suspend (String) -> Unit) {
                 action(id)
                 for (partner in claimedPartners) action(partner.id)
             }
-            // Consent/license may have changed while the durable claim was being committed.
-            if (DataMaintenanceLock.isMaintenanceActive) {
-                forGroup { db.dao().unclaimOutbox(it) }
-                return null
+            suspend fun unclaimGroup(targetPartners: List<OutboxEntity>) {
+                withContext(NonCancellable) {
+                    db.withTransaction {
+                        val dao = db.dao()
+                        if (bodyOverwritten) dao.setClaimedOutboxBody(id, message.body)
+                        dao.unclaimOutbox(id)
+                        for (partner in targetPartners) dao.unclaimOutbox(partner.id)
+                    }
+                }
             }
-            val conversation = db.dao().conversation(message.conversationId)
-            if (pauseGate(message.conversationId) || conversation?.paused == true || humanBlocks(message.deduplicationKey, conversation?.step)) {
-                forGroup { db.dao().finishOutbox(it, "CANCELLED") }
-                return null
-            }
-            if (deferGate(message.conversationId) || DataMaintenanceLock.isMaintenanceActive) {
-                forGroup { db.dao().unclaimOutbox(it) }
-                return null
-            }
-            if (db.dao().outboxMessage(id)?.state != "UNCERTAIN") {
-                return null
-            }
-            // Uma confirmação cancelada depois da reivindicação (o dono cancelou o horário) não vai no texto.
-            val partners = claimedPartners.filter { db.dao().outboxMessage(it.id)?.state == "UNCERTAIN" }
-            val rawBody = (partners.map { it.body } + message.body).joinToString("\n\n")
-            val body = truncateOutboundBody(rawBody)
-            val bodyOverwritten = body != message.body
-            if (bodyOverwritten) db.dao().setClaimedOutboxBody(id, body)
             // Claim before the external side effect. Process death or uncertain failure must never replay it.
             // withContext relança o cancelamento na saída mesmo quando o envio já voltou: guarda o resultado para gravar
-            // o estado real (SENT etc.) e só depois devolve o cancelamento. Sem resultado, segue incerto como antes.
+            // o estado real (SENT etc.) e só depois devolve o cancelamento. Antes de PendingIntent.send() começar,
+            // desfaz o claim em NonCancellable para evitar UNCERTAIN eterno; depois de iniciado, mantém UNCERTAIN.
             var delivered: SendResult? = null
             var cancelledAfterResult: CancellationException? = null
-            val result = try { withContext(OutboxSend(id, partners.map { it.id })) { adapter.send(message.conversationId, body).also { delivered = it } } }
-            catch (cancelled: CancellationException) { cancelledAfterResult = cancelled; delivered ?: throw cancelled }
-            catch (_: Exception) { return SendResult.Failed("Resultado incerto; verifique a conversa antes de qualquer novo envio.") }
+            var activeSend: OutboxSend? = null
+            var enteredAdapter = false
+            var finishDecisionStarted = false
+            val result = try {
+                // Consent/license may have changed while the durable claim was being committed.
+                if (DataMaintenanceLock.isMaintenanceActive) {
+                    unclaimGroup(claimedPartners)
+                    return null
+                }
+                val conversation = db.dao().conversation(message.conversationId)
+                if (pauseGate(message.conversationId) || conversation?.paused == true || humanBlocks(message.deduplicationKey, conversation?.step)) {
+                    finishDecisionStarted = true
+                    withContext(NonCancellable) {
+                        forGroup { db.dao().finishOutbox(it, "CANCELLED") }
+                    }
+                    return null
+                }
+                if (deferGate(message.conversationId) || DataMaintenanceLock.isMaintenanceActive) {
+                    unclaimGroup(claimedPartners)
+                    return null
+                }
+                if (db.dao().outboxMessage(id)?.state != "UNCERTAIN") {
+                    return null
+                }
+                // Uma confirmação cancelada depois da reivindicação (o dono cancelou o horário) não vai no texto.
+                partners = claimedPartners.filter { db.dao().outboxMessage(it.id)?.state == "UNCERTAIN" }
+                val rawBody = (partners.map { it.body } + message.body).joinToString("\n\n")
+                val body = truncateOutboundBody(rawBody)
+                bodyOverwritten = body != message.body
+                if (bodyOverwritten) db.dao().setClaimedOutboxBody(id, body)
+                val sendContext = OutboxSend(id, partners.map { it.id })
+                activeSend = sendContext
+                enteredAdapter = true
+                withContext(sendContext) { adapter.send(message.conversationId, body).also { delivered = it } }
+            } catch (cancelled: CancellationException) {
+                cancelledAfterResult = cancelled
+                val sendStarted = activeSend?.sendStarted?.get() == true
+                val tracksSendStart = activeSend?.tracksSendStart?.get() == true
+                val safeToUnclaimBeforeSend = !finishDecisionStarted &&
+                    delivered == null &&
+                    !sendStarted &&
+                    (!enteredAdapter || tracksSendStart)
+                if (safeToUnclaimBeforeSend) {
+                    unclaimGroup(partners)
+                    throw cancelled
+                }
+                delivered ?: throw cancelled
+            } catch (error: Exception) {
+                if (!enteredAdapter) throw error
+                return SendResult.Failed("Resultado incerto; verifique a conversa antes de qualquer novo envio.")
+            }
             val quotaBlocked = MessagingSettings.isQuotaUnavailable(result)
+            val trayUnreadableUnclaimed = activeSend?.trayUnreadable?.get() == true &&
+                !quotaBlocked &&
+                !cancelOnUnavailable &&
+                activeSend?.sendStarted?.get() != true &&
+                result is SendResult.Unavailable
             val attemptsBefore = maxOf(message.attempts, partners.maxOfOrNull { it.attempts } ?: 0)
             val survivingPartners: List<String>? = withContext(NonCancellable) {
                 db.withTransaction {
@@ -141,7 +194,14 @@ class OutboxDispatcher(
                         partners.isNotEmpty() &&
                         dao.outboxMessage(id)?.state == "UNCERTAIN" &&
                         partners.any { dao.outboxMessage(it.id)?.state != "UNCERTAIN" }
-                    if (partnerDropped) {
+                    if (trayUnreadableUnclaimed) {
+                        // Bandeja ilegível antes do efeito externo (ex.: piscada de rebind no HyperOS): devolve a
+                        // linha para PENDING sem gastar outbox.attempts e sem marcar FAILED.
+                        if (bodyOverwritten) dao.setClaimedOutboxBody(id, message.body)
+                        dao.unclaimOutbox(id)
+                        for (partner in partners) dao.unclaimOutbox(partner.id)
+                        null
+                    } else if (partnerDropped) {
                         // Só o parceiro deixou de estar reivindicado (ex.: horário cancelado no meio):
                         // nada foi entregue; devolve o aviso sem gastar tentativa e tenta já de novo só com os
                         // parceiros sobreviventes (lista sempre menor, sem laço infinito e sem depender de work.attempt).

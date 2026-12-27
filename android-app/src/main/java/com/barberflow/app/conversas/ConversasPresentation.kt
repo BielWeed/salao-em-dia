@@ -97,10 +97,16 @@ internal fun evaluateConversationsRobotSwitch(
 
 /** Extrai a inicial maiúscula (pt-BR) para o avatar circular; retorna "?" se não houver letra ou dígito. */
 internal fun avatarInitial(name: String): String {
-    val trimmed = Normalizer.normalize(name, Normalizer.Form.NFC).trim()
-    if (trimmed.isEmpty()) return "?"
-    val chosen = trimmed.firstOrNull { it.isLetterOrDigit() } ?: return "?"
-    return chosen.toString().uppercase(CONVERSAS_LOCALE)
+    val normalized = Normalizer.normalize(name, Normalizer.Form.NFC)
+    var index = 0
+    while (index < normalized.length) {
+        val codePoint = Character.codePointAt(normalized, index)
+        if (Character.isLetterOrDigit(codePoint)) {
+            return String(Character.toChars(codePoint)).uppercase(CONVERSAS_LOCALE)
+        }
+        index += Character.charCount(codePoint)
+    }
+    return "?"
 }
 
 /**
@@ -235,14 +241,18 @@ internal fun robotHeaderStatus(
     }
 }
 
-private val INVISIBLE_AND_BIDI_CHARS = Regex("[\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]+")
+private val INVISIBLE_AND_BIDI_CHARS =
+    Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2066-\\u2069\\uFEFF\\p{Cc}]+")
+
+private fun isTrimmedSpace(c: Char): Boolean =
+    c.isWhitespace() || Character.isSpaceChar(c) || c <= '\u0020'
 
 private fun sanitizeDisplayName(value: String): String =
-    INVISIBLE_AND_BIDI_CHARS.replace(value, "").trim()
+    INVISIBLE_AND_BIDI_CHARS.replace(value, "").trim(::isTrimmedSpace)
 
 private fun readableDisplayNameOrNull(value: String): String? {
     val sanitized = sanitizeDisplayName(value)
-    val probe = sanitized.replace("\u200D", "").trim()
+    val probe = sanitized.replace("\u200D", "").trim(::isTrimmedSpace)
     return sanitized.takeUnless { probe.isEmpty() || probe.startsWith("wa:", ignoreCase = true) }
 }
 

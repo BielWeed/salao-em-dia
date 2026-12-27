@@ -29,7 +29,11 @@ internal object OperationalEventAge {
         blindFrom > 0L &&
             blindUntil > blindFrom &&
             now >= blindUntil &&
-            now - blindUntil <= BLIND_ANSWER_LIMIT_MS + extraMs
+            extraMs >= 0L &&
+            run {
+                val elapsed = now - blindUntil
+                elapsed <= BLIND_ANSWER_LIMIT_MS || elapsed - BLIND_ANSWER_LIMIT_MS <= extraMs
+            }
 
     /**
      * Verdadeiro quando a mensagem nasceu no escuro durante `[blindFrom, blindUntil]`:
@@ -76,18 +80,20 @@ internal object OperationalEventAge {
         blindUntil: Long = 0L,
         seenInDb: Boolean = false,
     ): Boolean {
+        if (timestamp <= 0L || now < timestamp || extraMs < 0L) return false
+        val age = now - timestamp
         val regular = run {
             val limit = if (receivedAt == null) {
                 ARRIVAL_LIMIT_MS
             } else {
-                if (receivedAt - timestamp > ARRIVAL_LIMIT_MS) return@run false
+                if (receivedAt > timestamp && receivedAt - timestamp > ARRIVAL_LIMIT_MS) return@run false
                 ANSWER_LIMIT_MS
             }
-            now - timestamp <= limit + extraMs
+            age <= limit || age - limit <= extraMs
         }
         if (regular) return true
         return bornInBlindWindow(timestamp, receivedAt, now, blindFrom, blindUntil, seenInDb, extraMs) &&
-            now - timestamp <= BLIND_ANSWER_LIMIT_MS + extraMs
+            (age <= BLIND_ANSWER_LIMIT_MS || age - BLIND_ANSWER_LIMIT_MS <= extraMs)
     }
 
     /**
@@ -96,5 +102,5 @@ internal object OperationalEventAge {
      * horário da fala (ver [OWN_OBSERVABLE_MS]); relógio adiantado, `automationSince` e deduplicação ficam com o processador.
      */
     fun observableOwn(timestamp: Long, now: Long): Boolean =
-        now - timestamp <= OWN_OBSERVABLE_MS
+        timestamp > 0L && now >= timestamp && now - timestamp <= OWN_OBSERVABLE_MS
 }

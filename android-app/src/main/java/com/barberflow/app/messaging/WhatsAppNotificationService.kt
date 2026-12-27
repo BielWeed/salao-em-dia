@@ -14,6 +14,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.BuildConfig
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.conversation.HumanWaiting
+import com.barberflow.app.conversation.OutboxSend
 import com.barberflow.app.conversation.PersistentConversationCoordinator
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.DataMaintenanceLock
@@ -840,6 +841,7 @@ internal fun lookupTrayNotification(
 ): TrayNotificationLookup = try {
     val active = readActiveNotifications()
     if (active == null) {
+        onUnreadable()
         TrayNotificationLookup.Unreadable
     } else {
         val found = active.firstOrNull { it.key == notificationKey }
@@ -1142,13 +1144,28 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
     }
 
-    private suspend fun processOperationalAttempt(work: QueuedOperationalWork): RetryDirective? =
-        try {
+    private suspend fun processOperationalAttempt(work: QueuedOperationalWork): RetryDirective? {
+        var primary: Throwable? = null
+        return try {
             processOperationalAttemptCore(work)
+        } catch (error: Throwable) {
+            primary = error
+            throw error
         } finally {
             // A 3ª falha ou a 301ª resposta da hora acabaram de pausar o robô dentro da trava: agora, fora dela, avisa.
-            deliverPendingAlertSuspend()
+            // Não deixa CancellationException de saída de NonCancellable sobrescrever falha fatal do Room.
+            try {
+                deliverPendingAlertSuspend()
+            } catch (cancelled: CancellationException) {
+                val caught = primary
+                if (caught != null) {
+                    if (caught !== cancelled) caught.addSuppressed(cancelled)
+                } else {
+                    throw cancelled
+                }
+            }
         }
+    }
 
     /** Grava a fala do dono de um item que a bandeja não confirma (ou que o ouvinte caído não deixa conferir). Nunca responde. */
     private suspend fun recordOwnerSpeechOfStaleWork(work: QueuedOperationalWork) {
@@ -1229,6 +1246,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         val notificationKey = work.notificationKey
         // A bandeja que não pôde ser lida (nula/exceção) NÃO é notificação dispensada: a resposta ainda vale e tenta de novo.
         val trayUnreadableSeen = AtomicBoolean(false)
+        val trayUnreadableInSend = AtomicBoolean(false)
         fun lookupCurrentWithTray(): Pair<TrayNotificationLookup, Array<StatusBarNotification>?> {
             var active: Array<StatusBarNotification>? = null
             val lookup = lookupTrayNotification(
@@ -1245,12 +1263,19 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
         fun currentNotification(): StatusBarNotification? =
             (lookupCurrentWithTray().first as? TrayNotificationLookup.Found)?.notification
-        fun matchesBatch(current: StatusBarNotification?): Boolean = try {
-            if (current == null || current.user != Process.myUserHandle()) {
-                false
-            } else {
-                val parsed = OperationalNotificationParser.parse(current.packageName, serial(current.user), current.notification)
-                parsed?.identityHash == batch.identityHash && parsed.events == batch.events
+        fun matchesLookup(lookup: TrayNotificationLookup): Boolean? = try {
+            when (lookup) {
+                TrayNotificationLookup.Unreadable -> null
+                TrayNotificationLookup.Missing -> false
+                is TrayNotificationLookup.Found -> {
+                    val current = lookup.notification
+                    if (current.user != Process.myUserHandle()) {
+                        false
+                    } else {
+                        val parsed = OperationalNotificationParser.parse(current.packageName, serial(current.user), current.notification)
+                        parsed?.identityHash == batch.identityHash && parsed.events == batch.events
+                    }
+                }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -1259,6 +1284,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
             settings.diagnostic(TRAY_UNREADABLE_EXHAUSTED_DIAGNOSTIC)
             false
         }
+        fun matchesBatch(current: StatusBarNotification?): Boolean =
+            matchesLookup(if (current == null) TrayNotificationLookup.Missing else TrayNotificationLookup.Found(current)) == true
         fun currentMatches(): Boolean = matchesBatch(currentNotification())
         fun hasSameConversationInTray(active: Array<StatusBarNotification>?): Boolean =
             active?.any { sbn ->
@@ -1340,10 +1367,21 @@ class WhatsAppNotificationService : NotificationListenerService() {
             applicationContext,
             batch,
             notificationKey,
-            currentNotification = ::currentNotification,
+            currentNotification = {
+                trayUnreadableInSend.set(false)
+                when (val lookup = lookupCurrentWithTray().first) {
+                    is TrayNotificationLookup.Found -> lookup.notification
+                    TrayNotificationLookup.Missing -> null
+                    TrayNotificationLookup.Unreadable -> {
+                        trayUnreadableInSend.set(true)
+                        throw SecurityException("Notificações do Android indisponíveis no momento.")
+                    }
+                }
+            },
             profileSerial = ::serial,
             authorized = { authorized() },
             deliver = { effect ->
+                val activeOutboxSend = currentCoroutineContext()[OutboxSend]
                 deliverOperationalReply(
                     bindings = bindings,
                     settings = settings,
@@ -1351,7 +1389,20 @@ class WhatsAppNotificationService : NotificationListenerService() {
                     conversationId = batch.identityHash,
                     now = { clock() },
                     extraPermitted = {
-                        ActivationRuntime.get(this@WhatsAppNotificationService).view().automationAllowed && currentMatches()
+                        if (!ActivationRuntime.get(this@WhatsAppNotificationService).view().automationAllowed) {
+                            trayUnreadableInSend.set(false)
+                            false
+                        } else {
+                            val matched = matchesLookup(lookupCurrentWithTray().first)
+                            if (matched == null) {
+                                trayUnreadableInSend.set(true)
+                                activeOutboxSend?.trayUnreadable?.set(true)
+                                false
+                            } else {
+                                trayUnreadableInSend.set(false)
+                                matched
+                            }
+                        }
                     },
                     effect = effect,
                 )
@@ -1381,11 +1432,20 @@ class WhatsAppNotificationService : NotificationListenerService() {
             },
         )
         val result = processor.process(batch, effectiveReceivedAt, work.carriedOwnEvents)
+        val unreadableInSend = trayUnreadableInSend.get() &&
+            result is SendResult.Unavailable &&
+            !MessagingSettings.isQuotaUnavailable(result)
+        if (unreadableInSend &&
+            work.trayAttempt < OperationalEventDispatcher.MAX_TRAY_RETRIES &&
+            authorized()
+        ) {
+            return RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS, trayRetry = true)
+        }
         val directive = finalizeOperationalAttempt(
             result = result,
             work = work,
             settings = settings,
-            canRetry = { authorized() && (currentMatches() || trayUnreadableSeen.get()) },
+            canRetry = { !unreadableInSend && authorized() && (currentMatches() || trayUnreadableSeen.get()) },
             findPendingRetryAt = { findOperationalPendingRetryAt(db, batch, processor.lastCarriedOutboxId) },
             futureSkewRetryAt = processor.futureSkewRetryAt,
             onFutureSkewExhausted = { processor.recordFutureSkewSilence(batch) },
@@ -1396,7 +1456,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         var cancelledOrphanConfirmations = false
         if (directive == null && processor.futureSkewRetryAt == null && trayUnreadableSeen.get()) {
             val canScheduleRetry = work.trayAttempt < OperationalEventDispatcher.MAX_TRAY_RETRIES && authorized()
-            val needsRetry = result == null || (result == SendResult.Sent && hasPendingConfirmationForBatch(batch))
+            val needsRetry = result == null || (result == SendResult.Sent && hasPendingConfirmationForBatch(batch)) || unreadableInSend
             if (needsRetry && canScheduleRetry) {
                 return RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS, trayRetry = true)
             }

@@ -14,10 +14,10 @@ private const val ORIGEM_ROBO = "whatsapp"
 private const val ORIGEM_CONTATOS = "contatos"
 private const val NOME_MAX = 120
 
-/** Marcas que o WhatsApp e o Android põem em volta de um nome e que ninguém enxerga (ZWSP, ZWNJ, direção do texto, BOM). Preserva ZWJ (U+200D). */
+/** Marcas que o WhatsApp e o Android põem em volta de um nome e que ninguém enxerga (SHY, ALM, ZWSP, ZWNJ, direção do texto, WJ, BOM). Preserva ZWJ (U+200D). */
 private fun marcaInvisivel(c: Char): Boolean =
-    c == '\u200B' || c == '\u200C' || c == '\u200E' || c == '\u200F' ||
-        c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069' || c == '\uFEFF'
+    c == '\u00AD' || c == '\u061C' || c == '\u200B' || c == '\u200C' || c == '\u200E' || c == '\u200F' ||
+        c in '\u202A'..'\u202E' || c == '\u2060' || c in '\u2066'..'\u2069' || c == '\uFEFF'
 
 /**
  * O nome como o WhatsApp o mostra, sem as marcas invisíveis, com qualquer espaço (inclusive o sem quebra) virando um só
@@ -47,8 +47,8 @@ internal fun contactDisplayName(raw: String): String {
 internal fun contactNameKey(raw: String): String =
     Normalizer.normalize(contactDisplayName(raw).lowercase(CONTATOS_LOCALE), Normalizer.Form.NFC)
 
-/** Sinais de máscara de telefone, com os hífens especiais que alguns aparelhos usam para não quebrar o número na linha. */
-private const val SINAIS_DE_TELEFONE = "+-(). \u2010\u2011"
+/** Sinais de máscara de telefone, com os hífens e traços especiais que alguns aparelhos usam para não quebrar o número na linha. */
+private const val SINAIS_DE_TELEFONE = "+-(). \u2010\u2011\u2012\u2013\u2212"
 
 private fun textoPareceTelefone(shown: String): Boolean =
     shown.any { it.isDigit() } && shown.all { it.isDigit() || it in SINAIS_DE_TELEFONE }
