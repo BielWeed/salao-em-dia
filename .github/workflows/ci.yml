@@ -228,9 +228,18 @@ jobs:
           MEM_PID=$!
           trap 'kill "$MEM_PID" 2>/dev/null || true' EXIT
           TEST_SOMENTE=outros ./scripts/test.sh
-          ./scripts/lint.sh
-          ./gradlew --console=plain :android-app:lintVitalRelease
-          ./scripts/build.sh
+          ./gradlew --stop
+          pkill -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
+          sleep 1
+          ./scripts/lint.sh -Pkotlin.daemon.jvmargs="-Xmx4g"
+          ./gradlew --stop
+          pkill -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
+          sleep 1
+          ./gradlew --console=plain -Pkotlin.daemon.jvmargs="-Xmx4g" :android-app:lintVitalRelease
+          ./gradlew --stop
+          pkill -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
+          sleep 1
+          ./scripts/build.sh -Pkotlin.daemon.jvmargs="-Xmx4g"
       - name: Upload reports and APK
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -280,6 +289,7 @@ jobs:
             :android-app:testDebugUnitTest \
               --tests 'com.barberflow.app.DistributionFlagsTest' \
               --tests 'com.barberflow.app.messaging.ManifestContractTest' \
+              --tests 'com.barberflow.app.messaging.RobotToggleTest' \
               --tests 'com.barberflow.app.AppStartupTest' \
               --tests 'com.barberflow.app.AppStartupRecoveryTest.performRebindListener skips WRITE_SECURE_SETTINGS toggle in play distribution' \
               --tests 'com.barberflow.app.MainActivityTest' \
@@ -290,7 +300,7 @@ jobs:
           ./gradlew --stop
           pkill -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
           sleep 1
-          ./gradlew --no-daemon --console=plain -Pdistribuicao=play --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+          ./gradlew --no-daemon --console=plain -Pkotlin.daemon.jvmargs="-Xmx4g" -Pdistribuicao=play --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
             :android-app:lintVitalRelease
       - name: Play merged manifest has no forbidden permission or component
         run: |
