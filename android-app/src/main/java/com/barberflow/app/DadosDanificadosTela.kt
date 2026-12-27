@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -129,7 +130,8 @@ internal fun DadosDanificadosTela(
     }
     val ocupado = SaidaDoDano.emCurso || reconciliando
     val aviso = SaidaDoDano.falha?.takeIf { it.first == dano }?.second.orEmpty()
-    var confirmar by rememberSaveable { mutableStateOf(false) }
+    var confirmar by rememberSaveable(dano) { mutableStateOf(false) }
+    LaunchedEffect(ocupado) { if (ocupado && confirmar) confirmar = false }
     LaunchedEffect(dano) {
         if (!reconciliando || SaidaDoDano.emCurso || SaidaDoDano.saidaAtiva) {
             reconciliando = false
@@ -258,7 +260,16 @@ internal fun DadosDanificadosTela(
                 style = MaterialTheme.typography.bodyLarge,
                 textAlign = TextAlign.Center,
             )
-            if (ocupado) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (ocupado) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics {
+                            liveRegion = LiveRegionMode.Polite
+                            contentDescription = "Em andamento…"
+                        },
+                )
+            }
             if (aviso.isNotEmpty()) {
                 Text(
                     aviso,
@@ -283,7 +294,7 @@ internal fun DadosDanificadosTela(
                 enabled = !ocupado,
             )
             OutlinedButton(
-                onClick = { confirmar = true },
+                onClick = { if (!ocupado) confirmar = true },
                 enabled = !ocupado,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
             ) { Text("Começar do zero") }
@@ -291,7 +302,7 @@ internal fun DadosDanificadosTela(
     }
     if (confirmar) {
         AlertDialog(
-            onDismissRequest = { confirmar = false },
+            onDismissRequest = { if (!ocupado) confirmar = false },
             title = { Text("Começar do zero?") },
             text = {
                 Text(
@@ -300,20 +311,28 @@ internal fun DadosDanificadosTela(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmar = false
-                    // Como em restaurar: se zerar voltou sem lançar (inclusive PREFERENCES_CLEANUP_PENDING), as tabelas já sumiram.
-                    sair(
-                        trabalho = { vistaAtual ->
-                            if (zerar != null) zerar(context) else comecarDoZero(context, db, vistaAtual)
-                        },
-                        avisoLimpezaPendente = ERASE_PREFERENCES_CLEANUP_NOTICE,
-                        falha = { "Não deu para começar do zero. Tente de novo." },
-                        falhaAoTirarMarca = "Os dados foram apagados, mas não deu para tirar este aviso do celular. Tente de novo.",
-                    )
-                }) { Text("Sim, começar do zero") }
+                TextButton(
+                    enabled = !ocupado,
+                    onClick = {
+                        confirmar = false
+                        // Como em restaurar: se zerar voltou sem lançar (inclusive PREFERENCES_CLEANUP_PENDING), as tabelas já sumiram.
+                        sair(
+                            trabalho = { vistaAtual ->
+                                if (zerar != null) zerar(context) else comecarDoZero(context, db, vistaAtual)
+                            },
+                            avisoLimpezaPendente = ERASE_PREFERENCES_CLEANUP_NOTICE,
+                            falha = { "Não deu para começar do zero. Tente de novo." },
+                            falhaAoTirarMarca = "Os dados foram apagados, mas não deu para tirar este aviso do celular. Tente de novo.",
+                        )
+                    },
+                ) { Text("Sim, começar do zero") }
             },
-            dismissButton = { TextButton(onClick = { confirmar = false }) { Text("Voltar") } },
+            dismissButton = {
+                TextButton(
+                    enabled = !ocupado,
+                    onClick = { confirmar = false },
+                ) { Text("Voltar") }
+            },
         )
     }
 }

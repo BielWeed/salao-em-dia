@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -688,6 +689,7 @@ internal fun OperationalApp(
             }
         },
         onRestoreDismiss = { restoreUriText = null },
+        isFilePickerInFlight = filePickerGuard::isInFlight,
         onRestoreConfirm = { uri ->
             restoreUriText = null
             execute {
@@ -751,7 +753,16 @@ internal fun OperationalApp(
         LocalPendingNotificationNavigation provides pendingNotificationNavigation,
     ) {
         AppShell(state = nav, onStateChange = onShellStateChange, backBlocked = backBlocked) {
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (busy) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription = "Em andamento…"
+                    },
+            )
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (nav.showOnboarding) ScreenColumn {
                 OnboardingPanel(

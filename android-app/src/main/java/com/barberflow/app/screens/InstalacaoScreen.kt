@@ -228,6 +228,7 @@ internal class CopiaActions(
     val onRestoreDismiss: () -> Unit,
     val onRestoreConfirm: (Uri) -> Unit,
     val onEraseConfirmed: () -> Unit,
+    val isFilePickerInFlight: () -> Boolean = { false },
 )
 
 /**
