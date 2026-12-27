@@ -16,7 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
-import android.content.res.Configuration
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,9 +31,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.room.withTransaction
+import com.barberflow.app.agenda.AgendaDatePickerDialog
 import com.barberflow.app.agenda.AgendaTimePickerDialog
 import com.barberflow.app.agenda.agendaNowEpochMs
-import com.barberflow.app.agenda.minDateSelectableDates
 import com.barberflow.app.data.*
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.askOnScreen
@@ -1262,7 +1261,6 @@ private fun ScheduleTimePair(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ScheduleDate(
     value: LocalDate,
@@ -1270,60 +1268,12 @@ private fun ScheduleDate(
     dismiss: () -> Unit,
     select: (LocalDate) -> Unit,
 ) {
-    val configuration = Configuration(LocalConfiguration.current).apply { setLocale(Locale.forLanguageTag("pt-BR")) }
-    CompositionLocalProvider(LocalConfiguration provides configuration) {
-        // Guarda a data escolhida fora do state para preservá-la (ou avançá-la para hoje) se minDate virar na meia-noite.
-        var currentDateIso by rememberSaveable { mutableStateOf<String?>(value.toString()) }
-        val seedDate = runCatching { currentDateIso?.let(LocalDate::parse) }.getOrNull()?.let { picked ->
-            if (picked.isBefore(minDate)) minDate else picked
-        } ?: minDate
-        val selectableDates = remember(minDate) { minDateSelectableDates(minDate) }
-        // key(minDate) renova o estado e as células do DatePicker na virada do dia (Material3 guarda enabled por dia em cache).
-        val state = key(minDate) {
-            rememberDatePickerState(
-                initialSelectedDateMillis = seedDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
-                selectableDates = selectableDates,
-            )
-        }
-        val selectedDate = state.selectedDateMillis?.let {
-            Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()
-        }
-        SideEffect {
-            val next = selectedDate?.toString()
-            if (currentDateIso != next) currentDateIso = next
-        }
-        val canConfirm = selectedDate != null && !selectedDate.isBefore(minDate)
-        DatePickerDialog(
-            onDismissRequest = dismiss,
-            confirmButton = {
-                TextButton(
-                    enabled = canConfirm,
-                    onClick = {
-                        if (selectedDate != null && !selectedDate.isBefore(minDate)) {
-                            select(selectedDate)
-                        }
-                    },
-                ) { Text("Selecionar") }
-            },
-            dismissButton = { TextButton(onClick = dismiss) { Text("Cancelar") } },
-        ) {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                key(minDate) {
-                    DatePicker(
-                        state = state,
-                        title = { Text("Selecione a data", Modifier.padding(16.dp).semantics { heading() }) },
-                        headline = {
-                            Text(
-                                selectedDate?.format(brazilDate) ?: "Escolha uma data",
-                                Modifier.padding(16.dp),
-                            )
-                        },
-                        showModeToggle = false,
-                    )
-                }
-            }
-        }
-    }
+    AgendaDatePickerDialog(
+        initialDate = value,
+        onDismiss = dismiss,
+        onSelect = select,
+        minDate = minDate,
+    )
 }
 
 @Composable private fun ScheduleRemove(label: String, detail: String, enabled: Boolean, remove: () -> Unit) {

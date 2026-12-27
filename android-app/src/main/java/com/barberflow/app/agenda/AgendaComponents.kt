@@ -4,6 +4,9 @@ import android.content.res.Configuration
 import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,6 +33,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.Check
@@ -36,11 +42,16 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerColors
+import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DatePickerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
@@ -64,6 +75,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalConfiguration
@@ -78,6 +90,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,7 +101,10 @@ import com.barberflow.app.ui.theme.BarberColors
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.YearMonth
 import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.temporal.WeekFields
 import java.util.Locale
 
 /** Tons pontuais do desenho aprovado sem token direto no ColorScheme. */
@@ -558,6 +574,11 @@ internal fun minDateSelectableDates(minDate: LocalDate?): SelectableDates {
     }
 }
 
+private val COMPACT_MONTH_YEAR_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMMM 'de' yyyy", AGENDA_LOCALE)
+private val COMPACT_DAY_A11Y_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("EEEE, d 'de' MMMM 'de' yyyy", AGENDA_LOCALE)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AgendaDatePickerDialog(
@@ -567,6 +588,7 @@ internal fun AgendaDatePickerDialog(
     minDate: LocalDate? = null,
 ) {
     val configuration = Configuration(LocalConfiguration.current).apply { setLocale(AGENDA_LOCALE) }
+    val useCompactDialog = configuration.screenWidthDp < 360
     CompositionLocalProvider(LocalConfiguration provides configuration) {
         // Guarda a data escolhida fora do state para preservá-la (ou avançá-la para hoje) se minDate virar na meia-noite.
         var currentDateIso by rememberSaveable { mutableStateOf<String?>(initialDate.toString()) }
@@ -589,33 +611,321 @@ internal fun AgendaDatePickerDialog(
             if (currentDateIso != next) currentDateIso = next
         }
         val canConfirm = selectedDate != null && (minDate == null || !selectedDate.isBefore(minDate))
-        DatePickerDialog(
-            onDismissRequest = onDismiss,
-            confirmButton = {
-                TextButton(
-                    enabled = canConfirm,
-                    onClick = {
-                        if (selectedDate != null && (minDate == null || !selectedDate.isBefore(minDate))) {
-                            onSelect(selectedDate)
-                        }
-                    },
-                ) { Text("Selecionar") }
-            },
-            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+        val onConfirm = {
+            if (selectedDate != null && (minDate == null || !selectedDate.isBefore(minDate))) {
+                onSelect(selectedDate)
+            }
+        }
+        if (useCompactDialog) {
+            // No Material3 1.3.1, DatePickerDialog fixa requiredWidth(360.dp) e o DatePicker exige 12 + 7*48 + 12 = 360.dp.
+            CompactDatePickerDialog(
+                state = state,
+                selectedDate = selectedDate,
+                selectableDates = selectableDates,
+                canConfirm = canConfirm,
+                onDismiss = onDismiss,
+                onConfirm = onConfirm,
+            )
+        } else {
+            DatePickerDialog(
+                onDismissRequest = onDismiss,
+                confirmButton = {
+                    TextButton(enabled = canConfirm, onClick = onConfirm) { Text("Selecionar") }
+                },
+                dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+            ) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    key(minDate) {
+                        DatePicker(
+                            state = state,
+                            title = { Text("Selecione a data", Modifier.padding(16.dp).semantics { heading() }) },
+                            headline = {
+                                Text(
+                                    text = selectedDate?.format(DATE_BR_FORMATTER) ?: "Escolha uma data",
+                                    modifier = Modifier.padding(16.dp),
+                                )
+                            },
+                            showModeToggle = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun CompactDatePickerDialog(
+    state: DatePickerState,
+    selectedDate: LocalDate?,
+    selectableDates: SelectableDates,
+    canConfirm: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val pickerColors: DatePickerColors = DatePickerDefaults.colors()
+    val safeScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val baseTypography = MaterialTheme.typography
+    val headlineFontSize = (32f / safeScale).coerceAtMost(baseTypography.headlineSmall.fontSize.value).sp
+    val monthFontSize = (20f / safeScale).coerceAtMost(baseTypography.titleSmall.fontSize.value).sp
+    val weekdayFontSize = (18f / safeScale).coerceAtMost(baseTypography.bodySmall.fontSize.value).sp
+    val dayFontSize = (22f / safeScale).coerceAtMost(baseTypography.bodyMedium.fontSize.value).sp
+    val today = remember { LocalDate.now() }
+    val displayedMonth = remember(state.displayedMonthMillis) {
+        Instant.ofEpochMilli(state.displayedMonthMillis).atZone(ZoneOffset.UTC).toLocalDate().let {
+            YearMonth.of(it.year, it.month)
+        }
+    }
+    val prevMonth = displayedMonth.minusMonths(1)
+    val nextMonth = displayedMonth.plusMonths(1)
+    val canGoPrev = prevMonth.year in state.yearRange
+    val canGoNext = nextMonth.year in state.yearRange
+    val monthLabel = remember(displayedMonth) {
+        displayedMonth.atDay(1).format(COMPACT_MONTH_YEAR_FORMATTER).replaceFirstChar { it.titlecase(AGENDA_LOCALE) }
+    }
+    val firstDayOfWeek = remember { WeekFields.of(AGENDA_LOCALE).firstDayOfWeek }
+    val weekdayLabels = remember(firstDayOfWeek) {
+        List(7) { offset ->
+            val dayOfWeek = firstDayOfWeek.plus(offset.toLong())
+            dayOfWeek.getDisplayName(java.time.format.TextStyle.NARROW, AGENDA_LOCALE).uppercase(AGENDA_LOCALE) to
+                dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL_STANDALONE, AGENDA_LOCALE)
+        }
+    }
+    val weeks = remember(displayedMonth, firstDayOfWeek) {
+        val leadingEmpty = (displayedMonth.atDay(1).dayOfWeek.value - firstDayOfWeek.value + 7) % 7
+        val cells = List<Int?>(leadingEmpty) { null } + (1..displayedMonth.lengthOfMonth()).toList()
+        cells.chunked(7).map { row ->
+            if (row.size == 7) row else row + List(7 - row.size) { null }
+        }
+    }
+    BasicAlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .padding(horizontal = 4.dp, vertical = 8.dp)
+                .widthIn(max = 360.dp)
+                .heightIn(max = 568.dp)
+                .fillMaxWidth(),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = pickerColors.containerColor,
+            tonalElevation = DatePickerDefaults.TonalElevation,
         ) {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                key(minDate) {
-                    DatePicker(
-                        state = state,
-                        title = { Text("Selecione a data", Modifier.padding(16.dp).semantics { heading() }) },
-                        headline = {
-                            Text(
-                                text = selectedDate?.format(DATE_BR_FORMATTER) ?: "Escolha uma data",
-                                modifier = Modifier.padding(16.dp),
-                            )
-                        },
-                        showModeToggle = false,
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = "Selecione a data",
+                        style = baseTypography.labelLarge,
+                        color = pickerColors.titleContentColor,
+                        maxLines = 2,
+                        modifier = Modifier
+                            .padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 4.dp)
+                            .semantics { heading() },
                     )
+                    Text(
+                        text = selectedDate?.format(DATE_BR_FORMATTER) ?: "Escolha uma data",
+                        style = baseTypography.headlineSmall.copy(
+                            fontSize = headlineFontSize,
+                            lineHeight = (headlineFontSize.value * 1.2f).sp,
+                        ),
+                        color = pickerColors.headlineContentColor,
+                        maxLines = 2,
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    )
+                    HorizontalDivider(color = pickerColors.dividerColor)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(
+                            onClick = {
+                                if (canGoPrev) {
+                                    state.displayedMonthMillis = prevMonth.atDay(1)
+                                        .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+                                }
+                            },
+                            enabled = canGoPrev,
+                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = "Mês anterior",
+                                tint = if (canGoPrev) {
+                                    pickerColors.navigationContentColor
+                                } else {
+                                    pickerColors.navigationContentColor.copy(alpha = 0.38f)
+                                },
+                            )
+                        }
+                        Text(
+                            text = monthLabel,
+                            style = baseTypography.titleSmall.copy(
+                                fontSize = monthFontSize,
+                                lineHeight = (monthFontSize.value * 1.2f).sp,
+                            ),
+                            color = pickerColors.navigationContentColor,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = {
+                                if (canGoNext) {
+                                    state.displayedMonthMillis = nextMonth.atDay(1)
+                                        .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+                                }
+                            },
+                            enabled = canGoNext,
+                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Próximo mês",
+                                tint = if (canGoNext) {
+                                    pickerColors.navigationContentColor
+                                } else {
+                                    pickerColors.navigationContentColor.copy(alpha = 0.38f)
+                                },
+                            )
+                        }
+                    }
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                    ) {
+                        val circleSize = minOf(40.dp, ((maxWidth / 7f) - 2.dp).coerceAtLeast(0.dp))
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                weekdayLabels.forEach { (shortLabel, fullName) ->
+                                    Text(
+                                        text = shortLabel,
+                                        style = baseTypography.bodySmall.copy(
+                                            fontSize = weekdayFontSize,
+                                            lineHeight = (weekdayFontSize.value * 1.2f).sp,
+                                            letterSpacing = 0.sp,
+                                        ),
+                                        color = pickerColors.weekdayContentColor,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .semantics { contentDescription = fullName },
+                                    )
+                                }
+                            }
+                            weeks.forEach { week ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    week.forEach { dayNumber ->
+                                        if (dayNumber == null) {
+                                            Spacer(modifier = Modifier.weight(1f).heightIn(min = 48.dp))
+                                        } else {
+                                            val dayDate = displayedMonth.atDay(dayNumber)
+                                            val dayUtcMillis = dayDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+                                            val isSelected = selectedDate == dayDate
+                                            val isToday = dayDate == today
+                                            val isEnabled = selectableDates.isSelectableYear(dayDate.year) &&
+                                                selectableDates.isSelectableDate(dayUtcMillis)
+                                            val dayLabel = dayDate.format(COMPACT_DAY_A11Y_FORMATTER)
+                                            val circleColor = when {
+                                                isSelected && isEnabled -> pickerColors.selectedDayContainerColor
+                                                isSelected && !isEnabled -> pickerColors.disabledSelectedDayContainerColor
+                                                else -> Color.Transparent
+                                            }
+                                            val textColor = when {
+                                                isSelected && isEnabled -> pickerColors.selectedDayContentColor
+                                                isSelected && !isEnabled -> pickerColors.disabledSelectedDayContentColor
+                                                !isEnabled -> pickerColors.disabledDayContentColor
+                                                isToday -> pickerColors.todayContentColor
+                                                else -> pickerColors.dayContentColor
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .semantics {
+                                                        selected = isSelected
+                                                        contentDescription = if (isToday) "Hoje, $dayLabel" else dayLabel
+                                                    }
+                                                    .clickable(
+                                                        enabled = isEnabled,
+                                                        role = Role.Button,
+                                                        onClick = {
+                                                            if (isEnabled) state.selectedDateMillis = dayUtcMillis
+                                                        },
+                                                    ),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(circleSize)
+                                                        .clip(CircleShape)
+                                                        .background(circleColor)
+                                                        .then(
+                                                            if (isToday && !isSelected) {
+                                                                Modifier.border(1.dp, pickerColors.todayDateBorderColor, CircleShape)
+                                                            } else {
+                                                                Modifier
+                                                            },
+                                                        ),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = dayNumber.toString(),
+                                                        style = baseTypography.bodyMedium.copy(
+                                                            fontSize = dayFontSize,
+                                                            lineHeight = (dayFontSize.value * 1.15f).sp,
+                                                            letterSpacing = 0.sp,
+                                                        ),
+                                                        color = textColor,
+                                                        textAlign = TextAlign.Center,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+                    ) { Text("Cancelar") }
+                    TextButton(
+                        enabled = canConfirm,
+                        onClick = onConfirm,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+                    ) { Text("Selecionar") }
                 }
             }
         }
