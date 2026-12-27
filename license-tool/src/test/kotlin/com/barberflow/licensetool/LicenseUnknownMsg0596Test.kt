@@ -50,10 +50,8 @@ class LicenseUnknownMsg0596Test {
 
     private fun assertDoesNotClaimGenerated(errText: String) {
         assertFalse("stderr não pode dizer 'gerado mesmo assim': $errText", errText.contains("gerado mesmo assim", ignoreCase = true))
-        assertFalse("stderr não pode dizer 'o código foi gerado': $errText", errText.contains("o código foi gerado", ignoreCase = true))
+        assertFalse("stderr não pode dizer 'foi gerado': $errText", errText.contains("foi gerado", ignoreCase = true))
         assertFalse("stderr não pode dizer 'será gerado': $errText", errText.contains("será gerado", ignoreCase = true))
-        val withoutNegation = errText.replace("Nenhum código foi gerado.", "")
-        assertFalse("stderr não pode dizer 'foi gerado': $errText", withoutNegation.contains("foi gerado", ignoreCase = true))
     }
 
     @Test
@@ -139,12 +137,20 @@ class LicenseUnknownMsg0596Test {
             assertFalse("$label: não pode criar .bak após CLI", File(dir, KeyVault.REGISTER_BACKUP_FILE).exists())
         }
 
-        // Borda exata: 200.000 chars ainda detectam o delimitador real normalmente.
+        // Borda exata: 200.000 chars ainda detectam ';'; 200.001 chars já retornam LineTooLong.
         val exactFile = File(tempFolder.root, "exato-200k.csv")
         exactFile.writeBytes(("A".repeat(maxLineChars - 1) + ";\r\n").toByteArray(Charsets.UTF_8))
         FileChannel.open(exactFile.toPath(), StandardOpenOption.READ).use { channel ->
             assertEquals(
                 RegisterCsvReader.DelimiterDetection.Found(';'),
+                RegisterCsvReader.detectDelimiter(channel, channel.size(), isUtf16 = false, charset = Charsets.UTF_8),
+            )
+        }
+        val overByOneFile = File(tempFolder.root, "exato-200k-mais-1.csv")
+        overByOneFile.writeBytes(("A".repeat(maxLineChars) + ";\r\n").toByteArray(Charsets.UTF_8))
+        FileChannel.open(overByOneFile.toPath(), StandardOpenOption.READ).use { channel ->
+            assertEquals(
+                RegisterCsvReader.DelimiterDetection.LineTooLong,
                 RegisterCsvReader.detectDelimiter(channel, channel.size(), isUtf16 = false, charset = Charsets.UTF_8),
             )
         }
@@ -185,8 +191,11 @@ class LicenseUnknownMsg0596Test {
     }
 
     @Test
-    fun cli_gerarTeste_unknownHistoryWhenRecordFailsWithIoExceptionDoesNotClaimGenerated() {
-        val dir = newVault("cofre-unknown-io-0596")
+    fun cli_gerarTeste_unknownHistoryWhenBackupBlockedDoesNotClaimGenerated() {
+        // Diretório no lugar de registro.csv.bak faz Files.move(..., REPLACE_EXISTING, ATOMIC_MOVE)
+        // lançar FileSystemException (AccessDeniedException/EISDIR), caindo em REGISTER_LOCKED_MESSAGE
+        // em Main.kt (igual a KeyVaultTest.cli_gerar_registerNotWritableEmitsNoCode).
+        val dir = newVault("cofre-unknown-bak-dir-0596")
         val register = File(dir, KeyVault.REGISTER_FILE)
         val initialBytes = (
             "${KeyVault.CSV_HEADER}\n" +
@@ -200,8 +209,11 @@ class LicenseUnknownMsg0596Test {
 
         assertEquals(1, code)
         assertEquals("", outText)
-        assertTrue(errText, errText.contains("Não consegui conferir"))
-        assertTrue(errText, errText.contains("Nenhum código foi gerado."))
+        assertTrue(errText, errText.contains("Não consegui conferir no registro.csv se este aparelho já fez teste antes."))
+        assertTrue(
+            errText,
+            errText.contains("O arquivo registro.csv está aberto em outro programa (ex.: Excel). Feche-o e tente de novo."),
+        )
         assertDoesNotClaimGenerated(errText)
         assertArrayEquals(initialBytes, register.readBytes())
         assertTrue(
