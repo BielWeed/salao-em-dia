@@ -260,13 +260,13 @@ class ActivationController internal constructor(
                 }
             }
             val revokedOk = withContext(Dispatchers.IO) { loadRevoked() }
+            withContext(Dispatchers.IO) { loadClock() }
             state = if (revokedOk || diskState.storageProblem) {
                 diskState
             } else {
                 cached = null
                 State(initialized = true, storageProblem = true)
             }
-            withContext(Dispatchers.IO) { loadClock() }
             view() // já conta o instante de agora para o teste guardado
             withContext(Dispatchers.IO) { persistClockIfChanged() }
         }
@@ -792,15 +792,23 @@ class ActivationController internal constructor(
                 return if (licenseId != null && licenseId in revoked) Classified.Invalid else found
             }
         }
-        if (acceptReviewCode && declared.deviceId == DeviceCode.REVIEW_DEVICE_ID) {
-            val review = timedFor(token, DeviceCode.REVIEW_DEVICE_ID, declared.issuedAt) as? Classified.Paid
-            if (review != null && isWithinReviewLimit(review)) {
-                return if (review.license.licenseId in revoked) Classified.Invalid else review
+        val claimed = declared.deviceId
+        if (acceptReviewCode && claimed == DeviceCode.REVIEW_DEVICE_ID) {
+            val review = timedFor(token, DeviceCode.REVIEW_DEVICE_ID, declared.issuedAt)
+            if (review is Classified.Paid) {
+                return if (isWithinReviewLimit(review) && review.license.licenseId !in revoked) {
+                    review
+                } else {
+                    Classified.Invalid
+                }
             }
+            if (review is Classified.Trial) {
+                return if (claimed != id) Classified.WrongDevice else Classified.Invalid
+            }
+            return Classified.Invalid
         }
         // Assinatura e chave certas, mas de outro aparelho? A conferência continua sendo do LicenseVerifier:
         // só lemos o deviceId declarado para perguntar a ele com esse id.
-        val claimed = declared.deviceId
         if (claimed != id) {
             val lifetimeOfOther = verifier.verify(token, claimed, claimed, ACTIVATION_CLOCK)?.plan == "lifetime"
             if (lifetimeOfOther || timedFor(token, claimed, declared.issuedAt) != null) return Classified.WrongDevice

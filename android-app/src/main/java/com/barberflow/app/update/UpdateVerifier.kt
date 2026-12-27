@@ -86,7 +86,7 @@ class UpdateVerifier(private val config: UpdateConfiguration) {
 
     /** Como [verify], mas devolve também o `issuedAt` do manifesto lido (ver [ManifestReading]). */
     fun verifyReading(envelope: String, packageName: String, currentVersion: Int, now: Long): ManifestReading = try {
-        require(envelope.toByteArray(Charsets.UTF_8).size <= MAX_BYTES && currentVersion > 0 && now >= 0)
+        require(envelope.toByteArray(Charsets.UTF_8).size <= MAX_BYTES && currentVersion > 0)
         // Remove apenas um único BOM inicial, após validar o tamanho bruto em UTF-8.
         val cleanEnvelope = envelope.removePrefix("\uFEFF")
         val outer = StrictManifestJson.parseObject(cleanEnvelope)
@@ -107,7 +107,7 @@ class UpdateVerifier(private val config: UpdateConfiguration) {
         val url = data.strictString("downloadUrl")
         UpdateConfiguration.secureUri(url)
         val sha = data.strictString("sha256").also { require(SHA256_HEX_REGEX.matches(it)) }
-        if (issued > now || expires <= now) {
+        if (now < 0 || issued > now || expires <= now) {
             throw UpdateManifestValidityException()
         }
         ManifestReading(if (version > currentVersion) VerifiedUpdate(version, name, url, sha, expires) else null, issued)

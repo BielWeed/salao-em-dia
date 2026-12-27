@@ -590,9 +590,6 @@ class ActivationControllerTest {
         val maxDays = DeviceCode.REVIEW_MAX_DAYS.toLong()
         val rejectedAsWrongDevice = mapOf(
             "trial" to keys.trialToken(DeviceCode.REVIEW_DEVICE_ID, t0, t0.plus(Duration.ofDays(7))),
-            "lifetime" to keys.issuer(issuedAt = t0).issue(DeviceCode.REVIEW_DEVICE_ID),
-            "400d+1s" to keys.paidToken(DeviceCode.REVIEW_DEVICE_ID, t0, t0.plus(Duration.ofDays(maxDays)).plusSeconds(1)),
-            "401d" to keys.paidToken(DeviceCode.REVIEW_DEVICE_ID, t0, t0.plus(Duration.ofDays(maxDays + 1))),
         )
         for ((name, token) in rejectedAsWrongDevice) {
             val store = FakeStore()
@@ -607,6 +604,26 @@ class ActivationControllerTest {
             stored.initialize()
             assertFalse(name, stored.view().automationAllowed)
             assertEquals(name, ActivationProblem.WRONG_DEVICE, stored.view().problem)
+        }
+
+        val rejectedAsInvalid = mapOf(
+            "lifetime" to keys.issuer(issuedAt = t0).issue(DeviceCode.REVIEW_DEVICE_ID),
+            "400d+1s" to keys.paidToken(DeviceCode.REVIEW_DEVICE_ID, t0, t0.plus(Duration.ofDays(maxDays)).plusSeconds(1)),
+            "401d" to keys.paidToken(DeviceCode.REVIEW_DEVICE_ID, t0, t0.plus(Duration.ofDays(maxDays + 1))),
+        )
+        for ((name, token) in rejectedAsInvalid) {
+            val store = FakeStore()
+            val c = reviewController(store, acceptReviewCode = true) { t0 }
+            c.initialize()
+            assertEquals(name, ActivationResult.INVALID_CODE, c.activate(token))
+            assertNull(name, store.value)
+            assertEquals(name, 0, store.writes)
+            assertFalse(name, c.view().automationAllowed)
+
+            val stored = reviewController(FakeStore(token), acceptReviewCode = true) { t0 }
+            stored.initialize()
+            assertFalse(name, stored.view().automationAllowed)
+            assertEquals(name, ActivationProblem.INVALID_CODE, stored.view().problem)
         }
 
         // Status forjado no código do revisor continua inválido.
@@ -717,7 +734,7 @@ class ActivationControllerTest {
         assertEquals(ActivationProblem.PAID_EXPIRED, expired.problem)
         assertNull(expired.deviceCode)
 
-        // No build Play sem deviceId: trial/lifetime/acima do teto do revisor seguem WRONG_DEVICE, e assinatura falsa dá INVALID_CODE.
+        // No build Play sem deviceId: trial segue WRONG_DEVICE; lifetime, acima do teto e assinatura falsa dão INVALID_CODE.
         val trialReview = keys.trialToken(DeviceCode.REVIEW_DEVICE_ID, t0, t0.plus(Duration.ofDays(7)))
         val lifetimeReview = keys.issuer(issuedAt = t0).issue(DeviceCode.REVIEW_DEVICE_ID)
         val overLimitReview = keys.paidToken(
@@ -729,8 +746,8 @@ class ActivationControllerTest {
         val freshPlay = reviewController(FakeStore(), acceptReviewCode = true, id = { null }) { t0 }
         freshPlay.initialize()
         assertEquals(ActivationResult.WRONG_DEVICE, freshPlay.activate(trialReview))
-        assertEquals(ActivationResult.WRONG_DEVICE, freshPlay.activate(lifetimeReview))
-        assertEquals(ActivationResult.WRONG_DEVICE, freshPlay.activate(overLimitReview))
+        assertEquals(ActivationResult.INVALID_CODE, freshPlay.activate(lifetimeReview))
+        assertEquals(ActivationResult.INVALID_CODE, freshPlay.activate(overLimitReview))
         assertEquals(ActivationResult.INVALID_CODE, freshPlay.activate(forgedReview))
 
         // Na versão venda (acceptReviewCode = false) com deviceId == null, até o código do revisor continua NO_DEVICE_ID.
