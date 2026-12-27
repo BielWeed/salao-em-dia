@@ -266,8 +266,8 @@ class A11yAndInstalacao0589Test : ClientesHarness() {
                 }
             }
         }
-        awaitNode("Ative este aparelho para o robô poder responder.") {
-            nodeWithTextOrNull("Ative este aparelho para o robô poder responder.")
+        awaitNode("Ative o aparelho para poder ligar") {
+            nodeWithTextOrNull("Ative o aparelho para poder ligar")
         }
 
         val switchNode = allNodes().single { it.config.contains(SemanticsProperties.ToggleableState) }
@@ -284,7 +284,7 @@ class A11yAndInstalacao0589Test : ClientesHarness() {
         )
         assertFalse(
             "cartão resumo deve estar desabilitado com busy=true",
-            nodeWithText("Ative este aparelho para o robô poder responder.").isEnabled(),
+            nodeWithText("Ative o aparelho para poder ligar").isEnabled(),
         )
         assertFalse(
             "linha Ativar o aparelho do checklist deve estar desabilitada com busy=true",

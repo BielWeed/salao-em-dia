@@ -94,13 +94,13 @@ class ShellScreensTest : ShellHarness() {
             "Vamos preparar seu salão",
             "5 passos. Leva uns 10 minutos.",
             "0 de 5 prontos",
-            "Serviços",
             "Ir para a agenda",
             "Dá para rever isto em Instalação › Ajuda.",
         )
         val descriptions = roots(activity).flatMap { it.walk().toList() }
             .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
         for (expected in listOf(
+            "Serviços, pendente",
             "Equipe e horários, pendente",
             "Primeiro cliente, pendente",
             "Ativar o aparelho, pendente",
