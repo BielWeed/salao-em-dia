@@ -955,6 +955,22 @@ internal suspend fun finalizeOperationalAttempt(
     return retry
 }
 
+internal fun isRedeliverableOperationalOutcome(
+    result: SendResult?,
+    snapshotMismatchSeen: Boolean,
+    trayUnreadableSeen: Boolean,
+    unreadableInSend: Boolean,
+): Boolean = when {
+    result == null -> snapshotMismatchSeen || trayUnreadableSeen
+    result is SendResult.Unavailable && !MessagingSettings.isQuotaUnavailable(result) ->
+        unreadableInSend ||
+            result.reason == "Notificação substituída" ||
+            result.reason == "Notificação atualizada" ||
+            result.reason == "Notificação indisponível" ||
+            (result.reason == "Vínculo ou autorização alterados" && snapshotMismatchSeen)
+    else -> false
+}
+
 internal suspend fun findOperationalPendingRetryAt(
     db: AppDatabase,
     batch: OperationalBatch,
@@ -1675,6 +1691,15 @@ class WhatsAppNotificationService : NotificationListenerService() {
             onFutureSkewExhausted = { processor.recordFutureSkewSilence(batch) },
             backoffRetryAt = processor.pendingBackoffRetryAt,
         )
+        val redeliverableOutcome = directive == null &&
+            processor.futureSkewRetryAt == null &&
+            processor.pendingBackoffRetryAt == null &&
+            isRedeliverableOperationalOutcome(
+                result = result,
+                snapshotMismatchSeen = snapshotMismatchSeen.get(),
+                trayUnreadableSeen = trayUnreadableSeen.get(),
+                unreadableInSend = unreadableInSend,
+            )
         // A espera terminou (ou a 1ª confirmação saiu), a bandeja falhou na leitura e restou resposta/confirmação PENDING:
         // tenta de novo enquanto houver tentativas; sem novas tentativas, encerra confirmações pendentes e avisa o dono.
         var cancelledOrphanConfirmations = false
@@ -1685,10 +1710,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 return RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS, trayRetry = true)
             }
             if (!canScheduleRetry && settings.listenerConnected) {
-                if (result != SendResult.Sent &&
-                    result !is SendResult.Failed &&
-                    (result == null || !MessagingSettings.isQuotaUnavailable(result))
-                ) {
+                if (redeliverableOutcome) {
                     currentDispatcher?.setInFlightRedeliverable(work, true)
                 }
                 processor.cancelPendingConfirmationsOfStaleBatch(batch)
@@ -1708,29 +1730,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 }
             }
         }
-        val isNotificationRaceResult = result is SendResult.Unavailable && (
-            result.reason == "Notificação substituída" ||
-                result.reason == "Notificação atualizada" ||
-                result.reason == "Notificação indisponível"
-            )
-        val nonRaceUnavailable = !unreadableInSend &&
-            result is SendResult.Unavailable && (
-                MessagingSettings.isQuotaUnavailable(result) ||
-                    result.reason == "Automação pausada" ||
-                    result.reason == "Conversa não vinculada" ||
-                    result.reason == "Evento fora do prazo" ||
-                    result.reason == "Evento indisponível" ||
-                    (result.reason == "Vínculo ou autorização alterados" && !snapshotMismatchSeen.get())
-                )
-        val redeliverableOnNoRetry = !cancelledOrphanConfirmations &&
-            directive == null &&
-            processor.futureSkewRetryAt == null &&
-            processor.pendingBackoffRetryAt == null &&
-            result != SendResult.Sent &&
-            result !is SendResult.Failed &&
-            !nonRaceUnavailable &&
-            (isNotificationRaceResult || snapshotMismatchSeen.get() || unreadableInSend)
-        if (redeliverableOnNoRetry) {
+        if (!cancelledOrphanConfirmations && redeliverableOutcome) {
             currentDispatcher?.setInFlightRedeliverable(work, true)
         }
         // Rede de segurança terminal: só cancela confirmação PENDING órfã do lote quando o desfecho é realmente

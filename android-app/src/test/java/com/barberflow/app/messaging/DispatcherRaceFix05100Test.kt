@@ -482,6 +482,70 @@ class DispatcherRaceFix05100Test {
     }
 
     @Test(timeout = 30_000)
+    fun `redeliverable allowlist rejects non-race errors even with tray flags set`() {
+        val rejectedReasons = listOf(
+            "Falha ao ler a notificação",
+            "Sem ação de resposta compatível",
+            "Notificação sem identidade verificável",
+            "Automação pausada",
+            "Conversa não vinculada",
+            "Evento fora do prazo",
+            "Evento indisponível",
+            MessagingSettings.HOURLY_LIMIT_DIAGNOSTIC,
+        )
+        rejectedReasons.forEach { reason ->
+            assertFalse(
+                "motivo nao-corrida '$reason' nao pode marcar inFlightRedeliverable",
+                isRedeliverableOperationalOutcome(
+                    result = SendResult.Unavailable(reason),
+                    snapshotMismatchSeen = true,
+                    trayUnreadableSeen = true,
+                    unreadableInSend = false,
+                ),
+            )
+        }
+        assertFalse(
+            isRedeliverableOperationalOutcome(
+                result = SendResult.Unavailable("Vínculo ou autorização alterados"),
+                snapshotMismatchSeen = false,
+                trayUnreadableSeen = true,
+                unreadableInSend = false,
+            ),
+        )
+        assertTrue(
+            isRedeliverableOperationalOutcome(
+                result = SendResult.Unavailable("Vínculo ou autorização alterados"),
+                snapshotMismatchSeen = true,
+                trayUnreadableSeen = false,
+                unreadableInSend = false,
+            ),
+        )
+        assertTrue(
+            isRedeliverableOperationalOutcome(
+                result = SendResult.Unavailable("Vínculo ou autorização alterados"),
+                snapshotMismatchSeen = false,
+                trayUnreadableSeen = false,
+                unreadableInSend = true,
+            ),
+        )
+        listOf("Notificação atualizada", "Notificação substituída", "Notificação indisponível").forEach { reason ->
+            assertTrue(
+                isRedeliverableOperationalOutcome(
+                    result = SendResult.Unavailable(reason),
+                    snapshotMismatchSeen = false,
+                    trayUnreadableSeen = false,
+                    unreadableInSend = false,
+                ),
+            )
+        }
+        assertFalse(isRedeliverableOperationalOutcome(SendResult.Sent, true, true, true))
+        assertFalse(isRedeliverableOperationalOutcome(SendResult.Failed("erro"), true, true, true))
+        assertFalse(isRedeliverableOperationalOutcome(null, false, false, false))
+        assertTrue(isRedeliverableOperationalOutcome(null, true, false, false))
+        assertTrue(isRedeliverableOperationalOutcome(null, false, true, false))
+    }
+
+    @Test(timeout = 30_000)
     fun `redelivery during listener disconnected stale path reruns on reconnect`() = runBlocking {
         val keysDir = activateDevice()
         val settings = MessagingSettings(context).apply {
@@ -928,6 +992,8 @@ class DispatcherRaceFix05100Test {
             service.activeNotificationsProvider = { emptyArray() }
             service.onListenerConnected()
 
+            val uncertainReads = AtomicInteger(0)
+            val adapterReadReturnedEmpty = AtomicBoolean(false)
             val pending1Reads = AtomicInteger(0)
             val firstGoneNanos = AtomicLong(0L)
             val waitedMs = AtomicLong(0L)
@@ -936,7 +1002,16 @@ class DispatcherRaceFix05100Test {
             service.activeNotificationsProvider = {
                 val (state, attempts) = outboxStateAndAttempts(outboxId)
                 when {
-                    state == "UNCERTAIN" && attempts == 1 -> emptyArray()
+                    // Read 1 in UNCERTAIN/1 is deferGate (keep sbn1 so adapter.send runs);
+                    // Read 2+ is OperationalAndroidAdapter.currentNotification() -> returns null -> "Notificação indisponível".
+                    state == "UNCERTAIN" && attempts == 1 -> {
+                        if (uncertainReads.incrementAndGet() == 1) {
+                            arrayOf(sbn1)
+                        } else {
+                            adapterReadReturnedEmpty.set(true)
+                            emptyArray()
+                        }
+                    }
                     state == "PENDING" && attempts == 1 -> {
                         when (pending1Reads.incrementAndGet()) {
                             1 -> arrayOf(sbn1)
@@ -961,6 +1036,8 @@ class DispatcherRaceFix05100Test {
             service.onNotificationPosted(sbn1)
 
             withTimeout(15_000L) { attemptDone.await() }
+            assertTrue("adapter.send deve ter visto bandeja vazia", adapterReadReturnedEmpty.get())
+            assertTrue("stillGoneFromTray deve ter sido alcancado", pending1Reads.get() >= 4)
             assertTrue(returnedOnStillGone.get())
             assertTrue("espera minima de 1 s (atual: ${waitedMs.get()} ms)", waitedMs.get() >= 900L)
             assertEquals("PENDING", db.dao().outboxMessage(outboxId)?.state)
@@ -1074,6 +1151,8 @@ class DispatcherRaceFix05100Test {
             service.activeNotificationsProvider = { emptyArray() }
             service.onListenerConnected()
 
+            val uncertainActiveReads = AtomicInteger(0)
+            val sawExtraPermittedTrayRead = AtomicBoolean(false)
             val uncertainSerialCalls = AtomicInteger(0)
             val threwInExtra = AtomicBoolean(false)
             val sawUnreadableDiag = AtomicBoolean(false)
@@ -1084,22 +1163,34 @@ class DispatcherRaceFix05100Test {
                 if (threwInExtra.get() && diag == "Notificações do Android indisponíveis no momento.") {
                     sawUnreadableDiag.set(true)
                 }
+                // UNCERTAIN/1 serial calls:
+                // 1: deferGate -> snapshotCurrent();
+                // 2: OperationalAndroidAdapter.kt:76;
+                // 3: OperationalNotificationParser.replyAction (:371, swallows RuntimeException);
+                // 4: extraPermitted -> matchesLookup (OperationalAndroidAdapter.kt:92).
                 val (state, attempts) = outboxStateAndAttempts(outboxId)
                 if (state == "UNCERTAIN" && attempts == 1 &&
-                    uncertainSerialCalls.incrementAndGet() == 3 &&
+                    uncertainSerialCalls.incrementAndGet() == 4 &&
                     threwInExtra.compareAndSet(false, true)
                 ) {
                     throw SecurityException("serial binder falhou")
                 }
                 7L
             }
-            service.activeNotificationsProvider = { arrayOf(sbn) }
+            service.activeNotificationsProvider = {
+                val (state, attempts) = outboxStateAndAttempts(outboxId)
+                if (state == "UNCERTAIN" && attempts == 1 && uncertainActiveReads.incrementAndGet() == 3) {
+                    sawExtraPermittedTrayRead.set(true)
+                }
+                arrayOf(sbn)
+            }
             service.onNotificationPosted(sbn)
 
             waitUntil("entrega apos RuntimeException em matchesLookup", timeoutMs = 15_000L) {
                 db.dao().outboxMessage(outboxId)?.state == "SENT"
             }
             val row = requireNotNull(db.dao().outboxMessage(outboxId))
+            assertTrue("extraPermitted deve ter sido atingido antes do erro", sawExtraPermittedTrayRead.get())
             assertTrue("matchesLookup dentro de extraPermitted deve ter falhado uma vez", threwInExtra.get())
             assertTrue("deve registrar diagnostico transitorio de bandeja indisponivel", sawUnreadableDiag.get())
             assertFalse("nao pode registrar EXHAUSTED antes de esgotar tentativas", sawExhaustedEver.get())
