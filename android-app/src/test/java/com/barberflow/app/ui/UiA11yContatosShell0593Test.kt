@@ -38,8 +38,15 @@ class UiA11yContatosShell0593Test : ClientesHarness() {
             val selo = textoSolto(numero)
             confereInteiro(selo, "LinhaDePasso $numero em 2.0x")
             val layout = layoutMedido(selo)
+            val maiorLinha = layout.getLineRight(0) - layout.getLineLeft(0)
             assertEquals("LinhaDePasso $numero deve ficar em 1 linha", 1, layout.lineCount)
-            assertFalse("LinhaDePasso $numero não pode transbordar largura", layout.didOverflowWidth)
+            // didOverflowWidth é falso positivo em Text(String) no Compose 1.7.6 (vide BotoesInteirosTest:336).
+            assertFalse("LinhaDePasso $numero não pode ter reticências", layout.isLineEllipsized(0))
+            assertEquals("LinhaDePasso $numero inteiro na linha 0", numero.length, layout.getLineEnd(0))
+            assertTrue(
+                "LinhaDePasso $numero não pode transbordar na largura desenhada: $maiorLinha",
+                maiorLinha <= minOf(layout.size.width, selo.size.width) + 1f && maiorLinha <= 24f * density + 1f,
+            )
             assertFalse("LinhaDePasso $numero não pode transbordar altura", layout.didOverflowHeight)
             assertTrue(
                 "LinhaDePasso $numero deve caber na largura útil do círculo de 32dp: ${layout.size.width}px",
