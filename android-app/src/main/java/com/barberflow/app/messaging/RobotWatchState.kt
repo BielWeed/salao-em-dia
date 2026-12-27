@@ -281,7 +281,7 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         }
     }
 
-    /** Recusa de `startForegroundService` em um único editor; devolve `true` se gravou um motivo novo. */
+    /** Recusa ao iniciar o serviço em primeiro plano em um único editor; devolve `true` se gravou um motivo novo. */
     fun recordKeepAliveStartFailure(reason: String, startRefused: Boolean): Boolean = synchronized(KEEP_ALIVE_LOCK) {
         val editor = preferences.edit()
         var failureRecorded = false

@@ -670,6 +670,7 @@ class UpdateAtomicity0594Test {
         assertTrue(store.admitManifestIssuedAt(3_000L))
         ActiveInstallSessionStore.save(app, 87, v6, nowMs)
         UpdateRuntime.setAwaitingInstallForTest(v6, sessionId = 87)
+        UpdateRuntime.rememberAppContext(app)
         UpdateInstaller.dispatchInstallEvent(
             InstallCallbackEvent.PendingUserAction(87, Intent("test.confirm.87"), launchedFromReceiver = false),
         )

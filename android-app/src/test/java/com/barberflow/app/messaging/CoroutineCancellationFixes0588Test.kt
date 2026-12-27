@@ -188,7 +188,10 @@ class CoroutineCancellationFixes0588Test {
             editor.apply()
             onAfterApply()
         }
-        override fun commit(): Boolean = editor.commit()
+        override fun commit(): Boolean {
+            onBeforeApply()
+            return editor.commit().also { onAfterApply() }
+        }
     }
 
     @Test(timeout = 30_000)
