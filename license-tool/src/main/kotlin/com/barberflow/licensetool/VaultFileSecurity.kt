@@ -2,6 +2,7 @@ package com.barberflow.licensetool
 
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileSystem
 import java.nio.file.Files
@@ -36,6 +37,7 @@ internal object VaultFileSecurity {
         AclEntryFlag.FILE_INHERIT,
         AclEntryFlag.DIRECTORY_INHERIT,
     )
+    private const val COPY_BUFFER_BYTES = 64 * 1024
 
     /**
      * Cria [dir] (e ancestrais faltantes, sem alterar permissões de pastas já existentes nem dos ancestrais)
@@ -104,6 +106,46 @@ internal object VaultFileSecurity {
      * Nunca apaga um arquivo que já existia ([FileAlreadyExistsException]).
      */
     fun writeRestrictedNewFile(path: Path, bytes: ByteArray) {
+        writeRestrictedNewFileWithChannel(path) { ch ->
+            val buffer = ByteBuffer.wrap(bytes)
+            while (buffer.hasRemaining()) {
+                ch.write(buffer)
+            }
+        }
+    }
+
+    /**
+     * Cria atomicamente um arquivo novo (`CREATE_NEW` + `WRITE`) com permissão restrita ao dono,
+     * copia exatamente [byteCount] bytes de [source] a partir da posição `0` (sem alterar
+     * `source.position()`) e executa `force(true)` antes de fechar.
+     */
+    fun writeRestrictedNewFile(path: Path, source: FileChannel, byteCount: Long) {
+        require(byteCount >= 0L) { "Tamanho inválido para cópia de segurança." }
+        writeRestrictedNewFileWithChannel(path) { outChannel ->
+            val buffer = ByteBuffer.allocate(COPY_BUFFER_BYTES)
+            var pos = 0L
+            while (pos < byteCount) {
+                buffer.clear()
+                val remaining = byteCount - pos
+                if (remaining < buffer.capacity()) {
+                    buffer.limit(remaining.toInt())
+                }
+                val read = source.read(buffer, pos)
+                if (read == -1) {
+                    throw IOException("Leitura incompleta ao criar cópia de segurança.")
+                }
+                if (read == 0) continue
+                buffer.flip()
+                while (buffer.hasRemaining()) {
+                    outChannel.write(buffer)
+                }
+                pos += read
+            }
+            outChannel.force(true)
+        }
+    }
+
+    private fun writeRestrictedNewFileWithChannel(path: Path, writeAction: (FileChannel) -> Unit) {
         val views = path.fileSystem.supportedFileAttributeViews()
         val options = EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
         val current = if ("posix" !in views && "acl" in views) lookupCurrentUser(path.fileSystem) else null
@@ -111,28 +153,23 @@ internal object VaultFileSecurity {
             "posix" in views -> {
                 val attr = PosixFilePermissions.asFileAttribute(FILE_POSIX_PERMISSIONS)
                 try {
-                    Files.newByteChannel(path, options, attr)
+                    FileChannel.open(path, options, attr)
                 } catch (_: UnsupportedOperationException) {
-                    Files.newByteChannel(path, options)
+                    FileChannel.open(path, options)
                 }
             }
             "acl" in views && current != null -> {
                 val attr = aclFileAttribute(listOf(buildAllowEntry(current, isDirectory = false)))
                 try {
-                    Files.newByteChannel(path, options, attr)
+                    FileChannel.open(path, options, attr)
                 } catch (_: UnsupportedOperationException) {
-                    Files.newByteChannel(path, options)
+                    FileChannel.open(path, options)
                 }
             }
-            else -> Files.newByteChannel(path, options)
+            else -> FileChannel.open(path, options)
         }
         try {
-            channel.use { ch ->
-                val buffer = ByteBuffer.wrap(bytes)
-                while (buffer.hasRemaining()) {
-                    ch.write(buffer)
-                }
-            }
+            channel.use(writeAction)
             if ("posix" !in views && "acl" in views) {
                 ensureOwnerIncludedInAcl(path, current, isDirectory = false)
             }

@@ -40,7 +40,7 @@ class UpdateManifestToolTest {
 
     private fun writeAgpMetadata(
         file: File,
-        applicationId: String = "com.barberflow.app",
+        applicationId: String = UpdateManifestPublisher.SALAO_PACKAGE_NAME,
         versionCode: Int = 6,
         versionName: String = "0.5.0",
         outputFile: String = "android-app-release.apk",
@@ -310,14 +310,14 @@ class UpdateManifestToolTest {
         val envelopeText = Files.readString(output.toPath(), Charsets.UTF_8)
         val verified = UpdateManifestValidator.verifyEnvelope(
             envelope = envelopeText,
-            expectedPackageName = "com.barberflow.app",
+            expectedPackageName = UpdateManifestPublisher.SALAO_PACKAGE_NAME,
             publicKeyBase64 = publicBase64,
             nowMs = fixedNow.toEpochMilli(),
         )
 
         val expectedIssuedAt = fixedNow.toEpochMilli() - UpdateManifestValidator.DAY_MS
         val expectedExpiresAt = expectedIssuedAt + 120L * UpdateManifestValidator.DAY_MS
-        assertEquals("com.barberflow.app", verified.packageName)
+        assertEquals(UpdateManifestPublisher.SALAO_PACKAGE_NAME, verified.packageName)
         assertEquals(6, verified.versionCode)
         assertEquals("0.5.0", verified.versionName)
         assertEquals(expectedIssuedAt, verified.issuedAt)
@@ -372,7 +372,7 @@ class UpdateManifestToolTest {
         assertEquals(0, okCode)
         val verified = UpdateManifestValidator.verifyEnvelope(
             envelope = Files.readString(okOut.toPath(), Charsets.UTF_8),
-            expectedPackageName = "com.barberflow.app",
+            expectedPackageName = UpdateManifestPublisher.SALAO_PACKAGE_NAME,
             publicKeyBase64 = publicBase64,
             nowMs = fixedNow.toEpochMilli(),
         )
@@ -707,7 +707,7 @@ class UpdateManifestToolTest {
         assertThrows(IllegalArgumentException::class.java) {
             UpdateManifestValidator.verifyEnvelope(
                 envelope = raw,
-                expectedPackageName = "com.barberflow.app",
+                expectedPackageName = UpdateManifestPublisher.SALAO_PACKAGE_NAME,
                 publicKeyBase64 = publicBase64,
                 nowMs = published.payload.expiresAt,
             )
@@ -719,7 +719,7 @@ class UpdateManifestToolTest {
         assertThrows(IllegalArgumentException::class.java) {
             UpdateManifestValidator.verifyEnvelope(
                 envelope = tampered,
-                expectedPackageName = "com.barberflow.app",
+                expectedPackageName = UpdateManifestPublisher.SALAO_PACKAGE_NAME,
                 publicKeyBase64 = publicBase64,
                 nowMs = fixedNow.toEpochMilli(),
             )
@@ -747,7 +747,7 @@ class UpdateManifestToolTest {
         val raw = Files.readString(output.toPath(), Charsets.UTF_8)
         val verified = UpdateManifestValidator.verifyEnvelope(
             envelope = "\uFEFF$raw",
-            expectedPackageName = "com.barberflow.app",
+            expectedPackageName = UpdateManifestPublisher.SALAO_PACKAGE_NAME,
             publicKeyBase64 = publicBase64,
             nowMs = fixedNow.toEpochMilli(),
         )
@@ -758,7 +758,7 @@ class UpdateManifestToolTest {
         assertThrows(IllegalArgumentException::class.java) {
             UpdateManifestValidator.verifyEnvelope(
                 envelope = tamperedWithBom,
-                expectedPackageName = "com.barberflow.app",
+                expectedPackageName = UpdateManifestPublisher.SALAO_PACKAGE_NAME,
                 publicKeyBase64 = publicBase64,
                 nowMs = fixedNow.toEpochMilli(),
             )
@@ -1043,7 +1043,7 @@ class UpdateManifestToolTest {
         assertEquals("erro inesperado: ${errNewer.toString(Charsets.UTF_8)}", 0, codeNewer)
         val verified = UpdateManifestValidator.verifyEnvelope(
             envelope = Files.readString(manifestFile.toPath(), Charsets.UTF_8),
-            expectedPackageName = "com.barberflow.app",
+            expectedPackageName = UpdateManifestPublisher.SALAO_PACKAGE_NAME,
             publicKeyBase64 = publicBase64,
             nowMs = newerClock.toEpochMilli(),
         )
@@ -1147,7 +1147,7 @@ class UpdateManifestToolTest {
         assertEquals("erro inesperado: ${errRollbackEq.toString(Charsets.UTF_8)}", 0, codeRollbackEq)
         val verifiedV5 = UpdateManifestValidator.verifyEnvelope(
             envelope = Files.readString(channelFile.toPath(), Charsets.UTF_8),
-            expectedPackageName = "com.barberflow.app",
+            expectedPackageName = UpdateManifestPublisher.SALAO_PACKAGE_NAME,
             publicKeyBase64 = publicBase64,
             nowMs = t1.toEpochMilli(),
         )
@@ -1330,13 +1330,13 @@ class UpdateManifestToolTest {
 
         // issuedAt ausente, não inteiro ou <= 0: recusa tanto em --canal quanto em --anterior, preservando --saida.
         val badPayloads = mapOf(
-            "ausente" to """{"packageName":"com.barberflow.app","versionCode":6}""",
-            "string" to """{"packageName":"com.barberflow.app","versionCode":6,"issuedAt":"$validOldIssuedAt"}""",
-            "decimal" to """{"packageName":"com.barberflow.app","versionCode":6,"issuedAt":1700000000000.5}""",
-            "boolean" to """{"packageName":"com.barberflow.app","versionCode":6,"issuedAt":true}""",
-            "null" to """{"packageName":"com.barberflow.app","versionCode":6,"issuedAt":null}""",
-            "zero" to """{"packageName":"com.barberflow.app","versionCode":6,"issuedAt":0}""",
-            "negativo" to """{"packageName":"com.barberflow.app","versionCode":6,"issuedAt":-1}""",
+            "ausente" to """{"packageName":"${UpdateManifestPublisher.SALAO_PACKAGE_NAME}","versionCode":6}""",
+            "string" to """{"packageName":"${UpdateManifestPublisher.SALAO_PACKAGE_NAME}","versionCode":6,"issuedAt":"$validOldIssuedAt"}""",
+            "decimal" to """{"packageName":"${UpdateManifestPublisher.SALAO_PACKAGE_NAME}","versionCode":6,"issuedAt":1700000000000.5}""",
+            "boolean" to """{"packageName":"${UpdateManifestPublisher.SALAO_PACKAGE_NAME}","versionCode":6,"issuedAt":true}""",
+            "null" to """{"packageName":"${UpdateManifestPublisher.SALAO_PACKAGE_NAME}","versionCode":6,"issuedAt":null}""",
+            "zero" to """{"packageName":"${UpdateManifestPublisher.SALAO_PACKAGE_NAME}","versionCode":6,"issuedAt":0}""",
+            "negativo" to """{"packageName":"${UpdateManifestPublisher.SALAO_PACKAGE_NAME}","versionCode":6,"issuedAt":-1}""",
         )
         for ((caseName, payloadJson) in badPayloads) {
             val badFile = writeRawManifest(File(tempFolder.root, "bad-issuedAt-$caseName.json"), payloadJson)
@@ -1659,7 +1659,7 @@ class UpdateManifestToolTest {
         val exactBytes = baseBytes + ByteArray(UpdateManifestPublisher.MAX_METADATA_BYTES.toInt() - baseBytes.size) { ' '.code.toByte() }
         metadata.writeBytes(exactBytes)
         val parsed = publisher.readOutputMetadata(metadata, apk)
-        assertEquals("com.barberflow.app", parsed.applicationId)
+        assertEquals(UpdateManifestPublisher.SALAO_PACKAGE_NAME, parsed.applicationId)
         assertEquals(6, parsed.versionCode)
 
         metadata.writeBytes(exactBytes + byteArrayOf(' '.code.toByte()))
@@ -1764,19 +1764,19 @@ class UpdateManifestToolTest {
         // BOM duplo é recusado consistentemente por todos os leitores e pela CLI (--anterior).
         val doubleBom = "\uFEFF\uFEFF$raw"
         assertThrows(IllegalArgumentException::class.java) {
-            UpdateManifestValidator.readVersionCodeFromManifest(doubleBom, "com.barberflow.app")
+            UpdateManifestValidator.readVersionCodeFromManifest(doubleBom, UpdateManifestPublisher.SALAO_PACKAGE_NAME)
         }
         assertThrows(IllegalArgumentException::class.java) {
-            UpdateManifestValidator.readPreviousManifest(doubleBom, "com.barberflow.app")
+            UpdateManifestValidator.readPreviousManifest(doubleBom, UpdateManifestPublisher.SALAO_PACKAGE_NAME)
         }
         assertThrows(IllegalArgumentException::class.java) {
-            UpdateManifestValidator.readIssuedAtFromManifest(doubleBom, "com.barberflow.app")
+            UpdateManifestValidator.readIssuedAtFromManifest(doubleBom, UpdateManifestPublisher.SALAO_PACKAGE_NAME)
         }
         assertThrows(IllegalArgumentException::class.java) {
             UpdateManifestValidator.verifyReferenceSignature(doubleBom, publicKey, "manifesto anterior")
         }
         assertThrows(IllegalArgumentException::class.java) {
-            UpdateManifestValidator.verifyEnvelope(doubleBom, "com.barberflow.app", publicBase64, fixedNow.toEpochMilli())
+            UpdateManifestValidator.verifyEnvelope(doubleBom, UpdateManifestPublisher.SALAO_PACKAGE_NAME, publicBase64, fixedNow.toEpochMilli())
         }
 
         val doubleBomFile = File(tempFolder.root, "anterior-bom-duplo.json").apply {
@@ -1804,11 +1804,11 @@ class UpdateManifestToolTest {
         val rawByteLen = raw.toByteArray(Charsets.UTF_8).size
         val exactWithBom = "\uFEFF" + raw + " ".repeat(UpdateManifestValidator.MAX_ENVELOPE_BYTES - rawByteLen - 3)
         assertEquals(UpdateManifestValidator.MAX_ENVELOPE_BYTES, exactWithBom.toByteArray(Charsets.UTF_8).size)
-        assertEquals(6, UpdateManifestValidator.readVersionCodeFromManifest(exactWithBom, "com.barberflow.app"))
+        assertEquals(6, UpdateManifestValidator.readVersionCodeFromManifest(exactWithBom, UpdateManifestPublisher.SALAO_PACKAGE_NAME))
         UpdateManifestValidator.verifyReferenceSignature(exactWithBom, publicKey, "manifesto anterior")
         assertEquals(
             6,
-            UpdateManifestValidator.verifyEnvelope(exactWithBom, "com.barberflow.app", publicBase64, fixedNow.toEpochMilli()).versionCode,
+            UpdateManifestValidator.verifyEnvelope(exactWithBom, UpdateManifestPublisher.SALAO_PACKAGE_NAME, publicBase64, fixedNow.toEpochMilli()).versionCode,
         )
 
         // BOM único com 1 byte acima do teto (corpo sem BOM ainda cabe no limite): recusado antes de remover o BOM.
@@ -1816,16 +1816,16 @@ class UpdateManifestToolTest {
         assertEquals(UpdateManifestValidator.MAX_ENVELOPE_BYTES + 1, overByOneWithBom.toByteArray(Charsets.UTF_8).size)
         assertTrue(overByOneWithBom.removePrefix("\uFEFF").toByteArray(Charsets.UTF_8).size <= UpdateManifestValidator.MAX_ENVELOPE_BYTES)
         val prevErr = assertThrows(IllegalArgumentException::class.java) {
-            UpdateManifestValidator.readPreviousManifest(overByOneWithBom, "com.barberflow.app")
+            UpdateManifestValidator.readPreviousManifest(overByOneWithBom, UpdateManifestPublisher.SALAO_PACKAGE_NAME)
         }
         val canalErr = assertThrows(IllegalArgumentException::class.java) {
-            UpdateManifestValidator.readIssuedAtFromManifest(overByOneWithBom, "com.barberflow.app")
+            UpdateManifestValidator.readIssuedAtFromManifest(overByOneWithBom, UpdateManifestPublisher.SALAO_PACKAGE_NAME)
         }
         val sigErr = assertThrows(IllegalArgumentException::class.java) {
             UpdateManifestValidator.verifyReferenceSignature(overByOneWithBom, publicKey, "manifesto anterior")
         }
         val envErr = assertThrows(IllegalArgumentException::class.java) {
-            UpdateManifestValidator.verifyEnvelope(overByOneWithBom, "com.barberflow.app", publicBase64, fixedNow.toEpochMilli())
+            UpdateManifestValidator.verifyEnvelope(overByOneWithBom, UpdateManifestPublisher.SALAO_PACKAGE_NAME, publicBase64, fixedNow.toEpochMilli())
         }
         assertTrue(prevErr.message!!.contains("tamanho máximo"))
         assertTrue(canalErr.message!!.contains("tamanho máximo"))

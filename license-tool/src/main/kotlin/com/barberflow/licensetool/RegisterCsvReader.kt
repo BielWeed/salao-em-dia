@@ -3,6 +3,7 @@ package com.barberflow.licensetool
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
+import java.nio.channels.FileChannel
 import java.nio.charset.Charset
 import java.nio.charset.CharsetDecoder
 import java.nio.charset.CodingErrorAction
@@ -42,6 +43,13 @@ internal object RegisterCsvReader {
         object Missing : ScanOutcome()
         object Unreadable : ScanOutcome()
         data class Completed(val skippedLongLine: Boolean) : ScanOutcome()
+    }
+
+    sealed class DelimiterDetection {
+        data class Found(val delimiter: Char) : DelimiterDetection()
+        object None : DelimiterDetection()
+        object Conflict : DelimiterDetection()
+        object InvalidEncoding : DelimiterDetection()
     }
 
     private enum class Mode { DETECTING, HEADER, HEADERLESS }
@@ -112,6 +120,180 @@ internal object RegisterCsvReader {
             }
         } catch (_: Exception) {
             ScanOutcome.Unreadable
+        }
+    }
+
+    /**
+     * Detecta o delimitador real de um `registro.csv` já aberto em [channel] usando exatamente as
+     * mesmas regras de BOM, linhas em branco, diretiva `sep=` e contagem fora de aspas de [scanTokens].
+     * Usa leituras posicionais para não alterar `channel.position()`.
+     */
+    fun detectDelimiter(
+        channel: FileChannel,
+        size: Long,
+        isUtf16: Boolean,
+        charset: Charset,
+    ): DelimiterDetection {
+        val detector = DelimiterDetector(isUtf16)
+        if (!isUtf16) {
+            val buffer = ByteBuffer.allocate(READ_BUFFER_BYTES)
+            var pos = 0L
+            while (pos < size) {
+                buffer.clear()
+                val remaining = size - pos
+                if (remaining < buffer.capacity()) {
+                    buffer.limit(remaining.toInt())
+                }
+                val read = channel.read(buffer, pos)
+                if (read == -1) break
+                if (read == 0) continue
+                pos += read
+                buffer.flip()
+                while (buffer.hasRemaining()) {
+                    val b = buffer.get()
+                    if (b == 0.toByte()) continue
+                    if (!detector.feed((b.toInt() and 0xFF).toChar())) {
+                        return detector.finish()
+                    }
+                }
+            }
+            return detector.finish()
+        }
+
+        val decoder = charset.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        // Folga de 4 bytes preserva um surrogate alto (2 bytes) + 1 byte parcial do baixo entre leituras.
+        val inBuf = ByteBuffer.allocate(READ_BUFFER_BYTES + 4)
+        val outBuf = CharBuffer.allocate(READ_BUFFER_BYTES)
+        var pos = 2L
+        while (pos < size) {
+            val remaining = size - pos
+            val maxRead = minOf(inBuf.remaining().toLong(), remaining).toInt()
+            if (maxRead <= 0) break
+            val oldLimit = inBuf.limit()
+            inBuf.limit(inBuf.position() + maxRead)
+            val read = channel.read(inBuf, pos)
+            inBuf.limit(oldLimit)
+            if (read == -1) break
+            if (read == 0) continue
+            pos += read
+            inBuf.flip()
+            when (decodeIntoDetector(decoder, inBuf, outBuf, endOfInput = false, detector = detector)) {
+                DetectorDecodeStatus.STOP -> return detector.finish()
+                DetectorDecodeStatus.ERROR -> return DelimiterDetection.InvalidEncoding
+                DetectorDecodeStatus.CONTINUE -> Unit
+            }
+            inBuf.compact()
+        }
+
+        inBuf.flip()
+        when (decodeIntoDetector(decoder, inBuf, outBuf, endOfInput = true, detector = detector)) {
+            DetectorDecodeStatus.STOP -> return detector.finish()
+            DetectorDecodeStatus.ERROR -> return DelimiterDetection.InvalidEncoding
+            DetectorDecodeStatus.CONTINUE -> Unit
+        }
+        while (true) {
+            outBuf.clear()
+            val flushResult = decoder.flush(outBuf)
+            outBuf.flip()
+            if (!feedCharBufferIntoDetector(outBuf, detector)) return detector.finish()
+            if (flushResult.isError) return DelimiterDetection.InvalidEncoding
+            if (flushResult.isUnderflow) break
+        }
+        return detector.finish()
+    }
+
+    private enum class DetectorDecodeStatus { CONTINUE, STOP, ERROR }
+
+    private fun decodeIntoDetector(
+        decoder: CharsetDecoder,
+        inBuf: ByteBuffer,
+        outBuf: CharBuffer,
+        endOfInput: Boolean,
+        detector: DelimiterDetector,
+    ): DetectorDecodeStatus {
+        while (true) {
+            outBuf.clear()
+            val result = decoder.decode(inBuf, outBuf, endOfInput)
+            outBuf.flip()
+            if (!feedCharBufferIntoDetector(outBuf, detector)) return DetectorDecodeStatus.STOP
+            if (result.isError) return DetectorDecodeStatus.ERROR
+            if (result.isUnderflow) return DetectorDecodeStatus.CONTINUE
+        }
+    }
+
+    private fun feedCharBufferIntoDetector(outBuf: CharBuffer, detector: DelimiterDetector): Boolean {
+        val chars = outBuf.array()
+        val end = outBuf.limit()
+        for (i in outBuf.position() until end) {
+            if (!detector.feed(chars[i])) return false
+        }
+        outBuf.position(end)
+        return true
+    }
+
+    private class DelimiterDetector(
+        private val isUtf16: Boolean,
+    ) {
+        private var declaredDelimiter: Char? = null
+        private var detectedDelimiter: Char? = null
+        private var conflict = false
+        private var exceededLineLimit = false
+        private var skipNextLf = false
+        private val line = StringBuilder()
+
+        fun feed(ch: Char): Boolean {
+            if (skipNextLf) {
+                skipNextLf = false
+                if (ch == '\n') return true
+            }
+            if (ch == '\r' || ch == '\n') {
+                if (ch == '\r') skipNextLf = true
+                if (line.isNotEmpty()) {
+                    val content = line.toString()
+                    line.setLength(0)
+                    return handleLine(content)
+                }
+                return true
+            }
+            if (line.length >= MAX_LINE_CHARS) {
+                exceededLineLimit = true
+                line.setLength(0)
+                return false
+            }
+            line.append(ch)
+            return true
+        }
+
+        fun finish(): DelimiterDetection {
+            if (!conflict && !exceededLineLimit && line.isNotEmpty()) {
+                val content = line.toString()
+                line.setLength(0)
+                handleLine(content)
+            }
+            return when {
+                conflict -> DelimiterDetection.Conflict
+                declaredDelimiter != null -> DelimiterDetection.Found(declaredDelimiter!!)
+                detectedDelimiter != null -> DelimiterDetection.Found(detectedDelimiter!!)
+                else -> DelimiterDetection.None
+            }
+        }
+
+        private fun handleLine(rawLine: String): Boolean {
+            val clean = if (isUtf16) rawLine else stripRawBom(rawLine)
+            if (clean.isBlank()) return true
+            val sep = parseSepDirective(clean)
+            if (sep != null) {
+                if (declaredDelimiter != null && declaredDelimiter != sep) {
+                    conflict = true
+                    return false
+                }
+                declaredDelimiter = sep
+                return true
+            }
+            detectedDelimiter = declaredDelimiter ?: detectDelimiter(clean)
+            return false
         }
     }
 
@@ -299,14 +481,7 @@ internal object RegisterCsvReader {
             if (mode == Mode.DETECTING) {
                 val clean = if (isUtf16) rawLine else stripRawBom(rawLine)
                 if (clean.isBlank()) return true
-                // trim() removeria '\t' (whitespace), impedindo reconhecer "sep=\t".
-                val normalized = clean.trimStart().trimEnd(' ').lowercase(Locale.ROOT)
-                val declaredDelimiter = when (normalized) {
-                    "sep=," -> ','
-                    "sep=;" -> ';'
-                    "sep=\t" -> '\t'
-                    else -> null
-                }
+                val declaredDelimiter = parseSepDirective(clean)
                 if (declaredDelimiter != null) {
                     if (delimiter != null && delimiter != declaredDelimiter) return false
                     delimiter = declaredDelimiter
@@ -481,14 +656,25 @@ internal object RegisterCsvReader {
         }
     }
 
-    private fun stripRawBom(value: String): String = when {
+    fun parseSepDirective(clean: String): Char? {
+        // trim() removeria '\t' (whitespace), impedindo reconhecer "sep=\t".
+        val normalized = clean.trimStart().trimEnd(' ').lowercase(Locale.ROOT)
+        return when (normalized) {
+            "sep=," -> ','
+            "sep=;" -> ';'
+            "sep=\t" -> '\t'
+            else -> null
+        }
+    }
+
+    fun stripRawBom(value: String): String = when {
         value.startsWith("\u00EF\u00BB\u00BF") -> value.substring(3)
         value.startsWith("\u00FF\u00FE") -> value.substring(2)
         value.startsWith("\u00FE\u00FF") -> value.substring(2)
         else -> value
     }
 
-    private fun detectDelimiter(line: String): Char? {
+    fun detectDelimiter(line: String): Char? {
         var commas = 0
         var semicolons = 0
         var tabs = 0

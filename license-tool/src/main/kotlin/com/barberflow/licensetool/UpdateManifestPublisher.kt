@@ -48,6 +48,7 @@ data class UpdateManifestRequest(
     val expectedPublicKeyBase64: String? = null,
     val channelManifestFile: File? = null,
     val firstPublication: Boolean = false,
+    val expectedPackageName: String? = null,
 )
 
 data class PublishedManifest(
@@ -619,7 +620,19 @@ class UpdateManifestPublisher(
         }
         UpdateManifestValidator.validateSecureHttpsUri(request.downloadUrl)
 
+        val expectedPackageName = request.expectedPackageName
+        if (expectedPackageName != null) {
+            require(expectedPackageName.isNotBlank()) {
+                "O pacote esperado não pode estar em branco."
+            }
+        }
+
         val metadata = readOutputMetadata(request.metadataFile, request.apkFile)
+        if (expectedPackageName != null) {
+            require(metadata.applicationId == expectedPackageName) {
+                "O arquivo output-metadata.json é de outro aplicativo ('${metadata.applicationId}'), mas o esperado é '$expectedPackageName'."
+            }
+        }
 
         val nowMs = clock().toEpochMilli()
         require(nowMs >= UpdateManifestValidator.DAY_MS) { "Relógio do sistema inválido." }
@@ -821,6 +834,7 @@ class UpdateManifestPublisher(
     }
 
     companion object {
+        const val SALAO_PACKAGE_NAME = "com.salaoemdia.app"
         const val DEFAULT_VALIDITY_DAYS = 120
         const val MIN_VALIDITY_DAYS = 2
         const val MAX_METADATA_BYTES = 256L * 1024L

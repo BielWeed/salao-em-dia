@@ -573,6 +573,7 @@ private fun handleGenerate(
     val issuedAt: Instant
     var expiresAt: Instant? = null
     val recordType: String
+    var repeatedTrial: TrialHistory.Found? = null
     if (paidMonths != null) {
         // Renovação SOMA a partir do plano pago ainda válido do aparelho; `--do-zero` conta de hoje. O que já
         // venceu é descartado dentro de paidExpiresAt, e a sobra de TESTE nunca entra (o leitor só olha "monthly").
@@ -589,21 +590,12 @@ private fun handleGenerate(
         recordType = KeyVault.TYPE_PERMANENT
     } else {
         // A conferência vem ANTES de gravar a linha nova, senão o teste de agora se acusaria a si mesmo.
-        // Só avisa, nunca bloqueia: o dono decide.
+        // Só avisa, nunca bloqueia: o dono decide. O aviso de teste repetido só sai depois que record()
+        // concluir com sucesso, para não afirmar que o código foi gerado se a gravação falhar.
         when (val history = vault.previousTrials(deviceId)) {
             TrialHistory.None -> Unit
             TrialHistory.Unknown -> err.println(TRIAL_CHECK_FAILED_MESSAGE)
-            is TrialHistory.Found -> {
-                val last = BR_DATE.format(history.latestIssuedAt.atZone(ActivationIssuer.BUSINESS_ZONE))
-                err.println(
-                    if (history.count == 1) {
-                        "Atenção: este aparelho já fez teste em $last. O código foi gerado mesmo assim."
-                    } else {
-                        "Atenção: este aparelho já fez teste ${history.count} vezes (o último em $last). " +
-                            "O código foi gerado mesmo assim."
-                    },
-                )
-            }
+            is TrialHistory.Found -> repeatedTrial = history
         }
         val trial = issuer.issueTrial(deviceId, trialDays)
         token = trial.token
@@ -633,6 +625,17 @@ private fun handleGenerate(
     }
 
     // stderr, não stdout: o .bat copia o stdout inteiro para a área de transferência.
+    repeatedTrial?.let { history ->
+        val last = BR_DATE.format(history.latestIssuedAt.atZone(ActivationIssuer.BUSINESS_ZONE))
+        err.println(
+            if (history.count == 1) {
+                "Atenção: este aparelho já fez teste em $last. O código foi gerado mesmo assim."
+            } else {
+                "Atenção: este aparelho já fez teste ${history.count} vezes (o último em $last). " +
+                    "O código foi gerado mesmo assim."
+            },
+        )
+    }
     if (paidMonths != null && paidHistory?.hasLifetime == true) {
         err.println(ALREADY_PERMANENT_WARNING_MESSAGE)
     }
@@ -816,6 +819,7 @@ private fun handleUpdateManifest(
             expectedPublicKeyBase64 = chavePublica,
             channelManifestFile = canalPath?.let(::File),
             firstPublication = primeira,
+            expectedPackageName = UpdateManifestPublisher.SALAO_PACKAGE_NAME,
         ),
     )
 

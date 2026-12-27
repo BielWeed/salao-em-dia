@@ -169,10 +169,15 @@ class KeyVault internal constructor(
     /**
      * Acrescenta uma linha no registro local (`registro.csv`) com o código de ativação emitido.
      * O arquivo é UTF-8 com BOM (escrito só na criação) para o Excel do Windows ler os acentos
-     * do nome do cliente; `cliente` é opcional. As colunas `tipo`
-     * (`permanente`|`teste`|`mensal`|`trimestral`|`semestral`) e `vence` (ISO do `expiresAt`, vazio no
-     * permanente) ficam NO FIM da linha. Arquivo antigo de 5 colunas
-     * continua recebendo linhas e o cabeçalho dele NÃO é reescrito (só arquivo novo ganha o de 7).
+     * do nome do cliente; `cliente` é opcional. Quando o arquivo já existe com conteúdo (além de
+     * apenas BOM), preserva o encoding (`UTF-8`, `UTF-16LE`, `UTF-16BE`) e o delimitador real
+     * (`,`, `;` ou `\t`, respeitando diretiva `sep=`), grava antes uma cópia segura em
+     * `registro.csv.bak` (permissões restritas via [VaultFileSecurity] + `force(true)` + rename
+     * atômico), sincroniza a gravação com `force(true)` e reverte com `truncate(size)` se a escrita
+     * falhar no meio. As colunas `tipo` (`permanente`|`teste`|`mensal`|`trimestral`|`semestral`) e
+     * `vence` (ISO do `expiresAt`, vazio no permanente) ficam NO FIM da linha. Arquivo antigo de
+     * 5 colunas continua recebendo linhas e o cabeçalho dele NÃO é reescrito (só arquivo novo ou
+     * vazio/so-BOM ganha o de 7 com `,`).
      */
     fun record(
         deviceCode: String,
@@ -182,6 +187,28 @@ class KeyVault internal constructor(
         tipo: String = TYPE_PERMANENT,
         vence: String = "",
         emitidoEm: Instant = Instant.now(),
+    ) {
+        recordWithWriter(
+            deviceCode = deviceCode,
+            licenseId = licenseId,
+            token = token,
+            cliente = cliente,
+            tipo = tipo,
+            vence = vence,
+            emitidoEm = emitidoEm,
+            writeBuffer = ::writeAll,
+        )
+    }
+
+    internal fun recordWithWriter(
+        deviceCode: String,
+        licenseId: String,
+        token: String,
+        cliente: String = "",
+        tipo: String = TYPE_PERMANENT,
+        vence: String = "",
+        emitidoEm: Instant = Instant.now(),
+        writeBuffer: (FileChannel, ByteBuffer) -> Unit,
     ) {
         require(tipo in VALID_TYPES) { "Tipo de registro inválido." }
         VaultFileSecurity.createRestrictedDirectory(dir.toPath())
@@ -289,6 +316,51 @@ class KeyVault internal constructor(
                         }
                     }
 
+                    val delimiter = if (needsHeader) {
+                        ','
+                    } else {
+                        when (
+                            val detected = RegisterCsvReader.detectDelimiter(
+                                channel = channel,
+                                size = size,
+                                isUtf16 = encoding != RegisterEncoding.UTF8,
+                                charset = encoding.charset,
+                            )
+                        ) {
+                            is RegisterCsvReader.DelimiterDetection.Found -> detected.delimiter
+                            RegisterCsvReader.DelimiterDetection.None -> ','
+                            RegisterCsvReader.DelimiterDetection.Conflict -> throw IllegalStateException(
+                                "O arquivo $REGISTER_FILE possui diretivas sep= conflitantes. Nada foi gravado.",
+                            )
+                            RegisterCsvReader.DelimiterDetection.InvalidEncoding -> throw IllegalStateException(
+                                "O arquivo $REGISTER_FILE em ${encoding.charset.name()} contém caracteres inválidos. Nada foi gravado.",
+                            )
+                        }
+                    }
+
+                    if (size > 0L && !needsHeader) {
+                        // Sob Windows, FileChannel.lock() sobre registro.csv bloqueia rename sobre o
+                        // próprio arquivo travado; por isso mantemos o lock no registro.csv, gravamos
+                        // backup atômico restrito em registro.csv.bak antes de escrever e aplicamos
+                        // force(true) + truncate(size) em caso de falha parcial no append.
+                        val backupPath = registerPath.resolveSibling(REGISTER_BACKUP_FILE)
+                        val tempBackup = registerPath.resolveSibling("$REGISTER_BACKUP_FILE.${UUID.randomUUID()}.tmp")
+                        var primaryError: Throwable? = null
+                        try {
+                            VaultFileSecurity.writeRestrictedNewFile(tempBackup, channel, size)
+                            moveManifestAtomically(tempBackup, backupPath)
+                        } catch (e: Throwable) {
+                            primaryError = e
+                            throw e
+                        } finally {
+                            try {
+                                Files.deleteIfExists(tempBackup)
+                            } catch (cleanupError: Throwable) {
+                                primaryError?.addSuppressed(cleanupError)
+                            }
+                        }
+                    }
+
                     val payload = buildString {
                         if (needsHeader) {
                             if (encoding == RegisterEncoding.UTF8 && size == 0L) {
@@ -299,27 +371,40 @@ class KeyVault internal constructor(
                         } else if (needsLeadingNewline) {
                             append('\n')
                         }
-                        append(csvCell(timestamp))
-                        append(',')
-                        append(csvCell(cliente.trim()))
-                        append(',')
-                        append(csvCell(deviceCode))
-                        append(',')
-                        append(csvCell(licenseId))
-                        append(',')
-                        append(csvCell(token))
-                        append(',')
-                        append(csvCell(tipo))
-                        append(',')
-                        append(csvCell(vence))
+                        append(csvCell(timestamp, delimiter))
+                        append(delimiter)
+                        append(csvCell(cliente.trim(), delimiter))
+                        append(delimiter)
+                        append(csvCell(deviceCode, delimiter))
+                        append(delimiter)
+                        append(csvCell(licenseId, delimiter))
+                        append(delimiter)
+                        append(csvCell(token, delimiter))
+                        append(delimiter)
+                        append(csvCell(tipo, delimiter))
+                        append(delimiter)
+                        append(csvCell(vence, delimiter))
                         append('\n')
                     }
 
-                    channel.position(size)
                     // UTF_8, UTF_16LE e UTF_16BE nunca emitem BOM em toByteArray().
                     val buffer = ByteBuffer.wrap(payload.toByteArray(encoding.charset))
-                    while (buffer.hasRemaining()) {
-                        channel.write(buffer)
+                    var writeStarted = false
+                    try {
+                        channel.position(size)
+                        writeStarted = true
+                        writeBuffer(channel, buffer)
+                        channel.force(true)
+                    } catch (e: Throwable) {
+                        if (writeStarted) {
+                            try {
+                                channel.truncate(size)
+                                channel.force(true)
+                            } catch (rollbackError: Throwable) {
+                                e.addSuppressed(rollbackError)
+                            }
+                        }
+                        throw e
                     }
                 }
             }
@@ -339,6 +424,12 @@ class KeyVault internal constructor(
      * vira [PaidHistory.Unreadable] e quem chama não deve gerar o código.
      */
     fun paidHistory(deviceId: UUID): PaidHistory = PaidRegisterReader.read(registerFile.toPath(), deviceId)
+
+    private fun writeAll(channel: FileChannel, buffer: ByteBuffer) {
+        while (buffer.hasRemaining()) {
+            channel.write(buffer)
+        }
+    }
 
     private fun readFullyAt(channel: FileChannel, buffer: ByteBuffer, position: Long) {
         var pos = position
@@ -364,15 +455,15 @@ class KeyVault internal constructor(
 
     /**
      * Uma célula por linha: quebras viram espaço; início de fórmula (`=`, `+`, `-`, `@`, `\t`, `\r`)
-     * ganha apóstrofo para evitar CSV Formula Injection; vírgula e aspas pedem aspas e dobram as aspas.
+     * ganha apóstrofo para evitar CSV Formula Injection; delimitador real e aspas pedem aspas e dobram as aspas.
      */
-    private fun csvCell(value: String): String {
+    private fun csvCell(value: String, delimiter: Char): String {
         val rawClean = value.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ')
         val startsWithFormula =
             (value.isNotEmpty() && value[0] in FORMULA_TRIGGERS) ||
                 (rawClean.isNotEmpty() && rawClean[0] in FORMULA_TRIGGERS)
         val clean = if (startsWithFormula) "'$rawClean" else rawClean
-        return if (clean.contains(',') || clean.contains('"')) {
+        return if (clean.contains(delimiter) || clean.contains('"')) {
             "\"${clean.replace("\"", "\"\"")}\""
         } else {
             clean
@@ -383,6 +474,7 @@ class KeyVault internal constructor(
         const val PRIVATE_KEY_FILE = "chave-venda.pk8"
         const val KID_FILE = "chave-venda.kid"
         const val REGISTER_FILE = "registro.csv"
+        const val REGISTER_BACKUP_FILE = "registro.csv.bak"
         const val CSV_HEADER = "data,cliente,codigo_aparelho,license_id,codigo_ativacao,tipo,vence"
         const val TYPE_PERMANENT = "permanente"
         const val TYPE_TRIAL = "teste"
