@@ -1,6 +1,6 @@
 # FAQ e solução de problemas
 
-**Estado atual:** versão de desenvolvimento. Agenda, restauração, configuração, métricas e ativação são locais: o produto é de venda única, sem servidor e sem conta. A integração operacional de WhatsApp exige a ativação do aparelho por código e tem implementação e testes locais; ainda faltam validações físicas. O teste técnico de resposta (`TestReplyProcessor`) é apenas interno/para testes automatizados, sem controle na interface.
+**Estado atual:** versão de desenvolvimento. Agenda, restauração, configuração, métricas e ativação são locais: o produto funciona sem servidor e sem conta (com ativação permanente ou por prazo). A integração operacional de WhatsApp exige a ativação do aparelho por código e tem implementação e testes locais; ainda faltam validações físicas. O teste técnico de resposta (`TestReplyProcessor`) é apenas interno/para testes automatizados, sem controle na interface.
 
 ## O celular disse que o app não é seguro. É vírus?
 
@@ -41,7 +41,7 @@ Não. O MVP responde a conversas recebidas e não oferece disparo em massa.
 
 ## Funciona sem internet?
 
-Agenda, motor e ativação são locais. A ativação é um código assinado conferido no próprio aparelho, sem internet, sem conta e sem servidor (pode ser permanente ou com prazo: teste grátis de 1 a 30 dias, plano pago de 1, 3 ou 6 meses, ou código de revisor de 12 meses na variante Play). No APK direto com canal configurado, o app faz checagem automática silenciosa de atualização (ao abrir, no máximo 1 vez por hora após sucesso ou nova tentativa em 15 min após falha; e em segundo plano, a cada ~4 h, mesmo com o robô desligado), além da consulta manual. A variante Google Play sai sem a permissão `INTERNET` e sem autoatualizador; nela, só o próprio WhatsApp usa a rede.
+Agenda, motor e ativação são locais. A ativação é um código assinado conferido no próprio aparelho, sem internet, sem conta e sem servidor (pode ser permanente ou com prazo: teste grátis de 1 a 30 dias, plano pago de 1, 3 ou 6 meses, ou código de revisor de 12 meses na variante Play). No APK direto com canal configurado, além da consulta manual, o app faz checagem automática silenciosa ao abrir e em segundo plano — por alarme (~4 h, mesmo com o robô desligado) e via vigia do robô —, compartilhando o intervalo mínimo de 1 h após sucesso (ou 15 min após falha), enquanto na versão da Play Store não existe permissão `INTERNET` nem autoatualização (só o próprio WhatsApp usa a rede).
 
 ## Por que não respondeu?
 
@@ -52,7 +52,7 @@ Confira pausa, atendimento humano, acesso às notificações, bateria, ativaçã
 Depende do tipo de código emitido:
 
 - **Código permanente** (identificador interno `lifetime`): não vence e vale para sempre no aparelho para o qual foi gerado (nem depende do relógio do celular).
-- **Códigos com prazo**: vencem às 23:59:59 (horário de Brasília) do último dia — **teste grátis** (1 a 30 dias, padrão de 7 dias; opção `--teste` no gerador), **plano pago** (1, 3 ou 6 meses — mensal, trimestral ou semestral; opção `--meses 1|3|6` no gerador) e **código de revisor** da Google Play (12 meses, aceito somente na versão instalada pela Play Store; opção `--revisor` no gerador).
+- **Códigos com prazo**: vencem às 23:59:59 (horário de Brasília) do último dia — **teste grátis** (1 a 30 dias, padrão de 7 dias; no gerador, `--teste` ou `--teste --dias <1 a 30>`, sendo fixo em 7 dias pelo `.bat`), **plano pago** (1, 3 ou 6 meses — mensal, trimestral ou semestral; no gerador, `--meses 1|3|6`, que soma sobre plano pago ativo salvo com `--do-zero`) e **código de revisor** da Google Play (12 meses; `--revisor` no gerador, aceito somente na versão da Play Store).
 
 Sem ativação válida (código ausente, vencido, ilegível, de outro aparelho ou assinatura inválida), o robô do WhatsApp fica desligado por segurança (bloqueio seguro / `fail-closed` — na dúvida ou erro, não responde ninguém) enquanto a agenda e a exportação/cópia de segurança continuam funcionando. O processador verifica a ativação antes de alterar o estado e novamente antes do envio.
 
@@ -64,4 +64,4 @@ O código do aparelho muda depois de restaurar o celular de fábrica e também q
 
 ## Onde ficam meus dados?
 
-Agenda, catálogo e conversas ficam no aparelho. Não existe servidor, conta nem login: a tela Instalação › Ativação só guarda o código de ativação no armazenamento privado do app. No APK direto com canal de atualização configurado, o app acessa a rede na consulta manual e na checagem automática silenciosa (no máximo 1 vez por hora após sucesso; nova tentativa em 15 min após falha; e a cada ~4 h em segundo plano mesmo com o robô desligado), sem enviar dados de clientes. Na variante Google Play, a permissão `INTERNET` é removida. Veja `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md` para o desenho da ativação.
+Agenda, catálogo e conversas ficam no aparelho. Não existe servidor, conta nem login: a tela Instalação › Ativação só guarda o código de ativação no armazenamento privado do app. No APK direto com canal de atualização configurado, o app acessa a rede na consulta manual e na checagem automática silenciosa (no máximo 1 vez por hora após sucesso; nova tentativa em 15 min após falha; e a cada ~4 h em segundo plano mesmo com o robô desligado), sem enviar dados de clientes. Na variante Google Play, a permissão `INTERNET` é removida. Veja `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md` para o desenho da ativação (desenho inicial de 15/12/2026, depois ampliado com teste grátis, planos pagos com prazo e código de revisor).
