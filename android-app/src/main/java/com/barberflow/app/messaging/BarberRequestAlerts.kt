@@ -54,6 +54,8 @@ internal class BarberRequestAlerts(
         notUnderstoodReturnsAt: String? = null,
         stillValid: () -> Boolean = { true },
         onPosted: () -> Unit = {},
+        notUnderstoodReturnsAtEpochMs: Long? = null,
+        nowMs: Long = System.currentTimeMillis(),
     ): Boolean = try {
         synchronized(LOCK) {
             if (!RobotAlerts.canPost(context)) {
@@ -67,7 +69,17 @@ internal class BarberRequestAlerts(
                 } else if (!stillValid()) {
                     false
                 } else {
-                    deliver(conversationId, build(conversationId, displayName, silent, notUnderstoodReturnsAt))
+                    deliver(
+                        conversationId,
+                        build(
+                            conversationId = conversationId,
+                            displayName = displayName,
+                            silent = silent,
+                            notUnderstoodReturnsAt = notUnderstoodReturnsAt,
+                            notUnderstoodReturnsAtEpochMs = notUnderstoodReturnsAtEpochMs,
+                            nowMs = nowMs,
+                        ),
+                    )
                     onPosted()
                     true
                 }
@@ -127,6 +139,8 @@ internal class BarberRequestAlerts(
         displayName: String,
         silent: Boolean = false,
         notUnderstoodReturnsAt: String? = null,
+        notUnderstoodReturnsAtEpochMs: Long? = null,
+        nowMs: Long = System.currentTimeMillis(),
     ): Notification {
         // Sem nome de verdade (rótulo que o próprio app inventa, ou vazio): título genérico e "essa pessoa" no corpo.
         val named = !isPlaceholderName(displayName)
@@ -158,7 +172,7 @@ internal class BarberRequestAlerts(
             .setSmallIcon(R.drawable.ic_stat_robo)
             .setContentTitle(publicTitle)
             .build()
-        return NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_robo)
             .setContentTitle(title)
             .setContentText(text)
@@ -175,7 +189,10 @@ internal class BarberRequestAlerts(
             .setPriority(if (silent) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
             .setSilent(silent)
             .keepSoundOnAndroid16()
-            .build()
+        if (notUnderstoodReturnsAt != null) {
+            builder.setTimeoutAfter(notUnderstoodTimeoutMs(notUnderstoodReturnsAtEpochMs, nowMs))
+        }
+        return builder.build()
     }
 
     private fun ensureChannel() {
@@ -252,6 +269,13 @@ internal class BarberRequestAlerts(
             Uri.Builder().scheme("barberflow").authority("pedido-barbeiro").appendPath(conversationId).build()
 
         private fun requestCode(conversationId: String): Int = NOTIFICATION_ID * 31 + conversationId.hashCode()
+
+        private fun notUnderstoodTimeoutMs(returnsAtEpochMs: Long?, nowMs: Long): Long {
+            if (returnsAtEpochMs == null) return PAUSE_AUTO_RESUME_MS
+            if (returnsAtEpochMs <= nowMs) return 1L
+            val remaining = returnsAtEpochMs - nowMs
+            return if (remaining <= 0L) PAUSE_AUTO_RESUME_MS else remaining
+        }
     }
 }
 
@@ -281,7 +305,7 @@ class ReturnToRobotReceiver : BroadcastReceiver() {
                     try {
                         runBlocking { withTimeout(TIMEOUT_MS) { handle(app, conversationId) } }
                     } catch (cancelled: CancellationException) {
-                        Log.w(TAG, "devolução ao robô demorou demais; nada foi feito")
+                        Log.w(TAG, "devolução ao robô demorou demais")
                     } catch (error: Exception) {
                         Log.w(TAG, "devolução ao robô não concluída: ${error.javaClass.simpleName}")
                     } finally {

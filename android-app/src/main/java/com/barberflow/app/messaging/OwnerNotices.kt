@@ -162,15 +162,17 @@ internal object OwnerNoticeDelivery {
                 ?: return
             waiting.name
         }
-        val notUnderstoodReturnsAt = if (robotDidNotUnderstand) {
-            val returnsAt = if (binding.pausedAt > Long.MAX_VALUE - PAUSE_AUTO_RESUME_MS) {
+        val notUnderstoodReturnsAtEpochMs = if (robotDidNotUnderstand) {
+            if (binding.pausedAt > Long.MAX_VALUE - PAUSE_AUTO_RESUME_MS) {
                 Long.MAX_VALUE
             } else {
                 binding.pausedAt + PAUSE_AUTO_RESUME_MS
             }
-            horaCurta(returnsAt, businessZone(dao))
         } else {
             null
+        }
+        val notUnderstoodReturnsAt = notUnderstoodReturnsAtEpochMs?.let {
+            horaCurta(it, businessZone(dao))
         }
         // Cliente que alterna "atendente"/"0" ou "0"/texto inválido não faz o celular do dono tocar sem parar: o aviso TOCA no
         // máximo 1 vez por conversa a cada 30 min. Dentro da janela ele continua aparecendo na bandeja, só que sem som nem vibração.
@@ -186,6 +188,8 @@ internal object OwnerNoticeDelivery {
             notUnderstoodReturnsAt = notUnderstoodReturnsAt,
             stillValid = { BarberRequestAlerts.generationOf(conversationId) == generation },
             onPosted = { if (rings) throttle.record(conversationId, at) },
+            notUnderstoodReturnsAtEpochMs = notUnderstoodReturnsAtEpochMs,
+            nowMs = at,
         )
     }
 
