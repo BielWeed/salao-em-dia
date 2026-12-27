@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -272,7 +273,11 @@ fun ActivationPanel(
                 )
             }
 
-        Text("Código deste aparelho", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Código deste aparelho",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
+        )
         if (deviceCode == null) {
             Text(
                 text = activationMessage(ActivationResult.NO_DEVICE_ID),

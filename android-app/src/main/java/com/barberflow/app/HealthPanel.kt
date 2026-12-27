@@ -254,7 +254,11 @@ fun HealthPanel(
             Text("Bateria: ${when (unrestrictedBattery) { true -> "sem otimização para o aplicativo"; false -> "otimização ativa; teste a operação em segundo plano"; null -> "estado não consultado" }}")
             Text(formatOutboxCountsLine(report.outbox))
             if (diaryLines.isNotEmpty()) {
-                Text("Diário do robô", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Diário do robô",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { heading() },
+                )
                 diaryLines.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
             if (report.outbox.uncertain > 0 || dismissedWarnings.isNotEmpty()) {

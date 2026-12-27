@@ -139,7 +139,9 @@ internal fun GuiaAllDoneBannerCard(
     body: String? = null,
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite },
         shape = GuiaCardShape,
         color = GuiaAllDoneBannerBackground,
         border = BorderStroke(1.dp, GuiaAllDoneBannerBorder),
@@ -327,10 +329,16 @@ internal fun GuiaStepCard(
         }
 
         EstadoPasso.FUTURO -> {
-            val surfaceModifier = if (onCompactClick != null) {
-                Modifier.fillMaxWidth()
-            } else {
-                Modifier
+            val compactDesc = if (!showFutureExplanation) compactContentDescription else null
+            val clearCompactChildren = compactDesc != null
+            val surfaceModifier = when {
+                onCompactClick != null -> Modifier.fillMaxWidth()
+                compactDesc != null -> Modifier
+                    .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = compactDesc
+                    }
+                else -> Modifier
                     .fillMaxWidth()
                     .semantics { stateDescription = "Próximo passo" }
             }
@@ -410,7 +418,7 @@ internal fun GuiaStepCard(
                             fontWeight = FontWeight.Medium,
                             textColor = GuiaFutureTitleColor,
                             modifier = Modifier.border(1.5.dp, GuiaFutureCircleBorder, CircleShape),
-                            contentModifier = if (onCompactClick != null && compactContentDescription != null) {
+                            contentModifier = if (clearCompactChildren) {
                                 Modifier.clearAndSetSemantics {}
                             } else {
                                 Modifier
@@ -423,7 +431,7 @@ internal fun GuiaStepCard(
                             lineHeight = 22.sp,
                             fontWeight = FontWeight.Medium,
                             color = GuiaFutureTitleColor,
-                            modifier = if (onCompactClick != null && compactContentDescription != null) {
+                            modifier = if (clearCompactChildren) {
                                 Modifier.weight(1f).clearAndSetSemantics {}
                             } else {
                                 Modifier.weight(1f)

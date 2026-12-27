@@ -190,6 +190,8 @@ fun RoboGuiaScreen(
     // principal. A leitura de verdade vem logo depois, fora dela, em `atualizarEstados` (caça K3e).
     var pausado by remember(context) { mutableStateOf(settings.pausedAsStored) }
     var licencaAtiva by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var licencaErro by rememberSaveable { mutableStateOf(false) }
+    var tentativaLicenca by remember { mutableStateOf(0) }
     var whatsappBusinessInstalado by remember(context) { mutableStateOf(isWhatsAppBusinessInstalled(context)) }
     var avisosLigados by remember(context) { mutableStateOf(RobotAlerts.areAlertsEnabled(context)) }
     // O que um toque em "Ligar o robô agora" faz com os avisos. Lido uma vez no primeiro quadro (como está gravado) e depois só em
@@ -230,11 +232,13 @@ fun RoboGuiaScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(lifecycleOwner, context) {
+    LaunchedEffect(lifecycleOwner, context, tentativaLicenca) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 atualizarEstados()
-                licencaAtiva = lerLicencaAtiva(appContext)
+                val lida = lerLicencaAtiva(appContext)
+                licencaAtiva = lida
+                licencaErro = lida == null
                 delay(POLL_INTERVAL_MS)
             }
         }
@@ -669,30 +673,72 @@ fun RoboGuiaScreen(
                     )
                     when (progresso.estadoFinal) {
                         EstadoFinalRoboGuia.CONFERINDO_ATIVACAO -> {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = GuiaCardShape,
-                                color = GuiaCardDoneBackground,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                shadowElevation = 0.dp,
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                            if (licencaErro) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = GuiaCardShape,
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                                    shadowElevation = 0.dp,
                                 ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        text = "Conferindo a ativação do aparelho…",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Text(
+                                            text = "Não foi possível conferir a ativação do aparelho.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                        )
+                                        OutlinedButton(
+                                            onClick = { tentativaLicenca++ },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp),
+                                            shape = GuiaButtonShape,
+                                            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                containerColor = MaterialTheme.colorScheme.surface,
+                                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                            ),
+                                        ) {
+                                            Text(
+                                                text = "Tentar de novo",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = GuiaCardShape,
+                                    color = GuiaCardDoneBackground,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    shadowElevation = 0.dp,
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            text = "Conferindo a ativação do aparelho…",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }

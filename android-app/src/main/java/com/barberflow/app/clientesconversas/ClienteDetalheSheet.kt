@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
@@ -851,6 +852,7 @@ private fun DetalheConteudo(
         text = ClientesTextos.SECAO_ROBO,
         style = MaterialTheme.typography.labelMedium,
         color = cores.onSurfaceVariant,
+        modifier = Modifier.semantics { heading() },
     )
     Spacer(Modifier.height(12.dp))
     StatusLinha(detalhe.status)
@@ -909,7 +911,10 @@ private fun DetalheConteudo(
                     Box(
                         modifier = Modifier
                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .clickable(enabled = !ocupado, role = Role.Button) { onCorrigir(item.id) },
+                            .clickable(enabled = !ocupado, role = Role.Button) { onCorrigir(item.id) }
+                            .semantics {
+                                contentDescription = "Corrigir conversa ${item.nomeNoWhatsApp}"
+                            },
                         contentAlignment = Alignment.CenterEnd,
                     ) {
                         Text(
@@ -944,7 +949,9 @@ private fun SecaoWhatsApp() {
         text = ClientesTextos.SECAO_WHATSAPP,
         style = MaterialTheme.typography.labelMedium,
         color = cores.onSurfaceVariant,
-        modifier = Modifier.padding(bottom = 4.dp),
+        modifier = Modifier
+            .padding(bottom = 4.dp)
+            .semantics { heading() },
     )
 }
 

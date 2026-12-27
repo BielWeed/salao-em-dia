@@ -128,11 +128,36 @@ fun OnboardingPanel(
     }
 
     val loadingCatalog = (progress == null && !catalogError) || (!statusRead && !statusError)
+    val hasAnyError = catalogError || statusError
+    val stepHasError: (Int) -> Boolean = { index ->
+        (index < 3 && catalogError) || (index >= 3 && statusError)
+    }
     val steps = onboardingSteps(progress, status)
-    val visualStates = onboardingVisualStates(steps, loading = loadingCatalog)
-    val currentStep = if (loadingCatalog) null else onboardingCurrentStep(steps)
+    val currentStep = when {
+        loadingCatalog -> null
+        hasAnyError -> steps.withIndex()
+            .firstOrNull { (index, step) -> !stepHasError(index) && step.done != true }
+            ?.value?.number
+        else -> onboardingCurrentStep(steps)
+    }
+    val visualStates = if (hasAnyError) {
+        steps.mapIndexed { index, step ->
+            if (stepHasError(index)) {
+                EstadoPasso.FUTURO
+            } else {
+                visualStateOf(step = step.number, done = step.done == true, current = currentStep)
+            }
+        }
+    } else {
+        onboardingVisualStates(steps, loading = loadingCatalog)
+    }
     val doneCount = visualStates.count { it == EstadoPasso.FEITO }
-    val allDone = visualStates.isNotEmpty() && visualStates.all { it == EstadoPasso.FEITO }
+    val allDone = !hasAnyError && !loadingCatalog && visualStates.isNotEmpty() && visualStates.all { it == EstadoPasso.FEITO }
+    val headerLabel = when {
+        hasAnyError -> "Não foi possível conferir"
+        loadingCatalog -> "Carregando…"
+        else -> onboardingProgressLabel(doneCount, steps.size)
+    }
     val currentOnAllStepsDone by rememberUpdatedState(onAllStepsDone)
 
     LaunchedEffect(allDone) {
@@ -166,7 +191,7 @@ fun OnboardingPanel(
             GuiaProgressHeader(
                 states = visualStates,
                 currentStep = currentStep,
-                label = onboardingProgressLabel(doneCount, steps.size),
+                label = headerLabel,
             )
         }
 
@@ -218,10 +243,19 @@ fun OnboardingPanel(
                         OnboardingStepDestination.CONVERSAS -> onNavigate(Destination.Tab(MainTab.CLIENTES))
                     }
                 }
-                val compactLabel = if (visualState == EstadoPasso.FEITO) {
-                    "${step.title}, feito"
+                val isStepError = stepHasError(index)
+                val isStepLoading = (index < 3 && progress == null && !catalogError) ||
+                    (index >= 3 && !statusRead && !statusError)
+                val compactLabel = when {
+                    isStepError -> "${step.title}, indisponível"
+                    isStepLoading || loadingCatalog -> "${step.title}, carregando"
+                    visualState == EstadoPasso.FEITO -> "${step.title}, feito"
+                    else -> "${step.title}, pendente"
+                }
+                val compactClick = if (isStepError || isStepLoading || loadingCatalog || !step.actionEnabled) {
+                    null
                 } else {
-                    "${step.title}, pendente"
+                    openStep
                 }
                 GuiaStepCard(
                     number = step.number,
@@ -230,7 +264,7 @@ fun OnboardingPanel(
                     state = visualState,
                     errorMessage = null,
                     showFutureExplanation = false,
-                    onCompactClick = if (step.actionEnabled) openStep else null,
+                    onCompactClick = compactClick,
                     compactContentDescription = compactLabel,
                     actionContent = {
                         if (step.actionEnabled) {

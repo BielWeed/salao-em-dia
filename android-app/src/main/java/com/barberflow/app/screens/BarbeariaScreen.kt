@@ -69,6 +69,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -1116,6 +1117,7 @@ internal fun BarbeariaScreen(
             SectionHeader(
                 title = "Serviços",
                 actionLabel = "+ Adicionar",
+                actionContentDescription = "Adicionar serviço",
                 onAction = {
                     editingServiceId = null
                     selectedSuggestionName = null
@@ -1199,6 +1201,7 @@ internal fun BarbeariaScreen(
             SectionHeader(
                 title = "Equipe",
                 actionLabel = "+ Adicionar",
+                actionContentDescription = "Adicionar profissional",
                 onAction = {
                     newProName = ""
                     newProServiceIdsJson = encodeIdSet(services.map { it.id })
@@ -1240,8 +1243,12 @@ internal fun BarbeariaScreen(
                                     color = MaterialTheme.colorScheme.surfaceVariant,
                                 )
                             }
-                            val scheduleSummary = remember(person.id, data.workingHours) {
-                                formatWorkingHoursSummary(person.id, data.workingHours)
+                            val scheduleSummary = remember(person.id, data.workingHours, data.workingHoursLoaded) {
+                                if (!data.workingHoursLoaded) {
+                                    "Carregando…"
+                                } else {
+                                    formatWorkingHoursSummary(person.id, data.workingHours)
+                                }
                             }
                             val hasNoServices = data.servicesLoaded &&
                                 data.professionalServicesLoaded &&
@@ -2414,6 +2421,7 @@ private fun SectionHeader(
     actionLabel: String,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
+    actionContentDescription: String? = null,
 ) {
     // 16.dp acima + 24.dp do texto + 8.dp abaixo = 48.dp de alvo de toque, deixando exatamente 8.dp até o cartão.
     AoLadoOuEmbaixo(
@@ -2430,7 +2438,15 @@ private fun SectionHeader(
         lateral = {
             TextButton(
                 onClick = onAction,
-                modifier = Modifier.heightIn(min = 48.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .let { base ->
+                        if (actionContentDescription != null) {
+                            base.semantics { contentDescription = actionContentDescription }
+                        } else {
+                            base
+                        }
+                    },
                 contentPadding = PaddingValues(start = 12.dp, top = 16.dp, end = 0.dp, bottom = 8.dp),
             ) {
                 Text(
