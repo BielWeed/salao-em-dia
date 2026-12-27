@@ -200,7 +200,7 @@ fun HealthPanel(
     val filePickerGuard = rememberFilePickerGuard()
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         try {
-            if (uri != null && !hostBusy && !loading && !acknowledgeInFlight.get()) {
+            if (uri != null && !hostBusy && !acknowledgeInFlight.get()) {
                 clearFeedback()
                 acknowledgeRunner {
                     runInsideOverlay(
