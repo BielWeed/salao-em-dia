@@ -115,8 +115,9 @@ import com.barberflow.app.clientesconversas.ehProvisorioDoRobo
 import com.barberflow.app.clientesconversas.horaCurta
 import com.barberflow.app.clientesconversas.montarDetalhe
 import com.barberflow.app.clientesconversas.nomeNoWhatsAppDe
+import com.barberflow.app.clientesconversas.IndiceClientes
 import com.barberflow.app.clientesconversas.podeRemoverDe
-import com.barberflow.app.clientesconversas.prepararClientesBase
+import com.barberflow.app.clientesconversas.prepararIndiceClientes
 import com.barberflow.app.clientesconversas.roboGeralEstado
 import com.barberflow.app.contatos.AndroidContatosFonte
 import com.barberflow.app.contatos.ContatosCaminho
@@ -163,6 +164,21 @@ import kotlinx.coroutines.withContext
 import java.time.ZoneId
 
 private const val CLOCK_REFRESH_MS = 30_000L
+private const val MIN_EXPIRY_REFRESH_DELAY_MS = 1_000L
+
+internal fun calcularDelayProximoTick(
+    agoraMs: Long,
+    proximoFimDePausaMs: Long?,
+    padraoMs: Long = CLOCK_REFRESH_MS,
+): Long {
+    if (proximoFimDePausaMs == null || proximoFimDePausaMs <= agoraMs) return padraoMs
+    val restante = if (agoraMs < 0L && proximoFimDePausaMs > Long.MAX_VALUE + agoraMs) {
+        padraoMs
+    } else {
+        proximoFimDePausaMs - agoraMs
+    }
+    return if (restante >= padraoMs) padraoMs else restante.coerceAtLeast(MIN_EXPIRY_REFRESH_DELAY_MS)
+}
 private val CLIENTS_LIST_HORIZONTAL_PADDING = 24.dp
 private val CLIENTS_CARD_CORNER_RADIUS = 16.dp
 private val CLIENTS_CARD_SHAPE_SINGLE = RoundedCornerShape(CLIENTS_CARD_CORNER_RADIUS)
@@ -251,7 +267,7 @@ internal fun ClientesScreen(
 
 /**
  * A tela inteira, dado o estado do robô ([robot] nulo: ainda conferindo). Só ORQUESTRA: o que a lista mostra sai de
- * [prepararClientesBase], o que cada folha oferece sai de [montarDetalhe], e toda gravação passa por [ClientesAcoes] ou por
+ * [prepararIndiceClientes], o que cada folha oferece sai de [montarDetalhe], e toda gravação passa por [ClientesAcoes] ou por
  * [ConversationBindings] (nenhum SQL novo aqui).
  */
 @Composable
@@ -302,13 +318,20 @@ internal fun ClientesTela(
     // Muda quando desfazerBloqueios falha com exceção: reabilita o toque mesmo se ocupado alternar no mesmo quadro.
     var reabilitarDesfazer by remember { mutableIntStateOf(0) }
 
+    val indiceClientesRef = remember { arrayOfNulls<IndiceClientes>(1) }
     val lifecycleOwner = LocalLifecycleOwner.current
     var nowEpochMs by remember { mutableLongStateOf(clientesNowEpochMs()) }
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var relogioCongelado = false
             while (true) {
-                nowEpochMs = clientesNowEpochMs()
-                delay(CLOCK_REFRESH_MS)
+                val antes = clientesNowEpochMs()
+                nowEpochMs = antes
+                val proximoFim = if (relogioCongelado) null else indiceClientesRef[0]?.proximoFimDePausaMs(antes)
+                val delayMs = calcularDelayProximoTick(antes, proximoFim, CLOCK_REFRESH_MS)
+                delay(delayMs)
+                val depois = clientesNowEpochMs()
+                relogioCongelado = depois <= antes && delayMs < CLOCK_REFRESH_MS
             }
         }
     }
@@ -371,17 +394,20 @@ internal fun ClientesTela(
     val conversasCarregadas = data.conversationsLoaded && !conversasErro
     val conversasCarregando = !carregando && !data.conversationsLoaded && !conversasErro
     // 02d: se a leitura das conversas falhou, o cartão de erro fica no alto e a lista continua, sem afirmar nada que venha delas.
-    val baseClientes = remember(data.clients, data.messagingBindings, data.conversations, data.appointments, data.zone, nowEpochMs, conversasErro, conversasCarregando) {
-        prepararClientesBase(
+    val indiceClientes = remember(data.clients, data.messagingBindings, data.conversations, data.appointments, data.zone, conversasErro, conversasCarregando) {
+        prepararIndiceClientes(
             clients = data.clients,
             bindings = data.messagingBindings,
             sessions = data.conversations,
             appointments = data.appointments,
-            now = nowEpochMs,
             zone = data.zone,
             erro = conversasErro,
             conversasCarregando = conversasCarregando,
         )
+    }
+    SideEffect { indiceClientesRef[0] = indiceClientes }
+    val baseClientes = remember(indiceClientes, nowEpochMs) {
+        indiceClientes.paraInstante(nowEpochMs)
     }
     val modelo = remember(baseClientes, filtro, query) {
         baseClientes.montar(filtro = filtro, busca = query)

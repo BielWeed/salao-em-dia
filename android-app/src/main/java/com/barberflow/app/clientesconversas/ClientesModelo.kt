@@ -1,15 +1,15 @@
 package com.barberflow.app.clientesconversas
 
-import com.barberflow.app.barbearia.ClientStatusLabel
+import com.barberflow.app.barbearia.PhoneDigitQuery
+import com.barberflow.app.barbearia.PhoneSearchKey
 import com.barberflow.app.barbearia.SEARCH_WHITESPACE
-import com.barberflow.app.barbearia.buildClientStatuses
-import com.barberflow.app.barbearia.digitsOnly
+import com.barberflow.app.barbearia.buildClientStatusesFromGrouped
 import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.barbearia.formatShortDayMonth
 import com.barberflow.app.barbearia.nameInitials
 import com.barberflow.app.barbearia.normalizeSearchText
-import com.barberflow.app.barbearia.phoneMatchesDigitQuery
-import com.barberflow.app.barbearia.sortClientsForDisplay
+import com.barberflow.app.barbearia.preparePhoneDigitQuery
+import com.barberflow.app.barbearia.preparePhoneSearchKey
 import com.barberflow.app.contatos.OrigemCliente
 import com.barberflow.app.contatos.contactNameKey120
 import com.barberflow.app.contatos.decodeOrigem
@@ -20,10 +20,12 @@ import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.messaging.sharedClientIds
+import java.text.CollationKey
 import java.text.Collator
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** Os três filtros da tela Clientes. */
@@ -100,8 +102,22 @@ internal fun ClientEntity.ehProvisorioDoRobo(): Boolean = source == "whatsapp" &
 private const val JANELA_ATENDENDO_MS = 30 * 60_000L
 private const val MINUTO_MS = 60_000L
 private const val HORA_MS = 3_600_000L
+private const val STATUS_CONFIRMED = "CONFIRMED"
 private const val ONTEM = "Ontem"
 private val LOCALE_PT_BR: Locale = Locale.forLanguageTag("pt-BR")
+private val HORA_CURTA_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
+private val comparadorPessoaPorNome: Comparator<PessoaBase> = Comparator { a, b ->
+    a.nomeCollationKey.compareTo(b.nomeCollationKey).takeIf { it != 0 }
+        ?: a.nome.compareTo(b.nome).takeIf { it != 0 }
+        ?: a.chave.compareTo(b.chave)
+}
+
+private val comparadorEstaticaPorNome: Comparator<PessoaEstatica> = Comparator { a, b ->
+    a.nomeCollationKey.compareTo(b.nomeCollationKey).takeIf { it != 0 }
+        ?: a.nome.compareTo(b.nome).takeIf { it != 0 }
+        ?: a.chave.compareTo(b.chave)
+}
 
 /** Tudo que a linha precisa, ainda sem o layout do filtro. */
 internal class PessoaBase(
@@ -121,29 +137,195 @@ internal class PessoaBase(
     val dataVisitaHoje: Boolean,
     /** Hora, "Ontem" ou data da última mensagem. */
     val dataConversa: String?,
-    val busca: List<String>,
-    val clienteNomeNormalizado: String? = null,
-    val clienteTelefone: String? = null,
-    val clienteTelefoneNormalizado: String? = null,
+    val buscaNormalizada: List<String>,
+    val buscaPhoneKeys: List<PhoneSearchKey?>,
+    val clienteNomeNormalizado: String?,
+    val clienteTelefoneNormalizado: String?,
+    val clienteTelefoneKey: PhoneSearchKey?,
+    val nomeCollationKey: CollationKey,
 ) {
-    val buscaNormalizada: List<String> = busca.map(::normalizeSearchText)
-
     /** Equivalente a `filterClients` (para cliente) e `rotuloCasa` em `busca` (para cliente e não-cliente). */
-    fun casaBusca(termo: String, consulta: String, porDigitos: Boolean): Boolean {
+    fun casaBusca(consulta: String, digitQuery: PhoneDigitQuery?): Boolean {
         if (clienteNomeNormalizado != null && clienteNomeNormalizado.contains(consulta)) return true
         if (clienteTelefoneNormalizado != null && clienteTelefoneNormalizado.contains(consulta)) return true
-        if (porDigitos && clienteTelefone != null && phoneMatchesDigitQuery(clienteTelefone, termo)) return true
-        for (i in busca.indices) {
+        if (digitQuery != null && clienteTelefoneKey != null && digitQuery.matches(clienteTelefoneKey)) return true
+        for (i in buscaNormalizada.indices) {
             if (buscaNormalizada[i].contains(consulta)) return true
-            if (porDigitos && phoneMatchesDigitQuery(busca[i], termo)) return true
+            if (digitQuery != null) {
+                val key = buscaPhoneKeys[i]
+                if (key != null && digitQuery.matches(key)) return true
+            }
         }
         return false
     }
 }
 
+/** Parte estática de uma pessoa (não depende de `now`): calculada uma vez por mudança dos dados. */
+private class PessoaEstatica(
+    val chave: String,
+    val clientId: String?,
+    val conversationIds: List<String>,
+    val nome: String,
+    val nomeCollationKey: CollationKey,
+    val nomeTemLetra: Boolean,
+    val naoECliente: Boolean,
+    val bloqueado: Boolean,
+    val marcador: Boolean,
+    val iniciais: String?,
+    val basicoFixo: String?,
+    val lastSeenAt: Long,
+    val ultimaConversaDia: LocalDate?,
+    val ultimaConversaHora: String?,
+    val buscaNormalizada: List<String>,
+    val buscaPhoneKeys: List<PhoneSearchKey?>,
+    val clienteNomeNormalizado: String?,
+    val clienteTelefoneNormalizado: String?,
+    val clienteTelefoneKey: PhoneSearchKey?,
+    val ativas: List<MessagingBindingEntity>,
+    val estadoFixo: ConversaEstado?,
+    val bindingNaoCliente: MessagingBindingEntity?,
+)
+
+/**
+ * Índice estático da tela Clientes (independente de `nowEpochMs`): pré-agrupa conversas e agendamentos confirmados,
+ * normaliza textos, pré-computa chaves de telefone, iniciais e chaves de ordenação pt-BR, e guarda a ordem fixa dos
+ * filtros Todos, Escreveram e Bloqueados. No tick do relógio, apenas [paraInstante] recalcula os campos dependentes de `now`.
+ */
+internal class IndiceClientes internal constructor(
+    private val cadastrados: Int,
+    private val cadastradosTexto: String,
+    private val totalBloqueados: Int,
+    private val erro: Boolean,
+    private val conversasCarregando: Boolean,
+    private val zone: ZoneId,
+    private val bindings: List<MessagingBindingEntity>,
+    private val sessaoPorConversa: Map<String, ConversationSessionEntity>,
+    private val compartilhados: Set<String>,
+    private val confirmedByClient: Map<String, List<AppointmentEntity>>,
+    private val todasEstaticas: List<PessoaEstatica>,
+    private val todosClientesIndices: IntArray,
+    private val queEscreveramIndices: IntArray,
+    private val bloqueadosIndices: IntArray,
+) {
+    /** Menor instante futuro de expiração automática de pausa entre conversas ativas não compartilhadas. */
+    internal fun proximoFimDePausaMs(nowEpochMs: Long): Long? {
+        if (erro || conversasCarregando) return null
+        var menor: Long? = null
+        for (b in bindings) {
+            if (b.blocked) continue
+            if (b.clientId != null && b.clientId in compartilhados) continue
+            val voltaEm = voltaEmDaPausa(b, sessaoPorConversa[b.conversationId]) ?: continue
+            if (voltaEm > nowEpochMs && voltaEm < Long.MAX_VALUE && (menor == null || voltaEm < menor)) {
+                menor = voltaEm
+            }
+        }
+        return menor
+    }
+
+    internal fun paraInstante(now: Long): ClientesBase {
+        val estadoDaConversaPorId = HashMap<String, ConversaEstado>(bindings.size * 2)
+        var atendendoAgora = 0
+        for (b in bindings) {
+            val estado = estadoDaConversa(
+                b,
+                sessaoPorConversa[b.conversationId],
+                compartilhados,
+                now,
+                roboGeralLigado = true,
+                conversasLidas = !erro,
+                conversasCarregando = conversasCarregando,
+            )
+            estadoDaConversaPorId[b.conversationId] = estado
+            if (!b.blocked && b.lastSeenAt > 0L && now >= b.lastSeenAt && now - b.lastSeenAt <= JANELA_ATENDENDO_MS &&
+                estado == ConversaEstado.RoboResponde
+            ) {
+                atendendoAgora++
+            }
+        }
+
+        val statuses = buildClientStatusesFromGrouped(confirmedByClient, now, zone)
+        val today = diaDe(now, zone)
+        var totalComVoce = 0
+
+        val todasAsPessoas = Array(todasEstaticas.size) { i ->
+            val e = todasEstaticas[i]
+            val estado = when {
+                e.estadoFixo != null -> e.estadoFixo
+                e.bindingNaoCliente != null -> estadoDaConversaPorId.getValue(e.bindingNaoCliente.conversationId)
+                else -> {
+                    val dasAtivas = e.ativas.map { estadoDaConversaPorId.getValue(it.conversationId) }
+                    dasAtivas.filter { it.estaComVoce }.minWithOrNull(ordemComVoce) ?: dasAtivas.first()
+                }
+            }
+            if (!e.bloqueado && estado.estaComVoce) totalComVoce++
+
+            val dataVisita: String?
+            val dataVisitaHoje: Boolean
+            val clientId = e.clientId
+            if (e.naoECliente || clientId == null) {
+                dataVisita = null
+                dataVisitaHoje = false
+            } else {
+                val status = statuses[clientId]
+                if (status != null && status.text.isNotEmpty()) {
+                    dataVisita = status.text
+                    dataVisitaHoje = status.isToday
+                } else {
+                    val ultimaVisitaMs = ultimoConfirmadoAntesDe(confirmedByClient[clientId], now)
+                    dataVisita = ultimaVisitaMs?.let {
+                        ClientesTextos.veio(formatShortDayMonth(diaDe(it, zone), today.year))
+                    }
+                    dataVisitaHoje = false
+                }
+            }
+
+            val basico = e.basicoFixo ?: ClientesTextos.escreveuNaoECliente(
+                quandoEscreveuComDiaPrecomputado(e.lastSeenAt, now, e.ultimaConversaDia, today),
+            )
+            PessoaBase(
+                chave = e.chave,
+                clientId = e.clientId,
+                conversationIds = e.conversationIds,
+                nome = e.nome,
+                naoECliente = e.naoECliente,
+                estado = estado,
+                bloqueado = e.bloqueado,
+                marcador = e.marcador,
+                iniciais = e.iniciais,
+                basico = basico,
+                dataVisita = dataVisita,
+                dataVisitaHoje = dataVisitaHoje,
+                dataConversa = dataDaConversaPrecomputada(e.ultimaConversaDia, e.ultimaConversaHora, today),
+                buscaNormalizada = e.buscaNormalizada,
+                buscaPhoneKeys = e.buscaPhoneKeys,
+                clienteNomeNormalizado = e.clienteNomeNormalizado,
+                clienteTelefoneNormalizado = e.clienteTelefoneNormalizado,
+                clienteTelefoneKey = e.clienteTelefoneKey,
+                nomeCollationKey = e.nomeCollationKey,
+            )
+        }
+
+        return ClientesBase(
+            cadastrados = cadastrados,
+            cadastradosTexto = cadastradosTexto,
+            atendendoAgora = atendendoAgora,
+            totalComVoce = totalComVoce,
+            totalBloqueados = totalBloqueados,
+            erro = erro,
+            conversasCarregando = conversasCarregando,
+            zone = zone,
+            todasAsPessoas = todasAsPessoas,
+            todosClientesIndices = todosClientesIndices,
+            queEscreveramIndices = queEscreveramIndices,
+            bloqueadosIndices = bloqueadosIndices,
+        )
+    }
+}
+
 /**
  * Dados já preparados e indexados da tela Clientes para trocar filtro ou digitar busca sem refazer o agrupamento
- * das conversas nem renormalizar todos os textos a cada tecla. As listas ordenadas de cada filtro são calculadas sob demanda.
+ * das conversas nem renormalizar todos os textos a cada tecla. As listas de Todos, Escreveram e Bloqueados já chegam
+ * pré-ordenadas de [IndiceClientes]; apenas Com você é ordenada sob demanda com chaves pré-computadas.
  */
 internal class ClientesBase internal constructor(
     private val cadastrados: Int,
@@ -154,49 +336,33 @@ internal class ClientesBase internal constructor(
     private val erro: Boolean,
     private val conversasCarregando: Boolean = false,
     private val zone: ZoneId,
-    private val clientesDaLista: List<ClientEntity>,
-    private val pessoasClientes: Map<String, PessoaBase>,
-    private val semCadastroVisiveis: List<MessagingBindingEntity>,
-    private val pessoaPorConversa: Map<String, PessoaBase>,
-    private val todasAsPessoas: List<PessoaBase>,
+    private val todasAsPessoas: Array<PessoaBase>,
+    private val todosClientesIndices: IntArray,
+    private val queEscreveramIndices: IntArray,
+    private val bloqueadosIndices: IntArray,
 ) {
-    private fun comparadorPorNome(): Comparator<PessoaBase> {
-        val collator = Collator.getInstance(LOCALE_PT_BR).apply {
-            strength = Collator.SECONDARY
-            decomposition = Collator.CANONICAL_DECOMPOSITION
-        }
-        return Comparator { a, b ->
-            collator.compare(a.nome, b.nome).takeIf { it != 0 }
-                ?: a.nome.compareTo(b.nome).takeIf { it != 0 }
-                ?: a.chave.compareTo(b.chave)
-        }
-    }
-
-    private val todosClientesOrdenados: List<PessoaBase> by lazy {
-        sortClientsForDisplay(clientesDaLista).mapNotNull { pessoasClientes[it.id] }
-    }
-
-    private val queEscreveramOrdenados: List<PessoaBase> by lazy {
-        val porNome = comparadorPorNome()
-        semCadastroVisiveis.filter { !it.blocked }
-            .sortedWith(
-                compareByDescending<MessagingBindingEntity> { it.lastSeenAt }
-                    .thenBy(porNome) { pessoaPorConversa.getValue(it.conversationId) },
-            )
-            .map { pessoaPorConversa.getValue(it.conversationId) }
-    }
-
     private val comVoceOrdenados: List<PessoaBase> by lazy {
-        val porNome = comparadorPorNome()
         todasAsPessoas.filter { !it.bloqueado && it.estado.estaComVoce }
-            .sortedWith(porNome)
+            .sortedWith(comparadorPessoaPorNome)
             .sortedWith(compareBy(ordemComVoce) { it.estado })
     }
 
-    private val bloqueadosOrdenados: List<PessoaBase> by lazy {
-        val porNome = comparadorPorNome()
-        todasAsPessoas.filter { it.bloqueado }
-            .sortedWith(compareBy<PessoaBase> { if (it.nome.any(Char::isLetter)) 0 else 1 }.then(porNome))
+    private fun mapearIndices(
+        indices: IntArray,
+        filtro: FiltroClientes,
+        buscando: Boolean,
+        consulta: String,
+        digitQuery: PhoneDigitQuery?,
+    ): List<ClienteLinhaModelo> {
+        if (indices.isEmpty()) return emptyList()
+        val result = ArrayList<ClienteLinhaModelo>(indices.size)
+        for (idx in indices) {
+            val pessoa = todasAsPessoas[idx]
+            if (!buscando || pessoa.casaBusca(consulta, digitQuery)) {
+                result += pessoa.paraLinha(filtro, zone)
+            }
+        }
+        return result
     }
 
     internal fun montar(
@@ -206,29 +372,25 @@ internal class ClientesBase internal constructor(
         val consulta = normalizeSearchText(busca)
         val termo = SEARCH_WHITESPACE.replace(busca, " ").trim()
         val buscando = consulta.isNotEmpty()
-        val porDigitos = buscando && digitsOnly(termo).isNotEmpty() && consulta.none { it.isLetter() }
-        fun passa(p: PessoaBase) = !buscando || p.casaBusca(termo, consulta, porDigitos)
+        val digitQuery = if (buscando && consulta.none { it.isLetter() }) preparePhoneDigitQuery(termo) else null
 
         val queEscreveram: List<ClienteLinhaModelo>
         val linhas: List<ClienteLinhaModelo>
         when (filtro) {
             FiltroClientes.TODOS -> {
                 // Os clientes na ordem de sempre (alfabética pt-BR); quem escreveu e não é cliente, do mais recente ao mais antigo.
-                linhas = (if (buscando) todosClientesOrdenados.filter(::passa) else todosClientesOrdenados)
-                    .map { it.paraLinha(filtro, zone) }
-                queEscreveram = (if (buscando) queEscreveramOrdenados.filter(::passa) else queEscreveramOrdenados)
-                    .map { it.paraLinha(filtro, zone) }
+                linhas = mapearIndices(todosClientesIndices, filtro, buscando, consulta, digitQuery)
+                queEscreveram = mapearIndices(queEscreveramIndices, filtro, buscando, consulta, digitQuery)
             }
             FiltroClientes.COM_VOCE -> {
                 // A ordem alfabética já vem de `comVoceOrdenados`, e o filtro preserva a estabilidade relativa.
-                linhas = (if (buscando) comVoceOrdenados.filter(::passa) else comVoceOrdenados)
+                linhas = (if (buscando) comVoceOrdenados.filter { it.casaBusca(consulta, digitQuery) } else comVoceOrdenados)
                     .map { it.paraLinha(filtro, zone) }
                 queEscreveram = emptyList()
             }
             FiltroClientes.BLOQUEADOS -> {
                 // Quem tem nome primeiro (alfabético); quem só tem número de telefone por último.
-                linhas = (if (buscando) bloqueadosOrdenados.filter(::passa) else bloqueadosOrdenados)
-                    .map { it.paraLinha(filtro, zone) }
+                linhas = mapearIndices(bloqueadosIndices, filtro, buscando, consulta, digitQuery)
                 queEscreveram = emptyList()
             }
         }
@@ -268,23 +430,18 @@ internal class ClientesBase internal constructor(
 }
 
 /**
- * Monta a base da tela Clientes a partir do que o banco tem. Puro: não lê banco, relógio nem tela, e nunca escreve.
- *
- * Uma linha por PESSOA: um cliente com duas conversas é uma linha só ("2 conversas neste cliente"). Quem escreveu e não
- * tem cadastro (conversa sem cliente, com cliente que não existe mais, ou ligada ao cadastro provisório do robô) é "não é
- * cliente". O cadastro provisório que NÃO tem conversa continua cliente, para nunca esconder quem tem horário.
- * Os números dos filtros são totais e não mudam com a busca.
+ * Pré-computa a parte estática da tela Clientes (independente de `nowEpochMs`). A tela guarda o índice enquanto os dados
+ * não mudam e chama [IndiceClientes.paraInstante] no tick de relógio sem refazer normalização, chaves ou ordenação.
  */
-internal fun prepararClientesBase(
+internal fun prepararIndiceClientes(
     clients: List<ClientEntity>,
     bindings: List<MessagingBindingEntity>,
     sessions: List<ConversationSessionEntity>,
     appointments: List<AppointmentEntity>,
-    now: Long,
     zone: ZoneId,
     erro: Boolean = false,
     conversasCarregando: Boolean = false,
-): ClientesBase {
+): IndiceClientes {
     val semSessaoLida = !erro && conversasCarregando
     val clientePorId = clients.associateBy { it.id }
     val sessaoPorConversa = sessions.associateBy { it.conversationId }
@@ -292,25 +449,6 @@ internal fun prepararClientesBase(
     val idsComConversa = bindings.mapNotNullTo(HashSet()) { it.clientId }
 
     fun provisorioComConversa(c: ClientEntity) = c.ehProvisorioDoRoboComConversa(idsComConversa)
-
-    val estadoDaConversaPorId = HashMap<String, ConversaEstado>(bindings.size * 2)
-    for (b in bindings) {
-        estadoDaConversaPorId[b.conversationId] =
-            estadoDaConversa(
-                b,
-                sessaoPorConversa[b.conversationId],
-                compartilhados,
-                now,
-                roboGeralLigado = true,
-                conversasLidas = !erro,
-                conversasCarregando = semSessaoLida,
-            )
-    }
-
-    val atendendoAgora = bindings.count { b ->
-        !b.blocked && b.lastSeenAt > 0L && now >= b.lastSeenAt && now - b.lastSeenAt <= JANELA_ATENDENDO_MS &&
-            estadoDaConversaPorId.getValue(b.conversationId) == ConversaEstado.RoboResponde
-    }
 
     // Conversas de quem é cliente de verdade, por cliente; o resto é "não é cliente".
     val doCliente = HashMap<String, MutableList<MessagingBindingEntity>>()
@@ -372,56 +510,118 @@ internal fun prepararClientesBase(
         deQuemNaoECliente.filterNot { it.conversationId in marcadoresAbsorvidos }
     }
 
-    val statuses = buildClientStatuses(appointments, now, zone)
-    val ultimaVisita = HashMap<String, Long>()
-    for (a in appointments) {
-        if (a.status == "CONFIRMED" && a.startsAtEpochMs < now) {
-            val anterior = ultimaVisita[a.clientId]
-            if (anterior == null || a.startsAtEpochMs > anterior) ultimaVisita[a.clientId] = a.startsAtEpochMs
-        }
+    val confirmedByClient = if (appointments.isEmpty()) {
+        emptyMap()
+    } else {
+        appointments.filter { it.status == STATUS_CONFIRMED }.groupBy { it.clientId }
+    }
+
+    val collator = Collator.getInstance(LOCALE_PT_BR).apply {
+        strength = Collator.SECONDARY
+        decomposition = Collator.CANONICAL_DECOMPOSITION
     }
 
     val clientesDaLista = clients.filterNot { provisorioComConversa(it) }
-    val pessoasClientes = HashMap<String, PessoaBase>(clientesDaLista.size * 2)
+    val todasEstaticas = ArrayList<PessoaEstatica>(clientesDaLista.size + semCadastroVisiveis.size)
+    val indiceCliente = ArrayList<Int>(clientesDaLista.size)
+    val indiceSemCadastroAtivo = ArrayList<Int>()
+    val indiceBloqueado = ArrayList<Int>()
+
     for (c in clientesDaLista) {
         val conversas = doCliente[c.id].orEmpty()
-        pessoasClientes[c.id] = pessoaCliente(c, conversas, estadoDaConversaPorId, statuses[c.id], ultimaVisita[c.id], now, zone)
+        val estatica = pessoaClienteEstatica(c, conversas, collator, zone)
+        val idx = todasEstaticas.size
+        todasEstaticas += estatica
+        indiceCliente += idx
+        if (estatica.bloqueado) indiceBloqueado += idx
     }
-    val pessoasSemCadastro = semCadastroVisiveis.map {
-        pessoaSemCadastro(
-            binding = it,
-            clienteProvisorio = it.clientId?.let { id -> clientePorId[id] }?.takeIf { c -> c.ehProvisorioDoRobo() },
-            estado = estadoDaConversaPorId.getValue(it.conversationId),
-            marcadorAbsorvido = marcadorDaConversa[it.conversationId],
-            now = now,
+
+    for (b in semCadastroVisiveis) {
+        val estatica = pessoaSemCadastroEstatica(
+            binding = b,
+            clienteProvisorio = b.clientId?.let { id -> clientePorId[id] }?.takeIf { c -> c.ehProvisorioDoRobo() },
+            marcadorAbsorvido = marcadorDaConversa[b.conversationId],
+            collator = collator,
             zone = zone,
         )
+        val idx = todasEstaticas.size
+        todasEstaticas += estatica
+        if (estatica.bloqueado) {
+            indiceBloqueado += idx
+        } else {
+            indiceSemCadastroAtivo += idx
+        }
     }
-    val pessoaPorConversa = pessoasSemCadastro.associateBy { it.conversationIds.first() }
 
-    val todasAsPessoas = pessoasClientes.values + pessoasSemCadastro
-    val totalComVoce = todasAsPessoas.count { !it.bloqueado && it.estado.estaComVoce }
-    val totalBloqueados = todasAsPessoas.count { it.bloqueado }
+    val todosClientesIndices = indiceCliente
+        .sortedWith { a, b -> comparadorEstaticaPorNome.compare(todasEstaticas[a], todasEstaticas[b]) }
+        .toIntArray()
+    val queEscreveramIndices = indiceSemCadastroAtivo
+        .sortedWith { a, b ->
+            val pa = todasEstaticas[a]
+            val pb = todasEstaticas[b]
+            pb.lastSeenAt.compareTo(pa.lastSeenAt).takeIf { it != 0 }
+                ?: comparadorEstaticaPorNome.compare(pa, pb)
+        }
+        .toIntArray()
+    val bloqueadosIndices = indiceBloqueado
+        .sortedWith { a, b ->
+            val pa = todasEstaticas[a]
+            val pb = todasEstaticas[b]
+            val la = if (pa.nomeTemLetra) 0 else 1
+            val lb = if (pb.nomeTemLetra) 0 else 1
+            (la - lb).takeIf { it != 0 }
+                ?: comparadorEstaticaPorNome.compare(pa, pb)
+        }
+        .toIntArray()
 
     val cadastrados = clientesDaLista.size
-    return ClientesBase(
+    return IndiceClientes(
         cadastrados = cadastrados,
         cadastradosTexto = ClientesTextos.cadastrados(cadastrados),
-        atendendoAgora = atendendoAgora,
-        totalComVoce = totalComVoce,
-        totalBloqueados = totalBloqueados,
+        totalBloqueados = bloqueadosIndices.size,
         erro = erro,
         conversasCarregando = semSessaoLida,
         zone = zone,
-        clientesDaLista = clientesDaLista,
-        pessoasClientes = pessoasClientes,
-        semCadastroVisiveis = semCadastroVisiveis,
-        pessoaPorConversa = pessoaPorConversa,
-        todasAsPessoas = todasAsPessoas,
+        bindings = bindings,
+        sessaoPorConversa = sessaoPorConversa,
+        compartilhados = compartilhados,
+        confirmedByClient = confirmedByClient,
+        todasEstaticas = todasEstaticas,
+        todosClientesIndices = todosClientesIndices,
+        queEscreveramIndices = queEscreveramIndices,
+        bloqueadosIndices = bloqueadosIndices,
     )
 }
 
-/** Atalho conveniente para chamadas únicas; a tela reusa [prepararClientesBase] para filtrar e buscar sem recomputar tudo. */
+/**
+ * Monta a base da tela Clientes a partir do que o banco tem. Puro: não lê banco, relógio nem tela, e nunca escreve.
+ *
+ * Uma linha por PESSOA: um cliente com duas conversas é uma linha só ("2 conversas neste cliente"). Quem escreveu e não
+ * tem cadastro (conversa sem cliente, com cliente que não existe mais, ou ligada ao cadastro provisório do robô) é "não é
+ * cliente". O cadastro provisório que NÃO tem conversa continua cliente, para nunca esconder quem tem horário.
+ * Os números dos filtros são totais e não mudam com a busca.
+ */
+internal fun prepararClientesBase(
+    clients: List<ClientEntity>,
+    bindings: List<MessagingBindingEntity>,
+    sessions: List<ConversationSessionEntity>,
+    appointments: List<AppointmentEntity>,
+    now: Long,
+    zone: ZoneId,
+    erro: Boolean = false,
+    conversasCarregando: Boolean = false,
+): ClientesBase = prepararIndiceClientes(
+    clients = clients,
+    bindings = bindings,
+    sessions = sessions,
+    appointments = appointments,
+    zone = zone,
+    erro = erro,
+    conversasCarregando = conversasCarregando,
+).paraInstante(now)
+
+/** Atalho conveniente para chamadas únicas; a tela reusa [prepararIndiceClientes] para filtrar, buscar e atualizar o relógio sem recomputar tudo. */
 internal fun montarClientes(
     clients: List<ClientEntity>,
     bindings: List<MessagingBindingEntity>,
@@ -450,75 +650,81 @@ private fun nomeDoFiltro(filtro: FiltroClientes): String = when (filtro) {
     FiltroClientes.BLOQUEADOS -> ClientesTextos.FILTRO_BLOQUEADOS
 }
 
-private fun pessoaCliente(
+private fun ultimoConfirmadoAntesDe(confirmados: List<AppointmentEntity>?, now: Long): Long? {
+    if (confirmados.isNullOrEmpty()) return null
+    var anterior: Long? = null
+    for (a in confirmados) {
+        val start = a.startsAtEpochMs
+        if (start < now && (anterior == null || start > anterior)) anterior = start
+    }
+    return anterior
+}
+
+private fun pessoaClienteEstatica(
     cliente: ClientEntity,
     conversas: List<MessagingBindingEntity>,
-    estados: Map<String, ConversaEstado>,
-    status: ClientStatusLabel?,
-    ultimaVisitaMs: Long?,
-    now: Long,
+    collator: Collator,
     zone: ZoneId,
-): PessoaBase {
+): PessoaEstatica {
     val ativas = conversas.filter { !it.blocked }
-    val estado: ConversaEstado
+    val estadoFixo: ConversaEstado?
     val bloqueado: Boolean
     var marcador = false
     when {
         conversas.isEmpty() -> {
-            estado = ConversaEstado.AindaNaoEscreveu
+            estadoFixo = ConversaEstado.AindaNaoEscreveu
             bloqueado = false
         }
         ativas.isEmpty() -> {
             // Todas bloqueadas: se alguma é conversa de verdade, "Bloqueado"; só marcadores, "Bloqueado sem escrever".
             marcador = conversas.all { isContactPreBlock(it) }
-            estado = if (marcador) ConversaEstado.BloqueadoSemEscrever else ConversaEstado.Bloqueado
+            estadoFixo = if (marcador) ConversaEstado.BloqueadoSemEscrever else ConversaEstado.Bloqueado
             bloqueado = true
         }
         else -> {
-            // Quem mais precisa de você vence (a ordem da lista Com você); sem ninguém parado, o robô responde.
-            val dasAtivas = ativas.map { estados.getValue(it.conversationId) }
-            estado = dasAtivas.filter { it.estaComVoce }.minWithOrNull(ordemComVoce) ?: dasAtivas.first()
+            estadoFixo = null
             bloqueado = false
         }
     }
     val ids = ativas.map { it.conversationId } + conversas.filter { it.blocked }.map { it.conversationId }
     val telefone = formatPhone(cliente.phone)
-    val visita: Pair<String?, Boolean> = when {
-        status != null && status.text.isNotEmpty() -> status.text to status.isToday
-        ultimaVisitaMs != null -> ClientesTextos.veio(formatShortDayMonth(diaDe(ultimaVisitaMs, zone), diaDe(now, zone).year)) to false
-        else -> null to false
-    }
     val maisRecente = ativas.maxOfOrNull { it.lastSeenAt } ?: 0L
+    val diaHora = decomporInstante(maisRecente, zone)
     val nome = cliente.name.trim()
-    return PessoaBase(
+    val busca = conversas.mapNotNull { rotuloVisivelDoWhatsApp(it.displayLabel) }
+    return PessoaEstatica(
         chave = "c:${cliente.id}",
         clientId = cliente.id,
         conversationIds = ids,
         nome = nome,
+        nomeCollationKey = collator.getCollationKey(nome),
+        nomeTemLetra = nome.any(Char::isLetter),
         naoECliente = false,
-        estado = estado,
         bloqueado = bloqueado,
         marcador = marcador,
         iniciais = nameInitials(nome),
-        basico = telefone.ifEmpty { origemTexto(cliente.source) },
-        dataVisita = visita.first,
-        dataVisitaHoje = visita.second,
-        dataConversa = dataDaConversa(maisRecente, now, zone),
-        busca = conversas.mapNotNull { rotuloVisivelDoWhatsApp(it.displayLabel) },
+        basicoFixo = telefone.ifEmpty { origemTexto(cliente.source) },
+        lastSeenAt = maisRecente,
+        ultimaConversaDia = diaHora?.first,
+        ultimaConversaHora = diaHora?.second,
+        buscaNormalizada = busca.map(::normalizeSearchText),
+        buscaPhoneKeys = busca.map(::preparePhoneSearchKey),
         clienteNomeNormalizado = normalizeSearchText(nome),
-        clienteTelefone = cliente.phone,
         clienteTelefoneNormalizado = normalizeSearchText(cliente.phone),
+        clienteTelefoneKey = preparePhoneSearchKey(cliente.phone),
+        ativas = ativas,
+        estadoFixo = estadoFixo,
+        bindingNaoCliente = null,
     )
 }
 
-private fun pessoaSemCadastro(
+private fun pessoaSemCadastroEstatica(
     binding: MessagingBindingEntity,
     clienteProvisorio: ClientEntity?,
-    estado: ConversaEstado,
     marcadorAbsorvido: MessagingBindingEntity?,
-    now: Long,
+    collator: Collator,
     zone: ZoneId,
-): PessoaBase {
+): PessoaEstatica {
     val nome = rotuloVisivelDoWhatsApp(binding.displayLabel) ?: CONTATO_SEM_NOME
     val marcador = isContactPreBlock(binding)
     val ids = if (marcadorAbsorvido == null) listOf(binding.conversationId) else listOf(binding.conversationId, marcadorAbsorvido.conversationId)
@@ -530,24 +736,34 @@ private fun pessoaSemCadastro(
     } else {
         emptyList()
     }
-    return PessoaBase(
+    // O que a tela mostra ("Contato"), nunca o rótulo cru "wa:…": buscar pelo código técnico acharia quem a tela não nomeia.
+    // Quando há cadastro provisório do robô vinculado, inclui nome e telefone dele para que "Usar esse cliente" ache a linha.
+    val busca = (listOf(nome) + extrasProvisorio).distinct()
+    val diaHora = decomporInstante(binding.lastSeenAt, zone)
+    return PessoaEstatica(
         chave = "w:${binding.conversationId}",
         clientId = null,
         conversationIds = ids,
         nome = nome,
+        nomeCollationKey = collator.getCollationKey(nome),
+        nomeTemLetra = nome.any(Char::isLetter),
         naoECliente = true,
-        estado = estado,
         bloqueado = binding.blocked,
         marcador = marcador,
         // O marcador tem nome (o do contato): vira avatar com iniciais. Quem escreveu e não é cliente: ícone de pessoa.
         iniciais = if (marcador) nameInitials(nome) else null,
-        basico = if (marcador) ClientesTextos.ORIGEM_CONTATOS else ClientesTextos.escreveuNaoECliente(quandoEscreveu(binding.lastSeenAt, now, zone)),
-        dataVisita = null,
-        dataVisitaHoje = false,
-        dataConversa = dataDaConversa(binding.lastSeenAt, now, zone),
-        // O que a tela mostra ("Contato"), nunca o rótulo cru "wa:…": buscar pelo código técnico acharia quem a tela não nomeia.
-        // Quando há cadastro provisório do robô vinculado, inclui nome e telefone dele para que "Usar esse cliente" ache a linha.
-        busca = (listOf(nome) + extrasProvisorio).distinct(),
+        basicoFixo = if (marcador) ClientesTextos.ORIGEM_CONTATOS else null,
+        lastSeenAt = binding.lastSeenAt,
+        ultimaConversaDia = diaHora?.first,
+        ultimaConversaHora = diaHora?.second,
+        buscaNormalizada = busca.map(::normalizeSearchText),
+        buscaPhoneKeys = busca.map(::preparePhoneSearchKey),
+        clienteNomeNormalizado = null,
+        clienteTelefoneNormalizado = null,
+        clienteTelefoneKey = null,
+        ativas = emptyList(),
+        estadoFixo = null,
+        bindingNaoCliente = binding,
     )
 }
 
@@ -601,15 +817,34 @@ private fun PessoaBase.paraLinha(filtro: FiltroClientes, zone: ZoneId): ClienteL
 
 private fun diaDe(epochMs: Long, zone: ZoneId): LocalDate = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate()
 
-/** À direita da linha de conversa: hora se foi hoje, "Ontem", ou "28 nov". Nulo sem hora válida (marcador). */
-private fun dataDaConversa(epochMs: Long, now: Long, zone: ZoneId): String? {
+private fun decomporInstante(epochMs: Long, zone: ZoneId): Pair<LocalDate, String>? {
     if (epochMs <= 0L) return null
-    val dia = diaDe(epochMs, zone)
-    val hoje = diaDe(now, zone)
+    val zoned = Instant.ofEpochMilli(epochMs).atZone(zone)
+    return zoned.toLocalDate() to zoned.toLocalTime().format(HORA_CURTA_FORMATTER)
+}
+
+/** À direita da linha de conversa: hora se foi hoje, "Ontem", ou "28 nov". Nulo sem hora válida (marcador). */
+private fun dataDaConversaPrecomputada(dia: LocalDate?, hora: String?, hoje: LocalDate): String? {
+    if (dia == null || hora == null) return null
     return when (dia) {
-        hoje -> horaCurta(epochMs, zone)
+        hoje -> hora
         hoje.minusDays(1) -> ONTEM
         else -> formatShortDayMonth(dia, hoje.year)
+    }
+}
+
+private fun quandoEscreveuComDiaPrecomputado(epochMs: Long, now: Long, dia: LocalDate?, hoje: LocalDate): String {
+    // Conversa de verdade sempre tem hora; sem ela (dado antigo), não inventa um horário.
+    if (epochMs <= 0L || dia == null) return "antes"
+    if (now <= epochMs) return "agora"
+    val diff = now - epochMs
+    // Relógio adiantado (mensagem "do futuro") conta como agora.
+    if (diff < MINUTO_MS) return "agora"
+    if (diff < HORA_MS) return "há ${diff / MINUTO_MS} min"
+    return when (dia) {
+        hoje -> "há ${diff / HORA_MS} h"
+        hoje.minusDays(1) -> "ontem"
+        else -> "em ${formatShortDayMonth(dia, hoje.year)}"
     }
 }
 
