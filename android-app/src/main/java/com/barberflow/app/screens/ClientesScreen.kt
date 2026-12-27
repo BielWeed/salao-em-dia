@@ -196,6 +196,7 @@ internal fun mergeEditedClient(
     submittedName: String,
     submittedPhone: String,
     targetId: String,
+    initialPhone: String? = null,
 ): ClientEntity {
     val trimmedName = submittedName.trim()
     val trimmedPhone = submittedPhone.trim()
@@ -209,7 +210,9 @@ internal fun mergeEditedClient(
         )
     }
     val nameUnchanged = trimmedName == initialName.trim()
+    val phoneUnchanged = initialPhone != null && trimmedPhone == initialPhone.trim()
     val finalName = if (nameUnchanged) existing.name else trimmedName
+    val finalPhone = if (phoneUnchanged) existing.phone else trimmedPhone
     val finalNameConfirmed = if (nameUnchanged) {
         existing.nameConfirmed
     } else {
@@ -218,7 +221,7 @@ internal fun mergeEditedClient(
     return existing.copy(
         id = targetId,
         name = finalName,
-        phone = trimmedPhone,
+        phone = finalPhone,
         nameConfirmed = finalNameConfirmed,
     )
 }

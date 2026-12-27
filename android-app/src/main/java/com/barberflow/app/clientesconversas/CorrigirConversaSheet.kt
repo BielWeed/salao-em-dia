@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -256,7 +257,7 @@ internal fun EscolherClienteConteudo(
                 } else {
                     Modifier.fillMaxWidth().heightIn(max = if (rolarFolhaToda) 220.dp else 320.dp)
                 }
-                LazyColumn(modifier = listaModifier) {
+                LazyColumn(modifier = listaModifier.selectableGroup()) {
                     items(candidatos, key = { it.id }) { cliente ->
                         Row(
                             modifier = Modifier

@@ -65,6 +65,7 @@ import com.barberflow.app.barbearia.formatDuplicatePhoneWarning
 import com.barberflow.app.barbearia.hasCatalogNameText
 import com.barberflow.app.barbearia.isValidClientPhone
 import com.barberflow.app.barbearia.limitClientPhone
+import com.barberflow.app.barbearia.stripInvisibleFormatMarks
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
@@ -198,7 +199,7 @@ internal fun ClienteEditarSheet(
                 val atual = cliente?.takeIf { it.id == alvoId } ?: clientes.firstOrNull { it.id == alvoId }
                 atual != null && (
                     salvandoSemMudanca || (
-                        atual.phone == salvandoTelefone &&
+                        (salvandoTelefone == telefoneInicial.trim() || atual.phone == salvandoTelefone) &&
                             (salvandoNome == nomeInicial.trim() || atual.name == salvandoNome)
                         )
                     )
@@ -217,7 +218,7 @@ internal fun ClienteEditarSheet(
         val nomeLimpo = if (cliente != null && nome.trim() == nomeInicial.trim()) {
             nome.trim()
         } else {
-            limitCatalogName(nome).trim()
+            limitCatalogName(stripInvisibleFormatMarks(nome, preserveZwj = true)).trim()
         }
         val telefoneInalterado = cliente != null && telefone.trim() == telefoneInicial.trim()
         val telefoneLimpo = if (telefoneInalterado) telefone.trim() else limitClientPhone(telefone).trim()
@@ -258,6 +259,7 @@ internal fun ClienteEditarSheet(
                                 submittedName = nomeLimpo,
                                 submittedPhone = telefoneLimpo,
                                 targetId = alvoId,
+                                initialPhone = telefoneInicial,
                             ),
                         )
                     }
@@ -324,7 +326,7 @@ internal fun ClienteEditarSheet(
                 onValueChange = {
                     salvandoAcao = null
                     salvandoAlvoId = null
-                    val sanitized = limitCatalogName(it)
+                    val sanitized = limitCatalogName(stripInvisibleFormatMarks(it, preserveZwj = true))
                     nome = sanitized
                     if (erroNome && hasCatalogNameText(sanitized)) erroNome = false
                     erro = null
