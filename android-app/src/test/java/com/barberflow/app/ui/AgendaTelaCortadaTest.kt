@@ -35,7 +35,7 @@ import kotlin.math.abs
  * Item 8 na aba Agenda (AgendaScreen + AppointmentCard):
  * - Faixa de 7 dias com números de 2 dígitos ("24".."30") não corta em 320–360 dp com fontScale 1.3x e 2.0x.
  * - AppointmentCard ativo (120 min) e cancelado preserva o nome do cliente inteiro sem virar "J…".
- * - Em 360 dp e 1.0x, os 7 dias cabem sem rolagem interna e o selo/duração continua ao lado do nome.
+ * - Em 360 dp e 1.0x, cada chip de dia preserva alvo >= 48 dp com rolagem horizontal na faixa e o selo/duração continua ao lado do nome.
  */
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @RunWith(FreshSandboxRunner::class)
@@ -337,7 +337,7 @@ class AgendaTelaCortadaTest : ShellHarness() {
 
     @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
     @Test
-    fun `item 8 at fontScale 1_0x on 360dp keeps 7 day strip without inner scroll and trailing beside name`() {
+    fun `item 8 at fontScale 1_0x on 360dp keeps 48dp touch target on day chips with strip scroll and trailing beside name`() {
         agendaNowEpochMs = { fakeNow }
         try {
             seedWeek()
@@ -345,9 +345,14 @@ class AgendaTelaCortadaTest : ShellHarness() {
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
             activity.shows("Agenda", "João Marcelo", "Mariana Alves", "Cancelado")
 
-            // Apenas o HorizontalPager das semanas existe; sem rolagem interna extra nos 7 dias.
-            assertEquals(1, activity.dayStripHorizontalScrollables().size)
-            val chip28 = activity.findDayChip("Sex, dia 28")
+            // HorizontalPager das semanas + rolagem interna da faixa de dias para manter >= 48dp por chip.
+            assertEquals(2, activity.dayStripHorizontalScrollables().size)
+            val chip28 = activity.scrollDayStripToChip("Sex, dia 28")
+            val density = activity.resources.displayMetrics.density
+            assertTrue(
+                "chip de dia precisa manter >= 48dp em 360dp 1.0x (largura=${chip28.size.width / density}dp)",
+                chip28.size.width / density >= 47.5f,
+            )
             confereInteiro(activity.findUnmergedTextInside("28", chip28), "chip dia 28 em 360dp 1.0x")
 
             val nomeAtivo = activity.findUnmergedTextNode("João Marcelo").boundsInRoot

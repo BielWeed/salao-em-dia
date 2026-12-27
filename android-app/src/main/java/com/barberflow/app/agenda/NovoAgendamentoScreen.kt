@@ -547,7 +547,7 @@ internal fun NovoAgendamentoScreen(
     // Com teclado aberto, tela baixa ou letra grande em tela compacta o rodapé entra no scroll; derivedStateOf evita recompor a cada quadro da animação.
     val imeOpen by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
     val scrollFooter = screenHeightDp < 480 ||
-        (density.fontScale >= 1.5f && screenHeightDp < 640) ||
+        (density.fontScale >= 1.5f && screenHeightDp <= 640) ||
         imeOpen
     val confirmFooter: @Composable () -> Unit = {
         Surface(color = MaterialTheme.colorScheme.surface) {
@@ -1334,6 +1334,9 @@ internal fun NovoAgendamentoScreen(
                         enabled = !host.busy,
                         label = { Text("Nome do cliente") },
                         singleLine = true,
+                        supportingText = if (!hasCatalogNameText(newClientName)) {
+                            { Text("O nome é obrigatório para habilitar Salvar cliente.") }
+                        } else null,
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Words,
                             imeAction = ImeAction.Next,

@@ -210,7 +210,7 @@ class TelasAcessibilidade0574Test : ClientesHarness() {
 
     @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
     @Test
-    fun `item 1 NovoAgendamento keeps Confirmar agendamento fixed outside scroll at height 640dp`() {
+    fun `item 1 NovoAgendamento puts Confirmar agendamento inside scroll at height 640dp and fontScale 2_0x`() {
         val banco = abreBanco()
         val clientes = (1..8).map { ClientEntity("c$it", "Cliente $it", "3499000000$it") }
         val dados = dadosNovoAgendamento(clients = clientes)
@@ -226,8 +226,8 @@ class TelasAcessibilidade0574Test : ClientesHarness() {
         }
         esperar("Novo agendamento carregou") { texts().any { it == "Confirmar agendamento" } }
 
-        assertFalse(
-            "em altura 640dp (limite >= 640) o rodapé continua fora do scroll",
+        assertTrue(
+            "em altura <= 640dp com fonte >= 1,5x o rodapé entra no scroll para não cobrir metade da tela",
             contemTexto(rolavelVertical(), "Confirmar agendamento"),
         )
     }
@@ -318,6 +318,40 @@ class TelasAcessibilidade0574Test : ClientesHarness() {
         esperar("cliente salvo com telefone válido") {
             runBlocking { banco.dao().clients().first().any { it.name == "Pedro Rocha" && it.phone == "+55 34 99123-4567" } }
         }
+    }
+
+    @Test
+    fun `Novo cliente shows name requirement hint when empty and clears it once filled`() {
+        val banco = abreBanco()
+        val dados = dadosNovoAgendamento(clients = listOf(ClientEntity("c1", "Carlos", "34991110001")))
+
+        mostrar {
+            NovoAgendamentoScreen(
+                db = banco,
+                data = dados,
+                host = hostAgora(),
+                args = Destination.NovoAgendamento(date = monday.toString()),
+                onBack = {},
+            )
+        }
+        esperar("botão de novo cliente visível") { texts().any { it == "Cadastrar novo cliente" } }
+
+        clicar("Cadastrar novo cliente")
+        esperar("diálogo Novo cliente abriu") { texts().any { it == "Nome do cliente" } }
+
+        val hint = "O nome é obrigatório para habilitar Salvar cliente."
+        mostra(hint)
+        assertFalse("Salvar cliente deve continuar desabilitado sem nome", clickableWithText("Salvar cliente").isEnabled())
+
+        check(campoPorRotulo("Nome do cliente").config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("   ")))
+        settle()
+        mostra(hint)
+        assertFalse("Salvar cliente deve continuar desabilitado só com espaços", clickableWithText("Salvar cliente").isEnabled())
+
+        check(campoPorRotulo("Nome do cliente").config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Marina")))
+        settle()
+        naoMostra(hint)
+        assertTrue("Salvar cliente deve habilitar após preencher o nome", clickableWithText("Salvar cliente").isEnabled())
     }
 
     // ---- Itens 3 e 4: ExemploConversaDialog paisagem e avatar decorativo -----------------------------------------

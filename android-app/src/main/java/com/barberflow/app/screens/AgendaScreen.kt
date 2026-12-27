@@ -318,8 +318,11 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                                 professionalFilterId = effectiveFilterId,
                             )
                         }
+                        val screenWidthDp = LocalConfiguration.current.screenWidthDp
+                        // Espaço útil por chip sem scroll = largura da tela - padding lateral (48dp) - botão de data (48dp) - gaps (6dp + 6*2dp).
+                        val chipWidthDp = (screenWidthDp - 48 - 48 - 6 - 12) / 7f
                         val scrollableStrip = LocalDensity.current.fontScale >= 1.3f ||
-                            LocalConfiguration.current.screenWidthDp < 360
+                            chipWidthDp < 48f
                         if (scrollableStrip) {
                             val dayScrollState = rememberScrollState()
                             val selectedChipIndex = weekChips.indexOfFirst { it.isSelected }
