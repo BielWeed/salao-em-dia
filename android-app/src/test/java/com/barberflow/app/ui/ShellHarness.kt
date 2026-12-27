@@ -99,7 +99,7 @@ class ShellTestActivity : ComponentActivity() {
         var database: AppDatabase? = null
         var initial: AppNavigationState? = null
         var fontScale: Float? = null
-        var dataFlows: OperationalDataFlows? = null
+        internal var dataFlows: OperationalDataFlows? = null
     }
 }
 
