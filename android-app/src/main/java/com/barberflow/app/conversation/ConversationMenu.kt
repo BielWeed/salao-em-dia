@@ -15,24 +15,47 @@ import org.json.JSONObject
 /** Limite de caracteres por linha exibida no menu numerado (evita mensagens acima de 4096 com nomes longos). */
 internal const val MAX_MENU_LINE_LENGTH = 80
 private val MENU_LINE_BREAKS = Regex("[\r\n]+")
-private val MENU_INVISIBLE_MARKS = Regex("[\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]+")
+private val MENU_INVISIBLE_MARKS = INVISIBLE_FORMAT_MARKS
 private val MENU_SPACES = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 private val MENU_OPTION_WORD = Regex("(?iu)^(?:op[çc][ãa]o|n[úu]mero)[\\s\\u00A0\\u2007\\u202F]+(?=\\S)")
+private const val WHATSAPP_FORMAT_WRAPPERS = "*_~`"
+
+private fun foldFullWidthDigits(text: String): String {
+    if (text.none { it in '\uFF10'..'\uFF19' }) return text
+    return buildString(text.length) {
+        for (ch in text) {
+            append(if (ch in '\uFF10'..'\uFF19') ('0' + (ch - '\uFF10')) else ch)
+        }
+    }
+}
+
+private fun unwrapWhatsAppFormatting(text: String): String {
+    var current = text.trim()
+    while (current.length >= 2 && current.first() == current.last() && current.first() in WHATSAPP_FORMAT_WRAPPERS) {
+        current = current.substring(1, current.length - 1).trim()
+    }
+    return current
+}
 
 /**
  * Lê o número de opção de menu digitado pelo cliente, aceitando os keycaps exibidos pelo robô
- * (0️⃣…9️⃣, com ou sem U+FE0F, e 🔟 -> 10) e um zero à esquerda para 1 a 9 ("01" = 1).
+ * (0️⃣…9️⃣, com ou sem U+FE0F, e 🔟 -> 10), dígitos full-width ("１") e formatação simples do WhatsApp ("*1*"),
+ * além de um zero à esquerda para 1 a 9 ("01" = 1).
  * Aceita também pontuação no fim ("1.", "1)", "1!") e a palavra antes ("opção 1", "número 1"): o cliente já escolheu.
- * Recusa "00", sinal ("+1", "-1") e textos com conteúdo extra ("1 hora", "1.5", "1?").
+ * Recusa "00", sinal ("+1", "-1") e textos com conteúdo extra ("1 hora", "1.5", "1?", "1*2").
  */
 internal fun menuOptionNumber(text: String): Int? {
-    val cleaned = Normalizer.normalize(text.replace(MENU_INVISIBLE_MARKS, ""), Normalizer.Form.NFC)
+    val normalized = foldFullWidthDigits(
+        Normalizer.normalize(text.replace(MENU_INVISIBLE_MARKS, ""), Normalizer.Form.NFC),
+    )
         .replace("\uFE0F", "")
         .replace("\u20E3", "")
         .replace(MENU_SPACES, " ")
-        .trim()
-        .replace(MENU_OPTION_WORD, "")
-        .trimEnd('.', ',', ')', '!', ' ')
+    val cleaned = unwrapWhatsAppFormatting(
+        unwrapWhatsAppFormatting(normalized)
+            .replace(MENU_OPTION_WORD, "")
+            .trimEnd('.', ',', ')', '!', ' '),
+    )
     if (cleaned == "\uD83D\uDD1F") return 10
     if (cleaned == "0") return 0
     if (cleaned.length == 2 && cleaned[0] == '0' && cleaned[1] in '1'..'9') {

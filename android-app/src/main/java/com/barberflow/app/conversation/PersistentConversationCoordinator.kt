@@ -79,7 +79,6 @@ private val NOT_A_NAME_START = Regex(
 )
 
 private val CURLY_APOSTROPHES = Regex("[\u2018\u2019\u00B4`]")
-private val INVISIBLE_FORMAT_MARKS = Regex("[\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]+")
 private val SPACE_RUN = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 
 private val INTRO_NAME_PHRASES: List<List<String>> = listOf(

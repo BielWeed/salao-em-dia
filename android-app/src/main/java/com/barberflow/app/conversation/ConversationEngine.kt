@@ -20,6 +20,9 @@ sealed interface Command {
     data class RescheduleBooking(val appointmentId: String, val date: String, val time: String): Command
 }
 
+private val ENGINE_SPACES = Regex("\\s+")
+internal val INVISIBLE_FORMAT_MARKS = Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200D\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2063\\u2066-\\u2069\\uFEFF]+")
+
 /**
  * Pure, persistent-state-friendly state machine: no Android or messaging dependency.
  * With [menusOnly] the texts it can hand to the customer name numbers, never words to type (the hybrid wording stays as it was).
@@ -28,7 +31,12 @@ class ConversationEngine(private val greeting: String = "Olá!", private val inv
     private val menuQuestion: String = MessageTemplates.defaultBody("menu_question"), private val menusOnly: Boolean = false) {
     init { require(greeting.isNotBlank() && greeting.length <= 240 && invalidInput.isNotBlank() && invalidInput.length <= 240) }
     fun handle(current: Session, raw: String): Transition {
-        val input = raw.trim().lowercase().replace(Regex("\\s+"), " ")
+        val input = raw
+            .replace(INVISIBLE_FORMAT_MARKS, "")
+            .replace('\u00A0', ' ')
+            .trim()
+            .lowercase()
+            .replace(ENGINE_SPACES, " ")
         if (current.paused || current.step == Step.HUMAN) return Transition(current, "")
         if (input in setOf("atendente", "falar com atendente", "falar com o atendente", "falar com a atendente", "falar com um atendente"))
             return Transition(current.copy(step=Step.HUMAN), "Certo. Um atendente continuará por aqui.")
