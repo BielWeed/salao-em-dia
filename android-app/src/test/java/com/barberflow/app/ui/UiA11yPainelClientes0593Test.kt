@@ -474,4 +474,21 @@ class UiA11yPainelClientes0593Test : ClientesTelaHarness() {
         )
         mostra("Seu cliente", "online")
     }
+
+    @Test
+    fun `ExemploConversaDialog style chips keep minimum 48dp touch height at 1_0x`() {
+        mostrar {
+            ExemploConversaDialog(
+                initialStylePresetId = "",
+                busy = false,
+                onUseStyle = {},
+                onDismiss = {},
+            )
+        }
+        esperar("Exemplo de conversa abriu") { texts().any { it == "Exemplo de conversa" } }
+        for (titulo in listOf("Padrão", "Formal", "Descontraído", "Curto e direto")) {
+            val chip = clickableWithText(titulo)
+            assertTrue("chip '$titulo' precisa ter altura >= 48dp (${chip.heightDp()})", chip.heightDp() >= 47.5f)
+        }
+    }
 }

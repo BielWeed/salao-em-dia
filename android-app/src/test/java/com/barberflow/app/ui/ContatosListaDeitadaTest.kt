@@ -177,6 +177,52 @@ class ContatosListaDeitadaTest : ClientesHarness() {
     }
 
     @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h640dp-xhdpi")
+    fun `compact portrait 360x640 with 300dp keyboard enters soBusca keeps search focused and leaves visible contact list`() {
+        abrirLista()
+        focarBusca()
+        val buscaAntes = campoDeBusca()
+        assertEquals("a busca ganhou foco antes do teclado abrir", true, buscaAntes.config.getOrNull(SemanticsProperties.Focused))
+        val idAntes = buscaAntes.id
+
+        aplicarTeclado(300)
+        capturar("em-pe-640-com-teclado")
+        naoMostra("Contatos do celular", "Todos", "Já conversaram", "Escolhidos", "Salvar escolhas", "Nada escolhido ainda")
+
+        val tela = roots().last().boundsInRoot
+        val topoDoTeclado = tela.bottom - 300f * density
+        val buscaComTeclado = campoDeBusca()
+        assertEquals("a busca não perde o foco ao entrar em compacto em 360x640", true, buscaComTeclado.config.getOrNull(SemanticsProperties.Focused))
+        assertEquals("a busca não é recriada ao entrar em compacto em 360x640", idAntes, buscaComTeclado.id)
+        assertTrue(
+            "a busca inteira fica visível acima do teclado: ${buscaComTeclado.boundsInRoot}, teclado em $topoDoTeclado",
+            buscaComTeclado.boundsInRoot.top >= tela.top - 0.5f &&
+                buscaComTeclado.boundsInRoot.bottom <= topoDoTeclado + 0.5f &&
+                buscaComTeclado.boundsInRoot.height >= 48f * density - 1f,
+        )
+
+        val lista = allNodes().first { it.config.contains(SemanticsProperties.VerticalScrollAxisRange) }.boundsInRoot
+        val alturaVisivelLista = minOf(lista.bottom, topoDoTeclado) - maxOf(lista.top, tela.top)
+        assertTrue(
+            "a lista em 360x640 com teclado aberto precisa de altura visível real (>= 72 dp): ${alturaVisivelLista / density} dp",
+            alturaVisivelLista / density >= 72f,
+        )
+
+        val nome = textoSolto("Carlos Mendes")
+        val telefone = textoSolto("(34) 99321-4455")
+        val seletor = nodeWithDescription("Cliente, Carlos Mendes")
+        assertTrue("nome inteiro visível acima do teclado: ${nome.boundsInRoot}", nome.boundsInRoot.height > 0f && nome.boundsInRoot.bottom <= topoDoTeclado + 0.5f)
+        assertTrue("telefone inteiro visível acima do teclado: ${telefone.boundsInRoot}", telefone.boundsInRoot.height > 0f && telefone.boundsInRoot.bottom <= topoDoTeclado + 0.5f)
+        assertTrue("seletor inteiro visível acima do teclado: ${seletor.boundsInRoot}", seletor.boundsInRoot.height >= 48f * density - 1f && seletor.boundsInRoot.bottom <= topoDoTeclado + 0.5f)
+
+        aplicarTeclado(0)
+        mostra("Contatos do celular", "Todos", "Salvar escolhas", "Nada escolhido ainda")
+        val buscaDepois = campoDeBusca()
+        assertEquals("a busca mantém o foco quando o teclado fecha em 360x640", true, buscaDepois.config.getOrNull(SemanticsProperties.Focused))
+        assertEquals("a busca não é recriada quando o teclado fecha em 360x640", idAntes, buscaDepois.id)
+    }
+
+    @Test
     fun `landscape loading skeleton announces reading with polite liveRegion`() {
         mostrar {
             ContatosListaTela(

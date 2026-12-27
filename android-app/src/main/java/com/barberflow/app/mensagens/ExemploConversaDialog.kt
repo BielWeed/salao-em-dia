@@ -195,7 +195,7 @@ internal fun ExemploConversaDialog(
                                 onClick = {
                                     selectedPresetId = presetSelectionFor(option.id).stylePresetId
                                 },
-                                modifier = Modifier.heightIn(min = 44.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 shape = MaterialTheme.shapes.small,
                                 label = {
                                     Text(

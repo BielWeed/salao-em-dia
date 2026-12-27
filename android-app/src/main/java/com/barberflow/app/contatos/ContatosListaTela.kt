@@ -66,6 +66,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,7 +87,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -362,205 +362,216 @@ internal fun ContatosListaTela(
         }
     }
 
-    // Celular deitado: pela tela, nunca pela altura que sobra com o teclado (em pé, digitar mudaria o desenho).
-    val telaBaixa = LocalConfiguration.current.screenHeightDp < 480
-    // Lido só com a tela baixa: em pé, a tela inteira se refaria a cada quadro do teclado subindo.
-    val soBusca = telaBaixa && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val buscaAtual by rememberUpdatedState(busca)
+    val buscaHabilitadaAtual by rememberUpdatedState(!salvando)
+    val aoBuscarAtual by rememberUpdatedState<(String) -> Unit> { aoBuscar(it) }
+    val campoDeBusca = remember {
+        movableContentOf<Modifier> { mod ->
+            BuscaContatos(
+                valor = buscaAtual,
+                onValor = { aoBuscarAtual(it) },
+                modifier = mod,
+                habilitado = buscaHabilitadaAtual,
+            )
+        }
+    }
 
     // Lambda, nunca `::aoVoltar`: duas referências a função local são IGUAIS, e o Compose guardaria a primeira (com as escolhas de antes).
     BackHandler { aoVoltar() }
 
-    Column(
+    Box(
         modifier
             .fillMaxSize()
             .background(cores.background)
             .statusBarsPadding()
-            .imePadding()
-            .semantics { if (telaBaixa) paneTitle = ContatosTextos.LISTA_TITULO },
+            .imePadding(),
     ) {
-        Column(Modifier.weight(1f).fillMaxWidth().ladosLivres()) {
-            if (telaBaixa) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 24.dp, top = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = { aoVoltar() }, enabled = !salvando, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = ContatosTextos.VOLTAR,
-                            tint = if (!salvando) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.8f),
-                        )
-                    }
-                    BuscaContatos(
-                        valor = busca,
-                        onValor = { aoBuscar(it) },
-                        modifier = Modifier.weight(1f).padding(start = 4.dp),
-                        habilitado = !salvando,
-                    )
-                }
-            } else {
-                Cabecalho(onVoltar = { aoVoltar() }, habilitado = !salvando)
-                Text(
-                    text = when {
-                        leitura == null -> ContatosTextos.LISTA_LENDO
-                        !bancoCarregado -> ""
-                        lidos == null -> ""
-                        filtro == FiltroContatos.JA_CONVERSARAM -> ContatosTextos.listaSubtituloJaConversaram(jaConversaramAoTodo)
-                        filtro == FiltroContatos.ESCOLHIDOS -> ContatosTextos.listaSubtituloEscolhidos(validas.size)
-                        else -> ContatosTextos.listaSubtitulo(lista.size)
-                    },
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
-                    color = cores.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                )
-                BuscaContatos(
-                    valor = busca,
-                    onValor = { aoBuscar(it) },
-                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp),
-                    habilitado = !salvando,
-                )
-            }
-            if (!soBusca) {
-                FiltrosContatos(
-                    filtro = filtro,
-                    contagens = if (listaPronta) contagens else null,
-                    onFiltro = {
-                        if (salvando) return@FiltrosContatos
-                        desistirDaPergunta()
-                        estado.filtro = it
-                    },
-                    modifier = Modifier.padding(top = if (telaBaixa) 0.dp else 4.dp),
-                    habilitado = !salvando,
-                )
-            }
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                when {
-                    leitura == null -> EsqueletoDaLista(anunciarLeitura = telaBaixa)
-                    leitura is LeituraContatos.SemPermissao -> EstadoVazio(
-                        icone = Icons.Outlined.Lock,
-                        titulo = ContatosTextos.SEM_ACESSO_TITULO,
-                        texto = ContatosTextos.SEM_ACESSO_TEXTO,
-                        botao = ContatosTextos.FECHAR,
-                        onBotao = onFechar,
-                    )
-                    leitura is LeituraContatos.Falhou -> EstadoVazio(
-                        icone = Icons.Outlined.WarningAmber,
-                        titulo = ContatosTextos.ERRO_LEITURA_TITULO,
-                        texto = ContatosTextos.ERRO_LEITURA_TEXTO,
-                        botao = ContatosTextos.ERRO_LEITURA_TENTAR,
-                        onBotao = onTentarDeNovo,
-                    )
-                    !bancoCarregado -> EsqueletoDaLista(anunciarLeitura = false)
-                    visiveis.isEmpty() -> when {
-                        busca.isNotBlank() -> EstadoVazio(
-                            icone = Icons.Outlined.Search,
-                            titulo = ContatosTextos.nenhumContatoCom(busca.trim()),
-                            texto = ContatosTextos.CONFIRA_O_NOME,
-                            botao = ContatosTextos.LIMPAR_BUSCA,
-                            onBotao = { aoBuscar("") },
-                        )
-                        filtro == FiltroContatos.ESCOLHIDOS -> EstadoVazio(
-                            icone = Icons.Outlined.Contacts,
-                            titulo = ContatosTextos.VAZIO_ESCOLHIDOS_TITULO,
-                            texto = ContatosTextos.VAZIO_ESCOLHIDOS_TEXTO,
-                        )
-                        filtro == FiltroContatos.JA_CONVERSARAM -> EstadoVazio(
-                            icone = Icons.Outlined.Contacts,
-                            titulo = ContatosTextos.VAZIO_JA_CONVERSARAM_TITULO,
-                            texto = ContatosTextos.VAZIO_JA_CONVERSARAM_TEXTO,
-                        )
-                        else -> EstadoVazio(
-                            icone = Icons.Outlined.Contacts,
-                            titulo = ContatosTextos.VAZIO_TODOS_TITULO,
-                            texto = ContatosTextos.VAZIO_TODOS_TEXTO,
-                        )
-                    }
-                    else -> {
-                        // Outra aba ou outra busca começa do topo: senão a lista segurava a posição e "Marcar os N" ficava acima
-                        // da vista. A mesma aba depois de girar o aparelho continua onde estava.
-                        val rolagem = key(filtro, busca) { rememberLazyListState() }
-                        LazyColumn(
-                            state = rolagem,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 24.dp),
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            // Altura útil após barras e teclado: em 360x640 com o teclado aberto entra em compacto/só-busca para a lista aparecer;
+            // em 360x800 com teclado (300 dp) sobram ~500 dp >= 480 dp, preservando título, filtros e rodapé.
+            val telaBaixa = maxHeight < 480.dp
+            val soBusca = telaBaixa && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .semantics { if (telaBaixa) paneTitle = ContatosTextos.LISTA_TITULO },
+            ) {
+                Column(Modifier.weight(1f).fillMaxWidth().ladosLivres()) {
+                    if (telaBaixa) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 24.dp, top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (lidos != null && lidos.truncado) {
-                                item(key = "aviso-truncado") {
-                                    CartaoDeAviso(
-                                        titulo = ContatosTextos.truncadoTitulo(TETO_CONTATOS),
-                                        texto = ContatosTextos.TRUNCADO_TEXTO,
-                                        modifier = Modifier.padding(bottom = 12.dp),
-                                    )
-                                }
-                            }
-                            if (podeMarcarTodos) {
-                                item(key = "marcar-todos") {
-                                    CartaoMarcarTodos(
-                                        quantos = visiveis.size,
-                                        onClick = { if (!salvando) estado.confirmarMarcar = true },
-                                        modifier = Modifier.padding(bottom = 12.dp),
-                                        habilitado = !salvando,
-                                    )
-                                }
-                            }
-                            if (grupoDoCartao != null) {
-                                item(key = "aviso-nome-repetido") {
-                                    val nome = visiveis.first { contactNameKey120(it.contato.nome) == grupoDoCartao }.contato.nome
-                                    val quantos = tamanhoDosGrupos[grupoDoCartao] ?: 2
-                                    CartaoDeAviso(
-                                        titulo = ContatosTextos.repetidoTitulo(quantos),
-                                        texto = ContatosTextos.repetidoTexto(nome, quantos),
-                                        modifier = Modifier.padding(bottom = 12.dp),
-                                    )
-                                }
-                            }
-                            itemsIndexed(visiveis, key = if (chavesUnicas) ({ _: Int, item: ContatoReconhecido -> item.chaveUi(colididas) }) else null) { i, item ->
-                                val chaveDoNome = contactNameKey120(item.contato.nome)
-                                val clienteDoWhatsApp = (item.reconhecimento as? Reconhecimento.JaEClientePeloWhatsApp)
-                                    ?.let { clientesPorId[it.clientId]?.name?.trim() }
-                                    ?.takeIf { it.isNotEmpty() && contactNameKey120(it) != chaveDoNome }
-                                val lugar = if (filtro == FiltroContatos.ESCOLHIDOS) rememberLugarDaLinha(i, busca) else null
-                                ContatoLinha(
-                                    item = item,
-                                    marca = marcas[item.chaveUi(colididas)],
-                                    tamanhoDoGrupo = tamanhoDosGrupos[chaveDoNome] ?: 1,
-                                    explicadoPeloCartao = grupoDoCartao != null && chaveDoNome == grupoDoCartao,
-                                    clienteDoWhatsApp = clienteDoWhatsApp,
-                                    primeiro = i == 0,
-                                    ultimo = i == visiveis.lastIndex,
-                                    onTocar = { tipo -> if (lugar == null || lugar.podeTocar()) aoTocar(item, tipo) },
+                            IconButton(onClick = { aoVoltar() }, enabled = !salvando, modifier = Modifier.size(48.dp)) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = ContatosTextos.VOLTAR,
+                                    tint = if (!salvando) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.8f),
                                 )
                             }
-                            if (grupoDoCartao != null) {
-                                item(key = "nota-cliente-liberado") {
-                                    Text(
-                                        text = ContatosTextos.REPETIDO_CLIENTE_LIBERADO,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
-                                        color = cores.onSurfaceVariant,
-                                        modifier = Modifier.padding(top = 12.dp),
-                                    )
+                            campoDeBusca(Modifier.weight(1f).padding(start = 4.dp))
+                        }
+                    } else {
+                        Cabecalho(onVoltar = { aoVoltar() }, habilitado = !salvando)
+                        Text(
+                            text = when {
+                                leitura == null -> ContatosTextos.LISTA_LENDO
+                                !bancoCarregado -> ""
+                                lidos == null -> ""
+                                filtro == FiltroContatos.JA_CONVERSARAM -> ContatosTextos.listaSubtituloJaConversaram(jaConversaramAoTodo)
+                                filtro == FiltroContatos.ESCOLHIDOS -> ContatosTextos.listaSubtituloEscolhidos(validas.size)
+                                else -> ContatosTextos.listaSubtitulo(lista.size)
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                            color = cores.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                        campoDeBusca(Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp))
+                    }
+                    if (!soBusca) {
+                        FiltrosContatos(
+                            filtro = filtro,
+                            contagens = if (listaPronta) contagens else null,
+                            onFiltro = {
+                                if (salvando) return@FiltrosContatos
+                                desistirDaPergunta()
+                                estado.filtro = it
+                            },
+                            modifier = Modifier.padding(top = if (telaBaixa) 0.dp else 4.dp),
+                            habilitado = !salvando,
+                        )
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        when {
+                            leitura == null -> EsqueletoDaLista(anunciarLeitura = telaBaixa)
+                            leitura is LeituraContatos.SemPermissao -> EstadoVazio(
+                                icone = Icons.Outlined.Lock,
+                                titulo = ContatosTextos.SEM_ACESSO_TITULO,
+                                texto = ContatosTextos.SEM_ACESSO_TEXTO,
+                                botao = ContatosTextos.FECHAR,
+                                onBotao = onFechar,
+                            )
+                            leitura is LeituraContatos.Falhou -> EstadoVazio(
+                                icone = Icons.Outlined.WarningAmber,
+                                titulo = ContatosTextos.ERRO_LEITURA_TITULO,
+                                texto = ContatosTextos.ERRO_LEITURA_TEXTO,
+                                botao = ContatosTextos.ERRO_LEITURA_TENTAR,
+                                onBotao = onTentarDeNovo,
+                            )
+                            !bancoCarregado -> EsqueletoDaLista(anunciarLeitura = false)
+                            visiveis.isEmpty() -> when {
+                                busca.isNotBlank() -> EstadoVazio(
+                                    icone = Icons.Outlined.Search,
+                                    titulo = ContatosTextos.nenhumContatoCom(busca.trim()),
+                                    texto = ContatosTextos.CONFIRA_O_NOME,
+                                    botao = ContatosTextos.LIMPAR_BUSCA,
+                                    onBotao = { aoBuscar("") },
+                                )
+                                filtro == FiltroContatos.ESCOLHIDOS -> EstadoVazio(
+                                    icone = Icons.Outlined.Contacts,
+                                    titulo = ContatosTextos.VAZIO_ESCOLHIDOS_TITULO,
+                                    texto = ContatosTextos.VAZIO_ESCOLHIDOS_TEXTO,
+                                )
+                                filtro == FiltroContatos.JA_CONVERSARAM -> EstadoVazio(
+                                    icone = Icons.Outlined.Contacts,
+                                    titulo = ContatosTextos.VAZIO_JA_CONVERSARAM_TITULO,
+                                    texto = ContatosTextos.VAZIO_JA_CONVERSARAM_TEXTO,
+                                )
+                                else -> EstadoVazio(
+                                    icone = Icons.Outlined.Contacts,
+                                    titulo = ContatosTextos.VAZIO_TODOS_TITULO,
+                                    texto = ContatosTextos.VAZIO_TODOS_TEXTO,
+                                )
+                            }
+                            else -> {
+                                // Outra aba ou outra busca começa do topo: senão a lista segurava a posição e "Marcar os N" ficava acima
+                                // da vista. A mesma aba depois de girar o aparelho continua onde estava.
+                                val rolagem = key(filtro, busca) { rememberLazyListState() }
+                                LazyColumn(
+                                    state = rolagem,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 24.dp),
+                                ) {
+                                    if (lidos != null && lidos.truncado) {
+                                        item(key = "aviso-truncado") {
+                                            CartaoDeAviso(
+                                                titulo = ContatosTextos.truncadoTitulo(TETO_CONTATOS),
+                                                texto = ContatosTextos.TRUNCADO_TEXTO,
+                                                modifier = Modifier.padding(bottom = 12.dp),
+                                            )
+                                        }
+                                    }
+                                    if (podeMarcarTodos) {
+                                        item(key = "marcar-todos") {
+                                            CartaoMarcarTodos(
+                                                quantos = visiveis.size,
+                                                onClick = { if (!salvando) estado.confirmarMarcar = true },
+                                                modifier = Modifier.padding(bottom = 12.dp),
+                                                habilitado = !salvando,
+                                            )
+                                        }
+                                    }
+                                    if (grupoDoCartao != null) {
+                                        item(key = "aviso-nome-repetido") {
+                                            val nome = visiveis.first { contactNameKey120(it.contato.nome) == grupoDoCartao }.contato.nome
+                                            val quantos = tamanhoDosGrupos[grupoDoCartao] ?: 2
+                                            CartaoDeAviso(
+                                                titulo = ContatosTextos.repetidoTitulo(quantos),
+                                                texto = ContatosTextos.repetidoTexto(nome, quantos),
+                                                modifier = Modifier.padding(bottom = 12.dp),
+                                            )
+                                        }
+                                    }
+                                    itemsIndexed(visiveis, key = if (chavesUnicas) ({ _: Int, item: ContatoReconhecido -> item.chaveUi(colididas) }) else null) { i, item ->
+                                        val chaveDoNome = contactNameKey120(item.contato.nome)
+                                        val clienteDoWhatsApp = (item.reconhecimento as? Reconhecimento.JaEClientePeloWhatsApp)
+                                            ?.let { clientesPorId[it.clientId]?.name?.trim() }
+                                            ?.takeIf { it.isNotEmpty() && contactNameKey120(it) != chaveDoNome }
+                                        val lugar = if (filtro == FiltroContatos.ESCOLHIDOS) rememberLugarDaLinha(i, busca) else null
+                                        ContatoLinha(
+                                            item = item,
+                                            marca = marcas[item.chaveUi(colididas)],
+                                            tamanhoDoGrupo = tamanhoDosGrupos[chaveDoNome] ?: 1,
+                                            explicadoPeloCartao = grupoDoCartao != null && chaveDoNome == grupoDoCartao,
+                                            clienteDoWhatsApp = clienteDoWhatsApp,
+                                            primeiro = i == 0,
+                                            ultimo = i == visiveis.lastIndex,
+                                            onTocar = { tipo -> if (lugar == null || lugar.podeTocar()) aoTocar(item, tipo) },
+                                        )
+                                    }
+                                    if (grupoDoCartao != null) {
+                                        item(key = "nota-cliente-liberado") {
+                                            Text(
+                                                text = ContatosTextos.REPETIDO_CLIENTE_LIBERADO,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                                                color = cores.onSurfaceVariant,
+                                                modifier = Modifier.padding(top = 12.dp),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                if (!soBusca) {
+                    Rodape(
+                        resumo = ContatosTextos.resumoEscolhas(escolhasDeClientes, escolhasDeBloqueados),
+                        vazio = totalEscolhido == 0,
+                        ligado = listaPronta && validas.isNotEmpty() && !salvando,
+                        onSalvar = {
+                            // O botão desligado não deixa tocar; este teste cobre o caminho dos leitores de tela, que chamam a ação direto.
+                            if (listaPronta && validas.isNotEmpty() && !salvando) {
+                                desistirDaPergunta()
+                                onSalvar(ContatosEscolhas(escolhas = validas, completarTelefone = lista.filter { it.reconhecimento is Reconhecimento.JaEClientePeloWhatsApp }))
+                            }
+                        },
+                        compacto = telaBaixa,
+                        salvando = salvando,
+                    )
+                }
             }
-        }
-        if (!soBusca) {
-            Rodape(
-                resumo = ContatosTextos.resumoEscolhas(escolhasDeClientes, escolhasDeBloqueados),
-                vazio = totalEscolhido == 0,
-                ligado = listaPronta && validas.isNotEmpty() && !salvando,
-                onSalvar = {
-                    // O botão desligado não deixa tocar; este teste cobre o caminho dos leitores de tela, que chamam a ação direto.
-                    if (listaPronta && validas.isNotEmpty() && !salvando) {
-                        desistirDaPergunta()
-                        onSalvar(ContatosEscolhas(escolhas = validas, completarTelefone = lista.filter { it.reconhecimento is Reconhecimento.JaEClientePeloWhatsApp }))
-                    }
-                },
-                compacto = telaBaixa,
-                salvando = salvando,
-            )
         }
     }
 
