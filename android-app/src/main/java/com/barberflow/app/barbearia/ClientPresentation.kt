@@ -72,34 +72,39 @@ internal const val MAX_PHONE_DIGITS = 15
 internal fun limitClientPhone(raw: String, maxChars: Int = MAX_PHONE_LENGTH): String = safeTake(raw, maxChars)
 
 /**
- * Valida o telefone do cliente: vazio continua permitido; se preenchido, não aceita letras
- * e exige de 8 a 15 dígitos (0-9). Quando começa explicitamente com `+55`, corta pausa/ramal
- * após `,` ou `;` antes de validar o DDD brasileiro (12–13 dígitos contando o `55`, ou
- * 13–14 dígitos com `0` antes do DDD).
+ * Valida o telefone do cliente: vazio continua permitido; se preenchido, respeita [MAX_PHONE_LENGTH]
+ * no texto total, não aceita letras e exige de 8 a 15 dígitos (0-9) antes do primeiro `,`, `;` ou `#`.
+ * Quando começa explicitamente com `+55` ou `0055`, exige DDD brasileiro (12–13 dígitos contando o
+ * `55`, ou 13–14 dígitos com `0` antes do DDD; mais o prefixo `00` quando for `0055`).
  */
 internal fun isValidClientPhone(raw: String): Boolean {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return true
+    if (trimmed.length > MAX_PHONE_LENGTH) return false
     if (trimmed.any { it.isLetter() }) return false
-    val digits = digitsOnly(trimmed)
-    val mainPart = trimForComparison(trimmed)
-    val mainDigits = digitsOnly(mainPart)
-    if (startsWithExplicitBrazilDdi(mainPart, mainDigits)) {
-        return digits.length in MIN_PHONE_DIGITS..MAX_PHONE_DIGITS &&
-            hasValidExplicitBrazilDdiDigits(mainDigits)
+    val main = trimForComparison(trimmed)
+    val mainDigits = digitsOnly(main)
+    if (startsWithExplicitBrazilDdi(main, mainDigits)) {
+        return hasValidExplicitBrazilDdiDigits(mainDigits)
     }
-    return digits.length in MIN_PHONE_DIGITS..MAX_PHONE_DIGITS
+    if (startsWithDoubleZeroBrazilDdi(main, mainDigits)) {
+        return hasValidDoubleZeroBrazilDdiDigits(mainDigits)
+    }
+    return mainDigits.length in MIN_PHONE_DIGITS..MAX_PHONE_DIGITS
 }
 
-/** Texto de erro do campo Telefone: com +55 sem DDD, diz o que falta em vez de falar em quantidade de dígitos. */
+/** Texto de erro do campo Telefone: com +55 ou 0055 sem DDD, diz o que falta em vez de falar em quantidade de dígitos. */
 internal fun clientPhoneErrorText(raw: String): String {
     val trimmed = raw.trim()
-    val mainPart = trimForComparison(trimmed)
-    val mainDigits = digitsOnly(mainPart)
-    return if (trimmed.none { it.isLetter() } && startsWithExplicitBrazilDdi(mainPart, mainDigits) && !hasValidExplicitBrazilDdiDigits(mainDigits)) {
-        "Com +55, coloque o DDD: por exemplo +55 34 99999-9999."
-    } else {
-        "Informe de 8 a 15 dígitos, sem letras, ou deixe em branco."
+    val main = trimForComparison(trimmed)
+    val mainDigits = digitsOnly(main)
+    val semErroDeTexto = trimmed.length <= MAX_PHONE_LENGTH && trimmed.none { it.isLetter() }
+    return when {
+        semErroDeTexto && startsWithExplicitBrazilDdi(main, mainDigits) && !hasValidExplicitBrazilDdiDigits(mainDigits) ->
+            "Com +55, coloque o DDD: por exemplo +55 34 99999-9999."
+        semErroDeTexto && startsWithDoubleZeroBrazilDdi(main, mainDigits) && !hasValidDoubleZeroBrazilDdiDigits(mainDigits) ->
+            "Com 0055, coloque o DDD: por exemplo 0055 34 99999-9999."
+        else -> "Informe de 8 a 15 dígitos, sem letras, ou deixe em branco."
     }
 }
 
@@ -140,6 +145,15 @@ private fun startsWithExplicitBrazilDdi(trimmed: String, digits: String): Boolea
     trimmed.startsWith("+") &&
         digits.startsWith("55") &&
         trimmed.drop(1).trimStart { it.isWhitespace() || it == '(' || it == '\u00A0' || it == '\u2007' || it == '\u202F' }.startsWith("55")
+
+private fun startsWithDoubleZeroBrazilDdi(trimmed: String, digits: String): Boolean =
+    trimmed.startsWith("00") && digits.startsWith("0055")
+
+/**
+ * Com `0055` explícito o DDD é obrigatório (mesma regra de [hasValidExplicitBrazilDdiDigits] após o `00`).
+ */
+private fun hasValidDoubleZeroBrazilDdiDigits(digits: String): Boolean =
+    digits.startsWith("0055") && hasValidExplicitBrazilDdiDigits(digits.drop(2))
 
 /**
  * Tamanho em dígitos do prefixo explícito de DDI brasileiro (`2` para `+55`, `4` para `0055`,
@@ -244,9 +258,9 @@ private fun brazilianKeysMatchWithOptionalDdd(first: String, second: String): Bo
     }
 }
 
-/** Remove pausa/ramal a partir da primeira vírgula ou ponto e vírgula, só para comparação/busca. */
+/** Remove pausa/ramal a partir da primeira vírgula, ponto e vírgula ou cerquilha, só para comparação/busca/validação. */
 private fun trimForComparison(raw: String): String {
-    val cut = raw.indexOfFirst { it == ',' || it == ';' }
+    val cut = raw.indexOfFirst { it == ',' || it == ';' || it == '#' }
     return (if (cut >= 0) raw.substring(0, cut) else raw).trim()
 }
 
@@ -254,7 +268,7 @@ private fun trimForComparison(raw: String): String {
  * Chave de comparação de telefone usada apenas para aviso de duplicidade e busca na tela
  * (não altera o texto salvo no banco nem [normalizedPhoneDigits]).
  *
- * Corta pausa/ramal no primeiro `,` ou `;` antes de extrair dígitos. Mantém `digits` para estrangeiros
+ * Corta pausa/ramal no primeiro `,`, `;` ou `#` antes de extrair dígitos. Mantém `digits` para estrangeiros
  * (incluindo `00...` não brasileiro, preservando os dígitos esperados pelos chamadores e testes; a equivalência
  * `00` ↔ `+` acontece em [phonesMatchForComparison] e [phoneMatchesDigitQuery]). Para números brasileiros:
  * remove DDI `55` (12–13 dígitos, 14 dígitos com `550` + DDD, `0055` seguido de DDD válido +
@@ -280,7 +294,7 @@ internal fun phoneComparisonKey(raw: String, stripExplicitPlus55: Boolean = fals
 
 /**
  * Compara dois telefones completos para aviso de duplicidade na tela, ignorando máscara, pausa/ramal
- * após `,` ou `;`, DDI 55, zero de tronco e ausência do 9º dígito em celulares, além de comparar
+ * após `,`, `;` ou `#`, DDI 55, zero de tronco e ausência do 9º dígito em celulares, além de comparar
  * número sem DDD (8–9 dígitos) com o final de um número brasileiro com DDD.
  */
 internal fun phonesMatchForComparison(firstPhone: String, secondPhone: String): Boolean {
@@ -302,7 +316,7 @@ internal fun phonesMatchForComparison(firstPhone: String, secondPhone: String): 
 }
 
 /**
- * Compara dígitos do telefone com a busca de dígitos tratando pausa/ramal após `,` ou `;`, DDI
+ * Compara dígitos do telefone com a busca de dígitos tratando pausa/ramal após `,`, `;` ou `#`, DDI
  * brasileiro `55` (inclusive busca parcial começando com `+55` ou `0055`), zero de tronco, celular
  * com/sem 9º dígito e número sem DDD.
  */
@@ -453,7 +467,8 @@ internal fun filterClients(clients: List<ClientEntity>, query: String): List<Cli
 internal fun formatPhone(raw: String): String {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return ""
-    if (trimmed.any { it.isLetter() }) return trimmed
+    if (trimmed.any { it.isLetter() || it == ',' || it == ';' || it == '#' }) return trimmed
+    if (trimmed.startsWith("00")) return trimmed
     val digits = digitsOnly(trimmed)
     if (trimmed.startsWith("+")) {
         if (!startsWithExplicitBrazilDdi(trimmed, digits) || !hasValidExplicitBrazilDdiDigits(digits)) {
@@ -468,6 +483,9 @@ internal fun formatPhone(raw: String): String {
         }
     }
     val local = stripBrazilDdi(digits)
+    if ((local.length == 10 || local.length == 11) && (local.startsWith("0") || !isBrazilianDdd(local))) {
+        return trimmed
+    }
     return when (local.length) {
         11 -> "(${local.substring(0, 2)}) ${local.substring(2, 7)}-${local.substring(7)}"
         10 -> "(${local.substring(0, 2)}) ${local.substring(2, 6)}-${local.substring(6)}"

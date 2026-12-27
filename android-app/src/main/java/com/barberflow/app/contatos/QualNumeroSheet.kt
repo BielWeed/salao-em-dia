@@ -62,7 +62,7 @@ internal fun QualNumeroSheet(
     onCancelar: () -> Unit,
 ) {
     val cores = MaterialTheme.colorScheme
-    var escolhido by rememberSaveable(contato.chave) { mutableIntStateOf(indiceInicialDoNumero(contato)) }
+    var escolhido by rememberSaveable(contato.chave, contato.contactId) { mutableIntStateOf(indiceInicialDoNumero(contato)) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onCancelar,

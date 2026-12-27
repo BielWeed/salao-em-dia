@@ -352,8 +352,16 @@ internal fun reconhecerContatos(
         .mapValues { (_, lista) -> lista.sortedBy { it.conversationId } }
     val marcadores: Set<String> = conversas.filter { isContactPreBlock(it) }.map { it.conversationId }.toSet()
     val marcadoresPorCliente = HashMap<String, String>()
+    val marcadoresPorNome = HashMap<String, String>()
     for (conversa in conversas) {
         if (!isContactPreBlock(conversa)) continue
+        if (isMatchableLabel(conversa.displayLabel)) {
+            val key = chaveDe(conversa.displayLabel)
+            val existentePorNome = marcadoresPorNome[key]
+            if (existentePorNome == null || conversa.conversationId < existentePorNome) {
+                marcadoresPorNome[key] = conversa.conversationId
+            }
+        }
         val cid = conversa.clientId ?: continue
         val existente = marcadoresPorCliente[cid]
         if (existente == null || conversa.conversationId < existente) marcadoresPorCliente[cid] = conversa.conversationId
@@ -412,6 +420,7 @@ internal fun reconhecerContatos(
             preBlockId(contato.chave).takeIf { it in marcadores }
                 ?: (if (!repetido && grupo.size > 1) grupo.firstNotNullOfOrNull { preBlockId(it.chave).takeIf { id -> id in marcadores } } else null)
                 ?: clienteDoContato?.let { preBlockId("cliente:$it").takeIf { id -> id in marcadores } ?: marcadoresPorCliente[it] }
+                ?: (if (repetido && isMatchableLabel(contato.nome)) marcadoresPorNome[chaveDoNome] else null)
         }
         ContatoReconhecido(
             contato = contato,

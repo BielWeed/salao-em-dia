@@ -222,27 +222,31 @@ internal class AndroidContatosFonte(
 
     private fun acumular(cursor: Cursor, pessoas: MutableMap<Long, PessoaEmLeitura>) {
         val iId = cursor.getColumnIndexOrThrow(Phone.CONTACT_ID)
-        val iChave = cursor.getColumnIndexOrThrow(Phone.LOOKUP_KEY)
-        val iNome = cursor.getColumnIndexOrThrow(Phone.DISPLAY_NAME_PRIMARY)
-        val iNumero = cursor.getColumnIndexOrThrow(Phone.NUMBER)
-        val iNormalizado = cursor.getColumnIndexOrThrow(Phone.NORMALIZED_NUMBER)
-        val iTipo = cursor.getColumnIndexOrThrow(Phone.TYPE)
-        val iRotulo = cursor.getColumnIndexOrThrow(Phone.LABEL)
+        val iChave = cursor.getColumnIndex(Phone.LOOKUP_KEY)
+        val iNome = cursor.getColumnIndex(Phone.DISPLAY_NAME_PRIMARY)
+        val iNumero = cursor.getColumnIndex(Phone.NUMBER)
+        val iNormalizado = cursor.getColumnIndex(Phone.NORMALIZED_NUMBER)
+        if (iNumero < 0 && iNormalizado < 0) throw IllegalArgumentException("coluna ${Phone.NUMBER} ausente")
+        val iTipo = cursor.getColumnIndex(Phone.TYPE)
+        val iRotulo = cursor.getColumnIndex(Phone.LABEL)
         while (cursor.moveToNext()) {
             if (cursor.isNull(iId)) continue
             val id = cursor.getLong(iId)
+            val nomeLinha = if (iNome >= 0) contactDisplayName(cursor.getString(iNome).orEmpty()) else ""
             val existente = pessoas[id]
             val pessoa = if (existente != null) {
-                if (existente.nome.isEmpty()) {
-                    existente.nome = contactDisplayName(cursor.getString(iNome).orEmpty())
+                if (existente.nome.isEmpty() && nomeLinha.isNotEmpty()) {
+                    existente.nome = nomeLinha
                 }
                 existente
             } else {
-                val chave = cursor.getString(iChave)?.trim().orEmpty().ifEmpty { "id:$id" }
-                PessoaEmLeitura(id, chave, contactDisplayName(cursor.getString(iNome).orEmpty())).also { pessoas[id] = it }
+                val chave = (if (iChave >= 0) cursor.getString(iChave)?.trim().orEmpty() else "").ifEmpty { "id:$id" }
+                PessoaEmLeitura(id, chave, nomeLinha).also { pessoas[id] = it }
             }
-            val bruto = cursor.getString(iNumero)?.trim().orEmpty().ifEmpty { cursor.getString(iNormalizado)?.trim().orEmpty() }
-            val normalizado = numeroNormalizadoConfiavel(cursor.getString(iNormalizado))
+            val numeroTexto = if (iNumero >= 0) cursor.getString(iNumero)?.trim().orEmpty() else ""
+            val normalizadoBruto = if (iNormalizado >= 0) cursor.getString(iNormalizado)?.trim().orEmpty() else ""
+            val bruto = numeroTexto.ifEmpty { normalizadoBruto }
+            val normalizado = numeroNormalizadoConfiavel(normalizadoBruto.ifEmpty { null })
             // NUMBER que o app não entende (sem dígitos, +55 quebrado): vale o formato internacional, se o celular deu um bom.
             val numero = if (phoneComparisonKey(bruto).isEmpty()) normalizado ?: continue else bruto
             juntarNumero(
@@ -250,8 +254,8 @@ internal class AndroidContatosFonte(
                 NumeroContato(
                     numero = numero,
                     numeroNormalizado = normalizado,
-                    tipo = if (cursor.isNull(iTipo)) Phone.TYPE_OTHER else cursor.getInt(iTipo),
-                    rotulo = cursor.getString(iRotulo)?.trim()?.takeIf { it.isNotEmpty() },
+                    tipo = if (iTipo < 0 || cursor.isNull(iTipo)) Phone.TYPE_OTHER else cursor.getInt(iTipo),
+                    rotulo = if (iRotulo >= 0) cursor.getString(iRotulo)?.trim()?.takeIf { it.isNotEmpty() } else null,
                 ),
             )
         }

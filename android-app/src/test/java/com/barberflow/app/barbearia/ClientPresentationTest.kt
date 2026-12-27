@@ -1108,10 +1108,11 @@ class ClientPresentationTest {
         assertEquals("Com +55, coloque o DDD: por exemplo +55 34 99999-9999.", clientPhoneErrorText("+55 99123-4567;12"))
         assertEquals("Com +55, coloque o DDD: por exemplo +55 34 99999-9999.", clientPhoneErrorText("+55,1234567890"))
 
-        assertFalse(isValidClientPhone("+55 34 99123-4567,123"))
-        assertFalse(isValidClientPhone("+55 34 3245-6789,12,34"))
+        assertTrue(isValidClientPhone("+55 34 99123-4567,123"))
+        assertTrue(isValidClientPhone("+55 34 3245-6789,12,34"))
         assertFalse(isValidClientPhone("+55 34 99123-4567,abc"))
-        assertEquals("Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.", clientPhoneErrorText("+55 34 99123-4567,123"))
+        assertFalse(isValidClientPhone("1234567890123456,12"))
+        assertEquals("Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.", clientPhoneErrorText("1234567890123456,12"))
         assertEquals("Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.", clientPhoneErrorText("+55 34 99123-4567,abc"))
     }
 

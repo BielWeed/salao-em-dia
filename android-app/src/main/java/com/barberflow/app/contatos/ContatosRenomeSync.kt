@@ -48,10 +48,19 @@ private class IndiceContatos(contatos: List<ContatoCelular>) {
         }
     }
 
-    /** O hash da chave do contato (o mesmo do marcador de bloqueio e o que vai em `clients.source`) -> o contato. */
-    private val porHash: Map<String, ContatoCelular> by lazy { contatos.associateBy { preBlockId(it.chave) } }
+    /** O hash da chave do contato (o mesmo do marcador de bloqueio e o que vai em `clients.source`) -> o contato, ou nulo se colidir. */
+    private val porHash: Map<String, ContatoCelular?> by lazy {
+        HashMap<String, ContatoCelular?>().also { mapa ->
+            for (contato in contatos) {
+                val hash = preBlockId(contato.chave)
+                mapa[hash] = if (hash in mapa) null else contato
+            }
+        }
+    }
 
     fun contatoPorHash(hash: String): ContatoCelular? = porHash[hash]
+
+    fun hashColidiu(hash: String): Boolean = hash in porHash && porHash[hash] == null
 
     /** Algum contato tem este nome (a chave de [chaveDe])? */
     fun temNome(keyDoNome: String): Boolean = keyDoNome in porNome
@@ -218,7 +227,7 @@ internal class ContatosRenomeSync(
                 if (indice.outroComMesmoNumeroUsaNome(contato, chaveDoRotulo)) continue
                 if (nomeJaEDeOutro(indice, catalogo, chaveNova, marcador)) continue
             } else {
-                if (listaCortada) continue
+                if (listaCortada || indice.hashColidiu(marcador.conversationId)) continue
                 val clientId = marcador.clientId ?: continue
                 val cliente = dao.client(clientId) ?: continue
                 if (cliente.phone.isBlank()) continue

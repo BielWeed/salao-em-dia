@@ -160,15 +160,24 @@ internal fun ContatoReconhecido.aceita(tipo: TipoEscolha): Boolean =
 /** Marcar Cliente neste contato exige a pergunta 09g (qual número é o do WhatsApp). */
 internal fun ContatoReconhecido.perguntaNumero(): Boolean = doisNumeros && contato.numeros.size > 1
 
+/** Chaves (`LOOKUP_KEY`) que aparecem em mais de um contato da lista. */
+internal fun chavesColididas(lista: List<ContatoReconhecido>): Set<String> =
+    lista.groupingBy { it.chave }.eachCount().filterValues { it > 1 }.keys
+
+/** Chave única de UI por item: preserva [ContatoReconhecido.chave] quando única e anexa `#contactId` em colisão. */
+internal fun ContatoReconhecido.chaveUi(colididas: Set<String>): String =
+    if (chave in colididas) "$chave#${contato.contactId}" else chave
+
 /**
  * As marcas que ainda valem para a [lista] de agora, na ordem dela. Marca de contato que sumiu, que deixou de aceitar a
  * escolha (o nome ficou repetido, ganhou marcador) ou cujo número escolhido não existe mais é descartada.
  */
 internal fun escolhasValidas(lista: List<ContatoReconhecido>, marcas: Map<String, MarcaContato>): List<EscolhaContato> {
     if (marcas.isEmpty()) return emptyList()
+    val colididas = chavesColididas(lista)
     val valendo = ArrayList<EscolhaContato>(marcas.size)
     for (item in lista) {
-        val marca = marcas[item.chave] ?: continue
+        val marca = marcas[item.chaveUi(colididas)] ?: continue
         if (!item.aceita(marca.tipo)) continue
         val numero = if (marca.tipo == TipoEscolha.CLIENTE) item.contato.numeros.getOrNull(marca.indiceNumero) ?: continue else null
         valendo += EscolhaContato(item, marca.tipo, numero)
@@ -267,17 +276,18 @@ internal fun ContatosListaTela(
     }
     val clientesPorId = remember(clientes) { clientes.associateBy { it.id } }
     val tamanhoDosGrupos = remember(lista) { lista.groupingBy { contactNameKey(it.contato.nome) }.eachCount() }
-    val chavesUnicas = remember(lista) { lista.mapTo(HashSet()) { it.chave }.size == lista.size }
+    val colididas = remember(lista) { chavesColididas(lista) }
+    val chavesUnicas = remember(lista, colididas) { lista.mapTo(HashSet()) { it.chaveUi(colididas) }.size == lista.size }
     val marcas = estado.marcas
     val validas = remember(lista, marcas) { escolhasValidas(lista, marcas) }
-    val chavesEscolhidas = remember(validas) { validas.mapTo(HashSet()) { it.contato.chave } }
+    val chavesEscolhidas = remember(validas, colididas) { validas.mapTo(HashSet()) { it.contato.chaveUi(colididas) } }
     val busca = estado.busca
     val filtro = estado.filtro
     val indiceBusca = remember(lista) { IndiceBuscaContatos(lista) }
     val buscados = remember(indiceBusca, busca) { indiceBusca.buscar(busca) }
     val jaConversaramBuscados = remember(buscados) { buscados.filter { it.conversaId != null } }
-    val totalEscolhidosNaLista = remember(lista, chavesEscolhidas) {
-        if (chavesEscolhidas.isEmpty()) 0 else lista.count { it.chave in chavesEscolhidas }
+    val totalEscolhidosNaLista = remember(lista, chavesEscolhidas, colididas) {
+        if (chavesEscolhidas.isEmpty()) 0 else lista.count { it.chaveUi(colididas) in chavesEscolhidas }
     }
     val contagens = remember(buscados, jaConversaramBuscados, totalEscolhidosNaLista) {
         ContatosContagens(
@@ -288,17 +298,17 @@ internal fun ContatosListaTela(
     }
     // O subtítulo fala da agenda inteira, como em "Todos": com uma busca sem resultado, "Nenhum contato conversou com você" seria falso.
     val jaConversaramAoTodo = remember(lista) { lista.count { it.conversaId != null } }
-    val visiveis = remember(buscados, jaConversaramBuscados, filtro, chavesEscolhidas) {
+    val visiveis = remember(buscados, jaConversaramBuscados, filtro, chavesEscolhidas, colididas) {
         when (filtro) {
             FiltroContatos.TODOS -> buscados
             FiltroContatos.JA_CONVERSARAM -> jaConversaramBuscados
-            FiltroContatos.ESCOLHIDOS -> if (chavesEscolhidas.isEmpty()) emptyList() else buscados.filter { it.chave in chavesEscolhidas }
+            FiltroContatos.ESCOLHIDOS -> if (chavesEscolhidas.isEmpty()) emptyList() else buscados.filter { it.chaveUi(colididas) in chavesEscolhidas }
         }
     }
     // O cartão "Marcar os N" e a pergunta dele valem SÓ para quem já conversou: a frase da pergunta afirma isso de todos.
     val podeMarcarTodos = listaPronta && filtro == FiltroContatos.JA_CONVERSARAM && visiveis.size >= 2 &&
         // Quem tem dois números só entra pela pergunta da própria linha: sozinho, ele deixaria um cartão que não marca ninguém.
-        visiveis.any { it.aceita(TipoEscolha.CLIENTE) && it.chave !in marcas && !it.perguntaNumero() }
+        visiveis.any { it.aceita(TipoEscolha.CLIENTE) && it.chaveUi(colididas) !in marcas && !it.perguntaNumero() }
     // Com a lista ainda sem ler, sem banco carregado ou que falhou só se sabe o que as marcas guardadas dizem.
     val escolhasDeClientes = if (listaPronta) validas.count { it.tipo == TipoEscolha.CLIENTE } else marcas.values.count { it.tipo == TipoEscolha.CLIENTE }
     val escolhasDeBloqueados = if (listaPronta) validas.count { it.tipo == TipoEscolha.BLOQUEAR } else marcas.values.count { it.tipo == TipoEscolha.BLOQUEAR }
@@ -326,10 +336,11 @@ internal fun ContatosListaTela(
 
     fun aoTocar(item: ContatoReconhecido, tipo: TipoEscolha) {
         if (salvando || !item.aceita(tipo)) return
+        val chaveUi = item.chaveUi(colididas)
         when {
-            estado.marcas[item.chave]?.tipo == tipo -> estado.marcar(item.chave, null)
-            tipo == TipoEscolha.CLIENTE && item.perguntaNumero() -> estado.perguntarChave = item.chave
-            else -> estado.marcar(item.chave, MarcaContato(tipo))
+            estado.marcas[chaveUi]?.tipo == tipo -> estado.marcar(chaveUi, null)
+            tipo == TipoEscolha.CLIENTE && item.perguntaNumero() -> estado.perguntarChave = chaveUi
+            else -> estado.marcar(chaveUi, MarcaContato(tipo))
         }
     }
 
@@ -485,7 +496,7 @@ internal fun ContatosListaTela(
                                     )
                                 }
                             }
-                            itemsIndexed(visiveis, key = if (chavesUnicas) ({ _: Int, item: ContatoReconhecido -> item.chave }) else null) { i, item ->
+                            itemsIndexed(visiveis, key = if (chavesUnicas) ({ _: Int, item: ContatoReconhecido -> item.chaveUi(colididas) }) else null) { i, item ->
                                 val chaveDoNome = contactNameKey(item.contato.nome)
                                 val clienteDoWhatsApp = (item.reconhecimento as? Reconhecimento.JaEClientePeloWhatsApp)
                                     ?.let { clientesPorId[it.clientId]?.name?.trim() }
@@ -493,7 +504,7 @@ internal fun ContatosListaTela(
                                 val lugar = if (filtro == FiltroContatos.ESCOLHIDOS) rememberLugarDaLinha(i, busca) else null
                                 ContatoLinha(
                                     item = item,
-                                    marca = marcas[item.chave],
+                                    marca = marcas[item.chaveUi(colididas)],
                                     tamanhoDoGrupo = tamanhoDosGrupos[chaveDoNome] ?: 1,
                                     explicadoPeloCartao = grupoDoCartao != null && chaveDoNome == grupoDoCartao,
                                     clienteDoWhatsApp = clienteDoWhatsApp,
@@ -541,7 +552,7 @@ internal fun ContatosListaTela(
             // a pergunta dele fecha junto, sem piscar "Marcar os 0".
             LaunchedEffect(Unit) { estado.confirmarMarcar = false }
         } else {
-            val pulados = visiveis.count { it.aceita(TipoEscolha.CLIENTE) && it.chave !in marcas && it.perguntaNumero() }
+            val pulados = visiveis.count { it.aceita(TipoEscolha.CLIENTE) && it.chaveUi(colididas) !in marcas && it.perguntaNumero() }
             ConfirmacaoDialogo(
                 titulo = ContatosTextos.marcarTitulo(visiveis.size),
                 texto = ContatosTextos.MARCAR_TEXTO,
@@ -556,7 +567,8 @@ internal fun ContatosListaTela(
                     val novas = estado.marcas.toMutableMap()
                     // Só quem ainda não tem escolha: uma escolha do dono (um Bloquear, um Cliente já com número) nunca é trocada.
                     for (item in visiveis) {
-                        if (item.aceita(TipoEscolha.CLIENTE) && item.chave !in novas && !item.perguntaNumero()) novas[item.chave] = MarcaContato(TipoEscolha.CLIENTE)
+                        val chaveUi = item.chaveUi(colididas)
+                        if (item.aceita(TipoEscolha.CLIENTE) && chaveUi !in novas && !item.perguntaNumero()) novas[chaveUi] = MarcaContato(TipoEscolha.CLIENTE)
                     }
                     estado.marcas = novas
                     estado.confirmarMarcar = false
@@ -587,13 +599,13 @@ internal fun ContatosListaTela(
 
     val perguntando = estado.perguntarChave
     if (perguntando != null && listaPronta && !salvando) {
-        val alvo = lista.firstOrNull { it.chave == perguntando }
+        val alvo = lista.firstOrNull { it.chaveUi(colididas) == perguntando }
         when {
             alvo != null && alvo.aceita(TipoEscolha.CLIENTE) && alvo.perguntaNumero() -> QualNumeroSheet(
                 contato = alvo.contato,
                 onUsar = { indice ->
                     if (salvando) return@QualNumeroSheet
-                    estado.marcar(alvo.chave, MarcaContato(TipoEscolha.CLIENTE, indice))
+                    estado.marcar(alvo.chaveUi(colididas), MarcaContato(TipoEscolha.CLIENTE, indice))
                     estado.perguntarChave = null
                 },
                 onCancelar = { estado.perguntarChave = null },
@@ -623,16 +635,22 @@ internal fun ContatosListaDialogo(
     bancoCarregado: Boolean = true,
     fluxo: ContatosFluxo = rememberContatosFluxo(),
 ) {
+    val context = LocalContext.current
     val estado = rememberContatosListaEstado(fluxo)
     var tentativa by rememberSaveable { mutableIntStateOf(0) }
     var leitura by remember { mutableStateOf<LeituraContatos?>(null) }
     val leituraAtual by rememberUpdatedState(leitura)
     val salvandoAtual by rememberUpdatedState(salvando)
     val dono = LocalLifecycleOwner.current
-    DisposableEffect(dono) {
+    DisposableEffect(dono, context) {
         val observador = LifecycleEventObserver { _, evento ->
-            if (evento == Lifecycle.Event.ON_RESUME && !salvandoAtual && leituraAtual is LeituraContatos.SemPermissao) {
-                tentativa++
+            if (evento == Lifecycle.Event.ON_RESUME && !salvandoAtual) {
+                when {
+                    leituraAtual is LeituraContatos.SemPermissao -> tentativa++
+                    leituraAtual is LeituraContatos.Lidos && !temPermissaoDeContatos(context) -> {
+                        leitura = LeituraContatos.SemPermissao
+                    }
+                }
             }
         }
         dono.lifecycle.addObserver(observador)
