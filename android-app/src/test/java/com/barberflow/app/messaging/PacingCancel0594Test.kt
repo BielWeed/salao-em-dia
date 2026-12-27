@@ -50,7 +50,7 @@ class PacingCancel0594Test {
     private fun open() = Room.databaseBuilder(context, AppDatabase::class.java, "op-proc-0594.db").build()
 
     private suspend fun advanceToReview(prefix: String) {
-        val proc = OperationalMessageProcessor(db, fake, { true }, now = { clock })
+        val proc = OperationalMessageProcessor(db, FakeMessagingAdapter(), { true }, now = { clock })
         listOf("oi", "1", "1", "1", "1", "2").forEachIndexed { i, text ->
             proc.process(batch(event("$prefix$i", text, time = clock - 20 + i)))
         }
