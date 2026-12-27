@@ -1239,7 +1239,7 @@ class BlindWindowTest {
     @Test
     fun `blind notice lost when process dies during the 1s delay is retried on reconnect with 1s delay and never repeated`() {
         val windowFrom = baseClock + 100 * minute
-        assertTrue(BlindWindowNotice(context).record(windowFrom, chatAna, "Ana"))
+        assertTrue(BlindWindowNotice(context, now = { clock }).record(windowFrom, chatAna, "Ana"))
         simulateProcessDeathWithBlindNoticeDiskPreserved()
 
         flushNotice()
@@ -1313,7 +1313,7 @@ class BlindWindowTest {
 
     @Test
     fun `legacy blind notice preferences without post_pending never repeat on reconnect or duplicate record`() {
-        val windowFrom = baseClock + 100 * minute
+        val windowFrom = baseClock
         val legacyEntries = org.json.JSONArray()
             .put(org.json.JSONObject().put("id", chatAna).put("name", "Ana"))
             .toString()
@@ -1340,13 +1340,13 @@ class BlindWindowTest {
 
         assertFalse(
             "preferência antiga sem post_pending não repete para o mesmo cliente",
-            BlindWindowNotice(context).record(windowFrom, chatAna, "Ana"),
+            BlindWindowNotice(context, now = { clock }).record(windowFrom, chatAna, "Ana"),
         )
         flushNotice()
         assertNull(notice())
 
         // Novo cliente na mesma janela continua registrando e postando normalmente junto com o anterior.
-        assertTrue(BlindWindowNotice(context).record(windowFrom, chatJoao, "João"))
+        assertTrue(BlindWindowNotice(context, now = { clock }).record(windowFrom, chatJoao, "João"))
         flushNotice()
         val posted = requireNotNull(notice())
         assertEquals("2 clientes ficaram sem resposta", posted.title())

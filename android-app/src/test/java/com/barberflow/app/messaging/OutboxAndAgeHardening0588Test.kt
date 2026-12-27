@@ -393,12 +393,7 @@ class OutboxAndAgeHardening0588Test {
             paused = false
         }
         val sawUnreadableDiag = AtomicBoolean(false)
-        val diagListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-            if (key == "diagnostic" && prefs.getString(key, null) == "Notificações do Android indisponíveis no momento.") {
-                sawUnreadableDiag.set(true)
-            }
-        }
-        safetyPrefs.registerOnSharedPreferenceChangeListener(diagListener)
+        val diagCheckedAfterBlink = AtomicBoolean(false)
         val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
         try {
             val now = System.currentTimeMillis()
@@ -429,6 +424,7 @@ class OutboxAndAgeHardening0588Test {
             val service = controller.get()
             service.databaseProvider = { db }
             service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
             service.activeNotificationsProvider = { emptyArray() }
             service.onListenerConnected()
 
@@ -438,6 +434,11 @@ class OutboxAndAgeHardening0588Test {
                 if (state == "UNCERTAIN" && attempts == 1 && blinkedOnce.compareAndSet(false, true)) {
                     null
                 } else {
+                    if (blinkedOnce.get() && diagCheckedAfterBlink.compareAndSet(false, true)) {
+                        sawUnreadableDiag.set(
+                            safetyPrefs.getString("diagnostic", null) == "Notificações do Android indisponíveis no momento.",
+                        )
+                    }
                     arrayOf(sbn)
                 }
             }
@@ -453,7 +454,6 @@ class OutboxAndAgeHardening0588Test {
             assertEquals("attempts deve permanecer 1 após unclaim da piscada + envio real", 1, row.attempts)
             assertEquals(1, shadowOf(context as android.app.Application).broadcastIntents.size)
         } finally {
-            safetyPrefs.unregisterOnSharedPreferenceChangeListener(diagListener)
             controller.destroy()
             keysDir.deleteRecursively()
         }
@@ -498,6 +498,7 @@ class OutboxAndAgeHardening0588Test {
             val service = controller.get()
             service.databaseProvider = { db }
             service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
             service.activeNotificationsProvider = { emptyArray() }
             service.onListenerConnected()
 
@@ -803,27 +804,28 @@ class OutboxAndAgeHardening0588Test {
             paused = false
         }
         val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        val service = controller.get()
         val signalCancelFired = AtomicBoolean(false)
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-            if (key == "op_alert_signal" && !prefs.contains("op_alert_signal") && signalCancelFired.compareAndSet(false, true)) {
-                val scopeField = WhatsAppNotificationService::class.java.getDeclaredField("scope").apply { isAccessible = true }
-                val serviceScope = scopeField.get(controller.get()) as CoroutineScope
-                serviceScope.cancel("onDestroy concorrente durante entrega do alerta")
-            }
-        }
         try {
             val now = System.currentTimeMillis()
             val sbn = replySbn(25, "chat-fatal-finally", "oi", now - 1_000L)
-            val service = controller.get()
             service.databaseProvider = { db }
             service.profileSerialProvider = { 7L }
             service.activeNotificationsProvider = { emptyArray() }
             service.onListenerConnected()
 
-            // Grava sinal pendente de alerta e fecha o banco para disparar falha fatal no Room.
-            assertTrue(safetyPrefs.edit().putString("op_alert_signal", "hourly:${now + 3_600_000L}").commit())
-            safetyPrefs.registerOnSharedPreferenceChangeListener(listener)
-            db.close()
+            // Grava sinal pendente e cancela scope de forma síncrona dentro do finally -> deliverPendingAlertSuspend(),
+            // sem corrida com deliverPendingAlert() em onNotificationPosted. Remove messaging_bindings para disparar
+            // falha fatal no Room mantendo o banco aberto para resolveStoreTimeZone(db) durante o alerta.
+            service.beforeTakeAlertSignalForTest = {
+                if (signalCancelFired.compareAndSet(false, true)) {
+                    assertTrue(safetyPrefs.edit().putString("op_alert_signal", "hourly:${now + 3_600_000L}").commit())
+                    val scopeField = WhatsAppNotificationService::class.java.getDeclaredField("scope").apply { isAccessible = true }
+                    val serviceScope = scopeField.get(service) as CoroutineScope
+                    serviceScope.cancel("onDestroy concorrente durante entrega do alerta")
+                }
+            }
+            db.openHelper.writableDatabase.execSQL("DROP TABLE messaging_bindings")
 
             service.activeNotificationsProvider = { arrayOf(sbn) }
             service.onNotificationPosted(sbn)
@@ -832,10 +834,11 @@ class OutboxAndAgeHardening0588Test {
                 service.operationalDispatcherFatalHandled && settings.paused
             }
             assertTrue("o cancelamento concorrente durante takeAlertSignal deve ter disparado", signalCancelFired.get())
+            assertFalse("o sinal pendente deve ter sido consumido no finally", safetyPrefs.contains("op_alert_signal"))
             assertTrue(service.operationalDispatcherFatalHandled)
             assertTrue(settings.paused)
         } finally {
-            safetyPrefs.unregisterOnSharedPreferenceChangeListener(listener)
+            service.beforeTakeAlertSignalForTest = null
             controller.destroy()
             keysDir.deleteRecursively()
         }

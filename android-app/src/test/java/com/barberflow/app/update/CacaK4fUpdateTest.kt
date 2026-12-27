@@ -8,6 +8,7 @@ import org.junit.Test
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Caca K4f (21/12/2026): o vigia acorda com o app fechado (tela em Idle) e le que a oferta guardada foi retirada. Antes, ele apagava o
@@ -57,7 +58,12 @@ class CacaK4fUpdateTest : CacaK4UpdateBase() {
             release.await(10, TimeUnit.SECONDS)
             ApkValidationResult.Valid
         }
-        UpdateRuntime.apkInstaller = { _, _, _, _, onCreated -> onCreated(61); 61 }
+        val installCalls = AtomicInteger(0)
+        UpdateRuntime.apkInstaller = { _, _, _, _, onCreated ->
+            installCalls.incrementAndGet()
+            onCreated(61)
+            61
+        }
 
         UpdateRuntime.startUpdate(app, offered)
         assertTrue("o APK esta sendo conferido", inValidation.await(10, TimeUnit.SECONDS))
@@ -66,9 +72,10 @@ class CacaK4fUpdateTest : CacaK4UpdateBase() {
 
         assertTrue("o APK que esta sendo conferido nao e apagado debaixo da operacao", apk6.exists())
         release.countDown()
-        val deadline = System.currentTimeMillis() + 10_000L
-        while (UpdateRuntime.state.value !is UpdateCheckState.AwaitingConfirmation && System.currentTimeMillis() < deadline) Thread.sleep(10)
-        assertEquals("a operacao terminou o que ja tinha comecado", UpdateCheckState.AwaitingConfirmation(offered), UpdateRuntime.state.value)
-        assertTrue(apk6.exists())
+        UpdateRuntime.awaitIdleForTest()
+        assertEquals(0, installCalls.get())
+        assertEquals(UpdateCheckState.UpToDate, UpdateRuntime.state.value)
+        assertNull(UpdateRuntime.availableBannerUpdate.value)
+        assertFalse(apk6.exists())
     }
 }

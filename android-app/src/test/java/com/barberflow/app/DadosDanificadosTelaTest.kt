@@ -607,6 +607,7 @@ class DadosDanificadosTelaTest {
         semear()
         estragarCabecalho()
         val db = abrir()
+        clientes(db)
         val tela = telaComSaidas(db)
 
         tela.tocar("Restaurar uma cópia")

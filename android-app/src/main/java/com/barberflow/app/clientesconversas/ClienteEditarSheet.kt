@@ -217,13 +217,10 @@ internal fun ClienteEditarSheet(
         } else {
             limitCatalogName(nome).trim()
         }
-        val telefoneLimpo = if (cliente != null && telefone.trim() == telefoneInicial.trim()) {
-            telefone.trim()
-        } else {
-            limitClientPhone(telefone).trim()
-        }
+        val telefoneInalterado = cliente != null && telefone.trim() == telefoneInicial.trim()
+        val telefoneLimpo = if (telefoneInalterado) telefone.trim() else limitClientPhone(telefone).trim()
         val nomeOk = nomeLimpo.isNotEmpty()
-        val telefoneOk = isValidClientPhone(telefoneLimpo)
+        val telefoneOk = telefoneInalterado || isValidClientPhone(telefoneLimpo)
         erroNome = !nomeOk
         erroTelefone = !telefoneOk
         erro = null
@@ -273,13 +270,10 @@ internal fun ClienteEditarSheet(
         } else {
             limitCatalogName(nome).trim()
         }
-        val telefoneLimpo = if (cliente != null && telefone.trim() == telefoneInicial.trim()) {
-            telefone.trim()
-        } else {
-            limitClientPhone(telefone).trim()
-        }
+        val telefoneInalterado = cliente != null && telefone.trim() == telefoneInicial.trim()
+        val telefoneLimpo = if (telefoneInalterado) telefone.trim() else limitClientPhone(telefone).trim()
         val nomeOk = nomeLimpo.isNotEmpty()
-        val telefoneOk = isValidClientPhone(telefoneLimpo)
+        val telefoneOk = telefoneInalterado || isValidClientPhone(telefoneLimpo)
         erroNome = !nomeOk
         erroTelefone = !telefoneOk
         erro = null
