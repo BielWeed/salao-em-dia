@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -127,6 +128,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val TAG = "MainActivity"
         private const val STATE_OPEN_UPDATES_REQUEST = "open_updates_request"
         private const val STATE_OPEN_ACTIVATION_REQUEST = "open_activation_request"
         private const val STATE_OPEN_ROBO_GUIA_REQUEST = "open_robo_guia_request"
@@ -195,17 +197,46 @@ class MainActivity : ComponentActivity() {
                 openBateria = openBateria,
                 openTab = openTab,
                 dataString = intent.dataString,
-                token = intent.getStringExtra(EXTRA_NOTIFICATION_TOKEN),
+                token = safeGetStringExtra(intent, EXTRA_NOTIFICATION_TOKEN),
             )
         }
 
         private fun clearNotificationExtras(intent: Intent?) {
-            intent?.removeExtra(EXTRA_OPEN_UPDATES)
-            intent?.removeExtra(EXTRA_OPEN_ACTIVATION)
-            intent?.removeExtra(EXTRA_OPEN_ROBO_GUIA)
-            intent?.removeExtra(EXTRA_OPEN_BATERIA)
-            intent?.removeExtra(EXTRA_OPEN_TAB)
-            intent?.removeExtra(EXTRA_NOTIFICATION_TOKEN)
+            safeRemoveExtra(intent, EXTRA_OPEN_UPDATES)
+            safeRemoveExtra(intent, EXTRA_OPEN_ACTIVATION)
+            safeRemoveExtra(intent, EXTRA_OPEN_ROBO_GUIA)
+            safeRemoveExtra(intent, EXTRA_OPEN_BATERIA)
+            safeRemoveExtra(intent, EXTRA_OPEN_TAB)
+            safeRemoveExtra(intent, EXTRA_NOTIFICATION_TOKEN)
+        }
+
+        internal fun safeGetBooleanExtra(intent: Intent?, name: String, defaultValue: Boolean = false): Boolean {
+            if (intent == null) return defaultValue
+            return try {
+                intent.getBooleanExtra(name, defaultValue)
+            } catch (_: RuntimeException) {
+                Log.w(TAG, "extra booleano de intent ignorado")
+                defaultValue
+            }
+        }
+
+        internal fun safeGetStringExtra(intent: Intent?, name: String): String? {
+            if (intent == null) return null
+            return try {
+                intent.getStringExtra(name)
+            } catch (_: RuntimeException) {
+                Log.w(TAG, "extra texto de intent ignorado")
+                null
+            }
+        }
+
+        internal fun safeRemoveExtra(intent: Intent?, name: String) {
+            if (intent == null) return
+            try {
+                intent.removeExtra(name)
+            } catch (_: RuntimeException) {
+                Log.w(TAG, "extra de intent não pôde ser removido")
+            }
         }
 
         const val EXTRA_OPEN_UPDATES: String = "com.salaoemdia.app.EXTRA_OPEN_UPDATES"
@@ -230,7 +261,7 @@ class MainActivity : ComponentActivity() {
                 )
 
         internal fun requestedTab(intent: Intent?): MainTab? {
-            val name = intent?.getStringExtra(EXTRA_OPEN_TAB) ?: return null
+            val name = safeGetStringExtra(intent, EXTRA_OPEN_TAB) ?: return null
             return MainTab.entries.firstOrNull { it.name == name }
         }
 
@@ -251,7 +282,7 @@ class MainActivity : ComponentActivity() {
                 )
 
         internal fun wantsOpenUpdates(intent: Intent?): Boolean =
-            intent?.getBooleanExtra(EXTRA_OPEN_UPDATES, false) == true
+            safeGetBooleanExtra(intent, EXTRA_OPEN_UPDATES, false)
 
         fun openActivationIntent(context: Context, source: String? = null): Intent =
             Intent(context, MainActivity::class.java)
@@ -265,7 +296,7 @@ class MainActivity : ComponentActivity() {
                 )
 
         internal fun wantsOpenActivation(intent: Intent?): Boolean =
-            intent?.getBooleanExtra(EXTRA_OPEN_ACTIVATION, false) == true
+            safeGetBooleanExtra(intent, EXTRA_OPEN_ACTIVATION, false)
 
         fun openRoboGuiaIntent(context: Context, source: String? = null): Intent =
             Intent(context, MainActivity::class.java)
@@ -279,7 +310,7 @@ class MainActivity : ComponentActivity() {
                 )
 
         internal fun wantsOpenRoboGuia(intent: Intent?): Boolean =
-            intent?.getBooleanExtra(EXTRA_OPEN_ROBO_GUIA, false) == true
+            safeGetBooleanExtra(intent, EXTRA_OPEN_ROBO_GUIA, false)
 
         fun openBateriaIntent(context: Context): Intent =
             Intent(context, MainActivity::class.java)
@@ -293,6 +324,6 @@ class MainActivity : ComponentActivity() {
                 )
 
         internal fun wantsOpenBateria(intent: Intent?): Boolean =
-            intent?.getBooleanExtra(EXTRA_OPEN_BATERIA, false) == true
+            safeGetBooleanExtra(intent, EXTRA_OPEN_BATERIA, false)
     }
 }

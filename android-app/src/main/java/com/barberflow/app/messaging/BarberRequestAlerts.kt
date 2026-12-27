@@ -262,8 +262,9 @@ internal class BarberRequestAlerts(
  * a pausa geral do robô, não age durante restauração ou apagamento e, se não conseguir devolver, deixa o aviso lá.
  */
 class ReturnToRobotReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION_RETURN_TO_ROBOT) return
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action != ACTION_RETURN_TO_ROBOT) return
         val conversationId = intent.getStringExtra(EXTRA_CONVERSATION_ID) ?: return
         if (!ID_REGEX.matches(conversationId)) return
         val app = context.applicationContext ?: context

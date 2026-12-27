@@ -46,6 +46,8 @@ internal object UpdateBackgroundCheck {
     const val READ_TIMEOUT_MS: Int = 3_000
     const val HTTP_DEADLINE_NANOS: Long = 5_000_000_000L
     const val HARD_TIMEOUT_MS: Long = 6_000L
+    /** Margem mínima restante (ms) para admitir, publicar ou notificar sem estourar o orçamento do receptor. */
+    internal const val MIN_PUBLISH_BUDGET_MS: Long = 250L
     private const val ALARM_REQUEST_CODE: Int = 7107
 
     private val inFlight = AtomicBoolean(false)
@@ -93,6 +95,10 @@ internal object UpdateBackgroundCheck {
     /** Costura de teste: teto rígido de espera (ms) para a consulta de rede em segundo plano. */
     @Volatile
     internal var fetchTimeoutMs: Long = HARD_TIMEOUT_MS
+
+    /** Costura de teste: relógio monotônico usado para respeitar o orçamento restante ao publicar/notificar. */
+    @Volatile
+    internal var elapsedClock: () -> Long = SystemClock::elapsedRealtime
 
     /** Costura de teste: substitui a entrega ao `NotificationManager` no [UpdateNotification]. */
     @Volatile
@@ -171,6 +177,7 @@ internal object UpdateBackgroundCheck {
     @JvmOverloads
     fun runIfDue(context: Context, maxTimeoutMs: Long = HARD_TIMEOUT_MS): Boolean {
         return try {
+            val runStartedElapsed = elapsedClock()
             val appContext = context.applicationContext ?: context
             val installedVersion = UpdateRuntime.installedVersionCodeProvider()
             val notifications = UpdateNotification(appContext, notifier = notificationNotifier)
@@ -206,13 +213,18 @@ internal object UpdateBackgroundCheck {
                             runCatching { store.writeLastBackgroundDiagnostic(code) }
                             throw error
                         }
-                        if (!UpdateRuntime.admitReading(appContext, fetched.issuedAt)) {
+                        val remainingAfterFetchMs = maxTimeoutMs - (elapsedClock() - runStartedElapsed).coerceAtLeast(0L)
+                        if (remainingAfterFetchMs < MIN_PUBLISH_BUDGET_MS) {
+                            Log.w(TAG, "publicação de atualização adiada: restam ${remainingAfterFetchMs.coerceAtLeast(0L)}ms")
+                            null
+                        } else if (!UpdateRuntime.admitReading(appContext, fetched.issuedAt)) {
                             runCatching { store.writeLastBackgroundDiagnostic("stale_manifest") }
                             throw StaleManifestReadingException()
+                        } else {
+                            reading = fetched
+                            fetchSucceeded = true
+                            fetched.update
                         }
-                        reading = fetched
-                        fetchSucceeded = true
-                        fetched.update
                     },
                 )
                 val candidate = checker.checkIfDue()
@@ -222,24 +234,35 @@ internal object UpdateBackgroundCheck {
                 val validCandidate = candidate?.takeIf {
                     it.versionCode > installedVersion && !isUpdateExpired(it, nowMs)
                 }
+                val remainingBeforePublishMs = maxTimeoutMs - (elapsedClock() - runStartedElapsed).coerceAtLeast(0L)
+                if (remainingBeforePublishMs < MIN_PUBLISH_BUDGET_MS) {
+                    Log.w(TAG, "publicação de atualização adiada: restam ${remainingBeforePublishMs.coerceAtLeast(0L)}ms")
+                    return false
+                }
                 if (validCandidate != null) {
                     // K4o: só uma oferta ACEITA vira aviso, diagnóstico e janela de 1 h; leitura atrasada recusada pela K4d/K4j/K4l não grava nada.
                     val readingStamp = reading?.issuedAt ?: ManifestReading.UNKNOWN_ISSUED_AT
                     val accepted = UpdateRuntime.publishBackgroundUpdate(appContext, validCandidate, readingStamp)
                     if (accepted) {
-                        val notified = notifications.notifyIfNew(
-                            validCandidate,
-                            installedVersion,
-                            readingStamp,
-                            requireActiveOffer = true,
-                        )
-                        UpdateRuntime.withOfferStateLock {
-                            if (UpdateRuntime.isActiveNonWithdrawnOfferLocked(appContext, validCandidate, readingStamp)) {
-                                backgroundStore.commitSuccess(nowMs)
-                                runCatching { store.writeLastBackgroundDiagnostic("available:${validCandidate.versionCode}") }
+                        val remainingBeforeNotifyMs = maxTimeoutMs - (elapsedClock() - runStartedElapsed).coerceAtLeast(0L)
+                        if (remainingBeforeNotifyMs < MIN_PUBLISH_BUDGET_MS) {
+                            Log.w(TAG, "notificação de atualização adiada: restam ${remainingBeforeNotifyMs.coerceAtLeast(0L)}ms")
+                            false
+                        } else {
+                            val notified = notifications.notifyIfNew(
+                                validCandidate,
+                                installedVersion,
+                                readingStamp,
+                                requireActiveOffer = true,
+                            )
+                            UpdateRuntime.withOfferStateLock {
+                                if (UpdateRuntime.isActiveNonWithdrawnOfferLocked(appContext, validCandidate, readingStamp)) {
+                                    backgroundStore.commitSuccess(nowMs)
+                                    runCatching { store.writeLastBackgroundDiagnostic("available:${validCandidate.versionCode}") }
+                                }
                             }
+                            notified
                         }
-                        notified
                     } else {
                         false
                     }
@@ -340,6 +363,7 @@ internal object UpdateBackgroundCheck {
         manifestFetcher = null
         manifestReader = null
         fetchTimeoutMs = HARD_TIMEOUT_MS
+        elapsedClock = SystemClock::elapsedRealtime
         notificationNotifier = null
         alarmBackground = { task -> alarmWorker.execute(task) }
     }
@@ -350,19 +374,20 @@ internal object UpdateBackgroundCheck {
  * Não exportado: só o alarme explícito do próprio app e o sistema entregam eventos aqui. Roda mesmo com o robô desligado.
  */
 class UpdateCheckReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
         val appContext = context.applicationContext ?: context
         // Na variante Play o manifesto remove este receptor (a limpeza roda em RobotWatchdog.onBootOrUpdate
         // e AppEntry); o ramo abaixo permanece para chamadas diretas nos testes unitários.
         val work: () -> Unit = if (!UpdateRuntime.selfUpdateEnabled()) {
-            when (intent.action) {
+            when (action) {
                 Intent.ACTION_BOOT_COMPLETED,
                 Intent.ACTION_MY_PACKAGE_REPLACED,
                 -> { { UpdateRuntime.clearInheritedUpdaterIfDisabled(appContext) } }
                 else -> return
             }
         } else {
-            when (intent.action) {
+            when (action) {
                 UpdateBackgroundCheck.ACTION_CHECK -> { { UpdateBackgroundCheck.runIfDue(appContext) } }
                 Intent.ACTION_BOOT_COMPLETED -> {
                     {

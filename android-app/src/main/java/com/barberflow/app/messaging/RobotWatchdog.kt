@@ -56,6 +56,8 @@ internal object RobotWatchdog {
     private const val REQUEST_CODE = 7103
     /** Teto seguro (ms) dentro do orçamento de ~10 s do `goAsync()` do receptor do vigia. */
     private const val SAFE_RECEIVER_BUDGET_MS = 7_500L
+    /** Margem mínima restante (ms) para executar trabalho local opcional (rodada da licença/banco) no vigia. */
+    private const val MIN_LOCAL_OPTIONAL_BUDGET_MS = 500L
     /** Margem mínima restante (ms) necessária para disparar a checagem de atualização em segundo plano. */
     private const val MIN_UPDATE_CHECK_REMAINING_MS = 3_000L
     private const val TAG = "RobotWatchdog"
@@ -166,8 +168,10 @@ internal object RobotWatchdog {
         expectedTickAt: Long? = null,
         countsAsRound: Boolean = true,
         expectedTickElapsed: Long? = null,
+        goAsyncStartedElapsed: Long? = null,
     ) {
         val startedElapsed = elapsedClock()
+        val budgetStartElapsed = goAsyncStartedElapsed ?: startedElapsed
         val app = context.applicationContext
         var robotActive = false
         var firstLicenseRoundView: ActivationView? = null
@@ -298,11 +302,16 @@ internal object RobotWatchdog {
         }
         if (robotActive) {
             if (firstLicenseRoundView == null) {
-                licenseRound(app)
+                val remainingBeforeLicenseMs = (SAFE_RECEIVER_BUDGET_MS - (elapsedClock() - budgetStartElapsed).coerceAtLeast(0L)).coerceAtLeast(0L)
+                if (remainingBeforeLicenseMs < MIN_LOCAL_OPTIONAL_BUDGET_MS) {
+                    Log.w(TAG, "rodada da licença pulada: orçamento restante ${remainingBeforeLicenseMs}ms")
+                } else {
+                    licenseRound(app)
+                }
             }
             // Fora de qualquer trava e isolado em try/catch: uma falha de atualização nunca derruba o vigia.
-            val elapsedMs = (elapsedClock() - startedElapsed).coerceAtLeast(0L)
-            val remainingBudgetMs = SAFE_RECEIVER_BUDGET_MS - elapsedMs
+            val elapsedMs = (elapsedClock() - budgetStartElapsed).coerceAtLeast(0L)
+            val remainingBudgetMs = (SAFE_RECEIVER_BUDGET_MS - elapsedMs).coerceAtLeast(0L)
             if (remainingBudgetMs <= MIN_UPDATE_CHECK_REMAINING_MS) {
                 Log.w(TAG, "checagem de atualização pulada: vigia consumiu ${elapsedMs}ms")
             } else {
@@ -492,12 +501,12 @@ internal object RobotWatchdog {
      * licença, limpar `PAUSA_HORA` e reconciliar o serviço. Se só houve recusa anterior ao ligar o modo "robô ligado",
      * tenta [KeepAlive.start] com licença válida ou roda o fluxo padrão de licença expirada se ela caiu.
      */
-    fun onClockChanged(context: Context) {
+    fun onClockChanged(context: Context, goAsyncStartedElapsed: Long? = null) {
         val app = context.applicationContext
         try {
             val state = RobotWatchState(app)
             if (state.keepAliveStoppedForLicense || RobotAlerts.isActivationKind(state.activeAlertKind)) {
-                run(app, countsAsRound = false)
+                run(app, countsAsRound = false, goAsyncStartedElapsed = goAsyncStartedElapsed)
                 return
             }
             val settings = MessagingSettings(app)
@@ -505,7 +514,7 @@ internal object RobotWatchdog {
             val hadHourlyAlert = state.activeAlertKind == RobotAlertKind.PAUSA_HORA.name
             val hourlyPauseReleased = if (wasHourlyPauseStored) !settings.paused else false
             if (hourlyPauseReleased) {
-                run(app, countsAsRound = false)
+                run(app, countsAsRound = false, goAsyncStartedElapsed = goAsyncStartedElapsed)
                 return
             }
             if (settings.operationalEnabled && (wasHourlyPauseStored || hadHourlyAlert)) {
@@ -524,7 +533,7 @@ internal object RobotWatchdog {
                 if (robotLicenseProvider(app)) {
                     KeepAlive.start(app)
                 } else {
-                    run(app, countsAsRound = false)
+                    run(app, countsAsRound = false, goAsyncStartedElapsed = goAsyncStartedElapsed)
                 }
             }
         } catch (error: Exception) {
@@ -651,8 +660,8 @@ internal object RobotWatchdog {
 
 /** Recebe o alarme do vigia e o aviso de "celular ligou" / "app atualizado" / "hora mudou". Explícito, não exportado. */
 class RobotWatchdogReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        val action = intent.action
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
         val isTick = action == RobotWatchdog.ACTION_TICK
         if (isTick && !tickInFlight.compareAndSet(false, true)) return
         var dispatched = false
@@ -670,11 +679,20 @@ class RobotWatchdogReceiver : BroadcastReceiver() {
             } else {
                 0L to 0L
             }
-            val work: () -> Unit = when (action) {
-                RobotWatchdog.ACTION_TICK -> { { RobotWatchdog.run(context, expectedAt, expectedTickElapsed = expectedElapsed) } }
-                Intent.ACTION_BOOT_COMPLETED -> { { RobotWatchdog.onBootOrUpdate(context) } }
-                Intent.ACTION_MY_PACKAGE_REPLACED -> { { RobotWatchdog.onBootOrUpdate(context, packageReplaced = true) } }
-                Intent.ACTION_TIME_CHANGED -> { { RobotWatchdog.onClockChanged(context) } }
+            val work: (Long) -> Unit = when (action) {
+                RobotWatchdog.ACTION_TICK -> { goAsyncStartedElapsed ->
+                    RobotWatchdog.run(
+                        context,
+                        expectedAt,
+                        expectedTickElapsed = expectedElapsed,
+                        goAsyncStartedElapsed = goAsyncStartedElapsed,
+                    )
+                }
+                Intent.ACTION_BOOT_COMPLETED -> { _ -> RobotWatchdog.onBootOrUpdate(context) }
+                Intent.ACTION_MY_PACKAGE_REPLACED -> { _ -> RobotWatchdog.onBootOrUpdate(context, packageReplaced = true) }
+                Intent.ACTION_TIME_CHANGED -> { goAsyncStartedElapsed ->
+                    RobotWatchdog.onClockChanged(context, goAsyncStartedElapsed = goAsyncStartedElapsed)
+                }
                 else -> return
             }
             if (isTick) {
@@ -689,11 +707,12 @@ class RobotWatchdogReceiver : BroadcastReceiver() {
             // goAsync mantém o receptor vivo enquanto a thread de fundo termina; fora de uma entrega real do Android
             // (chamada direta nos testes) ele devolve null.
             pending = goAsync()
+            val goAsyncStartedElapsed = RobotWatchdog.elapsedClock()
             val pendingResult = pending
             RobotWatchdog.background(
                 Runnable {
                     try {
-                        work()
+                        work(goAsyncStartedElapsed)
                     } finally {
                         if (isTick) tickInFlight.set(false)
                         if (finished.compareAndSet(false, true)) pendingResult?.finish()
