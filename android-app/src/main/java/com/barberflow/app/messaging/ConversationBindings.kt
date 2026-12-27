@@ -27,6 +27,7 @@ typealias ConversationBinding = com.barberflow.app.data.MessagingBindingEntity
 
 /** Pausa por conversa (fala do dono ou limite/anti-loop) expira sozinha 1 hora depois. */
 internal const val PAUSE_AUTO_RESUME_MS = OperationalEventAge.OWN_OBSERVABLE_MS
+private val WA_CONVERSATION_ID = Regex("wa:[0-9a-f]{64}")
 
 /** Verdadeiro quando o robô desistiu na 3ª mensagem não entendida (espera em HUMAN de 1 hora, com `paused = false`). */
 internal fun isLoopBreakerHumanWait(
@@ -123,7 +124,7 @@ class ConversationBindings(
     }
     /** Resultado da observação; [ObserveOutcome.blockedByLabel] só é verdadeiro quando o nome novo bloqueou agora ([bloquearAoMudarRotulo]). */
     private suspend fun observeEmTransacao(id: String, label: String, now: Long, agenda: LeituraContatos?): ObserveOutcome = db.withTransaction {
-        require(id.matches(Regex("wa:[0-9a-f]{64}")) && now >= 0)
+        require(id.matches(WA_CONVERSATION_ID) && now >= 0)
         val dao = db.dao()
         val current = dao.messagingBinding(id)
         val relogioAtras = current != null && current.lastSeenAt > now && current.lastSeenAt - now <= FUTURE_GENERATION_TOLERANCE_MS

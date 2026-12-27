@@ -18,6 +18,7 @@ private val PHONE_DIGIT_RUN = Regex("\\d{4,}")
 private val INVISIBLE_MARKS = Regex("[\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]+")
 private val SPACE_RUN = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 private val CURLY_APOSTROPHES = Regex("[\u2018\u2019\u00B4`]")
+private val INLINE_WHITESPACE = Regex("\\s+")
 private val PT_BR_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
 
 /**
@@ -44,10 +45,12 @@ internal fun extractFirstName(raw: String): String? {
     }
 }
 
+private fun cleanInline(value: String): String =
+    value.replace("*", "").replace("\r", " ").replace("\n", " ").replace(INLINE_WHITESPACE, " ").trim()
+
 /** Remove `*`, `\r`, `\n` e excesso de espaços de valores dinâmicos inseridos em templates/resumos. */
 internal fun sanitizeInlineTemplateValue(raw: String, fallback: String = ""): String =
-    raw.replace("*", "").replace("\r", " ").replace("\n", " ").replace(Regex("\\s+"), " ").trim()
-        .ifEmpty { fallback.replace("*", "").replace("\r", " ").replace("\n", " ").replace(Regex("\\s+"), " ").trim() }
+    cleanInline(raw).ifEmpty { cleanInline(fallback) }
 
 /** Neutraliza `*` em nomes dinâmicos antes de envolver em `*...*` no WhatsApp. */
 internal fun whatsappBold(raw: String, fallback: String = ""): String {

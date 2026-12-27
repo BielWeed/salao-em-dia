@@ -89,6 +89,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneOffset
+import java.util.Locale
 
 /** Tons pontuais do desenho aprovado sem token direto no ColorScheme. */
 internal val AgendaSegmentedTrackColor = Color(0xFFF2EAED)
@@ -745,7 +746,7 @@ internal fun AgendaTimePickerDialog(
     onDismiss: () -> Unit,
     onSelect: (LocalTime) -> Unit,
     title: String = "Outro horário",
-    resultLabel: (LocalTime) -> String = { "%02d:%02d".format(it.hour, it.minute) },
+    resultLabel: (LocalTime) -> String = { "%02d:%02d".format(Locale.ROOT, it.hour, it.minute) },
 ) {
     val state = rememberTimePickerState(
         initialHour = initialTime.hour,

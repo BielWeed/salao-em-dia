@@ -584,7 +584,7 @@ class LocalConversationSettings(private val db: AppDatabase) {
     suspend fun saveServicePreset(menusOnly: Boolean, stylePresetId: String, styleEmojis: Boolean, styleFormal: Boolean,
         styleConcise: Boolean) = db.withTransaction {
         val current = db.dao().conversationPreferences() ?: ConversationPreferencesEntity()
-        db.dao().saveConversationPreferences(current.copy(menusOnly = menusOnly, stylePresetId = stylePresetId.trim().uppercase(),
+        db.dao().saveConversationPreferences(current.copy(menusOnly = menusOnly, stylePresetId = stylePresetId.trim().uppercase(Locale.ROOT),
             styleEmojis = styleEmojis, styleFormal = styleFormal, styleConcise = styleConcise))
     }
     suspend fun savePayment(paymentMode: String, pixKey: String) = db.withTransaction {

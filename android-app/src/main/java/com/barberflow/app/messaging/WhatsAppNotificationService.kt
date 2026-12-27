@@ -1599,6 +1599,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
                         if (conversation == message.conversationId) notification else null
                     }
                     TestReplyProcessor(settings, adapter).process(message)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (_: IllegalStateException) {
                     // Persistence failure: stop consuming before any additional external effect.
                     Log.e("BarberFlow", "Armazenamento de segurança indisponível; processamento interrompido.")
