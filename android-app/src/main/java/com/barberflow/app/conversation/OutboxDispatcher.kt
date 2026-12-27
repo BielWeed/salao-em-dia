@@ -181,7 +181,17 @@ class OutboxDispatcher(
                 }
                 delivered ?: throw cancelled
             } catch (error: Exception) {
-                if (!enteredAdapter) throw error
+                if (!enteredAdapter) {
+                    // Antes de chamar o adaptador, nada saiu: desfaz o claim (salvo cancelamento já decidido) sem mascarar o erro.
+                    if (!finishDecisionStarted) {
+                        try {
+                            unclaimGroup(partners)
+                        } catch (cleanupError: Exception) {
+                            if (cleanupError !== error) error.addSuppressed(cleanupError)
+                        }
+                    }
+                    throw error
+                }
                 return SendResult.Failed("Resultado incerto; verifique a conversa antes de qualquer novo envio.")
             }
             val quotaBlocked = MessagingSettings.isQuotaUnavailable(result)

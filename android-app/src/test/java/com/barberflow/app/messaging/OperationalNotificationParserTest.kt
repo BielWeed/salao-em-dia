@@ -672,6 +672,7 @@ class OperationalNotificationParserTest {
         val invisibleOnly = listOf(
             "\u200B",
             "\u200C",
+            "\u200D",
             "\u200E\u200F",
             "\u202A\u202B\u202C\u202D\u202E",
             "\u2066\u2067\u2068\u2069",
@@ -714,7 +715,6 @@ class OperationalNotificationParserTest {
             "\u200B Oi\u202F",
             "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67",
             "\u200B\uD83D\uDC69\u200D\uD83D\uDCBB\u200F",
-            "\u200D",
         )
         visibleBodies.forEachIndexed { idx, body ->
             val event = requireBatch(notification(listOf(message(body, 7300L + idx, peer)))).events.single()

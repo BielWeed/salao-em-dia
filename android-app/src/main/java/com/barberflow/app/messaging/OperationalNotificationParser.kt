@@ -312,11 +312,12 @@ object OperationalNotificationParser {
             c == '\u00A0' || c == '\u2007' || c == '\u202F' || c == '\uFE0F'
 
     /**
-     * Indica se [body] contém conteúdo visível após ignorar marcas invisíveis/bidi (preservando ZWJ U+200D e emojis),
-     * caracteres de controle (`\p{Cc}`), espaços (incluindo NBSP, figure space e narrow NBSP) e `\uFE0F`, mantendo o `rawBody` original quando há conteúdo.
+     * Indica se [body] contém conteúdo visível após ignorar marcas invisíveis/bidi (ZWJ U+200D sozinho não conta como
+     * conteúdo visível, mas continua preservado em emojis ZWJ e no `rawBody`), caracteres de controle (`\p{Cc}`),
+     * espaços (incluindo NBSP, figure space e narrow NBSP) e `\uFE0F`.
      */
     private fun hasVisibleBody(body: String): Boolean =
-        body.filterNot(::isInvisibleMark).any { !isBlankOrVariation(it) }
+        body.filterNot(::isInvisibleMark).any { it != '\u200D' && !isBlankOrVariation(it) }
 
     private fun isNonTextBody(body: String, own: Boolean): Boolean {
         val trimmed = body.filterNot(::isInvisibleMark).trim(::isBlankOrVariation)

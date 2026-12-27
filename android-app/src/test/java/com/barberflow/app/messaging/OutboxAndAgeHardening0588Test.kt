@@ -1025,13 +1025,22 @@ class OutboxAndAgeHardening0588Test {
             ),
         )
         assertEquals("\u00ADOi\u2060", kept.events.single().body)
-        val zwjKept = requireNotNull(
+        assertNull(
+            "ZWJ isolado não conta como conteúdo visível",
             OperationalNotificationParser.parse(
                 "com.whatsapp.w4b",
                 7L,
                 replySbn(121, "chat-vis-zwj", "\u200D", 1_000L).notification,
             ),
         )
-        assertEquals("\u200D", zwjKept.events.single().body)
+        val zwjEmoji = "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67"
+        val zwjKept = requireNotNull(
+            OperationalNotificationParser.parse(
+                "com.whatsapp.w4b",
+                7L,
+                replySbn(122, "chat-vis-zwj-emoji", zwjEmoji, 1_000L).notification,
+            ),
+        )
+        assertEquals(zwjEmoji, zwjKept.events.single().body)
     }
 }
