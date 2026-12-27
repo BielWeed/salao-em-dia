@@ -70,7 +70,6 @@ class RoboGuiaAlertsPolish05100Test : ClientesHarness() {
     @After
     fun limparEstado() {
         FailingBatteryPowerManagerShadow.nextFailure.set(null)
-        fechaHarness()
         openedDb?.close()
         openedDb = null
         ActivationRuntime.resetForTest()
@@ -82,15 +81,22 @@ class RoboGuiaAlertsPolish05100Test : ClientesHarness() {
             openedDb = it
         }
 
+    private fun isHealthPanelReady(): Boolean {
+        val currentTexts = texts()
+        return currentTexts.any { it.contains("Banco v") } &&
+            currentTexts.any { it == "Estado atualizado localmente." } &&
+            allNodes().none { it.config.contains(SemanticsProperties.ProgressBarRangeInfo) }
+    }
+
     private fun awaitHealthLoaded() {
         var tries = 0
-        while (texts().none { it.contains("Banco v") } && tries++ < 200) {
+        while (!isHealthPanelReady() && tries++ < 200) {
             Thread.sleep(25)
             settle()
         }
         assertTrue(
-            "esperava diagnóstico carregado (Banco v); textos: ${texts()}",
-            texts().any { it.contains("Banco v") },
+            "esperava diagnóstico carregado; textos: ${texts()}",
+            isHealthPanelReady(),
         )
         settle()
     }
@@ -120,6 +126,10 @@ class RoboGuiaAlertsPolish05100Test : ClientesHarness() {
         }
         awaitHealthLoaded()
 
+        assertNull(
+            "shadow deve ter lançado a falha simulada no PowerManager",
+            FailingBatteryPowerManagerShadow.nextFailure.get(),
+        )
         mostra("Estado atualizado localmente.", "Bateria: estado não consultado")
         naoMostra("Não foi possível consultar o diagnóstico. Tente atualizar.")
     }
