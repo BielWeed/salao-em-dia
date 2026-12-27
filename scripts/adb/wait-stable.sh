@@ -7,6 +7,8 @@ garantir_1_dispositivo
 
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
+trap 'rm -f "$tmp"; trap - INT; kill -INT $$' INT
+trap 'rm -f "$tmp"; trap - TERM; kill -TERM $$' TERM
 
 prev=""; iguais=0
 for i in $(seq 1 30); do

@@ -748,7 +748,7 @@ class UpdateManifestPublisher(
             Files.writeString(tempPath, envelopeJson, Charsets.UTF_8)
             val reopenedTemp = decodeStrictUtf8(
                 Files.readAllBytes(tempPath),
-                "arquivo temporário do manifesto",
+                "temporário do manifesto",
                 subject = "Arquivo",
             )
             val verifiedTemp = UpdateManifestValidator.verifyEnvelope(

@@ -211,7 +211,7 @@ internal fun ClienteEditarSheet(
         }
     }
 
-    fun salvar() {
+    fun validarEPrepararCampos(): Pair<String, String>? {
         val nomeLimpo = if (cliente != null && nome.trim() == nomeInicial.trim()) {
             nome.trim()
         } else {
@@ -224,7 +224,12 @@ internal fun ClienteEditarSheet(
         erroNome = !nomeOk
         erroTelefone = !telefoneOk
         erro = null
-        if (!nomeOk || !telefoneOk) return
+        if (!nomeOk || !telefoneOk) return null
+        return nomeLimpo to telefoneLimpo
+    }
+
+    fun salvar() {
+        val (nomeLimpo, telefoneLimpo) = validarEPrepararCampos() ?: return
         val existenteId = cliente?.id
         val alvoId = existenteId ?: idNovo
         falhaSeqAoIniciar = executionState?.failureSeq ?: 0
@@ -265,19 +270,7 @@ internal fun ClienteEditarSheet(
     }
 
     fun salvarConferindoTelefone() {
-        val nomeLimpo = if (cliente != null && nome.trim() == nomeInicial.trim()) {
-            nome.trim()
-        } else {
-            limitCatalogName(nome).trim()
-        }
-        val telefoneInalterado = cliente != null && telefone.trim() == telefoneInicial.trim()
-        val telefoneLimpo = if (telefoneInalterado) telefone.trim() else limitClientPhone(telefone).trim()
-        val nomeOk = nomeLimpo.isNotEmpty()
-        val telefoneOk = telefoneInalterado || isValidClientPhone(telefoneLimpo)
-        erroNome = !nomeOk
-        erroTelefone = !telefoneOk
-        erro = null
-        if (!nomeOk || !telefoneOk) return
+        val (_, telefoneLimpo) = validarEPrepararCampos() ?: return
         val outro = findDuplicateClientByPhone(
             phone = telefoneLimpo,
             clients = clientes,
