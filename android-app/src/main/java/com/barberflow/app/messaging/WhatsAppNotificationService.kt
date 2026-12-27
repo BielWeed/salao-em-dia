@@ -52,6 +52,8 @@ internal data class QueuedOperationalWork(
     val receivedAt: Map<String, Long> = emptyMap(),
     /** Own events of snapshots this one replaced in the queue; not part of `batch.events`, which must match the live notification. */
     val carriedOwnEvents: List<OperationalEvent> = emptyList(),
+    /** own eventKey -> inbound eventKeys at the same timestamp that preceded it in its source snapshot (absent = legacy fallback). */
+    val carriedOwnPrecedence: Map<String, Set<String>> = emptyMap(),
     val skewAttempt: Int = 0,
     val trayAttempt: Int = 0,
 )
@@ -132,6 +134,12 @@ internal class OperationalEventDispatcher(
         val displayLabel: String = "",
         val identitySource: OperationalIdentitySource = OperationalIdentitySource.SHORTCUT,
         val restoredFromDisk: Boolean = false,
+        val precedence: Map<String, Set<String>> = emptyMap(),
+    )
+
+    private class CarriedOwn(
+        val events: List<OperationalEvent>,
+        val precedence: Map<String, Set<String>>,
     )
 
     private fun QueuedOperationalWork.isSameSnapshot(
@@ -383,6 +391,7 @@ internal class OperationalEventDispatcher(
                     displayLabel = entry.displayLabel,
                     identitySource = entry.identitySource,
                     restoredFromDisk = false,
+                    precedence = entry.precedence,
                 ),
             )
             if (currentTime - entry.rememberedAt <= OperationalEventAge.OWN_OBSERVABLE_MS &&
@@ -451,7 +460,7 @@ internal class OperationalEventDispatcher(
             }
             val carried = carryOwnEvents(previous, remembered, batch, arrivedAt)
             var carriedAdded = false
-            for (event in carried) {
+            for (event in carried.events) {
                 receipts[event.eventKey] = firstSeenAt.getOrPut(event.eventKey) {
                     carriedAdded = true
                     earlierReceipts[event.eventKey] ?: arrivedAt
@@ -464,13 +473,14 @@ internal class OperationalEventDispatcher(
                 batch.events.any { it.own } ||
                 previous?.carriedOwnEvents?.isNotEmpty() == true ||
                 previous?.batch?.events?.any { it.own } == true ||
-                carried.isNotEmpty()
+                carried.events.isNotEmpty()
             waiting[id] = QueuedOperationalWork(
                 batch = batch,
                 notificationKey = notificationKey,
                 attempt = 0,
                 receivedAt = receipts,
-                carriedOwnEvents = carried,
+                carriedOwnEvents = carried.events,
+                carriedOwnPrecedence = carried.precedence,
                 skewAttempt = 0,
                 trayAttempt = 0,
             )
@@ -526,6 +536,15 @@ internal class OperationalEventDispatcher(
             .distinctBy { it.eventKey }
             .toList()
         if (own.isEmpty()) return
+        val ownKeys = own.mapTo(HashSet()) { it.eventKey }
+        val precedence = HashMap<String, Set<String>>()
+        val overflowed = HashSet<String>()
+        for ((key, preceded) in work.carriedOwnPrecedence) {
+            if (key in ownKeys) mergeOwnPrecedence(precedence, overflowed, key, preceded)
+        }
+        for ((key, preceded) in extractOwnPrecedence(work.batch.events)) {
+            if (key in ownKeys) mergeOwnPrecedence(precedence, overflowed, key, preceded)
+        }
         val id = work.batch.identityHash
         ownMemory.remove(id)
         ownMemory[id] = RememberedOwn(
@@ -535,6 +554,7 @@ internal class OperationalEventDispatcher(
             displayLabel = work.batch.displayLabel,
             identitySource = work.batch.identitySource,
             restoredFromDisk = false,
+            precedence = precedence,
         )
         val iterator = ownMemory.entries.iterator()
         while (iterator.hasNext()) {
@@ -563,7 +583,7 @@ internal class OperationalEventDispatcher(
         remembered: RememberedOwn?,
         incoming: OperationalBatch,
         arrivedAt: Long,
-    ): List<OperationalEvent> {
+    ): CarriedOwn {
         val live = incoming.events.mapTo(HashSet()) { it.eventKey }
         val candidates = buildList {
             if (remembered != null) addAll(remembered.events)
@@ -572,7 +592,7 @@ internal class OperationalEventDispatcher(
                 addAll(replaced.batch.events.filter { it.own })
             }
         }
-        return candidates
+        val carried = candidates
             .asSequence()
             // Folga da janela de cegueira: fala de até 60 min mais 60 min ainda pode valer; o processador filtra de novo.
             .filter {
@@ -584,6 +604,87 @@ internal class OperationalEventDispatcher(
             .sortedBy { it.timestamp }
             .toList()
             .takeLast(MAX_CARRIED_OWN_EVENTS)
+        if (carried.isEmpty()) return CarriedOwn(emptyList(), emptyMap())
+        val carriedKeys = carried.mapTo(HashSet()) { it.eventKey }
+        val precedence = HashMap<String, Set<String>>()
+        val overflowed = HashSet<String>()
+        remembered?.precedence?.forEach { (key, preceded) ->
+            if (key in carriedKeys) mergeOwnPrecedence(precedence, overflowed, key, preceded)
+        }
+        replaced?.carriedOwnPrecedence?.forEach { (key, preceded) ->
+            if (key in carriedKeys) mergeOwnPrecedence(precedence, overflowed, key, preceded)
+        }
+        replaced?.batch?.events?.let(::extractOwnPrecedence)?.forEach { (key, preceded) ->
+            if (key in carriedKeys) mergeOwnPrecedence(precedence, overflowed, key, preceded)
+        }
+        return CarriedOwn(carried, precedence)
+    }
+
+    /**
+     * Captura, por eco próprio, quais chaves inbound do MESMO timestamp o precediam no snapshot de origem.
+     * `hasOwnBetween` só consulta o conjunto em empate de timestamp, mantendo memória mínima quando não há empate.
+     */
+    private fun extractOwnPrecedence(events: List<OperationalEvent>): Map<String, Set<String>> {
+        if (events.none { it.own }) return emptyMap()
+        val sorted = events.sortedBy { it.timestamp }
+        val result = HashMap<String, Set<String>>()
+        val overflowed = HashSet<String>()
+        val inboundAtTimestamp = LinkedHashSet<String>()
+        var hasTimestamp = false
+        var currentTimestamp = 0L
+        for (event in sorted) {
+            if (!hasTimestamp || event.timestamp != currentTimestamp) {
+                hasTimestamp = true
+                currentTimestamp = event.timestamp
+                inboundAtTimestamp.clear()
+            }
+            if (event.own) {
+                if (event.eventKey.isNotBlank()) {
+                    if (inboundAtTimestamp.size > MAX_CARRIED_OWN_EVENTS) {
+                        result.remove(event.eventKey)
+                        overflowed.add(event.eventKey)
+                    } else if (event.eventKey !in overflowed && event.eventKey !in result) {
+                        result[event.eventKey] = if (inboundAtTimestamp.isEmpty()) emptySet() else inboundAtTimestamp.toSet()
+                    }
+                }
+            } else if (event.eventKey.isNotBlank()) {
+                inboundAtTimestamp.add(event.eventKey)
+            }
+        }
+        return result
+    }
+
+    private fun mergeOwnPrecedence(
+        target: MutableMap<String, Set<String>>,
+        overflowedKeys: MutableSet<String>,
+        eventKey: String,
+        incoming: Set<String>?,
+    ) {
+        if (incoming == null || eventKey in overflowedKeys) return
+        if (incoming.size > MAX_CARRIED_OWN_EVENTS) {
+            target.remove(eventKey)
+            overflowedKeys.add(eventKey)
+            return
+        }
+        val existing = target[eventKey]
+        if (existing == null) {
+            target[eventKey] = incoming
+            return
+        }
+        if (incoming.isEmpty() || existing.containsAll(incoming)) return
+        if (existing.isEmpty()) {
+            target[eventKey] = incoming
+            return
+        }
+        val merged = LinkedHashSet<String>(existing.size + incoming.size)
+        merged.addAll(existing)
+        merged.addAll(incoming)
+        if (merged.size > MAX_CARRIED_OWN_EVENTS) {
+            target.remove(eventKey)
+            overflowedKeys.add(eventKey)
+        } else {
+            target[eventKey] = merged
+        }
     }
 
     /**
@@ -1491,7 +1592,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         // Inicializa licença e libera eventual pausa horária vencida FORA de qualquer transação SQLite.
         activation.initialize()
         settings.releaseExpiredHourlyLimitPauseIfNeeded()
-        val result = processor.process(batch, effectiveReceivedAt, work.carriedOwnEvents)
+        val result = processor.process(batch, effectiveReceivedAt, work.carriedOwnEvents, work.carriedOwnPrecedence)
         val unreadableInSend = trayUnreadableInSend.get() &&
             result is SendResult.Unavailable &&
             !MessagingSettings.isQuotaUnavailable(result)

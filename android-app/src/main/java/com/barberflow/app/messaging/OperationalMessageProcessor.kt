@@ -73,6 +73,7 @@ class OperationalMessageProcessor(
         batch: OperationalBatch,
         receivedAt: Map<String, Long> = emptyMap(),
         carriedOwnEvents: List<OperationalEvent> = emptyList(),
+        carriedOwnPrecedence: Map<String, Set<String>> = emptyMap(),
     ): SendResult? = DataMaintenanceLock.withProcessingIfIdle withLock@{
         lastCarriedOutboxId = null
         futureSkewRetryAt = null
@@ -530,7 +531,19 @@ class OperationalMessageProcessor(
                         (own.timestamp < curr.timestamp || (own.timestamp == curr.timestamp && ownIdx < currIdx))
                 }
                 if (inBatch) return true
-                return ownInCarried.any { own -> own.timestamp in prev.timestamp..curr.timestamp }
+                return ownInCarried.any { own ->
+                    val preceded = carriedOwnPrecedence[own.eventKey]
+                    if (preceded != null) {
+                        val afterPrev = own.timestamp > prev.timestamp ||
+                            (own.timestamp == prev.timestamp && prev.eventKey in preceded)
+                        val beforeCurr = own.timestamp < curr.timestamp ||
+                            (own.timestamp == curr.timestamp && curr.eventKey !in preceded)
+                        afterPrev && beforeCurr
+                    } else {
+                        // Fallback legado (cache restaurado ou chamador sem metadado): exige intervalo estrito entre timestamps.
+                        prev.timestamp < curr.timestamp && own.timestamp in prev.timestamp..curr.timestamp
+                    }
+                }
             }
             val ignoredInbound = mutableListOf<OperationalEvent>()
             val repeatedInbound = mutableListOf<OperationalEvent>()
