@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -1121,14 +1120,12 @@ private fun LeadTimeChip(
     allowWrap: Boolean = false,
 ) {
     Surface(
+        selected = isSelected,
+        onClick = onClick,
+        enabled = enabled,
         modifier = modifier
             .heightIn(min = 48.dp)
-            .selectable(
-                selected = isSelected,
-                enabled = enabled,
-                role = Role.RadioButton,
-                onClick = onClick,
-            ),
+            .semantics { role = Role.RadioButton },
         shape = ChipShape,
         color = if (isSelected) BarberColors.ChipSelected else MaterialTheme.colorScheme.surface,
         border = BorderStroke(
@@ -1310,16 +1307,19 @@ private fun BookingPickerDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 360.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .selectableGroup(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 bookings.forEach { choice ->
                     val isSelected = choice.appointmentId == selectedId
                     Surface(
+                        selected = isSelected,
+                        onClick = { onSelect(choice.appointmentId) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .selectable(selected = isSelected, role = Role.RadioButton) { onSelect(choice.appointmentId) },
+                            .semantics { role = Role.RadioButton },
                         shape = ChipShape,
                         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                         border = BorderStroke(

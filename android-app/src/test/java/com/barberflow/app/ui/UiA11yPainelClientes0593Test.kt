@@ -166,6 +166,15 @@ class UiA11yPainelClientes0593Test : ClientesTelaHarness() {
 
         tocar(rolarAteVisivel { clickableContaining("Escolher horário") }, "Escolher horário")
         esperar("diálogo Escolher horário abriu") { texts().any { it.contains("às 15:00") } }
+        assertTrue(
+            "BookingPickerDialog precisa ter selectableGroup() na Column pai",
+            roots().last().walk().any { node ->
+                node.config.contains(SemanticsProperties.SelectableGroup) &&
+                    node.walk().any { child ->
+                        child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text.contains("às 15:00") }
+                    }
+            },
+        )
         val opcao = roots().last().walk().first { node ->
             node.config.contains(SemanticsActions.OnClick) &&
                 node.walk().any { child ->
@@ -173,7 +182,23 @@ class UiA11yPainelClientes0593Test : ClientesTelaHarness() {
                 }
         }
         assertEquals(Role.RadioButton, opcao.role())
+        assertTrue(opcao.config.contains(SemanticsProperties.Selected))
         clicar("Fechar")
+    }
+
+    @Test
+    fun `LeadTimeChip preserves Role_RadioButton Selected and Disabled when hostBusy is true`() {
+        semearLembrete("Ana Carolina Mendonça", inserirLembrete = true)
+        mostrar {
+            ScreenColumn {
+                OperationsHistoryPanel(db = db, hostBusy = true)
+            }
+        }
+        esperar("Histórico carregou com hostBusy") { texts().contains("30 min antes") }
+        val chip = rolarAteVisivel { clickableContaining("30 min antes") }
+        assertEquals(Role.RadioButton, chip.role())
+        assertFalse("chip deve ficar desabilitado quando hostBusy = true", chip.isEnabled())
+        assertTrue("chip deve expor SemanticsProperties.Selected", chip.config.contains(SemanticsProperties.Selected))
     }
 
     @Test
@@ -239,6 +264,7 @@ class UiA11yPainelClientes0593Test : ClientesTelaHarness() {
                 }
         }
         assertEquals(Role.RadioButton, opcao.role())
+        assertEquals(false, opcao.config.getOrNull(SemanticsProperties.Selected))
         val nomeNoDialogo = allUnmergedNodes().last { node ->
             node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == nomeLongo &&
                 node.config.getOrNull(SemanticsActions.GetTextLayoutResult) != null
