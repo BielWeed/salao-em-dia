@@ -4,10 +4,13 @@ import android.view.Window
 import android.view.WindowManager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.graphics.Insets
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -171,5 +174,43 @@ class TelaCheiaDialogTest : ClientesHarness() {
         @Suppress("DEPRECATION")
         val ajuste = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         assertEquals(ajuste, janela.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)
+    }
+
+    private fun criarModificadorLadosLivres(): Modifier = Modifier.ladosLivres()
+
+    @Test
+    fun `ladosLivres pode ser construido fora de Composable e respeita insets horizontais do filho`() {
+        val modificadorSemComposicao = criarModificadorLadosLivres()
+        mostrar {
+            Box(Modifier.fillMaxSize().then(modificadorSemComposicao)) {
+                Text("pai", Modifier.fillMaxWidth())
+                TelaCheiaDialog(onDismissRequest = {}) {
+                    Box(Modifier.fillMaxSize().then(modificadorSemComposicao)) {
+                        Text("filho", Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+        settle()
+
+        val esquerdaPx = (40 * density).toInt()
+        val direitaPx = (48 * density).toInt()
+        activity.window.decorView.dispatchApplyWindowInsets(WindowInsetsCompat.Builder().build().toWindowInsets()!!)
+        val insetsFilho = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.displayCutout(), Insets.of(esquerdaPx, 0, 0, 0))
+            .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, direitaPx, 0))
+            .build()
+        janelaAberta().decorView.dispatchApplyWindowInsets(insetsFilho.toWindowInsets()!!)
+        settle()
+
+        val telaPai = roots().first().boundsInRoot
+        val pai = nodeWithText("pai").boundsInRoot
+        assertEquals("pai com insets zero fica na borda esquerda", 0f, pai.left, 1f)
+        assertEquals("pai com insets zero fica na borda direita", telaPai.right, pai.right, 1f)
+
+        val telaFilho = roots().last().boundsInRoot
+        val filho = nodeWithText("filho").boundsInRoot
+        assertEquals("filho respeita recorte esquerdo de 40dp", esquerdaPx.toFloat(), filho.left, 1f)
+        assertEquals("filho respeita barra direita de 48dp", telaFilho.right - direitaPx.toFloat(), filho.right, 1f)
     }
 }

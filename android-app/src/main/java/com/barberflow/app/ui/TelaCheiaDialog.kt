@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -22,8 +23,9 @@ import androidx.core.view.WindowCompat
  * outro) não cobrem nada. Vai depois do fundo, para a cor seguir até a borda. Em pé é zero. O que é descontado aqui não é
  * descontado de novo pelo `navigationBarsPadding`/`imePadding` de dentro.
  */
-@Composable
-fun Modifier.ladosLivres(): Modifier = windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+fun Modifier.ladosLivres(): Modifier = composed {
+    windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+}
 
 /**
  * Tela cheia por cima do app feita com `Dialog` (contatos, exemplo da conversa). UM lugar só para o que o Android 15 em diante

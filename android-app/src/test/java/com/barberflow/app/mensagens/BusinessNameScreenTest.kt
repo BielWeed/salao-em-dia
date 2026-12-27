@@ -172,4 +172,39 @@ class BusinessNameScreenTest : ShellHarness() {
         activity.setText("Nome do salão", "a".repeat(57) + barberPole)
         assertEquals("a".repeat(57) + barberPole, activity.editableText("Nome do salão"))
     }
+
+    @Test
+    fun `typing at 59 char limit preserves zwj flag skin tone combining mark and variation selector`() {
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.shows("Seu salão", "Nome do salão")
+
+        // 1) ZWJ: 👨 + ZWJ + 💈 (5 UTF-16) em 56 + 5 = 61 -> volta para 56
+        activity.setText("Nome do salão", "a".repeat(56) + "👨\u200D💈")
+        assertEquals("a".repeat(56), activity.editableText("Nome do salão"))
+
+        // 2) Bandeira (Regional Indicator pair): 🇧🇷 (4 UTF-16) em 57 + 4 = 61 -> volta para 57
+        activity.setText("Nome do salão", "a".repeat(57) + "🇧🇷")
+        assertEquals("a".repeat(57), activity.editableText("Nome do salão"))
+
+        // 3) Tom de pele: 👩🏽 (4 UTF-16) em 57 + 4 = 61 -> volta para 57
+        activity.setText("Nome do salão", "a".repeat(57) + "👩🏽")
+        assertEquals("a".repeat(57), activity.editableText("Nome do salão"))
+
+        // 4) Marca combinante NFD: e + U+0301 (2 UTF-16) em 58 + 2 = 60 -> volta para 58
+        activity.setText("Nome do salão", "a".repeat(58) + "e\u0301")
+        assertEquals("a".repeat(58), activity.editableText("Nome do salão"))
+
+        // 5) Seletor de variação: ✂️ (2 UTF-16) em 58 + 2 = 60 -> volta para 58
+        activity.setText("Nome do salão", "a".repeat(58) + "✂️")
+        assertEquals("a".repeat(58), activity.editableText("Nome do salão"))
+
+        // Cabe inteiro dentro do limite de 59 UTF-16
+        val inteiro = "Salão 👨\u200D💈 🇧🇷 👩🏽 e\u0301 ✂️"
+        activity.setText("Nome do salão", inteiro)
+        assertEquals(inteiro, activity.editableText("Nome do salão"))
+
+        val exato59 = "a".repeat(54) + "👨\u200D💈"
+        activity.setText("Nome do salão", exato59)
+        assertEquals(exato59, activity.editableText("Nome do salão"))
+    }
 }

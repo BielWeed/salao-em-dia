@@ -495,9 +495,8 @@ fun SettingsPanel(
                         value = businessName,
                         onValueChange = {
                             businessNameTouched = true
-                            // Mesmo cuidado de normalizeBusinessName: não corta emoji ao meio no limite.
-                            businessName = it.take(BUSINESS_NAME_MAX_LENGTH)
-                                .let { cut -> if (cut.isNotEmpty() && cut.last().isHighSurrogate()) cut.dropLast(1) else cut }
+                            // Corta no limite UTF-16 sem partir cluster de grafema (ZWJ, bandeira, tom de pele, acento, \uFE0F).
+                            businessName = takeGraphemeClustersUpTo(it, BUSINESS_NAME_MAX_LENGTH)
                             businessNameFeedback = ""
                         },
                         label = { Text("Nome do salão") },
@@ -1210,3 +1209,66 @@ private fun UnsavedChangesHint() {
         color = MaterialTheme.colorScheme.onPrimaryContainer,
     )
 }
+
+/**
+ * Corta [text] em fronteiras de cluster de grafema até o teto [maxUtf16Length] de unidades UTF-16,
+ * preservando pares substitutos, marcas combinantes, seletores de variação, tons de pele, tags,
+ * sequências com ZWJ e pares de Regional Indicator em Kotlin puro.
+ */
+internal fun takeGraphemeClustersUpTo(text: String, maxUtf16Length: Int): String {
+    if (maxUtf16Length <= 0 || text.isEmpty()) return ""
+    if (text.length <= maxUtf16Length) return text
+    var end = 0
+    while (end < text.length) {
+        val nextEnd = nextGraphemeClusterEnd(text, end)
+        if (nextEnd > maxUtf16Length) break
+        end = nextEnd
+    }
+    return text.substring(0, end)
+}
+
+private fun nextGraphemeClusterEnd(text: String, start: Int): Int {
+    val firstCp = Character.codePointAt(text, start)
+    var end = start + Character.charCount(firstCp)
+    if (firstCp == '\r'.code && end < text.length && text[end] == '\n') {
+        return end + 1
+    }
+    if (isRegionalIndicator(firstCp) && end < text.length) {
+        val secondCp = Character.codePointAt(text, end)
+        if (isRegionalIndicator(secondCp)) {
+            end += Character.charCount(secondCp)
+        }
+    }
+    while (end < text.length) {
+        val cp = Character.codePointAt(text, end)
+        when {
+            isGraphemeExtender(cp) -> end += Character.charCount(cp)
+            cp == 0x200D -> {
+                end += 1
+                if (end < text.length) {
+                    val joined = Character.codePointAt(text, end)
+                    if (joined != 0x200D) {
+                        end += Character.charCount(joined)
+                    }
+                }
+            }
+            else -> break
+        }
+    }
+    return end
+}
+
+private fun isRegionalIndicator(codePoint: Int): Boolean =
+    codePoint in 0x1F1E6..0x1F1FF
+
+private fun isGraphemeExtender(codePoint: Int): Boolean =
+    when (Character.getType(codePoint)) {
+        Character.NON_SPACING_MARK.toInt(),
+        Character.COMBINING_SPACING_MARK.toInt(),
+        Character.ENCLOSING_MARK.toInt(),
+        -> true
+        else -> codePoint in 0xFE00..0xFE0F ||
+            codePoint in 0xE0100..0xE01EF ||
+            codePoint in 0x1F3FB..0x1F3FF ||
+            codePoint in 0xE0020..0xE007F
+    }
