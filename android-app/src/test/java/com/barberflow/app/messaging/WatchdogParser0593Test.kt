@@ -14,6 +14,7 @@ import java.security.MessageDigest
 import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.After
@@ -272,7 +273,7 @@ class WatchdogParser0593Test {
         }
     }
 
-    @Test fun `RobotDiary report keeps metrics and events consistent under concurrent writes`() {
+    @Test(timeout = 30_000) fun `RobotDiary report keeps metrics and events consistent under concurrent writes`() {
         val diary = RobotDiary(context, now = { 3_600_000L })
         val started = CountDownLatch(1)
         val finished = AtomicBoolean(false)
@@ -293,12 +294,13 @@ class WatchdogParser0593Test {
             } finally {
                 finished.set(true)
             }
-        }, "diary-writer-test")
+        }, "diary-writer-test").apply { isDaemon = true }
         writer.start()
-        started.await()
         try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
             var checks = 0
-            while (!finished.get() || checks < 20) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+            while ((!finished.get() || checks < 20) && System.nanoTime() < deadline) {
                 val lines = diary.report(null, ZoneId.of("UTC"))
                 assertFalse("report nunca deve cair em indisponível", lines.contains("Diário indisponível"))
                 val replyMatch = requireNotNull(replyRegex.matchEntire(lines[0])) { "linha de respostas inválida: ${lines[0]}" }
@@ -339,6 +341,7 @@ class WatchdogParser0593Test {
         } finally {
             writer.join(5_000L)
         }
+        assertTrue("writer deve concluir dentro do prazo", finished.get())
         assertFalse("thread gravadora não deve ficar viva", writer.isAlive)
         assertNull("erro inesperado na thread gravadora", writerError.get())
         assertTrue(diary.report(null, ZoneId.of("UTC"))[0].startsWith("Respostas medidas: 200; média 5 s; maior 5 s; até 30 s 200,"))

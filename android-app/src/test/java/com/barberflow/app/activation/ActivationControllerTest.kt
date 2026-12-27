@@ -10,6 +10,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -451,7 +452,7 @@ class ActivationControllerTest {
 
     // ---- concorrência ----
 
-    @Test fun cancellingDuringWrite_stillPublishesActivation() = runBlocking {
+    @Test(timeout = 30_000) fun cancellingDuringWrite_stillPublishesActivation() = runBlocking {
         val writeStarted = java.util.concurrent.CountDownLatch(1)
         val releaseWrite = java.util.concurrent.CountDownLatch(1)
         val store = object : ActivationStore {
@@ -459,7 +460,9 @@ class ActivationControllerTest {
             override fun read(): String? = value
             override fun write(value: String) {
                 writeStarted.countDown()
-                releaseWrite.await()
+                check(releaseWrite.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                    "tempo esgotado aguardando liberação de write"
+                }
                 this.value = value
             }
             override fun clear() { value = null }
@@ -467,10 +470,13 @@ class ActivationControllerTest {
         val c = controller(store)
         c.initialize()
         val job = launch(Dispatchers.Default) { c.activate(validToken()) }
-        assertTrue(writeStarted.await(10, java.util.concurrent.TimeUnit.SECONDS))
-        job.cancel() // tela girou / barbeiro saiu enquanto o arquivo era gravado
-        releaseWrite.countDown()
-        job.join()
+        try {
+            assertTrue(writeStarted.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            job.cancel() // tela girou / barbeiro saiu enquanto o arquivo era gravado
+        } finally {
+            releaseWrite.countDown()
+        }
+        withTimeout(10_000L) { job.join() }
         assertTrue("o arquivo foi gravado: o processo tem de enxergar a ativação", c.view().automationAllowed)
     }
 

@@ -347,18 +347,23 @@ class DanoNoBancoBordasTest {
 
     @Test fun `apagar tudo nao leva o que nasceu durante a propria limpeza`() = runBlocking {
         val executor = Executors.newSingleThreadExecutor()
-        plantarGuardado("barber-flow.db.danificado-1000")
-        // O executor de transação roda depois de a limpeza começar: é o "nasceu no meio".
-        val db = Room.databaseBuilder(context, AppDatabase::class.java, "barber-flow.db")
-            .setQueryExecutor(executor)
-            .setTransactionExecutor { tarefa -> plantarGuardado("barber-flow.db.danificado-2000"); executor.execute(tarefa) }
-            .build().also { aberto = it }
+        try {
+            plantarGuardado("barber-flow.db.danificado-1000")
+            // O executor de transação roda depois de a limpeza começar: é o "nasceu no meio".
+            val db = Room.databaseBuilder(context, AppDatabase::class.java, "barber-flow.db")
+                .setQueryExecutor(executor)
+                .setTransactionExecutor { tarefa -> plantarGuardado("barber-flow.db.danificado-2000"); executor.execute(tarefa) }
+                .build().also { aberto = it }
 
-        LocalDataTransfer(db).erase(context)
+            LocalDataTransfer(db).erase(context)
 
-        assertEquals(listOf("barber-flow.db.danificado-2000"), nomesGuardados())
-        assertFalse(File(principal.parentFile, "barber-flow.db.danificado-1000").exists())
-        executor.shutdown()
+            assertEquals(listOf("barber-flow.db.danificado-2000"), nomesGuardados())
+            assertFalse(File(principal.parentFile, "barber-flow.db.danificado-1000").exists())
+        } finally {
+            runCatching { aberto?.close() }
+            aberto = null
+            executor.shutdownNow()
+        }
     }
 
     @Test fun `prepararRecuperacao conclui guarda pendente com destino ocupado e atualiza a marca`() {

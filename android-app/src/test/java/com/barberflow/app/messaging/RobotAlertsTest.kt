@@ -330,19 +330,31 @@ class RobotAlertsTest {
         assertEquals(secondResume, RobotWatchState(context).activeAlertResumeAt)
     }
 
-    @Test fun `many threads asking for the same alert at once ring exactly once`() {
+    @Test(timeout = 30_000) fun `many threads asking for the same alert at once ring exactly once`() {
         val gate = java.util.concurrent.CountDownLatch(1)
         val rang = java.util.concurrent.atomic.AtomicInteger()
         val posts = java.util.concurrent.atomic.AtomicInteger()
-        val threads = List(12) {
-            Thread {
-                val alerts = RobotAlerts(context, now = { clock }, zone = { saoPaulo }, notifier = { _, _ -> posts.incrementAndGet() })
-                gate.await()
-                if (alerts.raise(RobotAlertKind.DESCONECTADO)) rang.incrementAndGet()
-            }.apply { start() }
+        val threads = mutableListOf<Thread>()
+        val travadas: List<Thread>
+        try {
+            repeat(12) {
+                threads += Thread {
+                    val alerts = RobotAlerts(context, now = { clock }, zone = { saoPaulo }, notifier = { _, _ -> posts.incrementAndGet() })
+                    if (!gate.await(5, java.util.concurrent.TimeUnit.SECONDS)) return@Thread
+                    if (alerts.raise(RobotAlertKind.DESCONECTADO)) rang.incrementAndGet()
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+            gate.countDown()
+            threads.forEach { it.join(10_000) }
+            travadas = threads.filter { it.isAlive }
+        } finally {
+            gate.countDown()
+            threads.filter { it.isAlive }.forEach { it.interrupt() }
         }
-        gate.countDown()
-        threads.forEach { it.join(10_000) }
+        assertTrue("nenhuma thread deve permanecer viva após join", travadas.isEmpty())
         assertEquals("só uma chamada entregou", 1, rang.get())
         assertEquals("e o sistema recebeu um aviso só", 1, posts.get())
     }
