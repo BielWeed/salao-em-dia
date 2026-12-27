@@ -15,7 +15,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 
 @RunWith(RobolectricTestRunner::class)
@@ -549,5 +551,140 @@ class BookingStoreTest {
         assertTrue(store.reschedule("b", t1, t1 + duration, "explicit-op"))
         assertTrue(store.reschedule("b", t1, t1 + duration, "explicit-op"))
         assertEquals(1, db.dao().auditEvents().first().count { it.kind == "RESCHEDULED" && it.appointmentId == "b" })
+    }
+
+    @Test fun `reserve and reschedule accept 23_30 to 00_30 across sunday to monday and year rollover`() = runBlocking {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val sixtyMin = 60 * 60_000L
+        db.dao().saveService(ServiceEntity("night", "Atendimento Noturno", 60, 8000))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "night"))
+
+        val sunday = LocalDate.of(2026, 12, 20)
+        val monday = LocalDate.of(2026, 12, 21)
+        assertEquals(7, sunday.dayOfWeek.value)
+        assertEquals(1, monday.dayOfWeek.value)
+        db.dao().saveWorkingHours(WorkingHoursEntity("sun-late", "barber", 7, 22 * 60, 24 * 60))
+        db.dao().saveWorkingHours(WorkingHoursEntity("mon-early", "barber", 1, 0, 2 * 60))
+
+        val sun2330 = LocalDateTime.of(sunday, LocalTime.of(23, 30)).atZone(zone).toInstant().toEpochMilli()
+        val sun2230 = LocalDateTime.of(sunday, LocalTime.of(22, 30)).atZone(zone).toInstant().toEpochMilli()
+        val appt = AppointmentEntity("sun-mon", "client", "barber", "night", sun2330, sun2330 + sixtyMin, "CONFIRMED")
+        assertTrue(store.reserve(appt))
+        assertTrue("retry idempotente noturno", store.reserve(appt))
+        assertEquals(1, db.dao().overlapCount("barber", sun2330, sun2330 + sixtyMin))
+
+        // Concorrência no mesmo horário cruzando a meia-noite aceita só um.
+        val concurrentStart = LocalDateTime.of(sunday, LocalTime.of(23, 45)).atZone(zone).toInstant().toEpochMilli()
+        val sunBase = LocalDateTime.of(sunday, LocalTime.of(23, 30)).atZone(zone).toInstant().toEpochMilli()
+        assertTrue(store.cancel("sun-mon"))
+        val race = (1..6).map { idx ->
+            async {
+                store.reserve(
+                    AppointmentEntity("race-$idx", "client", "barber", "night", sunBase, sunBase + sixtyMin, "CONFIRMED"),
+                )
+            }
+        }.awaitAll()
+        assertEquals(1, race.count { it })
+        val winnerId = race.indexOfFirst { it } + 1
+        assertTrue(store.cancel("race-$winnerId"))
+
+        // Remarcar de 22:30 para 23:30-00:30 (dom -> seg) funciona.
+        assertTrue(store.reserve(AppointmentEntity("move-night", "client", "barber", "night", sun2230, sun2230 + sixtyMin, "CONFIRMED")))
+        assertTrue(store.reschedule("move-night", concurrentStart, concurrentStart + sixtyMin, operationId = "op-sun-mon"))
+        assertEquals(concurrentStart, db.dao().appointment("move-night")?.startsAtEpochMs)
+
+        // Exceder o fim da janela de D+1 é recusado.
+        val mon0130 = LocalDateTime.of(monday, LocalTime.of(1, 30)).atZone(zone).toInstant().toEpochMilli()
+        assertFalse(store.reserve(AppointmentEntity("past-end", "client", "barber", "night", mon0130, mon0130 + sixtyMin, "CONFIRMED")))
+
+        // Virada de ano (31/12/2026 quinta -> 01/01/2027 sexta).
+        val nye = LocalDate.of(2026, 12, 31)
+        val nyd = LocalDate.of(2027, 1, 1)
+        db.dao().saveWorkingHours(WorkingHoursEntity("nye-late", "barber", nye.dayOfWeek.value, 23 * 60 + 30, 24 * 60))
+        db.dao().saveWorkingHours(WorkingHoursEntity("nyd-early", "barber", nyd.dayOfWeek.value, 0, 30))
+        val nye2330 = LocalDateTime.of(nye, LocalTime.of(23, 30)).atZone(zone).toInstant().toEpochMilli()
+        assertTrue(store.reserve(AppointmentEntity("nye-ok", "client", "barber", "night", nye2330, nye2330 + sixtyMin, "CONFIRMED")))
+        assertTrue(store.cancel("nye-ok"))
+        // 23:30-00:30 cabe exato; 23:45-00:45 passa de 00:30 e deve ser recusado.
+        val nye2345 = LocalDateTime.of(nye, LocalTime.of(23, 45)).atZone(zone).toInstant().toEpochMilli()
+        assertFalse(store.reserve(AppointmentEntity("nye-over", "client", "barber", "night", nye2345, nye2345 + sixtyMin, "CONFIRMED")))
+    }
+
+    @Test fun `reserve and reschedule reject overnight crossing when next day has block, confirmed booking, or gap`() = runBlocking {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val sixtyMin = 60 * 60_000L
+        db.dao().saveService(ServiceEntity("night", "Atendimento Noturno", 60, 8000))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "night"))
+
+        val sunday = LocalDate.of(2026, 12, 20)
+        val monday = LocalDate.of(2026, 12, 21)
+        db.dao().saveWorkingHours(WorkingHoursEntity("sun-late", "barber", 7, 22 * 60, 24 * 60))
+        db.dao().saveWorkingHours(WorkingHoursEntity("mon-early", "barber", 1, 0, 2 * 60))
+
+        val sun2200 = LocalDateTime.of(sunday, LocalTime.of(22, 0)).atZone(zone).toInstant().toEpochMilli()
+        val sun2330 = LocalDateTime.of(sunday, LocalTime.of(23, 30)).atZone(zone).toInstant().toEpochMilli()
+        val mon0000 = LocalDateTime.of(monday, LocalTime.of(0, 0)).atZone(zone).toInstant().toEpochMilli()
+        val mon0015 = LocalDateTime.of(monday, LocalTime.of(0, 15)).atZone(zone).toInstant().toEpochMilli()
+        val mon0030 = LocalDateTime.of(monday, LocalTime.of(0, 30)).atZone(zone).toInstant().toEpochMilli()
+        val mon0100 = LocalDateTime.of(monday, LocalTime.of(1, 0)).atZone(zone).toInstant().toEpochMilli()
+        val mon0115 = LocalDateTime.of(monday, LocalTime.of(1, 15)).atZone(zone).toInstant().toEpochMilli()
+
+        assertTrue(store.reserve(AppointmentEntity("daytime-seed", "client", "barber", "night", sun2200, sun2200 + sixtyMin, "CONFIRMED")))
+
+        // Bloqueio em D+1 (00:15-01:00) recusa reserve e reschedule para 23:30-00:30.
+        db.dao().saveTimeBlock(TimeBlockEntity("mon-blk", "barber", mon0015, mon0100, "Manutenção"))
+        assertFalse(store.reserve(AppointmentEntity("hit-blk", "client", "barber", "night", sun2330, sun2330 + sixtyMin, "CONFIRMED")))
+        assertFalse(store.reschedule("daytime-seed", sun2330, sun2330 + sixtyMin, operationId = "op-hit-blk"))
+        db.dao().deleteTimeBlock("mon-blk")
+
+        // CONFIRMED em D+1 (00:15-01:15) recusa reserve e reschedule para 23:30-00:30.
+        db.dao().insertAppointment(AppointmentEntity("mon-conf", "client", "barber", "night", mon0015, mon0115, "CONFIRMED"))
+        assertFalse(store.reserve(AppointmentEntity("hit-conf", "client", "barber", "night", sun2330, sun2330 + sixtyMin, "CONFIRMED")))
+        assertFalse(store.reschedule("daytime-seed", sun2330, sun2330 + sixtyMin, operationId = "op-hit-conf"))
+
+        // CANCELLED em D+1 não bloqueia; adjacente (00:30-01:30) também não bloqueia.
+        assertTrue(store.cancel("mon-conf"))
+        db.dao().saveTimeBlock(TimeBlockEntity("mon-adj-blk", "barber", mon0030, mon0100, "Depois"))
+        assertTrue(store.reserve(AppointmentEntity("ok-after-cancel", "client", "barber", "night", sun2330, sun2330 + sixtyMin, "CONFIRMED")))
+        assertTrue(store.cancel("ok-after-cancel"))
+        db.dao().deleteTimeBlock("mon-adj-blk")
+
+        // Bloqueio 00:00-00:30 em D+1 também recusa.
+        db.dao().saveTimeBlock(TimeBlockEntity("mon-head-blk", "barber", mon0000, mon0030, "Fechado"))
+        assertFalse(store.reserve(AppointmentEntity("hit-head-blk", "client", "barber", "night", sun2330, sun2330 + sixtyMin, "CONFIRMED")))
+        db.dao().deleteTimeBlock("mon-head-blk")
+
+        // Lacuna antes da meia-noite (22:00-23:45 + 00:00-02:00) recusa.
+        db.dao().deleteWorkingHours("sun-late")
+        db.dao().saveWorkingHours(WorkingHoursEntity("sun-gap", "barber", 7, 22 * 60, 23 * 60 + 45))
+        assertFalse(store.reserve(AppointmentEntity("gap-before", "client", "barber", "night", sun2330, sun2330 + sixtyMin, "CONFIRMED")))
+        assertFalse(store.reschedule("daytime-seed", sun2330, sun2330 + sixtyMin, operationId = "op-gap-before"))
+
+        // Lacuna depois da meia-noite (22:00-24:00 + 00:15-02:00) recusa.
+        db.dao().deleteWorkingHours("sun-gap")
+        db.dao().saveWorkingHours(WorkingHoursEntity("sun-late", "barber", 7, 22 * 60, 24 * 60))
+        db.dao().deleteWorkingHours("mon-early")
+        db.dao().saveWorkingHours(WorkingHoursEntity("mon-gap", "barber", 1, 15, 2 * 60))
+        assertFalse(store.reserve(AppointmentEntity("gap-after", "client", "barber", "night", sun2330, sun2330 + sixtyMin, "CONFIRMED")))
+        assertFalse(store.reschedule("daytime-seed", sun2330, sun2330 + sixtyMin, operationId = "op-gap-after"))
+    }
+
+    @Test fun `reserve ending exactly at midnight needs no next day hours and rejects missing day D hours`() = runBlocking {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val thirtyMin = 30 * 60_000L
+        val sixtyMin = 60 * 60_000L
+        db.dao().saveService(ServiceEntity("night60", "Corte + Barba", 60, 7000))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "night60"))
+
+        val sunday = LocalDate.of(2026, 12, 20)
+        db.dao().saveWorkingHours(WorkingHoursEntity("sun-only", "barber", 7, 23 * 60 + 30, 24 * 60))
+        val sun2330 = LocalDateTime.of(sunday, LocalTime.of(23, 30)).atZone(zone).toInstant().toEpochMilli()
+        assertTrue(store.reserve(AppointmentEntity("ends-midnight", "client", "barber", "cut", sun2330, sun2330 + thirtyMin, "CONFIRMED")))
+        assertFalse(store.reserve(AppointmentEntity("cross-no-d1", "client", "barber", "night60", sun2330, sun2330 + sixtyMin, "CONFIRMED")))
+
+        // Sem expediente em D (só D+1) também recusa mesmo cruzando para D+1.
+        db.dao().deleteWorkingHours("sun-only")
+        db.dao().saveWorkingHours(WorkingHoursEntity("mon-only", "barber", 1, 0, 2 * 60))
+        assertFalse(store.reserve(AppointmentEntity("no-d", "client", "barber", "night60", sun2330, sun2330 + sixtyMin, "CONFIRMED")))
     }
 }

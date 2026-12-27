@@ -8,10 +8,16 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 
+private const val MINUTES_PER_DAY = 1440
+
 /**
  * Filtra as janelas de expediente de [professionalId] no dia da semana de [date] e funde
  * janelas contíguas ou sobrepostas (`start <= previousEnd`), devolvendo os intervalos
  * `[fromEpochMs, untilEpochMs)` ordenados no fuso [zone].
+ *
+ * Se a última janela fundida de [date] terminar em `1440` (`24:00`) e a primeira janela fundida de
+ * `date.plusDays(1)` começar em `0` (`00:00`), estende a última janela de [date] até o fim dessa
+ * primeira janela de `D+1` no fuso [zone] (preservando precisão em DST).
  */
 internal fun mergedWorkingHourEpochRanges(
     workingHours: List<WorkingHoursEntity>,
@@ -23,7 +29,15 @@ internal fun mergedWorkingHourEpochRanges(
     val dayOfWeek = date.dayOfWeek.value
     val filtered = workingHours.filter { it.professionalId == professionalId && it.dayOfWeek == dayOfWeek }
     if (filtered.isEmpty()) return emptyList()
-    return minuteRangesToMergedEpochRanges(mergeMinuteRanges(filtered), date, zone)
+    val mergedMinutes = mergeMinuteRanges(filtered)
+    val nextDayMergedMinutes = if (mergedMinutes.lastOrNull()?.second == MINUTES_PER_DAY) {
+        val nextDayOfWeek = date.plusDays(1).dayOfWeek.value
+        val nextFiltered = workingHours.filter { it.professionalId == professionalId && it.dayOfWeek == nextDayOfWeek }
+        if (nextFiltered.isEmpty()) emptyList() else mergeMinuteRanges(nextFiltered)
+    } else {
+        emptyList()
+    }
+    return minuteRangesToMergedEpochRanges(mergedMinutes, date, zone, nextDayMergedMinutes)
 }
 
 private fun mergeMinuteRanges(hours: List<WorkingHoursEntity>): List<Pair<Int, Int>> {
@@ -44,6 +58,7 @@ private fun minuteRangesToMergedEpochRanges(
     mergedMinutes: List<Pair<Int, Int>>,
     date: LocalDate,
     zone: ZoneId,
+    nextDayMergedMinutes: List<Pair<Int, Int>> = emptyList(),
 ): List<Pair<Long, Long>> {
     val epochRanges = mergedMinutes
         .mapNotNull { (startMinute, endMinute) ->
@@ -68,6 +83,31 @@ private fun minuteRangesToMergedEpochRanges(
             mergedEpoch[mergedEpoch.lastIndex] = last.first to maxOf(last.second, range.second)
         } else {
             mergedEpoch.add(range)
+        }
+    }
+
+    val lastMinutes = mergedMinutes.lastOrNull()
+    val firstNextMinutes = nextDayMergedMinutes.firstOrNull()
+    if (mergedEpoch.isNotEmpty() &&
+        lastMinutes != null &&
+        lastMinutes.first < lastMinutes.second &&
+        lastMinutes.second == MINUTES_PER_DAY &&
+        firstNextMinutes != null &&
+        firstNextMinutes.first == 0 &&
+        firstNextMinutes.second > 0
+    ) {
+        val nextDate = date.plusDays(1)
+        val nextDayStartEpochMs = nextDate.atStartOfDay(zone).toInstant().toEpochMilli()
+        val lastEpoch = mergedEpoch.last()
+        if (lastEpoch.second == nextDayStartEpochMs) {
+            val extendedUntil = nextDate.atStartOfDay()
+                .plusMinutes(firstNextMinutes.second.toLong())
+                .atZone(zone)
+                .toInstant()
+                .toEpochMilli()
+            if (extendedUntil > lastEpoch.second) {
+                mergedEpoch[mergedEpoch.lastIndex] = lastEpoch.first to extendedUntil
+            }
         }
     }
     return mergedEpoch
@@ -161,10 +201,12 @@ private inline fun scanDaySlots(
     val mergedEnds = busy.mergedEnds
     val busySize = busy.size
     val hasDegenerate = busy.degenerateStarts.isNotEmpty()
+    val nextDayStartEpochMs = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
     val firstStart = maxOf(dayWindows.first().first, nowEpochMs)
     var busyIndex = if (busySize > 0) busy.firstEndingAfter(firstStart) else 0
 
     for ((from, until) in dayWindows) {
+        if (from >= nextDayStartEpochMs) break
         if (until - from < durationMs) continue
         var start = if (from > nowEpochMs) {
             from
@@ -174,6 +216,7 @@ private inline fun scanDaySlots(
             from + steps * durationMs
         }
         while (until - start >= durationMs) {
+            if (start >= nextDayStartEpochMs) break
             val end = start + durationMs
             while (busyIndex < busySize && mergedEnds[busyIndex] <= start) {
                 busyIndex++
@@ -247,6 +290,21 @@ internal class FreeSlotsIndex(
         }
     }
 
+    private fun dayWindowsFor(
+        date: LocalDate,
+        zone: ZoneId,
+        professionalId: String,
+    ): List<Pair<Long, Long>> {
+        val byDay = workingMinutesByProfAndDay[professionalId] ?: return emptyList()
+        val mergedMinutes = byDay[date.dayOfWeek.value] ?: return emptyList()
+        val nextDayMergedMinutes = if (mergedMinutes.lastOrNull()?.second == MINUTES_PER_DAY) {
+            byDay[date.plusDays(1).dayOfWeek.value].orEmpty()
+        } else {
+            emptyList()
+        }
+        return minuteRangesToMergedEpochRanges(mergedMinutes, date, zone, nextDayMergedMinutes)
+    }
+
     fun freeSlots(
         date: LocalDate,
         durationMs: Long,
@@ -256,9 +314,7 @@ internal class FreeSlotsIndex(
         excludedStartEpochMs: Long? = null,
     ): List<LocalTime> {
         if (durationMs <= 0L || professionalId.isBlank()) return emptyList()
-        val mergedMinutes = workingMinutesByProfAndDay[professionalId]?.get(date.dayOfWeek.value)
-            ?: return emptyList()
-        val dayWindows = minuteRangesToMergedEpochRanges(mergedMinutes, date, zone)
+        val dayWindows = dayWindowsFor(date, zone, professionalId)
         if (dayWindows.isEmpty()) return emptyList()
         val busy = busyByProfessional[professionalId] ?: BusySchedule.EMPTY
         val result = mutableListOf<LocalTime>()
@@ -280,9 +336,7 @@ internal class FreeSlotsIndex(
         excludedStartEpochMs: Long? = null,
     ): Boolean {
         if (durationMs <= 0L || professionalId.isBlank()) return false
-        val mergedMinutes = workingMinutesByProfAndDay[professionalId]?.get(date.dayOfWeek.value)
-            ?: return false
-        val dayWindows = minuteRangesToMergedEpochRanges(mergedMinutes, date, zone)
+        val dayWindows = dayWindowsFor(date, zone, professionalId)
         if (dayWindows.isEmpty()) return false
         val busy = busyByProfessional[professionalId] ?: BusySchedule.EMPTY
         var found = false
@@ -299,8 +353,11 @@ internal class FreeSlotsIndex(
  * para um serviço de duração [durationMs], sem depender de DAO, relógio do sistema ou Compose.
  *
  * Regras aplicadas (espelhando `BookingStore` e `PersistentConversationCoordinator`):
- * - Considera apenas janelas de [workingHours] de [professionalId] cujo `dayOfWeek` coincide com
+ * - Considera janelas de [workingHours] de [professionalId] cujo `dayOfWeek` coincide com
  *   `date.dayOfWeek.value` (ISO: 1=segunda .. 7=domingo), fundindo janelas contíguas ou sobrepostas.
+ *   Quando a última janela fundida de [date] termina em `24:00` (`1440`) e a primeira de
+ *   `date.plusDays(1)` começa em `00:00` (`0`), elas são fundidas para acomodar atendimentos que
+ *   atravessam a meia-noite, emitindo apenas horários de início em [date].
  * - Em cada janela `[from, until]`, percorre candidatos a partir de `from` em passos de [durationMs]
  *   enquanto o atendimento couber inteiro na janela (`start + durationMs <= until`).
  * - Exige horário estritamente futuro (`start > nowEpochMs`).

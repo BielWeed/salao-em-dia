@@ -188,4 +188,176 @@ class EncaixeParityTest {
         assertEquals(EncaixeResultado.Ok, verdict)
         assertTrue(stored)
     }
+
+    @Test fun `overnight continuous shift agrees between encaixeValido and BookingStore reserve across midnight`() = runBlocking {
+        val sunday = restDay
+        val monday = sunday.plusDays(1)
+        assertEquals(7, sunday.dayOfWeek.value)
+        assertEquals(1, monday.dayOfWeek.value)
+        val sixtyMin = 60 * 60_000L
+        db.dao().saveService(ServiceEntity("night60", "Pacote Noturno", 60, 8_000L))
+        db.dao().saveProfessional(ProfessionalEntity("barber-night", "Bruno"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber-night", "night60"))
+        db.dao().saveWorkingHours(WorkingHoursEntity("night-sun", "barber-night", 7, 22 * 60, 24 * 60))
+        db.dao().saveWorkingHours(WorkingHoursEntity("night-mon", "barber-night", 1, 0, 2 * 60))
+
+        // Em D+1: cancelado 00:00-00:30 (não bloqueia) e confirmado 00:30-01:00 (bloqueia a partir de 23:35).
+        db.dao().insertAppointment(
+            AppointmentEntity(
+                "night-cancelled",
+                "client",
+                "barber-night",
+                "night60",
+                epochMs(monday, LocalTime.of(0, 0)),
+                epochMs(monday, LocalTime.of(0, 30)),
+                "CANCELLED",
+            ),
+        )
+        db.dao().insertAppointment(
+            AppointmentEntity(
+                "night-confirmed",
+                "client",
+                "barber-night",
+                "night60",
+                epochMs(monday, LocalTime.of(0, 30)),
+                epochMs(monday, LocalTime.of(1, 0)),
+                "CONFIRMED",
+            ),
+        )
+        // Bloqueio 00:15-00:25 em D+1: 23:15 termina em 00:15 (Ok); 23:20..23:55 cruzam NaFolga.
+        db.dao().saveTimeBlock(
+            TimeBlockEntity(
+                "night-block",
+                "barber-night",
+                epochMs(monday, LocalTime.of(0, 15)),
+                epochMs(monday, LocalTime.of(0, 25)),
+                "Pausa madrugada",
+            ),
+        )
+
+        val verdictsSeen = mutableSetOf<EncaixeResultado>()
+        var minute = 21 * 60 + 30
+        while (minute <= 23 * 60 + 55) {
+            val time = LocalTime.of(minute / 60, minute % 60)
+            val verdict = encaixeValido(
+                date = sunday,
+                start = time,
+                durationMs = sixtyMin,
+                nowEpochMs = longAgo,
+                zone = zone,
+                workingHours = db.dao().workingHours().first(),
+                blocks = db.dao().timeBlocks().first(),
+                appointments = db.dao().appointments().first(),
+                professionalId = "barber-night",
+            )
+            val start = epochMs(sunday, time)
+            val id = "night-probe-$time"
+            val stored = store.reserve(
+                AppointmentEntity(id, "client", "barber-night", "night60", start, start + sixtyMin, "CONFIRMED"),
+            )
+            assertEquals(
+                "overnight $sunday $time: tela=$verdict banco=$stored",
+                verdict == EncaixeResultado.Ok,
+                stored,
+            )
+            verdictsSeen += verdict
+            if (stored) assertTrue(store.cancel(id))
+            minute += 5
+        }
+        assertTrue(
+            "motivos esperados na fase com bloqueio: $verdictsSeen",
+            verdictsSeen.containsAll(listOf(EncaixeResultado.Ok, EncaixeResultado.ForaDoExpediente, EncaixeResultado.NaFolga)),
+        )
+
+        // Sem o bloqueio, 23:30-00:30 é Ok (adjacente ao confirmado 00:30-01:00) e 23:35-00:35 é Conflito.
+        db.dao().deleteTimeBlock("night-block")
+        val check2330 = encaixeValido(
+            date = sunday,
+            start = LocalTime.of(23, 30),
+            durationMs = sixtyMin,
+            nowEpochMs = longAgo,
+            zone = zone,
+            workingHours = db.dao().workingHours().first(),
+            blocks = db.dao().timeBlocks().first(),
+            appointments = db.dao().appointments().first(),
+            professionalId = "barber-night",
+        )
+        val start2330 = epochMs(sunday, LocalTime.of(23, 30))
+        assertEquals(EncaixeResultado.Ok, check2330)
+        assertTrue(
+            store.reserve(AppointmentEntity("night-2330", "client", "barber-night", "night60", start2330, start2330 + sixtyMin, "CONFIRMED")),
+        )
+        assertTrue(store.cancel("night-2330"))
+
+        val check2335 = encaixeValido(
+            date = sunday,
+            start = LocalTime.of(23, 35),
+            durationMs = sixtyMin,
+            nowEpochMs = longAgo,
+            zone = zone,
+            workingHours = db.dao().workingHours().first(),
+            blocks = db.dao().timeBlocks().first(),
+            appointments = db.dao().appointments().first(),
+            professionalId = "barber-night",
+        )
+        val start2335 = epochMs(sunday, LocalTime.of(23, 35))
+        assertEquals(EncaixeResultado.Conflito, check2335)
+        assertEquals(
+            false,
+            store.reserve(AppointmentEntity("night-2335", "client", "barber-night", "night60", start2335, start2335 + sixtyMin, "CONFIRMED")),
+        )
+    }
+
+    @Test fun `overnight gaps are rejected by both encaixeValido and BookingStore reserve`() = runBlocking {
+        val sunday = restDay
+        val sixtyMin = 60 * 60_000L
+        db.dao().saveService(ServiceEntity("night60", "Pacote Noturno", 60, 8_000L))
+        db.dao().saveProfessional(ProfessionalEntity("barber-gap", "Lia"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber-gap", "night60"))
+
+        val crossTime = LocalTime.of(23, 30)
+        val start = epochMs(sunday, crossTime)
+
+        // Lacuna antes da meia-noite: 22:00-23:45 + 00:00-02:00.
+        db.dao().saveWorkingHours(WorkingHoursEntity("gap-sun-1", "barber-gap", 7, 22 * 60, 23 * 60 + 45))
+        db.dao().saveWorkingHours(WorkingHoursEntity("gap-mon-1", "barber-gap", 1, 0, 2 * 60))
+        val verdictBefore = encaixeValido(
+            date = sunday,
+            start = crossTime,
+            durationMs = sixtyMin,
+            nowEpochMs = longAgo,
+            zone = zone,
+            workingHours = db.dao().workingHours().first(),
+            blocks = db.dao().timeBlocks().first(),
+            appointments = db.dao().appointments().first(),
+            professionalId = "barber-gap",
+        )
+        assertEquals(EncaixeResultado.ForaDoExpediente, verdictBefore)
+        assertEquals(
+            false,
+            store.reserve(AppointmentEntity("gap-1", "client", "barber-gap", "night60", start, start + sixtyMin, "CONFIRMED")),
+        )
+
+        // Lacuna depois da meia-noite: 22:00-24:00 + 00:15-02:00.
+        db.dao().deleteWorkingHours("gap-sun-1")
+        db.dao().deleteWorkingHours("gap-mon-1")
+        db.dao().saveWorkingHours(WorkingHoursEntity("gap-sun-2", "barber-gap", 7, 22 * 60, 24 * 60))
+        db.dao().saveWorkingHours(WorkingHoursEntity("gap-mon-2", "barber-gap", 1, 15, 2 * 60))
+        val verdictAfter = encaixeValido(
+            date = sunday,
+            start = crossTime,
+            durationMs = sixtyMin,
+            nowEpochMs = longAgo,
+            zone = zone,
+            workingHours = db.dao().workingHours().first(),
+            blocks = db.dao().timeBlocks().first(),
+            appointments = db.dao().appointments().first(),
+            professionalId = "barber-gap",
+        )
+        assertEquals(EncaixeResultado.ForaDoExpediente, verdictAfter)
+        assertEquals(
+            false,
+            store.reserve(AppointmentEntity("gap-2", "client", "barber-gap", "night60", start, start + sixtyMin, "CONFIRMED")),
+        )
+    }
 }
