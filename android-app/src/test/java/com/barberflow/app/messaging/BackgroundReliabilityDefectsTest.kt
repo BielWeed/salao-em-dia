@@ -849,14 +849,16 @@ class BackgroundReliabilityDefectsTest {
             watchdogSource.contains(rawPattern),
         )
         assertEquals(
-            "RobotWatchdog deve usar robotShouldRunForPause nos 5 pontos",
-            5,
+            "RobotWatchdog deve usar robotShouldRunForPause nos 6 pontos",
+            6,
             Regex("""robotShouldRunForPause\(settings\)""").findAll(watchdogSource).count(),
         )
         assertTrue(
             "robotLicenseProvider(app) deve continuar fora de underOperationalLock",
-            Regex("""robotShouldRunForPause\(settings\)\s*&&\s+!robotLicenseProvider\(app\)""")
-                .containsMatchIn(watchdogSource),
+            Regex("""robotShouldRunForPause\(settings\)\s*&&\s+stillInvalid\(\)""")
+                .containsMatchIn(watchdogSource) &&
+                Regex("""raiseLicenseAlert\(app, settings, view\)\s*\{\s*!robotLicenseProvider\(app\)\s*\}""")
+                    .containsMatchIn(watchdogSource),
         )
 
         // Conferência comportamental: pausa manual bloqueia, pausa da hora permite.

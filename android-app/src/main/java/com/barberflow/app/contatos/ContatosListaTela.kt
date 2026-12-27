@@ -66,7 +66,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,6 +86,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -103,6 +103,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -362,20 +363,6 @@ internal fun ContatosListaTela(
         }
     }
 
-    val buscaAtual by rememberUpdatedState(busca)
-    val buscaHabilitadaAtual by rememberUpdatedState(!salvando)
-    val aoBuscarAtual by rememberUpdatedState<(String) -> Unit> { aoBuscar(it) }
-    val campoDeBusca = remember {
-        movableContentOf<Modifier> { mod ->
-            BuscaContatos(
-                valor = buscaAtual,
-                onValor = { aoBuscarAtual(it) },
-                modifier = mod,
-                habilitado = buscaHabilitadaAtual,
-            )
-        }
-    }
-
     // Lambda, nunca `::aoVoltar`: duas referências a função local são IGUAIS, e o Compose guardaria a primeira (com as escolhas de antes).
     BackHandler { aoVoltar() }
 
@@ -399,37 +386,22 @@ internal fun ContatosListaTela(
                     .semantics { if (telaBaixa) paneTitle = ContatosTextos.LISTA_TITULO },
             ) {
                 Column(Modifier.weight(1f).fillMaxWidth().ladosLivres()) {
-                    if (telaBaixa) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 24.dp, top = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            IconButton(onClick = { aoVoltar() }, enabled = !salvando, modifier = Modifier.size(48.dp)) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = ContatosTextos.VOLTAR,
-                                    tint = if (!salvando) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.8f),
-                                )
-                            }
-                            campoDeBusca(Modifier.weight(1f).padding(start = 4.dp))
-                        }
-                    } else {
-                        Cabecalho(onVoltar = { aoVoltar() }, habilitado = !salvando)
-                        Text(
-                            text = when {
-                                leitura == null -> ContatosTextos.LISTA_LENDO
-                                !bancoCarregado -> ""
-                                lidos == null -> ""
-                                filtro == FiltroContatos.JA_CONVERSARAM -> ContatosTextos.listaSubtituloJaConversaram(jaConversaramAoTodo)
-                                filtro == FiltroContatos.ESCOLHIDOS -> ContatosTextos.listaSubtituloEscolhidos(validas.size)
-                                else -> ContatosTextos.listaSubtitulo(lista.size)
-                            },
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
-                            color = cores.onSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                        )
-                        campoDeBusca(Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp))
+                    val subtituloTexto = when {
+                        leitura == null -> ContatosTextos.LISTA_LENDO
+                        !bancoCarregado -> ""
+                        lidos == null -> ""
+                        filtro == FiltroContatos.JA_CONVERSARAM -> ContatosTextos.listaSubtituloJaConversaram(jaConversaramAoTodo)
+                        filtro == FiltroContatos.ESCOLHIDOS -> ContatosTextos.listaSubtituloEscolhidos(validas.size)
+                        else -> ContatosTextos.listaSubtitulo(lista.size)
                     }
+                    TopoContatos(
+                        telaBaixa = telaBaixa,
+                        subtituloTexto = subtituloTexto,
+                        busca = busca,
+                        onBuscar = { aoBuscar(it) },
+                        onVoltar = { aoVoltar() },
+                        habilitado = !salvando,
+                    )
                     if (!soBusca) {
                         FiltrosContatos(
                             filtro = filtro,
@@ -738,23 +710,163 @@ private val CinzaDoFundoDesligado = Color(0xFFF1EDE6)
 /** Acima desta escala de letra o seletor desce para baixo do nome: lado a lado não sobra largura para o nome. */
 private const val ESCALA_SELETOR_EMBAIXO = 1.5f
 
+/**
+ * Topo da lista de contatos em um único [Layout] para manter Voltar e [BuscaContatos] como filhos permanentes do mesmo pai
+ * quando [telaBaixa] muda (ex.: teclado em 360x640), evitando `detach()` e perda de foco no Compose 1.7.6.
+ */
 @Composable
-private fun Cabecalho(onVoltar: () -> Unit, habilitado: Boolean = true) {
+private fun TopoContatos(
+    telaBaixa: Boolean,
+    subtituloTexto: String,
+    busca: String,
+    onBuscar: (String) -> Unit,
+    onVoltar: () -> Unit,
+    habilitado: Boolean,
+    modifier: Modifier = Modifier,
+) {
     val cores = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 24.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onVoltar, enabled = habilitado, modifier = Modifier.size(48.dp)) {
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = ContatosTextos.VOLTAR,
-                tint = if (habilitado) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.8f),
-            )
+    Layout(
+        contents = listOf(
+            {
+                IconButton(onClick = onVoltar, enabled = habilitado, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = ContatosTextos.VOLTAR,
+                        tint = if (habilitado) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.8f),
+                    )
+                }
+            },
+            {
+                BuscaContatos(
+                    valor = busca,
+                    onValor = onBuscar,
+                    habilitado = habilitado,
+                )
+            },
+            {
+                if (!telaBaixa) {
+                    Text(
+                        text = ContatosTextos.LISTA_TITULO,
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold),
+                        color = cores.onSurface,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                }
+            },
+            {
+                if (!telaBaixa) {
+                    Text(
+                        text = subtituloTexto,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                        color = cores.onSurfaceVariant,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            },
+        ),
+        modifier = modifier.fillMaxWidth(),
+    ) { (voltares, buscas, titulos, subtitulos), limites ->
+        val startVoltarPx = 12.dp.roundToPx()
+        val startTextoPx = 24.dp.roundToPx()
+        val endPx = 24.dp.roundToPx()
+        val gapVoltarPx = 4.dp.roundToPx()
+        val topPx = (if (telaBaixa) 8.dp else 12.dp).roundToPx()
+        val topSubtituloPx = 4.dp.roundToPx()
+        val topBuscaAltoPx = 8.dp.roundToPx()
+
+        val larguraLinha1Livre = if (limites.hasBoundedWidth) {
+            (limites.maxWidth - startVoltarPx - endPx).coerceAtLeast(0)
+        } else {
+            Constraints.Infinity
         }
-        Text(
-            text = ContatosTextos.LISTA_TITULO,
-            style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold),
-            color = cores.onSurface,
-            modifier = Modifier.weight(1f).padding(start = 4.dp).semantics { heading() },
+        val alturaTopoLivre = if (limites.hasBoundedHeight) {
+            (limites.maxHeight - topPx).coerceAtLeast(0)
+        } else {
+            Constraints.Infinity
+        }
+
+        val voltar = voltares.first().measure(
+            Constraints(minWidth = 0, maxWidth = larguraLinha1Livre, minHeight = 0, maxHeight = alturaTopoLivre),
         )
+        val buscaNode = buscas.first()
+
+        fun faixaLimites(largura: Int, maxAlt: Int): Constraints = if (limites.hasBoundedWidth) {
+            val w = largura.coerceAtLeast(0)
+            Constraints(minWidth = w, maxWidth = w, minHeight = 0, maxHeight = maxAlt)
+        } else {
+            Constraints(minWidth = 0, maxWidth = Constraints.Infinity, minHeight = 0, maxHeight = maxAlt)
+        }
+
+        if (telaBaixa) {
+            val buscaPlaceable = buscaNode.measure(
+                faixaLimites(
+                    largura = limites.maxWidth - startVoltarPx - voltar.width - gapVoltarPx - endPx,
+                    maxAlt = alturaTopoLivre,
+                ),
+            )
+            val alturaLinha = maxOf(voltar.height, buscaPlaceable.height)
+            val larguraNatural = startVoltarPx + voltar.width + gapVoltarPx + buscaPlaceable.width + endPx
+            val largura = if (limites.hasBoundedWidth) limites.maxWidth.coerceAtLeast(0) else larguraNatural.coerceAtLeast(limites.minWidth)
+            val alturaBruta = topPx + alturaLinha
+            val altura = if (limites.hasBoundedHeight) {
+                alturaBruta.coerceIn(limites.minHeight, limites.maxHeight)
+            } else {
+                alturaBruta.coerceAtLeast(limites.minHeight)
+            }
+            layout(largura, altura) {
+                voltar.placeRelative(startVoltarPx, topPx + Alignment.CenterVertically.align(voltar.height, alturaLinha))
+                buscaPlaceable.placeRelative(
+                    startVoltarPx + voltar.width + gapVoltarPx,
+                    topPx + Alignment.CenterVertically.align(buscaPlaceable.height, alturaLinha),
+                )
+            }
+        } else {
+            val titulo = titulos.firstOrNull()?.measure(
+                faixaLimites(
+                    largura = limites.maxWidth - startVoltarPx - voltar.width - gapVoltarPx - endPx,
+                    maxAlt = alturaTopoLivre,
+                ),
+            )
+            val alturaLinha1 = maxOf(voltar.height, titulo?.height ?: 0)
+
+            val ySubtitulo = topPx + alturaLinha1 + topSubtituloPx
+            val alturaSubtituloLivre = if (limites.hasBoundedHeight) {
+                (limites.maxHeight - ySubtitulo).coerceAtLeast(0)
+            } else {
+                Constraints.Infinity
+            }
+            val larguraConteudo = limites.maxWidth - startTextoPx - endPx
+            val subtitulo = subtitulos.firstOrNull()?.measure(faixaLimites(larguraConteudo, alturaSubtituloLivre))
+
+            val yBusca = ySubtitulo + (subtitulo?.height ?: 0) + topBuscaAltoPx
+            val alturaBuscaLivre = if (limites.hasBoundedHeight) {
+                (limites.maxHeight - yBusca).coerceAtLeast(0)
+            } else {
+                Constraints.Infinity
+            }
+            val buscaPlaceable = buscaNode.measure(faixaLimites(larguraConteudo, alturaBuscaLivre))
+
+            val larguraLinha1 = startVoltarPx + voltar.width + gapVoltarPx + (titulo?.width ?: 0) + endPx
+            val larguraLinha2 = startTextoPx + (subtitulo?.width ?: 0) + endPx
+            val larguraLinha3 = startTextoPx + buscaPlaceable.width + endPx
+            val larguraNatural = maxOf(larguraLinha1, larguraLinha2, larguraLinha3)
+            val largura = if (limites.hasBoundedWidth) limites.maxWidth.coerceAtLeast(0) else larguraNatural.coerceAtLeast(limites.minWidth)
+            val alturaBruta = yBusca + buscaPlaceable.height
+            val altura = if (limites.hasBoundedHeight) {
+                alturaBruta.coerceIn(limites.minHeight, limites.maxHeight)
+            } else {
+                alturaBruta.coerceAtLeast(limites.minHeight)
+            }
+            layout(largura, altura) {
+                voltar.placeRelative(startVoltarPx, topPx + Alignment.CenterVertically.align(voltar.height, alturaLinha1))
+                titulo?.placeRelative(
+                    startVoltarPx + voltar.width + gapVoltarPx,
+                    topPx + Alignment.CenterVertically.align(titulo.height, alturaLinha1),
+                )
+                subtitulo?.placeRelative(startTextoPx, ySubtitulo)
+                buscaPlaceable.placeRelative(startTextoPx, yBusca)
+            }
+        }
     }
 }
 

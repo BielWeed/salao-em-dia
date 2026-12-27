@@ -421,7 +421,7 @@ class BateriaScreenTest : ShellHarness() {
                         }
                 }
                 assertNotNull("botão '$label' não encontrado", button)
-                val heightDp = button!!.boundsInRoot.height / density
+                val heightDp = button!!.size.height / density
                 assertTrue("botão '$label' precisa ter altura >= 48dp; veio ${heightDp}dp", heightDp >= 47.5f)
             }
 
@@ -459,7 +459,7 @@ class BateriaScreenTest : ShellHarness() {
             assertEquals(BarberColorScheme.onErrorContainer, layoutResults.first().layoutInput.style.color)
             assertTrue(
                 "contêiner de erro precisa envolver o texto com respiro visual",
-                errorContainer.boundsInRoot.height > errorTextNode.boundsInRoot.height,
+                errorContainer.size.height > errorTextNode.size.height,
             )
 
             activity.click("Atualizar diagnóstico")
