@@ -300,6 +300,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     overline = agendaHeaderOverline(selectedDate),
                     title = "Agenda",
                     onOpenInstalacao = host::openInstalacao,
+                    instalacaoEnabled = !host.busy,
                 )
             }
 

@@ -493,6 +493,7 @@ internal fun ClientesTela(
                         overline = if (carregando) "" else modelo.cadastradosTexto,
                         title = "Clientes",
                         onOpenInstalacao = host::openInstalacao,
+                        instalacaoEnabled = !host.busy,
                     )
                 }
             }

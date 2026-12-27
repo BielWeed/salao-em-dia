@@ -50,7 +50,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -133,6 +135,7 @@ import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.shell.BarbeariaSection
+import com.barberflow.app.ui.shell.LocalBottomBarBlocked
 import com.barberflow.app.ui.shell.ScreenColumn
 import com.barberflow.app.ui.shell.SubHeader
 import com.barberflow.app.ui.shell.TabHeader
@@ -945,8 +948,15 @@ internal fun BarbeariaScreen(
         pendingSectionScrollOnDiscard = false
     }
 
+    val bottomBarBlocked = LocalBottomBarBlocked.current
+    val detailBackBlocked = selectedProfessional != null &&
+        host.busy &&
+        (proActiveSaveInFlight || proServicesSaveInFlight)
+    SideEffect { bottomBarBlocked?.value = detailBackBlocked }
+    DisposableEffect(bottomBarBlocked) { onDispose { bottomBarBlocked?.value = false } }
+
     fun requestCloseProfessionalDetail() {
-        if (host.busy && (proActiveSaveInFlight || proServicesSaveInFlight)) return
+        if (detailBackBlocked) return
         if (hasUnsavedProDetail) {
             confirmDiscardProDetail = true
         } else {
@@ -995,7 +1005,7 @@ internal fun BarbeariaScreen(
             professional = selectedProfessional,
             editName = editProName,
             nameError = editProNameError,
-            backBlocked = host.busy && (proActiveSaveInFlight || proServicesSaveInFlight),
+            backBlocked = detailBackBlocked,
             selectedServiceIds = selectedProServiceIds,
             onNameChange = {
                 editProName = limitCatalogName(it)
@@ -1111,6 +1121,7 @@ internal fun BarbeariaScreen(
                 overline = "Serviços e equipe",
                 title = "Salão",
                 onOpenInstalacao = host::openInstalacao,
+                instalacaoEnabled = !host.busy,
             )
 
             // TabHeader tem bottom = 8.dp e SectionHeader tem top = 16.dp (total 24.dp) e bottom = 8.dp até o cartão.

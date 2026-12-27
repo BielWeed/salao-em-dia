@@ -25,6 +25,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
@@ -65,15 +70,26 @@ sealed interface Destination {
     data class NovoAgendamento(val date: String? = null, val time: String? = null, val professionalId: String? = null) : Destination
 }
 
+internal val LocalBottomBarBlocked = staticCompositionLocalOf<MutableState<Boolean>?> { null }
+
 /**
  * Casca do app: barra inferior com as 4 abas (só quando o destino é uma aba) e o botão voltar do Android.
  * Cada tela de aba desenha o próprio cabeçalho com [TabHeader], que traz a pílula "Instalação".
  * Com [backBlocked] o voltar e a troca de aba são engolidos (ex.: exportando ou restaurando dados): sair no meio não ajudaria.
+ * [bottomBarBlocked] (e [LocalBottomBarBlocked]) bloqueiam apenas a troca de aba pela barra inferior, sem mexer no [BackHandler].
  */
 @Composable
-fun AppShell(state: AppNavigationState, onStateChange: (AppNavigationState) -> Unit, backBlocked: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+fun AppShell(
+    state: AppNavigationState,
+    onStateChange: (AppNavigationState) -> Unit,
+    backBlocked: Boolean = false,
+    bottomBarBlocked: Boolean = backBlocked,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val back = state.onBack()
     BackHandler(enabled = backBlocked || back != null) { if (!backBlocked) back?.let(onStateChange) }
+    val localBottomBarBlocked = remember { mutableStateOf(false) }
+    val effectiveBottomBarBlocked = backBlocked || bottomBarBlocked || localBottomBarBlocked.value
     val destination = state.destination
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -94,8 +110,8 @@ fun AppShell(state: AppNavigationState, onStateChange: (AppNavigationState) -> U
                         val selected = destination.tab == tab
                         NavigationBarItem(
                             selected = selected,
-                            enabled = !backBlocked,
-                            onClick = { if (!backBlocked) onStateChange(state.navigate(Destination.Tab(tab))) },
+                            enabled = !effectiveBottomBarBlocked,
+                            onClick = { if (!effectiveBottomBarBlocked) onStateChange(state.navigate(Destination.Tab(tab))) },
                             icon = { Icon(tab.icon(), contentDescription = null) },
                             label = {
                                 Text(tab.label, style = MaterialTheme.typography.labelMedium.copy(
@@ -108,7 +124,11 @@ fun AppShell(state: AppNavigationState, onStateChange: (AppNavigationState) -> U
                 }
             }
         },
-    ) { inner -> Column(Modifier.padding(inner).consumeWindowInsets(inner).fillMaxSize(), content = content) }
+    ) { inner ->
+        CompositionLocalProvider(LocalBottomBarBlocked provides localBottomBarBlocked) {
+            Column(Modifier.padding(inner).consumeWindowInsets(inner).fillMaxSize(), content = content)
+        }
+    }
 }
 
 private fun MainTab.icon(): ImageVector = when (this) {

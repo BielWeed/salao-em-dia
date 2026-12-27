@@ -242,6 +242,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     overline = view.dateHeader,
                     title = view.greeting,
                     onOpenInstalacao = host::openInstalacao,
+                    instalacaoEnabled = !host.busy,
                 )
             }
 

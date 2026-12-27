@@ -46,9 +46,16 @@ internal fun formatTabOverline(overline: String): String = overline.uppercase(LO
 
 /** Pílula "Instalação" (engrenagem + texto): o único caminho para o que é técnico. */
 @Composable
-fun InstalacaoPill(onClick: () -> Unit, modifier: Modifier = Modifier, label: String = "Instalação", icon: Boolean = true) {
+fun InstalacaoPill(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    label: String = "Instalação",
+    icon: Boolean = true,
+    enabled: Boolean = true,
+) {
     Surface(
-        onClick = onClick,
+        onClick = { if (enabled) onClick() },
+        enabled = enabled,
         modifier = modifier
             .heightIn(min = 48.dp)
             .semantics { role = Role.Button },
@@ -71,7 +78,13 @@ fun InstalacaoPill(onClick: () -> Unit, modifier: Modifier = Modifier, label: St
  * pílula, ela desce para a linha de baixo.
  */
 @Composable
-fun TabHeader(overline: String, title: String, onOpenInstalacao: () -> Unit, modifier: Modifier = Modifier) {
+fun TabHeader(
+    overline: String,
+    title: String,
+    onOpenInstalacao: () -> Unit,
+    modifier: Modifier = Modifier,
+    instalacaoEnabled: Boolean = true,
+) {
     AoLadoOuEmbaixo(
         principal = {
             Column(Modifier.padding(end = 12.dp)) {
@@ -79,7 +92,7 @@ fun TabHeader(overline: String, title: String, onOpenInstalacao: () -> Unit, mod
                 Text(title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
             }
         },
-        lateral = { InstalacaoPill(onOpenInstalacao) },
+        lateral = { InstalacaoPill(onOpenInstalacao, enabled = instalacaoEnabled) },
         modifier = modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
         vaoEmbaixo = 8.dp,
     )
