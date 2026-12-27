@@ -1188,11 +1188,11 @@ class ScreenDefectsTest : ShellHarness() {
                 "FAILED",
                 awaitDb({ db.dao().outboxMessage("out-func-rot")?.state }, { it == "FAILED" }),
             )
+            rotated.shows("Respostas incertas e avisos de confirmação marcados como conferidos. Nada foi reenviado.")
             assertTrue(
                 "avisos de confirmação descartados precisam ser limpos apesar do giro",
                 settings.dismissedConfirmationWarnings.isEmpty(),
             )
-            rotated.shows("Respostas incertas e avisos de confirmação marcados como conferidos. Nada foi reenviado.")
         } finally {
             settings.clearDismissedConfirmationWarnings()
         }
@@ -1249,11 +1249,11 @@ class ScreenDefectsTest : ShellHarness() {
                 "FAILED",
                 awaitDb({ db.dao().outboxMessage("out-health-rot")?.state }, { it == "FAILED" }),
             )
+            rotated.shows("Respostas incertas e avisos de confirmação marcados como conferidos. Nada foi reenviado.")
             assertTrue(
                 "avisos de confirmação descartados precisam ser limpos apesar do giro",
                 settings.dismissedConfirmationWarnings.isEmpty(),
             )
-            rotated.shows("Respostas incertas e avisos de confirmação marcados como conferidos. Nada foi reenviado.")
         } finally {
             settings.clearDismissedConfirmationWarnings()
         }
