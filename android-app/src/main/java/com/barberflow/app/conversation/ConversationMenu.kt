@@ -173,6 +173,7 @@ internal data class MenuChoice(
     fun displayLabel(maxLength: Int = MAX_MENU_LINE_LENGTH): String {
         val cleanLabel = sanitizeMenuInline(label)
         val cleanDetail = sanitizeMenuInline(detail)
+        if (cleanLabel.isBlank() && cleanDetail.isBlank()) return truncateWithEllipsis("Opção", maxLength)
         if (cleanDetail.isBlank()) return truncateWithEllipsis(cleanLabel, maxLength)
         if (cleanLabel.isBlank()) return truncateWithEllipsis(cleanDetail, maxLength)
         val suffix = " $cleanDetail"

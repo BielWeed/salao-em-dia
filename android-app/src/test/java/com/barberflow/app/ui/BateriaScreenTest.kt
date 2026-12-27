@@ -556,4 +556,105 @@ class BateriaScreenTest : ShellHarness() {
         }
     }
 
+    @Test
+    fun `step 1 Liberar blocks rapid double tap within 800ms and unlocks after DOUBLE_TAP_GUARD_MS`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val previousLauncher = settingsActivityLauncher
+        val previousDirect = directBatteryExemptionEnabled
+        var launched = 0
+        try {
+            context.getSharedPreferences(PREFS_BATERIA, Context.MODE_PRIVATE).edit().clear().commit()
+            val powerManager = context.getSystemService(PowerManager::class.java)
+            shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, false)
+            directBatteryExemptionEnabled = { false }
+            settingsActivityLauncher = { _, _ -> launched++ }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Bateria))
+            activity.shows("Passo 1 de 3", "Liberar")
+
+            activity.click("Liberar")
+            assertEquals("primeiro toque em Liberar deve abrir os ajustes", 1, launched)
+
+            activity.click("Liberar")
+            assertEquals("segundo toque rápido em Liberar dentro de 800ms deve ser bloqueado", 1, launched)
+
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(DOUBLE_TAP_GUARD_MS))
+            activity.click("Liberar")
+            assertEquals("toque em Liberar após DOUBLE_TAP_GUARD_MS deve liberar", 2, launched)
+        } finally {
+            settingsActivityLauncher = previousLauncher
+            directBatteryExemptionEnabled = previousDirect
+        }
+    }
+
+    @Test
+    fun `step 2 Abrir ajuste blocks rapid double tap within 800ms and unlocks after DOUBLE_TAP_GUARD_MS`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val previousLauncher = settingsActivityLauncher
+        val previousManufacturer = bateriaManufacturerProvider
+        var launched = 0
+        try {
+            context.getSharedPreferences(PREFS_BATERIA, Context.MODE_PRIVATE).edit().clear().commit()
+            val powerManager = context.getSystemService(PowerManager::class.java)
+            shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, true)
+            bateriaManufacturerProvider = { "Google" }
+            settingsActivityLauncher = { _, _ -> launched++ }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Bateria))
+            activity.shows("Passo 2 de 3", "Abrir ajuste")
+
+            activity.click("Abrir ajuste")
+            assertEquals("primeiro toque em Abrir ajuste deve tentar abrir", 1, launched)
+
+            activity.click("Abrir ajuste")
+            assertEquals("segundo toque rápido em Abrir ajuste dentro de 800ms deve ser bloqueado", 1, launched)
+
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(DOUBLE_TAP_GUARD_MS))
+            activity.click("Abrir ajuste")
+            assertEquals("toque em Abrir ajuste após DOUBLE_TAP_GUARD_MS deve liberar", 2, launched)
+        } finally {
+            settingsActivityLauncher = previousLauncher
+            bateriaManufacturerProvider = previousManufacturer
+        }
+    }
+
+    @Test
+    fun `step 2 Abrir de novo has independent guard from Abrir ajuste and blocks rapid double tap within 800ms`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val previousLauncher = settingsActivityLauncher
+        val previousManufacturer = bateriaManufacturerProvider
+        var launched = 0
+        try {
+            context.getSharedPreferences(PREFS_BATERIA, Context.MODE_PRIVATE).edit().clear().commit()
+            val powerManager = context.getSystemService(PowerManager::class.java)
+            shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, true)
+            bateriaManufacturerProvider = { "Google" }
+            settingsActivityLauncher = { _, _ ->
+                launched++
+                throw SecurityException("bloqueado pela ROM")
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Bateria))
+            activity.shows("Passo 2 de 3", "Abrir ajuste")
+
+            activity.click("Abrir ajuste")
+            assertEquals("toque em Abrir ajuste deve disparar uma tentativa", 1, launched)
+            activity.shows(ERRO_ABRIR_AJUSTE_BATERIA, "Já fiz", "Abrir de novo")
+
+            // Apenas 300ms se passaram desde Abrir ajuste; o guarda de Abrir de novo deve ser independente.
+            activity.click("Abrir de novo")
+            assertEquals("Abrir de novo não pode ficar bloqueado pelo guarda de Abrir ajuste", 2, launched)
+
+            activity.click("Abrir de novo")
+            assertEquals("segundo toque rápido em Abrir de novo dentro de 800ms deve ser bloqueado", 2, launched)
+
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(DOUBLE_TAP_GUARD_MS))
+            activity.click("Abrir de novo")
+            assertEquals("toque em Abrir de novo após DOUBLE_TAP_GUARD_MS deve liberar", 3, launched)
+        } finally {
+            settingsActivityLauncher = previousLauncher
+            bateriaManufacturerProvider = previousManufacturer
+        }
+    }
+
 }

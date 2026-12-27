@@ -55,6 +55,16 @@ class WhatsAppSanitizacao0595Test {
     }
 
     @Test
+    fun `displayLabel usa Opcao como fallback quando label e detail ficam vazios apos sanitizacao`() {
+        val emptyChoice = MenuChoice("c-empty", "*_~`\u202E\u00A0", "r1")
+        assertEquals("Opção", emptyChoice.displayLabel(MAX_MENU_LINE_LENGTH))
+        assertEquals("Op…", emptyChoice.displayLabel(3))
+
+        val emptyWithDirtyDetail = MenuChoice("c-empty-detail", "*_~`\u202E\u00A0", "r2", "***")
+        assertEquals("Opção", emptyWithDirtyDetail.displayLabel(MAX_MENU_LINE_LENGTH))
+    }
+
+    @Test
     fun `menuOptionNumber mantem INVISIBLE_FORMAT_MARKS incluindo ZWJ`() {
         assertEquals(1, menuOptionNumber("\u200D1"))
         assertEquals(0, menuOptionNumber("\u2060*0*\u200D"))
