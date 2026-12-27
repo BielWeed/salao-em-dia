@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.database.Cursor
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import com.barberflow.app.barbearia.MIN_PHONE_DIGITS
+import com.barberflow.app.barbearia.isValidClientPhone
 import com.barberflow.app.barbearia.phoneComparisonKey
 import com.barberflow.app.barbearia.phonesMatchForComparison
 import java.text.Collator
@@ -247,8 +248,8 @@ internal class AndroidContatosFonte(
             val normalizadoBruto = if (iNormalizado >= 0) cursor.getString(iNormalizado)?.trim().orEmpty() else ""
             val bruto = numeroTexto.ifEmpty { normalizadoBruto }
             val normalizado = numeroNormalizadoConfiavel(normalizadoBruto.ifEmpty { null })
-            // NUMBER que o app não entende (sem dígitos, +55 quebrado): vale o formato internacional, se o celular deu um bom.
-            val numero = if (phoneComparisonKey(bruto).isEmpty()) normalizado ?: continue else bruto
+            // NUMBER que o app não aceita (curto, com letras/ramal, +55 quebrado, sem dígitos): vale o formato internacional, se o celular deu um bom.
+            val numero = if (!isValidClientPhone(bruto) || phoneComparisonKey(bruto).isEmpty()) normalizado ?: continue else bruto
             juntarNumero(
                 pessoa.numeros,
                 NumeroContato(

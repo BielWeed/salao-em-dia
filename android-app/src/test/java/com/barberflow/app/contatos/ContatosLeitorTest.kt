@@ -415,4 +415,62 @@ class ContatosLeitorTest {
         )
         assertEquals("(34) 99000-0010", contatos.getValue("k-so-inv").nome)
     }
+
+    @Test
+    fun `short service codes and text extensions without normalized number are discarded even alongside a valid number`() {
+        ContatosProviderFalso.linhas = listOf(
+            linha(1, "k-ramal-so", "Ramal Puro", "102"),
+            linha(1, "k-ramal-so", "Ramal Puro", "*123"),
+            linha(1, "k-ramal-so", "Ramal Puro", "(11) 3333-4444 ramal 12"),
+            linha(2, "k-misto-ramal", "Ana Escritorio", "(11) 3333-4444"),
+            linha(2, "k-misto-ramal", "Ana Escritorio", "(11) 3333-4444 ramal 12"),
+            linha(2, "k-misto-ramal", "Ana Escritorio", "102"),
+            linha(2, "k-misto-ramal", "Ana Escritorio", "*123"),
+        )
+
+        val contatos = lidos().contatos
+
+        assertEquals(listOf("k-misto-ramal"), contatos.map { it.chave })
+        assertEquals(listOf("(11) 3333-4444"), contatos.single().numeros.map { it.numero })
+    }
+
+    @Test
+    fun `invalid number with valid normalized number falls back to normalized number`() {
+        ContatosProviderFalso.linhas = listOf(
+            linha(1, "k-ramal-norm", "Bruno Ramal", "(11) 3333-4444 ramal 12", "+551133334444"),
+            linha(2, "k-curto-norm", "Carla Curto", "102", "+551133334444"),
+            linha(2, "k-curto-norm", "Carla Curto", "*123", "+5511999990000"),
+            linha(3, "k-dedup-norm", "Davi Dedup", "(11) 3333-4444"),
+            linha(3, "k-dedup-norm", "Davi Dedup", "(11) 3333-4444 ramal 12", "+551133334444"),
+        )
+
+        val contatos = lidos().contatos.associateBy { it.chave }
+
+        val bruno = contatos.getValue("k-ramal-norm")
+        assertEquals(listOf("+551133334444"), bruno.numeros.map { it.numero })
+        assertEquals("+551133334444", bruno.numeros.single().numeroNormalizado)
+
+        val carla = contatos.getValue("k-curto-norm")
+        assertEquals(listOf("+551133334444", "+5511999990000"), carla.numeros.map { it.numero })
+
+        val davi = contatos.getValue("k-dedup-norm")
+        assertEquals(listOf("(11) 3333-4444"), davi.numeros.map { it.numero })
+    }
+
+    @Test
+    fun `valid brazilian numbers with and without mask remain accepted without normalized number`() {
+        ContatosProviderFalso.linhas = listOf(
+            linha(1, "k-masc", "Com Mascara", "(11) 98888-7777"),
+            linha(2, "k-sem-masc", "Sem Mascara", "1133334444"),
+            linha(3, "k-sem-ddd", "Sem DDD", "988887777"),
+            linha(4, "k-ddi", "Com DDI", "+55 11 98888-7777"),
+        )
+
+        val contatos = lidos().contatos.associateBy { it.chave }
+
+        assertEquals(listOf("(11) 98888-7777"), contatos.getValue("k-masc").numeros.map { it.numero })
+        assertEquals(listOf("1133334444"), contatos.getValue("k-sem-masc").numeros.map { it.numero })
+        assertEquals(listOf("988887777"), contatos.getValue("k-sem-ddd").numeros.map { it.numero })
+        assertEquals(listOf("+55 11 98888-7777"), contatos.getValue("k-ddi").numeros.map { it.numero })
+    }
 }
