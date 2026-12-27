@@ -105,7 +105,7 @@ private const val ONTEM = "Ontem"
 private val LOCALE_PT_BR: Locale = Locale.forLanguageTag("pt-BR")
 
 /** Tudo que a linha precisa, ainda sem o layout do filtro. */
-private class PessoaBase(
+internal class PessoaBase(
     val chave: String,
     val clientId: String?,
     val conversationIds: List<String>,
@@ -146,7 +146,7 @@ private class PessoaBase(
  * Dados já preparados e indexados da tela Clientes para trocar filtro ou digitar busca sem refazer o agrupamento
  * das conversas nem renormalizar todos os textos a cada tecla. As listas ordenadas de cada filtro são calculadas sob demanda.
  */
-internal class ClientesBase private constructor(
+internal class ClientesBase internal constructor(
     private val cadastrados: Int,
     private val cadastradosTexto: String,
     private val atendendoAgora: Int,
