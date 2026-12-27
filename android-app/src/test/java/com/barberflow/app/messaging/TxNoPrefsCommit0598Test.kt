@@ -792,9 +792,11 @@ class TxNoPrefsCommit0598Test {
             for (i in 1..180) {
                 db.dao().saveClient(ClientEntity("e-$i", "Cliente %03d ".format(i) + "B".repeat(180), ""))
             }
+            val flushCalls = AtomicInteger(0)
             val failingOut = object : OutputStream() {
                 override fun write(b: Int) { throw IOException("disco cheio") }
                 override fun write(b: ByteArray, off: Int, len: Int) { throw IOException("disco cheio") }
+                override fun flush() { flushCalls.incrementAndGet() }
             }
             val thrown = AtomicReference<Throwable?>(null)
             try {
@@ -803,6 +805,7 @@ class TxNoPrefsCommit0598Test {
                 thrown.set(error)
             }
             assertNotNull("IOException deve ser propagada", thrown.get())
+            assertEquals("flush não deve rodar após erro em writeExportJson", 0, flushCalls.get())
             assertTrue("arquivo .db nunca pode ser apagado em erro no export", dbFile.exists() && dbFile.length() > 0L)
 
             val okOut = ByteArrayOutputStream()
@@ -832,7 +835,19 @@ class TxNoPrefsCommit0598Test {
             db.dao().saveSettings(BotSettingsEntity(paused = true))
             db.dao().saveClient(ClientEntity("mem-c1", "Maria Memória", ""))
             val out = ByteArrayOutputStream()
-            val summary = LocalDataTransfer(db, now = { baseClock }).exportToStream(out)
+            val flushCalls = AtomicInteger(0)
+            val flushInsideTx = AtomicInteger(0)
+            val trackedOut = object : OutputStream() {
+                override fun write(b: Int) = out.write(b)
+                override fun write(b: ByteArray, off: Int, len: Int) = out.write(b, off, len)
+                override fun flush() {
+                    flushCalls.incrementAndGet()
+                    if (db.inTransaction()) flushInsideTx.incrementAndGet()
+                }
+            }
+            val summary = LocalDataTransfer(db, now = { baseClock }).exportToStream(trackedOut)
+            assertTrue("flush deve ocorrer ao menos uma vez no sucesso", flushCalls.get() > 0)
+            assertEquals("flush não pode ocorrer dentro de transação SQLite", 0, flushInsideTx.get())
             val json = out.toString("UTF-8")
             val root = JSONObject(json)
             assertEquals("Salão em Dia", root.getString("application"))

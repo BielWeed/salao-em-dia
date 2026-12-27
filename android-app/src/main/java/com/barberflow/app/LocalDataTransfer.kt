@@ -416,6 +416,7 @@ class LocalDataTransfer(
             val exportedAt = Instant.ofEpochMilli(now().coerceAtLeast(0L)).toString()
             val counting = CountingOutputStream(output)
             val buffered = BufferedOutputStream(counting, STREAM_BUFFER_BYTES)
+            val writer = JsonWriter(OutputStreamWriter(buffered, Charsets.UTF_8))
             val helperDb = db.openHelper.readableDatabase
             val walEnabled = helperDb.isWriteAheadLoggingEnabled
             val snapshotPath = helperDb.path?.takeIf {
@@ -434,15 +435,13 @@ class LocalDataTransfer(
                         try {
                             // Fixa o snapshot WAL antes de ler user_version e as tabelas.
                             roDb.rawQuery("SELECT 1 FROM sqlite_master LIMIT 1", null).use { it.moveToFirst() }
-                            val count = writeExportJson(
-                                buffered = buffered,
+                            writeExportJson(
+                                writer = writer,
                                 databaseVersion = roDb.version.toLong(),
                                 exportedAt = exportedAt,
                                 encaixeSetting = encaixeSetting,
                                 query = { sql, args -> roDb.rawQuery(sql, args) },
                             )
-                            roDb.setTransactionSuccessful()
-                            count
                         } finally {
                             roDb.endTransaction()
                         }
@@ -456,14 +455,17 @@ class LocalDataTransfer(
                             // Em SQLite WAL, a transação DEFERRED só fixa o snapshot na primeira leitura de tabela.
                             roDb.rawQuery("SELECT 1 FROM sqlite_master LIMIT 1", null).use { it.moveToFirst() }
                             writeExportJson(
-                                buffered = buffered,
+                                writer = writer,
                                 databaseVersion = roDb.version.toLong(),
                                 exportedAt = exportedAt,
                                 encaixeSetting = encaixeSetting,
                                 query = { sql, args -> roDb.rawQuery(sql, args) },
                             )
                         } finally {
-                            runCatching { roDb.execSQL("RELEASE SAVEPOINT export_snap") }
+                            try {
+                                roDb.execSQL("RELEASE SAVEPOINT export_snap")
+                            } catch (_: RuntimeException) {
+                            }
                         }
                     }
                 } finally {
@@ -477,7 +479,7 @@ class LocalDataTransfer(
                 }
                 try {
                     val count = writeExportJson(
-                        buffered = buffered,
+                        writer = writer,
                         databaseVersion = helperDb.version.toLong(),
                         exportedAt = exportedAt,
                         encaixeSetting = encaixeSetting,
@@ -492,6 +494,7 @@ class LocalDataTransfer(
                     helperDb.endTransaction()
                 }
             }
+            writer.flush()
             buffered.flush()
             val totalBytes = counting.byteCount
             ExportSummary(
@@ -512,13 +515,12 @@ class LocalDataTransfer(
     }
 
     private fun writeExportJson(
-        buffered: BufferedOutputStream,
+        writer: JsonWriter,
         databaseVersion: Long,
         exportedAt: String,
         encaixeSetting: Boolean?,
         query: (sql: String, args: Array<String>?) -> Cursor,
     ): Long {
-        val writer = JsonWriter(OutputStreamWriter(buffered, Charsets.UTF_8))
         var restorableCount = 0L
         writer.beginObject()
         writer.name("application").value("Salão em Dia")
@@ -588,7 +590,6 @@ class LocalDataTransfer(
         }
         writer.endArray()
         writer.endObject()
-        writer.flush()
         return restorableCount
     }
 
