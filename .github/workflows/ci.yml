@@ -231,11 +231,11 @@ jobs:
           ./gradlew --stop
           pkill -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
           sleep 1
-          ./scripts/lint.sh -Pkotlin.daemon.jvmargs="-Xmx4g"
+          ./scripts/lint.sh -Pkotlin.daemon.jvmargs="-Xmx4g" --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
           ./gradlew --stop
           pkill -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
           sleep 1
-          ./gradlew --console=plain -Pkotlin.daemon.jvmargs="-Xmx4g" :android-app:lintVitalRelease
+          ./gradlew --console=plain -Pkotlin.daemon.jvmargs="-Xmx4g" --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" :android-app:lintVitalRelease
           ./gradlew --stop
           pkill -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
           sleep 1
@@ -285,7 +285,7 @@ jobs:
         # So os testes escritos para as duas distribuicoes: os do atualizador e do religar por WRITE_SECURE_SETTINGS
         # descrevem o APK de venda (na Play eles nao existem) e rodam nos jobs android-tests (fatias) e android-tests-nativos.
         run: |
-          ./gradlew --console=plain --continue -Pkotlin.daemon.jvmargs="-Xmx4g" -Pdistribuicao=play \
+          ./gradlew --console=plain -Pkotlin.daemon.jvmargs="-Xmx4g" -Pdistribuicao=play \
             :android-app:testDebugUnitTest \
               --tests 'com.barberflow.app.DistributionFlagsTest' \
               --tests 'com.barberflow.app.messaging.ManifestContractTest' \
@@ -295,8 +295,17 @@ jobs:
               --tests 'com.barberflow.app.MainActivityTest' \
               --tests 'com.barberflow.app.activation.*' \
               --tests 'com.barberflow.app.update.UpdateRuntimeTest.when SELF_UPDATE_ENABLED is false*' \
-              --tests 'com.barberflow.app.ui.BateriaScreenTest' \
-            :android-app:lintDebug :android-app:assembleDebug
+              --tests 'com.barberflow.app.ui.BateriaScreenTest'
+          ./gradlew --stop
+          pkill -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
+          sleep 1
+          ./gradlew --no-daemon --console=plain -Pkotlin.daemon.jvmargs="-Xmx4g" -Pdistribuicao=play --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+            :android-app:lintDebug
+          ./gradlew --stop
+          pkill -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
+          sleep 1
+          ./gradlew --console=plain -Pkotlin.daemon.jvmargs="-Xmx4g" -Pdistribuicao=play \
+            :android-app:assembleDebug
           ./gradlew --stop
           pkill -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
           sleep 1
@@ -304,18 +313,21 @@ jobs:
             :android-app:lintVitalRelease
       - name: Play merged manifest has no forbidden permission or component
         run: |
-          m=$(find android-app/build/intermediates -path '*/merged_manifest/debug/*/AndroidManifest.xml' | head -1)
-          test -n "$m" || { echo "manifesto mesclado da Play nao encontrado"; exit 1; }
-          echo "manifesto: $m"
-          grep -o 'android:targetSdkVersion="[0-9]*"' "$m" | grep -q '"36"' || { echo "targetSdk da Play nao e 36"; exit 1; }
-          for proibido in permission.INTERNET REQUEST_INSTALL_PACKAGES REQUEST_IGNORE_BATTERY_OPTIMIZATIONS \
-            WRITE_SECURE_SETTINGS FOREGROUND_SERVICE RoboLigadoService UpdateInstallReceiver UpdateCheckReceiver; do
-            if grep -q "$proibido" "$m"; then echo "PROIBIDO na Play: $proibido"; exit 1; fi
+          # processReleaseMainManifest roda dentro de :android-app:lintVitalRelease e grava merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml.
+          for variant in debug release; do
+            m=$(find android-app/build/intermediates -path "*/merged_manifest/${variant}/*/AndroidManifest.xml" | head -1)
+            test -n "$m" || { echo "manifesto mesclado da Play (${variant}) nao encontrado"; exit 1; }
+            echo "manifesto (${variant}): $m"
+            grep -o 'android:targetSdkVersion="[0-9]*"' "$m" | grep -q '"36"' || { echo "targetSdk da Play (${variant}) nao e 36"; exit 1; }
+            for proibido in permission.INTERNET REQUEST_INSTALL_PACKAGES REQUEST_IGNORE_BATTERY_OPTIMIZATIONS \
+              WRITE_SECURE_SETTINGS FOREGROUND_SERVICE RoboLigadoService UpdateInstallReceiver UpdateCheckReceiver; do
+              if grep -q "$proibido" "$m"; then echo "PROIBIDO na Play (${variant}): $proibido"; exit 1; fi
+            done
+            for essencial in WhatsAppNotificationService POST_NOTIFICATIONS RECEIVE_BOOT_COMPLETED WAKE_LOCK RobotWatchdogReceiver; do
+              grep -q "$essencial" "$m" || { echo "FALTA na Play (${variant}): $essencial"; exit 1; }
+            done
           done
-          for essencial in WhatsAppNotificationService POST_NOTIFICATIONS RECEIVE_BOOT_COMPLETED WAKE_LOCK RobotWatchdogReceiver; do
-            grep -q "$essencial" "$m" || { echo "FALTA na Play: $essencial"; exit 1; }
-          done
-          echo "manifesto mesclado da Play ok"
+          echo "manifestos mesclados da Play ok"
       - name: Upload play reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
