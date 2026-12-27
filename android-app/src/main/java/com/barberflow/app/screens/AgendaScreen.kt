@@ -57,6 +57,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -268,10 +269,12 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         }
     }
 
+    val listBottomPadding = if (LocalDensity.current.fontScale >= 1.5f) 120.dp else 96.dp
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 96.dp),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = listBottomPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "header") {
@@ -697,7 +700,7 @@ private fun FreeSlotRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val stackContent = LocalDensity.current.fontScale >= 1.5f
+    val stackContent = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
     val startLabel = startTime.format(TIME_FORMATTER)
     val endLabel = formatEndTimeLabel(endTime, endsAtNextDayMidnight)
     Row(

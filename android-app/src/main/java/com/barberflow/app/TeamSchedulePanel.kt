@@ -1311,7 +1311,7 @@ private fun ScheduleDate(
                 key(minDate) {
                     DatePicker(
                         state = state,
-                        title = { Text("Selecione a data", Modifier.padding(16.dp)) },
+                        title = { Text("Selecione a data", Modifier.padding(16.dp).semantics { heading() }) },
                         headline = {
                             Text(
                                 selectedDate?.format(brazilDate) ?: "Escolha uma data",
