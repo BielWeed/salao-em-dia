@@ -1362,7 +1362,11 @@ class PersistentConversationCoordinator(
                         bookingMatchesChoice(booking, item) &&
                         bookingChoice(booking).label == item.label
                 }
-                val allChoices = if (displayedStillValid) bookings.take(20).map { bookingChoice(it) } else emptyList()
+                val allChoices = if (displayedStillValid) {
+                    bookings.take(20).map { MenuChoice(it.id, "", bookingRevision(it)) }
+                } else {
+                    emptyList()
+                }
                 val firstShown = snapshot.items.firstOrNull()
                 val lastShown = snapshot.items.lastOrNull()
                 val paginationStillValid = displayedStillValid &&

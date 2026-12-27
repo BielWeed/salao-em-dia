@@ -409,8 +409,16 @@ class PersistentConversationCoord0590Test {
         val snapBack = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
         assertEquals((1..8).map { "prof-%02d".format(Locale.ROOT, it) }, snapBack.items.map { it.id })
         assertFalse(snapBack.hasPrevious)
-        assertFalse(snapBack.hasMore)
+        assertTrue(snapBack.hasMore)
         assertTrue(snapBack.hasBack)
+
+        val onlyAny = send(chat, "9")
+        assertFalse(onlyAny.unrecognizedInput)
+        val snapAny = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+        assertEquals(listOf("qualquer"), snapAny.items.map { it.id })
+        assertTrue(snapAny.hasPrevious)
+        assertFalse(snapAny.hasMore)
+        assertTrue(snapAny.hasBack)
     }
 
     @Test fun `APPOINTMENTS anchored pagination after cancelling bk-01 shows bk-10 and insertion keeps bk-09 on Anteriores`() = runBlocking {
