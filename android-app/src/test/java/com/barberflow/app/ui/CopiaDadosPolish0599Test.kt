@@ -11,6 +11,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelProvider
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -54,6 +56,7 @@ class CopiaDadosPolish0599Test : ClientesHarness() {
 
     @After
     fun limpaAmbiente() {
+        // Destrói a Activity antes de fechar o banco em memória para encerrar coletas de Flow sem corrida.
         fechaHarness()
         BancoDanificado.reabrirApp = reabrirOriginal
         db?.close()
@@ -175,10 +178,19 @@ class CopiaDadosPolish0599Test : ClientesHarness() {
             )
         }
 
-        // Dispara o seletor e libera a guarda via ciclo de vida antes de devolver o resultado atrasado do SAF.
         clicar("Restaurar uma cópia")
         val pickerRequest = shadowOf(launched).nextStartedActivityForResult
         assertNotNull("esperava seletor do SAF", pickerRequest)
+
+        // Enquanto o seletor está em voo antes do ON_RESUME, "Começar do zero" não pode abrir.
+        clicar("Começar do zero")
+        naoMostra("Começar do zero?")
+
+        // Dispara ON_PAUSE -> ON_RESUME liberando a guarda antes do resultado atrasado do SAF chegar.
+        val ciclo = launched.lifecycle as LifecycleRegistry
+        ciclo.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        ciclo.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        settle()
 
         clicar("Começar do zero")
         mostra("Começar do zero?")
@@ -288,6 +300,7 @@ class CopiaDadosPolish0599Test : ClientesHarness() {
 
         restoreUriState.value = null
         settle()
+        naoMostra("Apagar todos os dados?")
         clicar("Apagar todos os dados")
         mostra("Apagar todos os dados?")
 

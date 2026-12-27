@@ -130,8 +130,9 @@ internal fun DadosDanificadosTela(
     }
     val ocupado = SaidaDoDano.emCurso || reconciliando
     val aviso = SaidaDoDano.falha?.takeIf { it.first == dano }?.second.orEmpty()
-    var confirmar by rememberSaveable(dano) { mutableStateOf(false) }
-    LaunchedEffect(ocupado) { if (ocupado && confirmar) confirmar = false }
+    var confirmarParaArquivo by rememberSaveable { mutableStateOf<String?>(null) }
+    val confirmar = confirmarParaArquivo == dano.arquivo
+    LaunchedEffect(ocupado) { if (ocupado && confirmarParaArquivo != null) confirmarParaArquivo = null }
     LaunchedEffect(dano) {
         if (!reconciliando || SaidaDoDano.emCurso || SaidaDoDano.saidaAtiva) {
             reconciliando = false
@@ -294,15 +295,15 @@ internal fun DadosDanificadosTela(
                 enabled = !ocupado,
             )
             OutlinedButton(
-                onClick = { if (!ocupado) confirmar = true },
+                onClick = { if (!ocupado && !filePickerGuard.isInFlight) confirmarParaArquivo = dano.arquivo },
                 enabled = !ocupado,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
             ) { Text("Começar do zero") }
         }
     }
-    if (confirmar) {
+    if (confirmar && !ocupado) {
         AlertDialog(
-            onDismissRequest = { if (!ocupado) confirmar = false },
+            onDismissRequest = { if (!ocupado) confirmarParaArquivo = null },
             title = { Text("Começar do zero?") },
             text = {
                 Text(
@@ -314,7 +315,7 @@ internal fun DadosDanificadosTela(
                 TextButton(
                     enabled = !ocupado,
                     onClick = {
-                        confirmar = false
+                        confirmarParaArquivo = null
                         // Como em restaurar: se zerar voltou sem lançar (inclusive PREFERENCES_CLEANUP_PENDING), as tabelas já sumiram.
                         sair(
                             trabalho = { vistaAtual ->
@@ -330,7 +331,7 @@ internal fun DadosDanificadosTela(
             dismissButton = {
                 TextButton(
                     enabled = !ocupado,
-                    onClick = { confirmar = false },
+                    onClick = { confirmarParaArquivo = null },
                 ) { Text("Voltar") }
             },
         )
