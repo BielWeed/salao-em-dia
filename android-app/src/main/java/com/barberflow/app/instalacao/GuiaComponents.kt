@@ -33,10 +33,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -44,7 +46,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -217,7 +221,10 @@ internal fun GuiaStepCard(
                 modifier = surfaceModifier,
                 shape = GuiaCardShape,
                 color = GuiaCardDoneBackground,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(
+                    1.dp,
+                    if (onCompactClick != null) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.surfaceVariant,
+                ),
                 shadowElevation = 0.dp,
             ) {
                 Row(
@@ -274,20 +281,14 @@ internal fun GuiaStepCard(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(verticalAlignment = Alignment.Top) {
-                        Box(
+                        GuiaStepNumberBadge(
+                            number = number,
+                            fontWeight = FontWeight.Bold,
+                            textColor = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier
-                                .size(28.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primary),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = number.toString(),
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                        }
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column(
                             modifier = Modifier
@@ -356,7 +357,10 @@ internal fun GuiaStepCard(
                 modifier = surfaceModifier,
                 shape = GuiaCardShape,
                 color = GuiaCardFutureBackground,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = BorderStroke(
+                    1.dp,
+                    if (onCompactClick != null) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant,
+                ),
                 shadowElevation = 0.dp,
             ) {
                 if (showFutureExplanation) {
@@ -365,19 +369,12 @@ internal fun GuiaStepCard(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(verticalAlignment = Alignment.Top) {
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .border(1.5.dp, GuiaFutureCircleBorder, CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = number.toString(),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = GuiaFutureTitleColor,
-                                )
-                            }
+                            GuiaStepNumberBadge(
+                                number = number,
+                                fontWeight = FontWeight.Medium,
+                                textColor = GuiaFutureTitleColor,
+                                modifier = Modifier.border(1.5.dp, GuiaFutureCircleBorder, CircleShape),
+                            )
                             Spacer(Modifier.width(12.dp))
                             Column(
                                 modifier = Modifier
@@ -408,24 +405,17 @@ internal fun GuiaStepCard(
                         modifier = containerModifier,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .border(1.5.dp, GuiaFutureCircleBorder, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = number.toString(),
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = GuiaFutureTitleColor,
-                                modifier = if (onCompactClick != null && compactContentDescription != null) {
-                                    Modifier.clearAndSetSemantics {}
-                                } else {
-                                    Modifier
-                                },
-                            )
-                        }
+                        GuiaStepNumberBadge(
+                            number = number,
+                            fontWeight = FontWeight.Medium,
+                            textColor = GuiaFutureTitleColor,
+                            modifier = Modifier.border(1.5.dp, GuiaFutureCircleBorder, CircleShape),
+                            contentModifier = if (onCompactClick != null && compactContentDescription != null) {
+                                Modifier.clearAndSetSemantics {}
+                            } else {
+                                Modifier
+                            },
+                        )
                         Spacer(Modifier.width(12.dp))
                         Text(
                             text = title,
@@ -443,6 +433,58 @@ internal fun GuiaStepCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun GuiaStepNumberBadge(
+    number: Int,
+    fontWeight: FontWeight,
+    textColor: Color,
+    modifier: Modifier = Modifier,
+    contentModifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val badgeSize = 28.dp * density.fontScale.coerceIn(1f, 1.4f)
+    val measurer = rememberTextMeasurer()
+    val texto = number.toString()
+    val baseFontSize = 14.sp
+    val innerPx = with(density) { (badgeSize - 6.dp).toPx().toInt().coerceAtLeast(1) }
+    val estiloAjustado = remember(texto, fontWeight, innerPx, density, measurer) {
+        val baseStyle = TextStyle(fontSize = baseFontSize, lineHeight = 16.sp, fontWeight = fontWeight)
+        var candidato = baseStyle
+        var escala = 1f
+        repeat(10) {
+            val medido = measurer.measure(
+                text = texto,
+                style = candidato,
+                softWrap = false,
+                maxLines = 1,
+                density = density,
+            )
+            if (medido.size.width <= innerPx && medido.size.height <= innerPx && !medido.hasVisualOverflow) {
+                return@remember candidato
+            }
+            escala *= 0.9f
+            candidato = baseStyle.copy(
+                fontSize = baseFontSize * escala,
+                lineHeight = baseStyle.lineHeight * escala,
+            )
+        }
+        candidato
+    }
+    Box(
+        modifier = modifier.size(badgeSize),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = texto,
+            style = estiloAjustado,
+            color = textColor,
+            maxLines = 1,
+            softWrap = false,
+            modifier = contentModifier,
+        )
     }
 }
 

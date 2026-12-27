@@ -689,7 +689,7 @@ private fun TimezoneOptionCard(
     enabled: Boolean,
     onSelect: () -> Unit,
 ) {
-    val borderColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    val borderColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
     val borderWidth = if (selected) 2.dp else 1.dp
     val backgroundColor = if (selected) MaterialTheme.colorScheme.surface else GuiaCardFutureBackground
 

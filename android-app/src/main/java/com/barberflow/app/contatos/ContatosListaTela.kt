@@ -1445,6 +1445,9 @@ private fun ListaBotaoContorno(
     }
 }
 
+/** A partir daqui os dois botões vão um embaixo do outro, alinhado a `ConfirmacaoPilula`. */
+private const val ESCALA_BOTOES_EMPILHADOS = 1.3f
+
 /**
  * Caixa de confirmação (09c e 09e): título 20 em negrito, texto 15, botões de 48 dp. Lado a lado quando os dois rótulos cabem
  * na metade; senão um sobre o outro, com a largura toda (09e). Em [perigoso] o botão de confirmar é vermelho.
@@ -1465,6 +1468,7 @@ internal fun ConfirmacaoDialogo(
     val cores = MaterialTheme.colorScheme
     val medidor = rememberTextMeasurer()
     val estiloBotao = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    val empilhaPorLetra = LocalDensity.current.fontScale >= ESCALA_BOTOES_EMPILHADOS
     BasicAlertDialog(onDismissRequest = onCancelar, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 560.dp).fillMaxWidth(),
@@ -1497,7 +1501,8 @@ internal fun ConfirmacaoDialogo(
                     val maiorRotulo = listOf(cancelar, confirmar).maxOf {
                         with(LocalDensity.current) { medidor.measure(it, estiloBotao).size.width.toDp() }
                     }
-                    val empilha = sempreEmpilhado || maiorRotulo > metade - 18.dp
+                    // 32 dp desconta o respiro horizontal (16 dp de cada lado) dentro da pílula.
+                    val empilha = sempreEmpilhado || empilhaPorLetra || maiorRotulo > metade - 32.dp
                     val botaoCancelar: @Composable (Modifier) -> Unit = { m -> BotaoDaCaixa(cancelar, preenchido = false, perigoso = false, onClick = onCancelar, modifier = m) }
                     val botaoConfirmar: @Composable (Modifier) -> Unit = { m -> BotaoDaCaixa(confirmar, preenchido = true, perigoso = perigoso, onClick = onConfirmar, modifier = m) }
                     if (empilha) {
@@ -1534,7 +1539,7 @@ private fun BotaoDaCaixa(rotulo: String, preenchido: Boolean, perigoso: Boolean,
             perigoso -> cores.onError
             else -> cores.onPrimary
         },
-        border = if (preenchido) null else BorderStroke(1.dp, cores.outlineVariant),
+        border = if (preenchido) null else BorderStroke(1.dp, cores.outline),
     ) {
         Box(Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
             Text(

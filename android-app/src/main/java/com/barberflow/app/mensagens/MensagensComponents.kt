@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -32,9 +33,11 @@ import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -43,9 +46,11 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.instalacao.GuiaAllDoneBannerBackground
 import com.barberflow.app.instalacao.GuiaAllDoneBannerBorder
 import com.barberflow.app.instalacao.GuiaButtonShape
@@ -67,7 +72,7 @@ internal fun MensagensRadioCard(
     onSelect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val borderColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    val borderColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
     val borderWidth = if (selected) 2.dp else 1.dp
     val backgroundColor = if (selected) MaterialTheme.colorScheme.surface else GuiaCardFutureBackground
 
@@ -106,15 +111,24 @@ internal fun MensagensRadioCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium.copy(
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val density = LocalDensity.current
+                    val measurer = rememberTextMeasurer()
+                    val baseStyle = MaterialTheme.typography.titleMedium.copy(
                         fontSize = 15.sp,
                         lineHeight = 20.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+                    )
+                    val availablePx = constraints.maxWidth
+                    val titleStyle = remember(title, baseStyle, availablePx, density, measurer) {
+                        estiloSemPartirPalavra(title, baseStyle, availablePx, measurer)
+                    }
+                    Text(
+                        text = title,
+                        style = titleStyle,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
                 Text(
                     text = example,
                     style = MaterialTheme.typography.bodySmall,

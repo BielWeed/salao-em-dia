@@ -82,7 +82,7 @@ internal fun ConfirmacaoPilula(
                     modifier = Modifier.padding(top = 12.dp, bottom = 24.dp),
                 )
                 val cancelar: @Composable (Modifier) -> Unit = { modificador ->
-                    Pilula(ClientesTextos.CANCELAR, !ocupado, modificador, onCancelar, cores.surface, cores.onSurface, BorderStroke(1.dp, cores.outlineVariant))
+                    Pilula(ClientesTextos.CANCELAR, !ocupado, modificador, onCancelar, cores.surface, cores.onSurface, BorderStroke(1.dp, cores.outline))
                 }
                 val acao: @Composable (Modifier) -> Unit = { modificador ->
                     Pilula(
