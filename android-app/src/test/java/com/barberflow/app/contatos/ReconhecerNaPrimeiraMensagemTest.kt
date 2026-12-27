@@ -169,18 +169,21 @@ class ReconhecerNaPrimeiraMensagemTest {
         assertNull(bindings.get(m2))
     }
 
-    @Test fun `homonymous pre-blocks are born blocked without a client and consume only one marker`() = runBlocking {
+    @Test fun `homonymous pre-blocks are born blocked without a client and preserve both client markers`() = runBlocking {
         db.dao().saveClient(ClientEntity("x", "Rodrigo Alves", ""))
         db.dao().saveClient(ClientEntity("y", "Rodrigo Alves", ""))
-        marcador("lookup-x", "Rodrigo Alves", clientId = "x")
-        marcador("lookup-y", "Rodrigo Alves", clientId = "y")
+        val mx = marcador("lookup-x", "Rodrigo Alves", clientId = "x")
+        val my = marcador("lookup-y", "Rodrigo Alves", clientId = "y")
 
         bindings.observe(chat, "Rodrigo Alves", clock)
 
         val b = bindings.get(chat)!!
         assertTrue(b.blocked)
         assertNull("sem certeza de quem é, não guarda cliente", b.clientId)
-        assertEquals(1, db.clientesDao().contactPreBlocks().size)
+        // A ordem de conversationId (SHA-256) não pode apagar o marcador de um cliente real existente.
+        assertEquals(2, db.clientesDao().contactPreBlocks().size)
+        assertNotNull("marcador de x continua protegido", bindings.get(mx))
+        assertNotNull("marcador de y continua protegido", bindings.get(my))
     }
 
     @Test fun `two pre-blocks of the same client are the same block and both go away`() = runBlocking {
