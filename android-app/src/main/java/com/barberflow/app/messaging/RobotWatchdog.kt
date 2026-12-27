@@ -669,9 +669,14 @@ internal object RobotWatchdog {
                 }
                 RobotLicenseRead.UNREADABLE -> {
                     // Erro passageiro de leitura no boot: nunca apaga keepAliveStoppedForLicense nem religa um serviço
-                    // parado por licença, para que a mudança de hora e a próxima rodada ainda saibam recuperá-lo.
+                    // parado por licença (nem com alerta de ativação ativo), para que a mudança de hora e a próxima rodada
+                    // ainda saibam recuperá-lo.
                     val snapshot = state.keepAliveSnapshot()
-                    if (snapshot.stoppedForLicense || !shouldStartKeepAlive || snapshot.permanentFailure) {
+                    if (snapshot.stoppedForLicense ||
+                        RobotAlerts.isActivationKind(state.activeAlertSnapshot().kind) ||
+                        !shouldStartKeepAlive ||
+                        snapshot.permanentFailure
+                    ) {
                         state.keepAliveStartRefused = false
                     } else {
                         KeepAlive.start(app)

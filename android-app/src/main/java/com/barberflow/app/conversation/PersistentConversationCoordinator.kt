@@ -702,14 +702,14 @@ class PersistentConversationCoordinator(
         }
         if (menu?.kind == "ACTION") {
             if (!rebuiltMenuReachedClient(conversationId, menu)) return false
-            return optionNumber == 1 || optionNumber == 2 || menu.isBackChoice(text) || input in setOf("reagendar", "cancelar")
+            return optionNumber == 1 || optionNumber == 2 || menu.isBackChoice(text) || commandInput in setOf("reagendar", "cancelar")
         }
         return when (current.step) {
             Step.ASK_NAME, Step.COMPLETE, Step.CONFIRMING -> true
             Step.SERVICE -> when (menu?.kind) {
                 null -> true
                 "MAIN" -> rebuiltMenuReachedClient(conversationId, menu) &&
-                    (optionNumber == 1 || optionNumber == 2 || optionNumber == 3 || input == "agendar")
+                    (optionNumber == 1 || optionNumber == 2 || optionNumber == 3 || commandInput == "agendar")
                 "SERVICES" -> rebuiltMenuReachedClient(conversationId, menu) && (
                     (menu.hasMore && menu.isMoreChoice(text)) ||
                         (menu.hasPrevious && menu.isPreviousChoice(text)) ||
@@ -813,11 +813,11 @@ class PersistentConversationCoordinator(
                 if (menu == null) return mainMenu(conversationId, now, engine)
                 if (menu.kind == "MAIN") {
                     // Menu principal não chegou ao cliente: reenvia sem escolher opção nem contar inválida.
-                    if (menuUndelivered && input != "agendar") {
+                    if (menuUndelivered && commandInput != "agendar") {
                         return mainMenu(conversationId, now, engine).copy(menuRebuilt = true)
                     }
                     return when {
-                        optionNumber == 1 || input == "agendar" -> if (bookingLimitReached(clientId, now)) {
+                        optionNumber == 1 || commandInput == "agendar" -> if (bookingLimitReached(clientId, now)) {
                             bookingLimitRefusal(conversationId)
                         } else {
                             servicesMenu(conversationId, now, menusOnly)
@@ -1424,8 +1424,8 @@ class PersistentConversationCoordinator(
             }
             // Exact words stay accepted (they are unambiguous); only extra text after them asks for the number.
             val action = when {
-                optionNumber == 1 || input == "reagendar" -> "reagendar"
-                optionNumber == 2 || input == "cancelar" -> "cancelar"
+                optionNumber == 1 || commandInput == "reagendar" -> "reagendar"
+                optionNumber == 2 || commandInput == "cancelar" -> "cancelar"
                 else -> null
             }
             if (action != null) {
@@ -1443,7 +1443,7 @@ class PersistentConversationCoordinator(
                 else if (menusOnly) "Responda *1* para reagendar, *2* para cancelar ou *0* para o menu principal." else "Responda *1* para reagendar, *2* para cancelar ou *voltar* para consultar a lista.", unrecognizedInput = true)
         }
         if (menusOnly) return null
-        val parts = text.trim().split(COMMAND_SPACES, limit = 2)
+        val parts = text.replace(SPACE_RUN, " ").trim().split(" ", limit = 2)
         val action = normalize(parts.first())
         if (action !in setOf("cancelar", "reagendar")) return null
         val id = parts.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
@@ -2870,7 +2870,6 @@ class PersistentConversationCoordinator(
             "falar com um atendente",
         )
         private val APPOINTMENTS_COMMANDS = setOf("agendamentos", "meus agendamentos", "consultar")
-        private val COMMAND_SPACES = Regex("\\s+")
         /** Etapas cuja lista mostra o número de "Voltar". */
         private val BACK_MENU_KINDS = mapOf(Step.PROFESSIONAL to "PROFESSIONALS", Step.DATE to "DATE", Step.TIME to "TIME")
         private val TRACKED_MENU_KINDS = setOf("MAIN", "SERVICES", "PROFESSIONALS", "DATE", "TIME", "APPOINTMENTS", "ACTION")

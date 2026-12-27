@@ -6,6 +6,7 @@ import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
+import com.barberflow.app.conversation.INVISIBLE_FORMAT_MARKS
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.OutboxEntity
 import kotlinx.coroutines.CancellationException
@@ -17,6 +18,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.text.Normalizer
 import java.util.Base64
 import java.util.Locale
 import javax.crypto.Cipher
@@ -1168,8 +1170,19 @@ class TestReplyProcessor(
     companion object {
         private val processing = Mutex()
         private val TEST_COMMANDS = setOf("teste salão em dia", "teste salao em dia")
-        internal fun isTestCommand(value: CharSequence?): Boolean =
-            value?.toString()?.trim()?.lowercase(Locale.ROOT) in TEST_COMMANDS
+        private val TEST_COMMAND_SPACES = Regex("[\\s\\u00A0\\u2007\\u202F]+")
+        private const val TEST_COMMAND_EDGE_TRIM = "*_~`!?., "
+        internal fun isTestCommand(value: CharSequence?): Boolean {
+            if (value == null) return false
+            val normalized = Normalizer.normalize(
+                value.toString().replace(INVISIBLE_FORMAT_MARKS, ""),
+                Normalizer.Form.NFC,
+            )
+                .replace(TEST_COMMAND_SPACES, " ")
+                .trim { it in TEST_COMMAND_EDGE_TRIM }
+                .lowercase(Locale.ROOT)
+            return normalized in TEST_COMMANDS
+        }
         const val REPLY = "Salão em Dia: resposta de teste recebida. Nenhum agendamento foi criado."
     }
 }

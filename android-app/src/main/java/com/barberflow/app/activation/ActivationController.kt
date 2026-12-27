@@ -75,6 +75,10 @@ private const val JUMP_CONFIRM_MS = 6 * 60 * 60 * 1000L
 /** Folga entre a hora do celular e o tempo desde que ele ligou (acertos automáticos de segundos). */
 private const val JUMP_DRIFT_MS = 2 * 60 * 1000L
 
+/** Verifica se [wallMs] - [knownMs] <= [JUMP_LIMIT_MS] sem underflow nem overflow assinado em [Long]. */
+internal fun isWithinClockJumpLimit(wallMs: Long, knownMs: Long): Boolean =
+    wallMs <= knownMs || knownMs > Long.MAX_VALUE - JUMP_LIMIT_MS || wallMs <= knownMs + JUMP_LIMIT_MS
+
 private const val MAX_RAW_INPUT_CHARS = 65_536
 
 /** Uma assinatura ES256 (64 bytes) em base64url sem padding tem sempre 86 caracteres. */
@@ -546,7 +550,7 @@ class ActivationController internal constructor(
             val updatedSeen = seen.accumulateAndGet(millis) { current, candidate ->
                 if (candidate > current) candidate else current
             }
-            if (wallMs - maxOf(updatedSeen, issuedAt.toEpochMilli()) <= JUMP_LIMIT_MS) {
+            if (isWithinClockJumpLimit(wallMs, maxOf(updatedSeen, issuedAt.toEpochMilli()))) {
                 jump = null
             }
             jumpPending = false
@@ -555,7 +559,7 @@ class ActivationController internal constructor(
 
     private fun confirmedLocked(wallMs: Long, knownMs: Long): Boolean {
         val up = uptime?.invoke() ?: return true
-        if (wallMs - knownMs <= JUMP_LIMIT_MS) {
+        if (isWithinClockJumpLimit(wallMs, knownMs)) {
             jump = null
             return true
         }
