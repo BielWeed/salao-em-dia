@@ -387,9 +387,10 @@ internal fun ContatosListaTela(
             .imePadding(),
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            // Altura útil após barras e teclado: em 360x640 com o teclado aberto entra em compacto/só-busca para a lista aparecer;
-            // em 360x800 com teclado (300 dp) sobram ~500 dp >= 480 dp, preservando título, filtros e rodapé.
-            val telaBaixa = maxHeight < 480.dp
+            // Altura útil após barras e teclado: o cromo completo + 1 linha (72 dp) pede ~385 dp, então 420 dp garante
+            // compacto/só-busca em 360x640 com teclado (300 dp + statusBar 24-36 dp -> 304-316 dp) e preserva título,
+            // filtros e rodapé em 360x800 com teclado (300 dp + statusBar 24-48 dp -> 452-476 dp >= 420 dp).
+            val telaBaixa = maxHeight < 420.dp
             val soBusca = telaBaixa && WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
             Column(

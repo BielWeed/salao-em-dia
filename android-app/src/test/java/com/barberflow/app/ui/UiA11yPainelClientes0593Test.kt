@@ -486,6 +486,7 @@ class UiA11yPainelClientes0593Test : ClientesTelaHarness() {
             )
         }
         esperar("Exemplo de conversa abriu") { texts().any { it == "Exemplo de conversa" } }
+        // O modifier heightIn(min = 48.dp) alinha o contorno visual do FilterChip ao alvo mínimo de 48 dp.
         for (titulo in listOf("Padrão", "Formal", "Descontraído", "Curto e direto")) {
             val chip = clickableWithText(titulo)
             assertTrue("chip '$titulo' precisa ter altura >= 48dp (${chip.heightDp()})", chip.heightDp() >= 47.5f)

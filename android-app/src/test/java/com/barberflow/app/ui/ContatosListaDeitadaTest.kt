@@ -60,9 +60,10 @@ class ContatosListaDeitadaTest : ClientesHarness() {
         settle()
     }
 
-    private fun aplicarTeclado(alturaDp: Int) {
+    private fun aplicarTeclado(alturaDp: Int, barraStatusDp: Int = 0) {
         val janela = ShadowDialog.getShownDialogs().last { it.isShowing }.window!!.decorView
         val insets = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, (barraStatusDp * density).toInt(), 0, 0))
             .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, (alturaDp * density).toInt()))
             .build()
         janela.dispatchApplyWindowInsets(insets.toWindowInsets()!!)
@@ -157,7 +158,7 @@ class ContatosListaDeitadaTest : ClientesHarness() {
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun `portrait with 300dp keyboard keeps title, filters and footer on screen`() {
         abrirLista()
-        aplicarTeclado(300)
+        aplicarTeclado(300, barraStatusDp = 36)
 
         val tela = roots().last().boundsInRoot
         val topoDoTeclado = tela.bottom - 300f * density
@@ -180,12 +181,13 @@ class ContatosListaDeitadaTest : ClientesHarness() {
     @Config(sdk = [35], qualifiers = "w360dp-h640dp-xhdpi")
     fun `compact portrait 360x640 with 300dp keyboard enters soBusca keeps search focused and leaves visible contact list`() {
         abrirLista()
+        aplicarTeclado(0, barraStatusDp = 36)
         focarBusca()
         val buscaAntes = campoDeBusca()
         assertEquals("a busca ganhou foco antes do teclado abrir", true, buscaAntes.config.getOrNull(SemanticsProperties.Focused))
         val idAntes = buscaAntes.id
 
-        aplicarTeclado(300)
+        aplicarTeclado(300, barraStatusDp = 36)
         capturar("em-pe-640-com-teclado")
         naoMostra("Contatos do celular", "Todos", "Já conversaram", "Escolhidos", "Salvar escolhas", "Nada escolhido ainda")
 
@@ -215,7 +217,7 @@ class ContatosListaDeitadaTest : ClientesHarness() {
         assertTrue("telefone inteiro visível acima do teclado: ${telefone.boundsInRoot}", telefone.boundsInRoot.height > 0f && telefone.boundsInRoot.bottom <= topoDoTeclado + 0.5f)
         assertTrue("seletor inteiro visível acima do teclado: ${seletor.boundsInRoot}", seletor.boundsInRoot.height >= 48f * density - 1f && seletor.boundsInRoot.bottom <= topoDoTeclado + 0.5f)
 
-        aplicarTeclado(0)
+        aplicarTeclado(0, barraStatusDp = 36)
         mostra("Contatos do celular", "Todos", "Salvar escolhas", "Nada escolhido ainda")
         val buscaDepois = campoDeBusca()
         assertEquals("a busca mantém o foco quando o teclado fecha em 360x640", true, buscaDepois.config.getOrNull(SemanticsProperties.Focused))
