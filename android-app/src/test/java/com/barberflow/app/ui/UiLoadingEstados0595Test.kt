@@ -344,7 +344,10 @@ class UiLoadingEstados0595Test : ClientesTelaHarness() {
             digitar("Nome do serviço", "Corte")
             digitar("Duração em minutos", "30")
             digitar("Preço em reais", "35,00")
-            clicar("Adicionar serviço")
+            // Dispara OnClick sem settle() para cancelar escopoKill antes do MainLooper drenar updateScreenAfterSave.
+            val acaoSalvar = clickableWithText("Adicionar serviço").config.getOrNull(SemanticsActions.OnClick)?.action
+                ?: error("'Adicionar serviço' não é tocável")
+            check(acaoSalvar.invoke()) { "o botão 'Adicionar serviço' recusou o toque" }
 
             var tentativas = 0
             while (runBlocking { db.dao().allServices().none { it.name == "Corte" } } && tentativas++ < 200) {
