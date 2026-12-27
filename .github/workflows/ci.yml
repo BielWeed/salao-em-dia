@@ -315,8 +315,9 @@ jobs:
         run: |
           # processReleaseMainManifest roda dentro de :android-app:lintVitalRelease e grava merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml.
           for variant in debug release; do
-            m=$(find android-app/build/intermediates -path "*/merged_manifest/${variant}/*/AndroidManifest.xml" | head -1)
-            test -n "$m" || { echo "manifesto mesclado da Play (${variant}) nao encontrado"; exit 1; }
+            mapfile -t matches < <(find android-app/build/intermediates -path "*/merged_manifest/${variant}/*/AndroidManifest.xml" | sort)
+            test "${#matches[@]}" -eq 1 || { echo "esperado 1 manifesto mesclado da Play (${variant}), encontrados ${#matches[@]}: ${matches[*]}"; exit 1; }
+            m="${matches[0]}"
             echo "manifesto (${variant}): $m"
             grep -o 'android:targetSdkVersion="[0-9]*"' "$m" | grep -q '"36"' || { echo "targetSdk da Play (${variant}) nao e 36"; exit 1; }
             for proibido in permission.INTERNET REQUEST_INSTALL_PACKAGES REQUEST_IGNORE_BATTERY_OPTIMIZATIONS \
