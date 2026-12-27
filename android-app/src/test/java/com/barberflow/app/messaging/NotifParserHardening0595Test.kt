@@ -167,6 +167,23 @@ class NotifParserHardening0595Test {
         }
     }
 
+    private fun extrasWithCorruptedMessages(): Bundle = roundTripBundle(
+        Bundle().apply {
+            putParcelable(Notification.EXTRA_MESSAGES, ThrowingParcelable())
+        },
+    )
+
+    private fun notificationWithCorruptedMessageBundle(): Notification {
+        val notif = operationalNotification()
+        @Suppress("DEPRECATION")
+        val rawMsg = notif.extras.getParcelableArray(Notification.EXTRA_MESSAGES)!![0] as Bundle
+        val corruptedMsg = roundTripBundle(
+            Bundle(rawMsg).apply { putParcelable("extra_corrompido", ThrowingParcelable()) },
+        )
+        notif.extras.putParcelableArray(Notification.EXTRA_MESSAGES, arrayOf<Parcelable>(corruptedMsg))
+        return notif
+    }
+
     private fun awaitObservation(predicate: (String) -> Boolean): String {
         val deadline = System.currentTimeMillis() + 5_000L
         while (true) {
@@ -181,50 +198,91 @@ class NotifParserHardening0595Test {
     }
 
     @Test
-    fun `operational parse ignores wrong type in EXTRA_MESSAGING_PERSON on API 28 without ClassCastException`() {
+    fun `operational parse fails closed on wrong type in EXTRA_MESSAGING_PERSON on API 28 including own-only`() {
         val wrongParcelable = operationalNotification().apply {
             extras.putParcelable(Notification.EXTRA_MESSAGING_PERSON, Uri.parse("https://example.com/not-a-person"))
         }
-        val batchFromUri = OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, wrongParcelable)
-        assertNotNull(batchFromUri)
-        assertEquals(listOf("oi"), batchFromUri!!.events.map { it.body })
-        assertEquals(listOf(false), batchFromUri.events.map { it.own })
+        assertNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, wrongParcelable))
 
         val wrongString = operationalNotification().apply {
             extras.putString(Notification.EXTRA_MESSAGING_PERSON, "nao-e-person")
         }
-        val batchFromString = OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, wrongString)
-        assertNotNull(batchFromString)
-        assertEquals(listOf("oi"), batchFromString!!.events.map { it.body })
+        assertNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, wrongString))
+
+        // Regressão BLOQUEIA #1: em own-only, cair em style.user perderia a key de self e inverteria own para false.
+        val ownAlias = Person.Builder().setName("Loja Outro Nome").setKey("self").build()
+        val ownOnlyControl = operationalNotification(body = "eco meu", sender = ownAlias, user = self)
+        val controlBatch = OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, ownOnlyControl)
+        assertNotNull(controlBatch)
+        assertTrue(controlBatch!!.events.single().own)
+
+        val ownOnlyWrongPerson = operationalNotification(body = "eco meu", sender = ownAlias, user = self).apply {
+            extras.putParcelable(Notification.EXTRA_MESSAGING_PERSON, Uri.parse("https://example.com/not-a-person"))
+        }
+        assertNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, ownOnlyWrongPerson))
+
+        // Chave presente com valor nulo explícito continua caindo em style.user.
+        val explicitNull = operationalNotification().apply {
+            extras.putParcelable(Notification.EXTRA_MESSAGING_PERSON, null)
+        }
+        val nullBatch = OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, explicitNull)
+        assertNotNull(nullBatch)
+        assertEquals(listOf("oi"), nullBatch!!.events.map { it.body })
+        assertEquals(listOf(false), nullBatch.events.map { it.own })
     }
 
     @Test
     @Config(sdk = [34])
-    fun `operational parse ignores wrong type in EXTRA_MESSAGING_PERSON on API 34 without ClassCastException`() {
+    fun `operational parse fails closed on wrong type in EXTRA_MESSAGING_PERSON on API 34 including own-only`() {
         val wrongParcelable = operationalNotification().apply {
             extras.putParcelable(Notification.EXTRA_MESSAGING_PERSON, Uri.parse("https://example.com/not-a-person"))
         }
-        val batch = OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, wrongParcelable)
-        assertNotNull(batch)
-        assertEquals(listOf("oi"), batch!!.events.map { it.body })
-        assertEquals(listOf(false), batch.events.map { it.own })
+        assertNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, wrongParcelable))
+
+        // Bundle empacotado (LazyValue na API 34): não pode silenciar BadTypeParcelableException como ausência.
+        val parceledWrongPerson = operationalNotification().apply {
+            extras.putParcelable(Notification.EXTRA_MESSAGING_PERSON, Uri.parse("https://example.com/not-a-person"))
+            extras = roundTripBundle(extras)
+        }
+        assertNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, parceledWrongPerson))
 
         val wrongString = operationalNotification().apply {
             extras.putString(Notification.EXTRA_MESSAGING_PERSON, "nao-e-person")
         }
-        assertNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, wrongString))
+        assertNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, wrongString))
+
+        val ownAlias = Person.Builder().setName("Loja Outro Nome").setKey("self").build()
+        val ownOnlyWrongPerson = operationalNotification(body = "eco meu", sender = ownAlias, user = self).apply {
+            extras.putParcelable(Notification.EXTRA_MESSAGING_PERSON, Uri.parse("https://example.com/not-a-person"))
+        }
+        assertNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, ownOnlyWrongPerson))
+
+        val explicitNull = operationalNotification().apply {
+            extras.putParcelable(Notification.EXTRA_MESSAGING_PERSON, null)
+        }
+        val nullBatch = OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, explicitNull)
+        assertNotNull(nullBatch)
+        assertEquals(listOf("oi"), nullBatch!!.events.map { it.body })
+        assertEquals(listOf(false), nullBatch.events.map { it.own })
     }
 
     @Test
-    fun `operational parse ignores wrong type in message bundle uri without type on API 28 and keeps valid uri as media`() {
-        val withWrongUri = operationalNotification()
+    fun `operational parse fails closed on wrong type in message bundle uri without type on API 28 and keeps valid uri as media`() {
+        val withWrongUri = operationalNotification(body = "1")
         @Suppress("DEPRECATION")
         val wrongMsg = withWrongUri.extras.getParcelableArray(Notification.EXTRA_MESSAGES)!![0] as Bundle
         wrongMsg.remove("type")
         wrongMsg.putParcelable("uri", Intent("local.test.wrong.uri"))
-        val plainBatch = OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, withWrongUri)
+        assertNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, withWrongUri))
+
+        val withNullUri = operationalNotification(body = "1")
+        @Suppress("DEPRECATION")
+        val nullUriMsg = withNullUri.extras.getParcelableArray(Notification.EXTRA_MESSAGES)!![0] as Bundle
+        nullUriMsg.remove("type")
+        nullUriMsg.putParcelable("uri", null)
+        val plainBatch = OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, withNullUri)
         assertNotNull(plainBatch)
-        assertEquals("oi", plainBatch!!.events.single().body)
+        assertEquals("1", plainBatch!!.events.single().body)
         assertFalse(plainBatch.events.single().media)
         assertFalse(plainBatch.events.single().mediaFromBodyOnly)
 
@@ -241,17 +299,39 @@ class NotifParserHardening0595Test {
 
     @Test
     @Config(sdk = [34])
-    fun `operational parse ignores wrong type in message bundle uri without type on API 34 and keeps Parcelable array alignment`() {
-        val withWrongUri = operationalNotification()
+    fun `operational parse fails closed on wrong type in message bundle uri without type on API 34 and keeps Parcelable array alignment`() {
+        val withWrongUri = operationalNotification(body = "1")
         val wrongMsg = checkNotNull(
             BundleCompat.getParcelableArray(withWrongUri.extras, Notification.EXTRA_MESSAGES, Parcelable::class.java),
         )[0] as Bundle
         wrongMsg.remove("type")
         wrongMsg.putParcelable("uri", Intent("local.test.wrong.uri"))
         withWrongUri.extras.putParcelableArray(Notification.EXTRA_MESSAGES, arrayOf<Parcelable>(wrongMsg))
-        val plainBatch = OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, withWrongUri)
+        assertNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, withWrongUri))
+
+        // Bundle empacotado (LazyValue na API 34): tipo errado em "uri" não pode virar texto "1".
+        val withParceledWrongUri = operationalNotification(body = "1")
+        val rawWrongMsg = checkNotNull(
+            BundleCompat.getParcelableArray(withParceledWrongUri.extras, Notification.EXTRA_MESSAGES, Parcelable::class.java),
+        )[0] as Bundle
+        rawWrongMsg.remove("type")
+        rawWrongMsg.putParcelable("uri", Intent("local.test.wrong.uri"))
+        withParceledWrongUri.extras.putParcelableArray(
+            Notification.EXTRA_MESSAGES,
+            arrayOf<Parcelable>(roundTripBundle(rawWrongMsg)),
+        )
+        assertNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, withParceledWrongUri))
+
+        val withNullUri = operationalNotification(body = "1")
+        val nullUriMsg = checkNotNull(
+            BundleCompat.getParcelableArray(withNullUri.extras, Notification.EXTRA_MESSAGES, Parcelable::class.java),
+        )[0] as Bundle
+        nullUriMsg.remove("type")
+        nullUriMsg.putParcelable("uri", null)
+        withNullUri.extras.putParcelableArray(Notification.EXTRA_MESSAGES, arrayOf<Parcelable>(nullUriMsg))
+        val plainBatch = OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, withNullUri)
         assertNotNull(plainBatch)
-        assertEquals("oi", plainBatch!!.events.single().body)
+        assertEquals("1", plainBatch!!.events.single().body)
         assertFalse(plainBatch.events.single().media)
 
         val withValidUri = operationalNotification()
@@ -302,17 +382,13 @@ class NotifParserHardening0595Test {
         }
         assertNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, nonArray))
 
-        val badExtras = roundTripBundle(
-            Bundle().apply {
-                putParcelable(Notification.EXTRA_MESSAGES, ThrowingParcelable())
-            },
-        )
-        val badParcelNotification = Notification().apply { extras = badExtras }
+        // Bundle novo por asserção: BaseBundle.initializeFromParcelLocked não tem try/finally após BadParcelableException.
         assertTrue(
             runCatching {
-                BundleCompat.getParcelableArray(badExtras, Notification.EXTRA_MESSAGES, Parcelable::class.java)
+                BundleCompat.getParcelableArray(extrasWithCorruptedMessages(), Notification.EXTRA_MESSAGES, Parcelable::class.java)
             }.exceptionOrNull() is BadParcelableException,
         )
+        val badParcelNotification = Notification().apply { extras = extrasWithCorruptedMessages() }
         assertNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, badParcelNotification))
     }
 
@@ -336,30 +412,26 @@ class NotifParserHardening0595Test {
 
     @Test
     fun `both parsers return null when message bundle unparceling throws BadParcelableException`() {
-        val notif = operationalNotification()
-        @Suppress("DEPRECATION")
-        val rawMsg = notif.extras.getParcelableArray(Notification.EXTRA_MESSAGES)!![0] as Bundle
-        val corruptedMsg = roundTripBundle(
-            Bundle(rawMsg).apply { putParcelable("extra_corrompido", ThrowingParcelable()) },
-        )
-        notif.extras.putParcelableArray(Notification.EXTRA_MESSAGES, arrayOf<Parcelable>(corruptedMsg))
-
+        // Bundle novo por asserção: BaseBundle.initializeFromParcelLocked deixa mParcelledData no meio do parcel.
         assertTrue(
             runCatching {
-                NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notif)
+                NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notificationWithCorruptedMessageBundle())
             }.exceptionOrNull() is BadParcelableException,
         )
-        assertNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, notif))
-        assertNull(NotificationParser.parse("com.whatsapp.w4b", "chat", notif, 1_000L))
+        assertNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, notificationWithCorruptedMessageBundle()))
+        assertNull(NotificationParser.parse("com.whatsapp.w4b", "chat", notificationWithCorruptedMessageBundle(), 1_000L))
         assertEquals(
             "Metadados de notificação incompatíveis; conteúdo omitido.",
-            NotificationParser.observation(notif, null),
+            NotificationParser.observation(notificationWithCorruptedMessageBundle(), null),
         )
     }
 
     @Test
     fun `both parsers handle malformed MessagingStyle fields without crashing`() {
+        // Remover selfDisplayName e messagingStyleUser para que constructCompatStyleForBundle chegue a ler android.template.
         val badTemplate = operationalNotification().apply {
+            extras.remove("android.selfDisplayName")
+            extras.remove("android.messagingStyleUser")
             extras.putInt("android.template", 42)
         }
         assertNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, badTemplate))
@@ -592,19 +664,18 @@ class NotifParserHardening0595Test {
             service.onNotificationPosted(
                 StatusBarNotification("com.whatsapp.w4b", "com.whatsapp.w4b", 201, null, 0, 0, 0, npeNotif, Process.myUserHandle(), 1_000L),
             )
+            assertEquals(previousDiagnostic, settings.lastDiagnostic)
+            assertEquals(0, preferences.getInt("op_failures", 0))
+            assertFalse(settings.paused)
+            assertFalse(service.operationalDispatcherFatalHandled)
 
-            val badParcelBase = operationalNotification()
-            @Suppress("DEPRECATION")
-            val rawMsg = badParcelBase.extras.getParcelableArray(Notification.EXTRA_MESSAGES)!![0] as Bundle
-            val corruptedMsg = roundTripBundle(
-                Bundle(rawMsg).apply { putParcelable("extra_corrompido", ThrowingParcelable()) },
-            )
-            badParcelBase.extras.putParcelableArray(Notification.EXTRA_MESSAGES, arrayOf<Parcelable>(corruptedMsg))
+            // Bundle novo por notificação; WhatsAppNotificationService:1821 ainda relê o mesmo Bundle após parse() (item 0.5.96),
+            // então aqui validamos que não há falha operacional, pausa, nem vazamento da mensagem de exceção.
+            val badParcelBase = notificationWithCorruptedMessageBundle()
             service.onNotificationPosted(
                 StatusBarNotification("com.whatsapp.w4b", "com.whatsapp.w4b", 202, null, 0, 0, 0, badParcelBase, Process.myUserHandle(), 1_001L),
             )
-
-            assertEquals(previousDiagnostic, settings.lastDiagnostic)
+            assertFalse(settings.lastDiagnostic.contains("corrompido"))
             assertEquals(0, preferences.getInt("op_failures", 0))
             assertFalse(settings.paused)
             assertFalse(service.operationalDispatcherFatalHandled)

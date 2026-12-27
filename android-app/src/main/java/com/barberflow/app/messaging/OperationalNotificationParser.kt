@@ -140,8 +140,14 @@ object OperationalNotificationParser {
         // Core 1.15's compat extractor restores only the display name for platform-built styles.
         val identityUser = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val platformUser = try {
-                notification.extras?.let {
-                    BundleCompat.getParcelable(it, Notification.EXTRA_MESSAGING_PERSON, android.app.Person::class.java)
+                val extras = notification.extras
+                if (extras != null && extras.containsKey(Notification.EXTRA_MESSAGING_PERSON)) {
+                    @Suppress("DEPRECATION")
+                    val rawUser = extras.get(Notification.EXTRA_MESSAGING_PERSON)
+                    if (rawUser != null && rawUser !is android.app.Person) return null
+                    BundleCompat.getParcelable(extras, Notification.EXTRA_MESSAGING_PERSON, android.app.Person::class.java)
+                } else {
+                    null
                 }
             } catch (_: RuntimeException) {
                 return null
@@ -165,7 +171,14 @@ object OperationalNotificationParser {
                 return null
             }
             val rawUri = try {
-                rawBundle?.let { BundleCompat.getParcelable(it, "uri", Uri::class.java) }
+                if (rawBundle != null && rawBundle.containsKey("uri")) {
+                    @Suppress("DEPRECATION")
+                    val rawValue = rawBundle.get("uri")
+                    if (rawValue != null && rawValue !is Uri) return null
+                    BundleCompat.getParcelable(rawBundle, "uri", Uri::class.java)
+                } else {
+                    null
+                }
             } catch (_: RuntimeException) {
                 return null
             }
