@@ -825,15 +825,19 @@ private fun ConversationsAttentionCard(model: ConversationsAttentionModel, onCli
                 is ConversationsAttentionModel.Pending -> {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
+                            .widthIn(min = 36.dp)
+                            .heightIn(min = 36.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = model.count.toString(),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                     Spacer(Modifier.width(12.dp))
