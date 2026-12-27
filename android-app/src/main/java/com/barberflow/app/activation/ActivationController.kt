@@ -584,7 +584,7 @@ class ActivationController internal constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            Log.w("ActivationController", "falha ao ler relógio/salto: ${error.javaClass.simpleName}")
+            Log.w("ActivationController", "falha ao ler relógio: ${error.javaClass.simpleName}")
             null // ilegível = ausente
         }
         val loadedJump = try {
@@ -592,7 +592,7 @@ class ActivationController internal constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            Log.w("ActivationController", "falha ao ler relógio/salto: ${error.javaClass.simpleName}")
+            Log.w("ActivationController", "falha ao ler salto de relógio: ${error.javaClass.simpleName}")
             null // ilegível = ausente
         }
         synchronized(clockStateLock) {

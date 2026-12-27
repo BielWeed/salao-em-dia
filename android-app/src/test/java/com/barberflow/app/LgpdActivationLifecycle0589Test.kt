@@ -2,11 +2,11 @@ package com.barberflow.app
 
 import android.Manifest
 import android.app.Activity
-import android.app.Application
 import android.content.ContentResolver
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.database.sqlite.SQLiteException
 import android.os.Bundle
 import android.os.Looper
 import android.provider.Settings
@@ -29,8 +29,16 @@ import com.barberflow.app.activation.MemoryActivationStore
 import com.barberflow.app.activation.PendingClockJump
 import com.barberflow.app.activation.hasVisibleActivationChars
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BancoDanificado
+import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
+import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.TimeBlockEntity
+import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.licensing.LicenseVerifier
 import com.barberflow.app.messaging.BlindWindowNotice
 import com.barberflow.app.messaging.MessagingSettings
@@ -39,9 +47,17 @@ import com.barberflow.app.ui.FreshSandboxRunner
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.AppShell
 import com.barberflow.app.ui.shell.Destination
+import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.app.update.UpdateRuntime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -63,6 +79,8 @@ import java.io.File
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
@@ -287,6 +305,101 @@ class LgpdActivationLifecycle0589Test {
     }
 
     @Test(timeout = 30_000)
+    fun `onInitialStateConsumed waits until all mandatory database flows answer healthy without dbReadFailed`() {
+        context.getSharedPreferences("onboarding", Context.MODE_PRIVATE).edit().putBoolean("completed", true).commit()
+        val testDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val servicesFlow = MutableStateFlow<List<ServiceEntity>?>(null)
+            val professionalsFlow = MutableStateFlow<List<ProfessionalEntity>?>(null)
+            val professionalServicesFlow = MutableStateFlow<List<ProfessionalServiceEntity>?>(null)
+            val clientsFlow = MutableStateFlow<List<ClientEntity>?>(null)
+            val appointmentsFlow = MutableStateFlow<List<AppointmentEntity>?>(null)
+            val workingHoursFlow = MutableStateFlow<List<WorkingHoursEntity>?>(null)
+            val timeBlocksFlow = MutableStateFlow<List<TimeBlockEntity>?>(null)
+            val messagingBindingsFlow = MutableStateFlow<List<MessagingBindingEntity>?>(null)
+            val settingsFlow = MutableStateFlow<Pair<Boolean, BotSettingsEntity?>>(false to null)
+            val clientsGate = CompletableDeferred<Unit>()
+            val failClients = AtomicBoolean(true)
+            val consumed = AtomicInteger(0)
+            val flows = OperationalDataFlows(
+                services = { servicesFlow.filterNotNull() },
+                professionals = { professionalsFlow.filterNotNull() },
+                clients = {
+                    flow {
+                        clientsGate.await()
+                        if (failClients.get()) {
+                            throw SQLiteException("partial-corrupt")
+                        }
+                        emitAll(clientsFlow.filterNotNull())
+                    }
+                },
+                appointments = { appointmentsFlow.filterNotNull() },
+                workingHours = { workingHoursFlow.filterNotNull() },
+                timeBlocks = { timeBlocksFlow.filterNotNull() },
+                messagingBindings = { messagingBindingsFlow.filterNotNull() },
+                settings = { settingsFlow.filter { it.first }.map { it.second } },
+                professionalServices = { professionalServicesFlow.filterNotNull() },
+            )
+            ClientesHarnessActivity.contentProvider = {
+                OperationalApp(
+                    db = testDb,
+                    initialState = AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.ATUALIZACOES)),
+                    dataFlows = flows,
+                    onInitialStateConsumed = { consumed.incrementAndGet() },
+                )
+            }
+            val started = Robolectric.buildActivity(ClientesHarnessActivity::class.java).setup()
+            activityController = started
+            val activity = started.get()
+
+            // 1) Primeira composição sem resposta do banco: não pode consumir ainda.
+            settle(activity)
+            assertEquals("não deve consumir antes de o banco responder", 0, consumed.get())
+
+            // 2) Resposta parcial (services + settings emitidos, mas demais tabelas obrigatórias pendentes): não consome.
+            servicesFlow.value = emptyList()
+            settingsFlow.value = true to null
+            settle(activity)
+            assertEquals("não deve consumir com leitura parcial antes das demais tabelas obrigatórias", 0, consumed.get())
+
+            // 3) Falha de leitura em outra tabela obrigatória (dbReadFailed = true): continua preservando o destino inicial.
+            clientsGate.complete(Unit)
+            shows(activity, "Não deu para abrir seus dados", "Tentar novamente")
+            assertEquals("dbReadFailed deve preservar onInitialStateConsumed", 0, consumed.get())
+
+            // 4) Mesmo com todas as outras tabelas respondendo enquanto dbReadFailed == true, continua sem consumir.
+            professionalsFlow.value = emptyList()
+            professionalServicesFlow.value = emptyList()
+            appointmentsFlow.value = emptyList()
+            workingHoursFlow.value = emptyList()
+            timeBlocksFlow.value = emptyList()
+            messagingBindingsFlow.value = emptyList()
+            settle(activity)
+            assertEquals("não deve consumir enquanto dbReadFailed estiver ativo", 0, consumed.get())
+
+            // 5) Retry com banco vazio saudável: todas as leituras obrigatórias respondem sem erro e o callback dispara 1 vez.
+            failClients.set(false)
+            clientsFlow.value = emptyList()
+            click(activity, "Tentar novamente")
+            shows(activity, "Atualizações", "Versão do app")
+            var tries = 0
+            while (consumed.get() == 0 && tries++ < 120) {
+                Thread.sleep(25)
+                settle(activity)
+            }
+            assertEquals("deve consumir exatamente uma vez após leitura saudável", 1, consumed.get())
+            settle(activity)
+            assertEquals("callback não deve disparar novamente em settle subsequente", 1, consumed.get())
+        } finally {
+            activityController?.let { runCatching { it.pause().stop().destroy() } }
+            shadowOf(Looper.getMainLooper()).idle()
+            activityController = null
+            ClientesHarnessActivity.contentProvider = null
+            testDb.close()
+        }
+    }
+
+    @Test(timeout = 30_000)
     fun `AppShell disables NavigationBarItem and ignores clicks when backBlocked is true`() {
         var nav = AppNavigationState(destination = Destination.Tab(MainTab.CLIENTES))
         var changes = 0
@@ -368,8 +481,8 @@ class LgpdActivationLifecycle0589Test {
         val warnings = ShadowLog.getLogsForTag("ActivationController")
             .filter { it.type == Log.WARN }
             .mapNotNull { it.msg }
-        assertTrue("esperava log de falha de leitura de relógio; logs=$warnings", warnings.any { it.contains("IllegalStateException") })
-        assertTrue("esperava log de falha de leitura de salto; logs=$warnings", warnings.any { it.contains("IllegalArgumentException") })
+        assertTrue("esperava log de falha de leitura de relógio; logs=$warnings", warnings.contains("falha ao ler relógio: IllegalStateException"))
+        assertTrue("esperava log de falha de leitura de salto; logs=$warnings", warnings.contains("falha ao ler salto de relógio: IllegalArgumentException"))
         assertTrue("log não pode vazar mensagem da exceção", warnings.none { it.contains("secret-clock-pii") || it.contains("secret-jump-pii") })
     }
 
@@ -406,7 +519,7 @@ class LgpdActivationLifecycle0589Test {
 
     @Test
     fun `AppStartup performRebindListener logs requestRebind and toggle failures without PII`() {
-        val app = RuntimeEnvironment.getApplication() as Application
+        val app = RuntimeEnvironment.getApplication()
         shadowOf(app).grantPermissions(Manifest.permission.WRITE_SECURE_SETTINGS)
         val settings = MessagingSettings(context)
         settings.setListenerConnected(false)

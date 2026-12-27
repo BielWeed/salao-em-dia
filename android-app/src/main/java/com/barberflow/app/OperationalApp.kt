@@ -258,11 +258,23 @@ internal fun OperationalApp(
     var nav by rememberSaveable(stateSaver = AppNavigationState.Saver) {
         mutableStateOf(initialState ?: AppNavigationState(showOnboarding = !onboardingPreferences.getBoolean("completed", false)))
     }
-    // Só limpa o destino inicial pendente da MainActivity depois que `nav` foi montado (nunca enquanto DadosDanificadosTela ocupa a tela).
+    // Só limpa o destino inicial pendente da MainActivity depois que todas as leituras obrigatórias do banco
+    // responderem sem falha (cobre banco vazio saudável, mas evita limpar antes de corrupção a frio ou parcial
+    // acionar DadosDanificadosTela e desmontar `nav`).
     val hadInitialState = remember { initialState != null }
     val currentOnInitialStateConsumed by rememberUpdatedState(onInitialStateConsumed)
-    LaunchedEffect(Unit) {
-        if (hadInitialState) currentOnInitialStateConsumed()
+    val dbHealthy = !dbReadFailed &&
+        servicesOrNull != null &&
+        professionalsOrNull != null &&
+        professionalServicesOrNull != null &&
+        clientsOrNull != null &&
+        appointmentsOrNull != null &&
+        workingHoursOrNull != null &&
+        timeBlocksOrNull != null &&
+        messagingBindingsOrNull != null &&
+        storeZoneLoaded
+    LaunchedEffect(dbHealthy) {
+        if (hadInitialState && dbHealthy) currentOnInitialStateConsumed()
     }
     // Sobrevive à recriação (e a erro temporário de leitura) para atender cada aviso uma vez só.
     var handledOpenUpdatesRequest by rememberSaveable { mutableIntStateOf(0) }
