@@ -47,6 +47,7 @@ class OutboxDispatcher(
     private val now: () -> Long = System::currentTimeMillis,
     private val cancelOnUnavailable: Boolean = false,
     private val deferGate: suspend (String) -> Boolean = { false },
+    private val beforeClaim: suspend () -> Unit = {},
 ) {
     /**
      * HUMAN cala o robô, com UMA exceção: o aviso e o lembrete do pedido de barbeiro (`handoff:`/`wait:`) saem enquanto a
@@ -69,6 +70,7 @@ class OutboxDispatcher(
     suspend fun dispatch(id: String, withConfirmations: List<String> = emptyList()): SendResult? {
         var remainingConfirmations = withConfirmations
         while (true) {
+            beforeClaim()
             val claim = db.withTransaction {
                 val dao = db.dao()
                 if (DataMaintenanceLock.isMaintenanceActive) return@withTransaction null

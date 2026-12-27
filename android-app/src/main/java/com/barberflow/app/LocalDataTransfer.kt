@@ -2,12 +2,16 @@ package com.barberflow.app
 
 import android.content.Context
 import android.database.Cursor
+import android.database.DatabaseErrorHandler
+import android.database.sqlite.SQLiteDatabase
+import android.os.Build
 import android.util.JsonReader
 import android.util.JsonToken
 import android.util.JsonWriter
 import android.util.MalformedJsonException
 import androidx.room.withTransaction
 import androidx.sqlite.db.SimpleSQLiteQuery
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.barberflow.app.agenda.limparPermitirEncaixe
 import com.barberflow.app.agenda.permitirEncaixe
 import com.barberflow.app.agenda.salvarPermitirEncaixe
@@ -137,6 +141,10 @@ class LocalDataTransfer(
             require(prefix.endsWith(':'))
             prefix to (prefix.dropLast(1) + ';')
         }
+
+        // Nunca usar DefaultDatabaseErrorHandler (null): ele apaga o arquivo .db em disco se detectar
+        // corrupção, violando a preservação de BancoDanificado. Sem apagar nada, o SQLite propaga a exceção.
+        private val NON_DELETING_ERROR_HANDLER = DatabaseErrorHandler { _ -> }
 
         private fun strictUtf8Decoder(): CharsetDecoder = Charsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
@@ -405,86 +413,86 @@ class LocalDataTransfer(
         val targetContext = resolveContext(context)
         return withContext(Dispatchers.IO + NonCancellable) {
             val encaixeSetting = targetContext?.let { permitirEncaixe(it) }
+            val exportedAt = Instant.ofEpochMilli(now().coerceAtLeast(0L)).toString()
             val counting = CountingOutputStream(output)
             val buffered = BufferedOutputStream(counting, STREAM_BUFFER_BYTES)
-            val restorableRecordCount = db.withTransaction {
-                val readable = db.openHelper.readableDatabase
-                val writer = JsonWriter(OutputStreamWriter(buffered, Charsets.UTF_8))
-                var restorableCount = 0L
-                writer.beginObject()
-                writer.name("application").value("Salão em Dia")
-                writer.name("databaseVersion").value(readable.version.toLong())
-                writer.name("exportedAt").value(Instant.ofEpochMilli(now().coerceAtLeast(0L)).toString())
-                writer.name("tables").beginObject()
-                for (name in EXPORT_TABLES) {
-                    val countsForRestore = name in RESTORED_TABLES
-                    writer.name(name).beginArray()
-                    if (name in EMPTY_EXPORT_TABLES) {
-                        // A fila de respostas do robô, os eventos de auditoria e os menus efêmeros crescem sem purga e nunca são restaurados;
-                        // manter as chaves vazias preserva compatibilidade sem estourar o limite de 25 MB.
-                        writer.endArray()
-                        continue
-                    }
-                    val query = if (name == "conversation_sessions") {
-                        // A restauração só aproveita sessões HUMAN (quem pediu atendimento); as demais etapas crescem sem purga e são descartadas.
-                        "SELECT * FROM conversation_sessions WHERE step = 'HUMAN'"
-                    } else {
-                        "SELECT * FROM $name"
-                    }
-                    readable.query(query).use { cursor ->
-                        val columns = cursor.columnNames
-                        val columnCount = columns.size
-                        while (cursor.moveToNext()) {
-                            writer.beginObject()
-                            for (index in 0 until columnCount) {
-                                writer.name(columns[index])
-                                when (cursor.getType(index)) {
-                                    Cursor.FIELD_TYPE_NULL -> writer.nullValue()
-                                    Cursor.FIELD_TYPE_INTEGER -> writer.value(cursor.getLong(index))
-                                    Cursor.FIELD_TYPE_FLOAT -> {
-                                        val value = cursor.getDouble(index)
-                                        if (value.isFinite()) writer.value(value) else writer.nullValue()
-                                    }
-                                    else -> writer.value(cursor.getString(index))
-                                }
-                            }
-                            writer.endObject()
-                            if (countsForRestore) {
-                                restorableCount += 1L
-                            }
-                        }
-                    }
-                    writer.endArray()
-                }
-                writer.endObject()
-                if (encaixeSetting != null) {
-                    writer.name("settings").beginObject()
-                    writer.name("permitirEncaixe").value(encaixeSetting)
-                    writer.endObject()
-                }
-                writer.name("ownerMarks").beginArray()
-                for ((lower, upper) in OWNER_MARK_KEY_RANGES) {
-                    readable.query(
-                        SimpleSQLiteQuery(
-                            "SELECT eventKey, receivedAt FROM inbound_events WHERE eventKey >= ? AND eventKey < ? ORDER BY eventKey",
-                            arrayOf<Any>(lower, upper),
-                        ),
-                    ).use { cursor ->
-                        while (cursor.moveToNext()) {
-                            writer.beginObject()
-                            writer.name("key").value(cursor.getString(0))
-                            writer.name("at").value(cursor.getLong(1))
-                            writer.endObject()
-                            restorableCount += 1L
-                        }
-                    }
-                }
-                writer.endArray()
-                writer.endObject()
-                writer.flush()
-                buffered.flush()
-                restorableCount
+            val helperDb = db.openHelper.readableDatabase
+            val walEnabled = helperDb.isWriteAheadLoggingEnabled
+            val snapshotPath = helperDb.path?.takeIf {
+                walEnabled && it.isNotBlank() && it != ":memory:" && isWalJournalMode(helperDb)
             }
+            val restorableRecordCount = if (snapshotPath != null) {
+                val roDb = SQLiteDatabase.openDatabase(
+                    snapshotPath,
+                    null,
+                    SQLiteDatabase.OPEN_READONLY,
+                    NON_DELETING_ERROR_HANDLER,
+                )
+                try {
+                    if (Build.VERSION.SDK_INT >= 35) {
+                        roDb.beginTransactionReadOnly()
+                        try {
+                            // Fixa o snapshot WAL antes de ler user_version e as tabelas.
+                            roDb.rawQuery("SELECT 1 FROM sqlite_master LIMIT 1", null).use { it.moveToFirst() }
+                            val count = writeExportJson(
+                                buffered = buffered,
+                                databaseVersion = roDb.version.toLong(),
+                                exportedAt = exportedAt,
+                                encaixeSetting = encaixeSetting,
+                                query = { sql, args -> roDb.rawQuery(sql, args) },
+                            )
+                            roDb.setTransactionSuccessful()
+                            count
+                        } finally {
+                            roDb.endTransaction()
+                        }
+                    } else {
+                        // Em API 26-34, execSQL("BEGIN DEFERRED") é interceptado por SQLiteSession.executeSpecial()
+                        // e convertido em BEGIN EXCLUSIVE. SAVEPOINT evita a interceptação (STATEMENT_OTHER), é
+                        // read-only no SQLite (sqlite3_stmt_readonly) e inicia transação DEFERRED na conexão única
+                        // de OPEN_READONLY; RELEASE encerra sem usar ROLLBACK TO (confundido com STATEMENT_ABORT em API < 28).
+                        roDb.execSQL("SAVEPOINT export_snap")
+                        try {
+                            // Em SQLite WAL, a transação DEFERRED só fixa o snapshot na primeira leitura de tabela.
+                            roDb.rawQuery("SELECT 1 FROM sqlite_master LIMIT 1", null).use { it.moveToFirst() }
+                            writeExportJson(
+                                buffered = buffered,
+                                databaseVersion = roDb.version.toLong(),
+                                exportedAt = exportedAt,
+                                encaixeSetting = encaixeSetting,
+                                query = { sql, args -> roDb.rawQuery(sql, args) },
+                            )
+                        } finally {
+                            runCatching { roDb.execSQL("RELEASE SAVEPOINT export_snap") }
+                        }
+                    }
+                } finally {
+                    roDb.close()
+                }
+            } else {
+                if (walEnabled) {
+                    helperDb.beginTransactionNonExclusive()
+                } else {
+                    helperDb.beginTransaction()
+                }
+                try {
+                    val count = writeExportJson(
+                        buffered = buffered,
+                        databaseVersion = helperDb.version.toLong(),
+                        exportedAt = exportedAt,
+                        encaixeSetting = encaixeSetting,
+                        query = { sql, args ->
+                            if (args == null) helperDb.query(sql)
+                            else helperDb.query(SimpleSQLiteQuery(sql, arrayOf<Any>(*args)))
+                        },
+                    )
+                    helperDb.setTransactionSuccessful()
+                    count
+                } finally {
+                    helperDb.endTransaction()
+                }
+            }
+            buffered.flush()
             val totalBytes = counting.byteCount
             ExportSummary(
                 byteCount = totalBytes,
@@ -493,6 +501,95 @@ class LocalDataTransfer(
                     totalBytes <= MAX_RESTORE_BYTES.toLong(),
             )
         }
+    }
+
+    private fun isWalJournalMode(database: SupportSQLiteDatabase): Boolean = try {
+        database.query("PRAGMA journal_mode").use { cursor ->
+            cursor.moveToFirst() && cursor.getString(0)?.equals("wal", ignoreCase = true) == true
+        }
+    } catch (_: RuntimeException) {
+        false
+    }
+
+    private fun writeExportJson(
+        buffered: BufferedOutputStream,
+        databaseVersion: Long,
+        exportedAt: String,
+        encaixeSetting: Boolean?,
+        query: (sql: String, args: Array<String>?) -> Cursor,
+    ): Long {
+        val writer = JsonWriter(OutputStreamWriter(buffered, Charsets.UTF_8))
+        var restorableCount = 0L
+        writer.beginObject()
+        writer.name("application").value("Salão em Dia")
+        writer.name("databaseVersion").value(databaseVersion)
+        writer.name("exportedAt").value(exportedAt)
+        writer.name("tables").beginObject()
+        for (name in EXPORT_TABLES) {
+            val countsForRestore = name in RESTORED_TABLES
+            writer.name(name).beginArray()
+            if (name in EMPTY_EXPORT_TABLES) {
+                // A fila de respostas do robô, os eventos de auditoria e os menus efêmeros crescem sem purga e nunca são restaurados;
+                // manter as chaves vazias preserva compatibilidade sem estourar o limite de 25 MB.
+                writer.endArray()
+                continue
+            }
+            val sql = if (name == "conversation_sessions") {
+                // A restauração só aproveita sessões HUMAN (quem pediu atendimento); as demais etapas crescem sem purga e são descartadas.
+                "SELECT * FROM conversation_sessions WHERE step = 'HUMAN'"
+            } else {
+                "SELECT * FROM $name"
+            }
+            query(sql, null).use { cursor ->
+                val columns = cursor.columnNames
+                val columnCount = columns.size
+                while (cursor.moveToNext()) {
+                    writer.beginObject()
+                    for (index in 0 until columnCount) {
+                        writer.name(columns[index])
+                        when (cursor.getType(index)) {
+                            Cursor.FIELD_TYPE_NULL -> writer.nullValue()
+                            Cursor.FIELD_TYPE_INTEGER -> writer.value(cursor.getLong(index))
+                            Cursor.FIELD_TYPE_FLOAT -> {
+                                val value = cursor.getDouble(index)
+                                if (value.isFinite()) writer.value(value) else writer.nullValue()
+                            }
+                            else -> writer.value(cursor.getString(index))
+                        }
+                    }
+                    writer.endObject()
+                    if (countsForRestore) {
+                        restorableCount += 1L
+                    }
+                }
+            }
+            writer.endArray()
+        }
+        writer.endObject()
+        if (encaixeSetting != null) {
+            writer.name("settings").beginObject()
+            writer.name("permitirEncaixe").value(encaixeSetting)
+            writer.endObject()
+        }
+        writer.name("ownerMarks").beginArray()
+        for ((lower, upper) in OWNER_MARK_KEY_RANGES) {
+            query(
+                "SELECT eventKey, receivedAt FROM inbound_events WHERE eventKey >= ? AND eventKey < ? ORDER BY eventKey",
+                arrayOf(lower, upper),
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    writer.beginObject()
+                    writer.name("key").value(cursor.getString(0))
+                    writer.name("at").value(cursor.getLong(1))
+                    writer.endObject()
+                    restorableCount += 1L
+                }
+            }
+        }
+        writer.endArray()
+        writer.endObject()
+        writer.flush()
+        return restorableCount
     }
 
     /** Valida a cópia inteira sem alterar o banco nem pausar nada. Lança [BackupValidationException] se inválida. */

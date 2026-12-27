@@ -719,13 +719,13 @@ internal suspend fun deliverOperationalReply(
     val delivery = bindings.deliverIfCurrent(
         expected = expected,
         permitted = {
-            val baseOk = settings.operationalEnabled && !settings.paused && settings.listenerConnected && extraPermitted()
+            val baseOk = settings.operationalEnabled && !settings.isPausedAsStored() && settings.listenerConnected && extraPermitted()
             if (!baseOk) {
                 false
             } else {
                 quotaOutcome = settings.claimOperationalReplyOutcome(conversationId, now(), expected.automationSince)
                 quotaOutcome == OperationalQuotaResult.ALLOWED &&
-                    settings.operationalEnabled && !settings.paused && settings.listenerConnected && extraPermitted()
+                    settings.operationalEnabled && !settings.isPausedAsStored() && settings.listenerConnected && extraPermitted()
             }
         },
         effect = effect,
@@ -1117,10 +1117,17 @@ class WhatsAppNotificationService : NotificationListenerService() {
     } catch (_: RuntimeException) { -1 }
     private suspend fun authorized(): Boolean {
         if (!isAndroidSupportedForRobot()) return false
-        if (settings.paused || !settings.operationalEnabled || !settings.listenerConnected) return false
         val activation = ActivationRuntime.get(this)
         activation.initialize()
+        if (settings.paused || !settings.operationalEnabled || !settings.listenerConnected) return false
         return activation.view().automationAllowed
+    }
+
+    /** Leitura pura para uso dentro de `db.withTransaction`: zero E/S, zero `commit()`, zero `Mutex`. */
+    private fun authorizedInTransaction(): Boolean {
+        if (!isAndroidSupportedForRobot()) return false
+        if (settings.isPausedAsStored() || !settings.operationalEnabled || !settings.listenerConnected) return false
+        return ActivationRuntime.get(this).view().automationAllowed
     }
 
     private suspend fun resolveAlertZone(): ZoneId = try {
@@ -1213,6 +1220,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
                         SendResult.Unavailable("Notificação indisponível")
                 },
                 enabled = { authorized() },
+                enabledInTransaction = { authorizedInTransaction() },
                 now = { clock() },
                 settings = settings,
                 // Sem isto o aviso "o robô não entendeu" ficava na bandeja depois de o dono já ter respondido.
@@ -1254,6 +1262,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
                     SendResult.Unavailable("Notificação indisponível")
             },
             enabled = { authorized() },
+            enabledInTransaction = { authorizedInTransaction() },
             now = { clock() },
             settings = settings,
         ).cancelPendingConfirmationsOfStaleBatch(work.batch, allInConversation = allInConversation)
@@ -1455,6 +1464,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             db = db,
             adapter = adapter,
             enabled = { authorized() },
+            enabledInTransaction = { authorizedInTransaction() },
             now = { clock() },
             onDispatch = { expectedBinding = it },
             settings = settings,
@@ -1469,6 +1479,9 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 BlindWindowNotice(applicationContext).record(windowFrom, conversationId, displayName)
             },
         )
+        // Inicializa licença e libera eventual pausa horária vencida FORA de qualquer transação SQLite.
+        ActivationRuntime.get(this).initialize()
+        settings.releaseExpiredHourlyLimitPauseIfNeeded()
         val result = processor.process(batch, effectiveReceivedAt, work.carriedOwnEvents)
         val unreadableInSend = trayUnreadableInSend.get() &&
             result is SendResult.Unavailable &&

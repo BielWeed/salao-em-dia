@@ -49,6 +49,9 @@ class OperationalMessageProcessor(
     // Pass by name only: coleta clientes nascidos no escuro que passaram de 60 min (aviso único por janela à dona).
     // `windowFrom` identifica a janela pelo INÍCIO: uma 2ª queda que junta as janelas avança o fim, não o início.
     private val onBlindOverdue: suspend (conversationId: String, displayName: String, windowFrom: Long) -> Unit = { _, _, _ -> },
+    // Pass by name only: leitura pura (zero E/S, zero SharedPreferences.commit()) para uso dentro de db.withTransaction.
+    // Quando omitido, delega a [enabled].
+    private val enabledInTransaction: (() -> Boolean)? = null,
 ) {
     /** Linha de outbox preservada de um balão anterior (ex.: lista reconstruída ou pergunta do nome) tentada neste lote. */
     @Volatile
@@ -295,6 +298,7 @@ class OperationalMessageProcessor(
                 labelBlockedConfirmations = confirmations
             },
         )
+        settings?.releaseExpiredHourlyLimitPauseIfNeeded()
         val wasEnabled = enabled()
         // Ouvinte caiu entre a checagem do serviço e aqui: a bandeja não está legível, então "robô desligado" seria falso e
         // queimaria a mensagem em inbound_events. Nada é gravado; a releitura da bandeja na reconexão traz a mensagem de volta.
@@ -384,7 +388,7 @@ class OperationalMessageProcessor(
             // a menos que o próprio lote traga uma fala NOVA do dono posterior a pausedAt e à geração atual (nesse caso, renova a hora).
             val expiredPause = loadedBinding != null &&
                 pauseExpired(loadedBinding, currentTime, dao.conversation(batch.identityHash))
-            val canAutoResume = expiredPause && wasEnabled && enabled()
+            val canAutoResume = expiredPause && wasEnabled && enabledInTx()
             val afterResumeBinding = if (canAutoResume) {
                 val ownerSpeechCutoff = maxOf(
                     effectiveOwnClockMark(loadedBinding!!.pausedAt, currentTime),
@@ -415,10 +419,10 @@ class OperationalMessageProcessor(
             val initialClientId = afterResumeBinding?.clientId
             val missingLinkedClient = initialClientId != null && dao.client(initialClientId) == null
             val duplicateLinkedClient = initialClientId != null && bindings.clientLinkedElsewhere(batch.identityHash, initialClientId)
-            val disabled = !(afterResumeBinding == null || afterResumeBinding.paused || missingLinkedClient || duplicateLinkedClient) && !enabled()
+            val disabled = !(afterResumeBinding == null || afterResumeBinding.paused || missingLinkedClient || duplicateLinkedClient) && !enabledInTx()
             // Queda do ouvinte dentro da transação não é desligamento: desfaz o lote sem queimar a mensagem nem cancelar a fila.
             // Pausa já vencida que não pôde voltar porque o ouvinte caiu agora há pouco: também não é desligamento.
-            if ((disabled || (expiredPause && !canAutoResume)) && listenerDroppedWhileOn()) throw StaleBatchException()
+            if ((disabled || (expiredPause && !canAutoResume)) && listenerDroppedWhileOnInTransaction()) throw StaleBatchException()
             val initialBinding = if (afterResumeBinding != null) {
                 bindings.pullBackFutureMarksIfNeeded(afterResumeBinding, currentTime) ?: afterResumeBinding
             } else {
@@ -941,7 +945,7 @@ class OperationalMessageProcessor(
             }
             // A newer notification can replace this snapshot while a confirmation is being persisted.
             // Roll back the entire batch, including provisional client, booking and inbound claims, instead of committing a partial transition.
-            if (!enabled() || !snapshotCurrent()) throw StaleBatchException()
+            if (!enabledInTx() || !snapshotCurrent()) throw StaleBatchException()
             val currentBinding = bindings.get(batch.identityHash) ?: throw StaleBatchException()
             if (currentBinding.blocked || currentBinding.clientId != clientId || currentBinding.automationSince != generation ||
                 currentBinding.paused || bindings.clientLinkedElsewhere(batch.identityHash, clientId))
@@ -1144,10 +1148,10 @@ class OperationalMessageProcessor(
                 val expectedClient = requireNotNull(outcome.binding.clientId)
                 val generation = outcome.binding.automationSince
                 val pauseGate: suspend (String, Boolean) -> Boolean = { id, notice ->
-                    dispatchBlocked(id, expectedClient, generation, notice)
+                    dispatchBlockedInTransaction(id, expectedClient, generation, notice)
                 }
                 val deferGate: suspend (String) -> Boolean = {
-                    DataMaintenanceLock.isMaintenanceActive || !enabled() || !snapshotCurrent()
+                    DataMaintenanceLock.isMaintenanceActive || !enabledInTx() || !snapshotCurrent()
                 }
                 // O horário que cada confirmação descreve, tirado dentro da transação que a gravou: quem cancelar a linha DE PROPÓSITO
                 // durante a espera (a dona remarcou, ou trocou o cliente) muda o horário junto, e a diferença o denuncia.
@@ -1235,6 +1239,10 @@ class OperationalMessageProcessor(
                             now = now,
                             cancelOnUnavailable = isSecondaryAfterSent,
                             deferGate = deferGate,
+                            beforeClaim = {
+                                settings?.releaseExpiredHourlyLimitPauseIfNeeded()
+                                enabled()
+                            },
                         ).dispatch(item.outboxId, item.confirmationIds)
                         if (result == SendResult.Sent) {
                             anySent = true
@@ -1418,8 +1426,13 @@ class OperationalMessageProcessor(
      * Diferente de pausa, desligamento ou licença vencida, que são definitivos para o que chegou: aqui a mensagem volta
      * na releitura da bandeja quando o ouvinte reconecta.
      */
+    private suspend fun enabledInTx(): Boolean = enabledInTransaction?.invoke() ?: enabled()
+
     private fun listenerDroppedWhileOn(): Boolean =
         settings != null && settings.operationalEnabled && !settings.paused && !settings.listenerConnected
+
+    private fun listenerDroppedWhileOnInTransaction(): Boolean =
+        settings != null && settings.operationalEnabled && !settings.isPausedAsStored() && !settings.listenerConnected
 
     /**
      * A hora da pausa conta da ÚLTIMA fala da dona, não de quando o robô a viu (fila, ouvinte caído): "o robô volta nela
@@ -2056,7 +2069,7 @@ class OperationalMessageProcessor(
     }
 
     private suspend fun externallyBlocked(conversationId: String, expectedClient: String, generation: Long): Boolean {
-        if (!enabled() || !snapshotCurrent()) return true
+        if (!enabledInTx() || !snapshotCurrent()) return true
         val dao = db.dao()
         val current = dao.messagingBinding(conversationId) ?: return true
         if (current.blocked || current.paused || current.clientId != expectedClient || current.automationSince != generation ||
@@ -2068,6 +2081,16 @@ class OperationalMessageProcessor(
     private suspend fun dispatchBlocked(conversationId: String, expectedClient: String, generation: Long, notice: Boolean = false): Boolean {
         if (settings != null && (settings.paused || !settings.operationalEnabled)) return true
         if (!enabled() && !listenerDroppedWhileOn()) return true
+        return bindingBlocksDispatch(conversationId, expectedClient, generation, notice)
+    }
+
+    private suspend fun dispatchBlockedInTransaction(conversationId: String, expectedClient: String, generation: Long, notice: Boolean = false): Boolean {
+        if (settings != null && (settings.isPausedAsStored() || !settings.operationalEnabled)) return true
+        if (!enabledInTx() && !listenerDroppedWhileOnInTransaction()) return true
+        return bindingBlocksDispatch(conversationId, expectedClient, generation, notice)
+    }
+
+    private suspend fun bindingBlocksDispatch(conversationId: String, expectedClient: String, generation: Long, notice: Boolean): Boolean {
         val dao = db.dao()
         val current = dao.messagingBinding(conversationId) ?: return true
         if (current.blocked || current.paused || current.clientId != expectedClient || current.automationSince != generation ||

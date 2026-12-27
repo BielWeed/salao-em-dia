@@ -239,7 +239,7 @@ class MessagingSettings internal constructor(
     private val preferences = appContext.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
     var paused: Boolean
         get() = synchronized(operationalLock) {
-            releaseExpiredHourlyLimitPauseIfNeeded()
+            releaseExpiredHourlyLimitPauseLocked()
             preferences.getBoolean("paused", true)
         }
         set(value) = writePaused(value, safetyStop = false)
@@ -280,6 +280,14 @@ class MessagingSettings internal constructor(
      * a próxima leitura de `paused`.
      */
     internal val pausedAsStored: Boolean get() = preferences.getBoolean("paused", true)
+
+    /**
+     * `paused` lido sob [operationalLock], SEM soltar pausa por limite vencida e SEM gravar em SharedPreferences.
+     * Seguro dentro de transações SQLite (`db.withTransaction -> operationalLock`, nunca o inverso).
+     */
+    internal fun isPausedAsStored(): Boolean = synchronized(operationalLock) {
+        preferences.getBoolean("paused", true)
+    }
 
     /**
      * `pausedOnlyForHourlyLimit()` como está gravado, SEM pegar `operationalLock` e sem gravar nada:
@@ -745,7 +753,7 @@ class MessagingSettings internal constructor(
      * Devolve `null` fora da pausa da hora, se já venceu, se o relógio recuou muito ou se há parada por falhas.
      */
     internal fun hourlyLimitResumeAt(): Long? = synchronized(operationalLock) {
-        releaseExpiredHourlyLimitPauseIfNeeded()
+        releaseExpiredHourlyLimitPauseLocked()
         if (!isPausedForGlobalHourlyLimit() || isPausedForFailures()) return@synchronized null
         val resumeAt = preferences.getLong(KEY_HOURLY_LIMIT_RESUME_AT, -1L)
         val currentTime = now()
@@ -979,7 +987,17 @@ class MessagingSettings internal constructor(
     private fun isPausedByOtherReason(): Boolean =
         preferences.getBoolean("paused", false) && !preferences.getBoolean(KEY_HOURLY_LIMIT_PAUSED, false)
 
-    private fun releaseExpiredHourlyLimitPauseIfNeeded() {
+    /**
+     * Libera, se já vencida, a pausa global por limite da hora sob [operationalLock].
+     * Chame apenas FORA de transações SQLite (faz `.commit()` em `robot_watch` e `messaging_safety`).
+     */
+    internal fun releaseExpiredHourlyLimitPauseIfNeeded() {
+        synchronized(operationalLock) {
+            releaseExpiredHourlyLimitPauseLocked()
+        }
+    }
+
+    private fun releaseExpiredHourlyLimitPauseLocked() {
         // Only a pause this version marked as hourly-limit is released by itself. A 0.5.x install paused with
         // just the diagnostic text may be a manual or safety pause the owner made afterwards (Opus review 17/12).
         if (!preferences.getBoolean("paused", false) || !preferences.getBoolean(KEY_HOURLY_LIMIT_PAUSED, false)) return
