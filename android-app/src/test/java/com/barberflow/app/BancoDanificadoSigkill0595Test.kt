@@ -646,15 +646,16 @@ class BancoDanificadoSigkill0595Test {
         assertEquals(listOf("Cliente Da Copia"), clientes(db))
         esperar({ "sentinela de restore deve ser apagada apos tirar()" }) { runBlocking { db.dao().inboundEventAt(chaveRestore) } == null }
 
-        // Novo dano seguido de comecarDoZero real tambem remove marca e sentinela ANTES de reabrirApp.
+        // Novo dano seguido de comecarDoZero real remove marca e sentinela e mantem estado durante reabrirApp.
         val reabriu = AtomicInteger(0)
         val marcaVaziaNoReabrir = AtomicBoolean(false)
-        val estadoNuloNoReabrir = AtomicBoolean(false)
+        val estadoMantidoNoReabrir = AtomicBoolean(false)
         val sentinelaExistiaNoReabrir = AtomicBoolean(true)
         var chaveEraseRef = ""
+        var vistaEraseRef: DanoNoBanco? = null
         BancoDanificado.reabrirApp = {
             marcaVaziaNoReabrir.set(marca.all.isEmpty())
-            estadoNuloNoReabrir.set(BancoDanificado.observar(context).value == null)
+            estadoMantidoNoReabrir.set(BancoDanificado.observar(context).value == vistaEraseRef)
             val existe = db.openHelper.writableDatabase
                 .query("SELECT 1 FROM inbound_events WHERE eventKey = ?", arrayOf<Any>(chaveEraseRef))
                 .use { it.moveToFirst() }
@@ -665,6 +666,7 @@ class BancoDanificadoSigkill0595Test {
         val vistaErase = requireNotNull(BancoDanificado.observar(context).value)
         val chaveErase = BancoDanificado.chaveSentinelaRecuperacao(vistaErase)
         chaveEraseRef = chaveErase
+        vistaEraseRef = vistaErase
         tela.mostra(TITULO_DANO)
 
         tela.tocar("Começar do zero")
@@ -675,8 +677,9 @@ class BancoDanificadoSigkill0595Test {
         assertTrue(clientes(db).isEmpty())
         esperar({ "reabrirApp deve rodar apos concluir comecarDoZero" }) { reabriu.get() == 1 }
         assertTrue("marca deve estar vazia antes de reabrirApp", marcaVaziaNoReabrir.get())
-        assertTrue("estado deve estar nulo antes de reabrirApp", estadoNuloNoReabrir.get())
+        assertTrue("estado deve permanecer preenchido durante reabrirApp", estadoMantidoNoReabrir.get())
         assertFalse("sentinela deve ter sido apagada antes de reabrirApp", sentinelaExistiaNoReabrir.get())
+        assertNull(BancoDanificado.observar(context).value)
         assertNull(runBlocking { db.dao().inboundEventAt(chaveErase) })
     }
 

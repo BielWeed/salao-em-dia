@@ -38,6 +38,7 @@ internal object BancoDanificado {
     private const val CONJUNTOS_GUARDADOS = 2
     private val trava = Any()
     private val estado = MutableStateFlow<DanoNoBanco?>(null)
+    @Volatile private var inicializado = false
     // Conexões já guardadas: um segundo aviso atrasado da mesma conexão não pode levar embora o arquivo novo.
     private val tratadas = Collections.newSetFromMap(WeakHashMap<SupportSQLiteDatabase, Boolean>())
 
@@ -107,9 +108,15 @@ internal object BancoDanificado {
     }
 
     /** A marca para a tela: acende também se o dano aparecer com o app aberto. */
-    fun observar(context: Context): StateFlow<DanoNoBanco?> = synchronized(trava) {
-        estado.compareAndSet(null, ler(context))
-        estado
+    fun observar(context: Context): StateFlow<DanoNoBanco?> {
+        if (inicializado) return estado
+        return synchronized(trava) {
+            if (!inicializado) {
+                estado.compareAndSet(null, ler(context))
+                inicializado = true
+            }
+            estado
+        }
     }
 
     internal fun chaveSentinelaRecuperacao(vista: DanoNoBanco): String =
@@ -146,9 +153,10 @@ internal object BancoDanificado {
     }
 
     internal fun temRecuperacaoEmCurso(context: Context, vista: DanoNoBanco): Boolean {
-        return synchronized(trava) {
-            ler(context) == vista && lerRecuperacaoEmCurso(context)
-        }
+        val dados = preferencias(context).all
+        return (dados["arquivo"] as? String) == vista.arquivo &&
+            ((dados["hora"] as? Long) ?: 0L) == vista.hora &&
+            dados[CHAVE_RECUPERACAO_EM_CURSO] == true
     }
 
     internal fun recuperacaoEmCurso(context: Context): DanoNoBanco? {
@@ -178,11 +186,18 @@ internal object BancoDanificado {
         synchronized(trava) {
             if (ler(context) != vista || !gravar(context, null)) return false
             RobotAlerts(context).cancelDataDamaged()
-            estado.value = null
             precisaReabrir = trocadoEmUso
+            // Com troca em uso, mantém a tela de dano durante o reinício para não consumir AvisoLimpezaPosDano.
+            if (!precisaReabrir) estado.value = null
         }
         runCatching { aposLimpar() }
-        if (precisaReabrir) runCatching { reabrirApp(context) }
+        if (precisaReabrir) {
+            runCatching { reabrirApp(context) }
+            // Se reabrirApp retornar (ex.: teste ou falha inesperada), só limpa se nenhum dano novo surgiu.
+            synchronized(trava) {
+                if (ler(context) == null) estado.value = null
+            }
+        }
         return true
     }
 
@@ -367,6 +382,7 @@ internal object BancoDanificado {
                 }
                 if (!moveu) runCatching { gravar(context, dano, moverFalhou = true) }
                 estado.value = dano
+                inicializado = true
                 runCatching { RobotAlerts(context).raiseDataDamaged() }
             } else {
                 gravar(
@@ -381,6 +397,7 @@ internal object BancoDanificado {
             throw falha
         }
         estado.value = dano
+        inicializado = true
         RobotAlerts(context).raiseDataDamaged()
         podarGuardados(principal, hora)
     }

@@ -597,7 +597,8 @@ class DanoNoBancoBordasTest {
         assertTrue("fechar openHelper deve ligar trocadoEmUso para reiniciar com InvalidationTracker limpo", reabriu)
     }
 
-    @Test fun `tirar zera estado antes de reabrirApp e solta trava antes de chamar reabrirApp`() {
+    @Test(timeout = 30_000)
+    fun `tirar mantem estado durante reabrirApp, solta trava e zera ao retornar`() {
         semear()
         val db = abrir()
         val conexao = db.openHelper.writableDatabase
@@ -630,7 +631,7 @@ class DanoNoBancoBordasTest {
         assertEquals(1, reabriu.get())
         assertNull(erroNaOutraThread.get())
         assertTrue("observar(context) em outra thread nao pode bloquear esperando trava durante reabrirApp", probeConcluiu.get())
-        assertNull("estado deve estar zerado antes de reabrirApp executar", valorNaOutraThread.get())
+        assertEquals("estado deve permanecer preenchido durante reabrirApp", vista, valorNaOutraThread.get())
         assertNull(marca.getString("arquivo", null))
         assertNull(BancoDanificado.observar(context).value)
     }
