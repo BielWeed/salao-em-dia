@@ -213,10 +213,11 @@ internal class ContatosRenomeSync(
         if (marcadores.isEmpty()) return 0
         val catalogo = catalogo()
         for (marcador in marcadores) {
-            val chaveDoRotulo = chaveDe(marcador.displayLabel)
-            val porChave = indice.contatoPorHash(marcador.conversationId)
+            val marcadorAtual = dao.messagingBinding(marcador.conversationId)?.takeIf(::isContactPreBlock) ?: continue
+            val chaveDoRotulo = chaveDe(marcadorAtual.displayLabel)
+            val porChave = indice.contatoPorHash(marcadorAtual.conversationId)
             val contato: ContatoCelular
-            var novoId = marcador.conversationId
+            var novoId = marcadorAtual.conversationId
             if (porChave != null) {
                 // A identidade do marcador é o hash da chave deste contato: é ele, com o nome que tiver agora.
                 contato = porChave
@@ -225,10 +226,10 @@ internal class ContatosRenomeSync(
                 val chaveNova = chaveDe(nomeNovo)
                 if (chaveNova == chaveDoRotulo) continue
                 if (indice.outroComMesmoNumeroUsaNome(contato, chaveDoRotulo)) continue
-                if (nomeJaEDeOutro(indice, catalogo, chaveNova, marcador)) continue
+                if (nomeJaEDeOutro(indice, catalogo, chaveNova, marcadorAtual)) continue
             } else {
-                if (listaCortada || indice.hashColidiu(marcador.conversationId)) continue
-                val clientId = marcador.clientId ?: continue
+                if (listaCortada || indice.hashColidiu(marcadorAtual.conversationId)) continue
+                val clientId = marcadorAtual.clientId ?: continue
                 val cliente = dao.client(clientId) ?: continue
                 if (cliente.phone.isBlank()) continue
                 val encontrados = indice.comTelefone(cliente.phone)
@@ -242,16 +243,16 @@ internal class ContatosRenomeSync(
                 if (!mesmoNome) {
                     // Outra pessoa com o mesmo telefone (a Mãe continua nos contatos e o Pai tem o fixo de casa) não é renomeio.
                     if (indice.temNome(chaveDoRotulo)) continue
-                    if (nomeJaEDeOutro(indice, catalogo, chaveNova, marcador)) continue
+                    if (nomeJaEDeOutro(indice, catalogo, chaveNova, marcadorAtual)) continue
                 }
                 if (!rotuloCombinaComOCliente(cliente, chaveDoRotulo)) continue
                 val semente = preBlockId(contato.chave)
-                val identidadeAtual = marcador.conversationId == semente || marcador.conversationId == preBlockId("cliente:$clientId")
+                val identidadeAtual = marcadorAtual.conversationId == semente || marcadorAtual.conversationId == preBlockId("cliente:$clientId")
                 if (!identidadeAtual && !indice.hashColidiu(semente)) novoId = semente
-                if (mesmoNome && novoId == marcador.conversationId) continue
+                if (mesmoNome && novoId == marcadorAtual.conversationId) continue
             }
-            val rotulo = if (chaveDe(contato.nome) == chaveDoRotulo) marcador.displayLabel else nomeParaOrigem(contactDisplayName(contato.nome)) ?: continue
-            if (gravarMarcador(marcador, novoId, rotulo)) atualizados++
+            val rotulo = if (chaveDe(contato.nome) == chaveDoRotulo) marcadorAtual.displayLabel else nomeParaOrigem(contactDisplayName(contato.nome)) ?: continue
+            if (gravarMarcador(marcadorAtual, novoId, rotulo)) atualizados++
         }
         return atualizados
     }

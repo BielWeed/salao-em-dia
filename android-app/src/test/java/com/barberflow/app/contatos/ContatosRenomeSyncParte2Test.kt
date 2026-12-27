@@ -489,4 +489,35 @@ internal class ContatosRenomeSyncParte2Test : ContatosRenomeSyncTestBase() {
         assertEquals(300L, dao.inboundEventAt(marcadoEventKey(novoDiego)))
         assertEquals("na fusão fica a hora mais nova de outra:", 300L, dao.inboundEventAt(outraEventKey(novoDiego, chatHomonimoDiego)))
     }
+
+    @Test
+    fun `merging an earlier marker into a later contact marker reloads the target so clientId is preserved and counted once`() = runBlocking {
+        // Sem recarregar o marcador de destino, a iteração do segundo marcador lia o snapshot antigo (clientId = null)
+        // depois da fusão e sobrescrevia o clientId recém-herdado de volta para null, contando 2 atualizações.
+        dao.saveClient(ClientEntity("c-ana", "Ana", "11999990001"))
+        val idAntigo = preBlockId("k-ana-antiga")
+        val idContato = preBlockId("k-ana-atual")
+        assertTrue("a fusão precisa acontecer antes da iteração do marcador de destino", idAntigo < idContato)
+        dao.saveMessagingBinding(marcador(idAntigo, "Ana", "c-ana"))
+        dao.saveMessagingBinding(marcador(idContato, "Ana", null))
+        dao.insertEvent(InboundEventEntity(variosEventKey(idAntigo), 100L))
+
+        val leitura = lidos(contato("k-ana-atual", "Ana Paula", "11999990001"))
+        val r = concluido(sincronizar(leitura))
+
+        assertEquals(0, r.clientesAtualizados)
+        assertEquals(1, r.marcadoresAtualizados)
+        assertNull(dao.messagingBinding(idAntigo))
+        val sobrevivente = requireNotNull(dao.messagingBinding(idContato))
+        assertEquals("Ana Paula", sobrevivente.displayLabel)
+        assertEquals("c-ana", sobrevivente.clientId)
+        assertTrue(sobrevivente.blocked)
+        assertEquals(0, dao.inboundEventCount(variosEventKey(idAntigo)))
+        assertEquals(1, dao.inboundEventCount(variosEventKey(idContato)))
+
+        val segunda = concluido(sincronizar(leitura))
+        assertEquals(0, segunda.clientesAtualizados)
+        assertEquals(0, segunda.marcadoresAtualizados)
+        assertEquals("c-ana", dao.messagingBinding(idContato)!!.clientId)
+    }
 }
