@@ -61,6 +61,9 @@ class ContatosTelaCheiaDeitadaTest : ClientesHarness() {
                 onFechar = {},
             )
         }
+        settle()
+        // Em tela baixa (360 dp) o rodapé rola junto na LazyColumn; rola até o fim para compor e conferir "Ver clientes".
+        rolarLista(2000f)
     }
 
     private fun exemplo() {
@@ -80,10 +83,13 @@ class ContatosTelaCheiaDeitadaTest : ClientesHarness() {
         clickableWithText("Agora não").boundsInRoot,
     )
 
-    private fun caixasDoResultado() = listOf(
-        nodeWithDescription("Fechar").boundsInRoot,
-        clickableWithText("Ver clientes").boundsInRoot,
-    )
+    private fun caixasDoResultado(): List<Rect> {
+        rolarLista(2000f)
+        return listOf(
+            nodeWithDescription("Fechar").boundsInRoot,
+            clickableWithText("Ver clientes").boundsInRoot,
+        )
+    }
 
     private fun caixasDoExemplo() = listOf(
         nodeWithDescription("Voltar").boundsInRoot,

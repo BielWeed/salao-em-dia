@@ -181,12 +181,13 @@ internal fun ContatosResultadoTela(
             }
         }
         if (ocupado) {
+            val anuncio = if (recibo.desfazendo) ContatosTextos.DESFAZENDO else ContatosTextos.CONFERINDO_DESFAZER
             LinearProgressIndicator(
                 modifier = Modifier
                     .fillMaxWidth()
                     .semantics {
                         liveRegion = LiveRegionMode.Polite
-                        contentDescription = ContatosTextos.DESFAZENDO
+                        contentDescription = anuncio
                     },
             )
         }

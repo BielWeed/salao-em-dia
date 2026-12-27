@@ -46,8 +46,8 @@ import java.time.LocalDate
 
 /**
  * Polimento de UI de Contatos, AvisoDesfazer e Novo cliente (lote 0.5.98-contatos-ui-polish):
- * - ContatosResultadoTela: LinearProgressIndicator + liveRegion Polite ("Desfazendo…") em previsao()/desfazer(),
- *   e rodapé rolável em screenHeightDp < 480 (paisagem 640x360).
+ * - ContatosResultadoTela: LinearProgressIndicator + liveRegion Polite ("Conferindo…" em previsao() e
+ *   "Desfazendo…" em desfazer()), e rodapé rolável em screenHeightDp < 480 (paisagem 640x360).
  * - AvisoDesfazer + ClientesScreen: estiloSemPartirPalavra em w320dp @ 2.0x, .imePadding() e folga inferior dinâmica.
  * - ContatosNegouDeVezTela: estiloSemPartirPalavra no título "Libere nas configurações" em w320dp @ 2.0x.
  * - NovoAgendamentoScreen: readOnly = host.busy em newClientName e newClientPhone preservando o foco.
@@ -103,7 +103,7 @@ class ContatosUiPolish0598Test : ClientesScreenTestBase() {
     }
 
     @Test
-    fun `ContatosResultadoTela shows LinearProgressIndicator with polite Desfazendo liveRegion during previsao and desfazer`() {
+    fun `ContatosResultadoTela shows LinearProgressIndicator with polite Conferindo and Desfazendo liveRegions`() {
         val portaoPrevisao = CompletableDeferred<Unit>()
         val portaoDesfazer = CompletableDeferred<Unit>()
         mostrar {
@@ -122,15 +122,18 @@ class ContatosUiPolish0598Test : ClientesScreenTestBase() {
             )
         }
 
+        assertNull(nodeWithDescriptionOrNull(ContatosTextos.CONFERINDO_DESFAZER))
         assertNull(nodeWithDescriptionOrNull(ContatosTextos.DESFAZENDO))
 
         clicar(ContatosTextos.DESFAZER_IMPORTACAO)
-        val barraPrevisao = nodeWithDescription(ContatosTextos.DESFAZENDO)
+        val barraPrevisao = nodeWithDescription(ContatosTextos.CONFERINDO_DESFAZER)
         assertNotNull(barraPrevisao.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo))
         assertEquals(LiveRegionMode.Polite, barraPrevisao.config.getOrNull(SemanticsProperties.LiveRegion))
+        assertNull(nodeWithDescriptionOrNull(ContatosTextos.DESFAZENDO))
 
         portaoPrevisao.complete(Unit)
         settle()
+        assertNull(nodeWithDescriptionOrNull(ContatosTextos.CONFERINDO_DESFAZER))
         assertNull(nodeWithDescriptionOrNull(ContatosTextos.DESFAZENDO))
         mostra(ContatosTextos.DESFAZER_TITULO)
 
@@ -138,9 +141,11 @@ class ContatosUiPolish0598Test : ClientesScreenTestBase() {
         val barraDesfazer = nodeWithDescription(ContatosTextos.DESFAZENDO)
         assertNotNull(barraDesfazer.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo))
         assertEquals(LiveRegionMode.Polite, barraDesfazer.config.getOrNull(SemanticsProperties.LiveRegion))
+        assertNull(nodeWithDescriptionOrNull(ContatosTextos.CONFERINDO_DESFAZER))
 
         portaoDesfazer.complete(Unit)
         settle()
+        assertNull(nodeWithDescriptionOrNull(ContatosTextos.CONFERINDO_DESFAZER))
         assertNull(nodeWithDescriptionOrNull(ContatosTextos.DESFAZENDO))
         mostra(ContatosTextos.DESFEITO_TITULO)
     }
