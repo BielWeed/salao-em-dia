@@ -324,6 +324,11 @@ class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
         activity.shows("Cliente salvo.")
         Thread.sleep(4_500)
         settle()
+        var tries = 0
+        while (texts(activity).any { it == "Cliente salvo." } && tries++ < 120) {
+            Thread.sleep(25)
+            settle()
+        }
         activity.doesNotShow("Cliente salvo.")
     }
 

@@ -99,6 +99,8 @@ class TrialRobotTest {
         KeepAlive.enabled = originalEnabled
         KeepAlive.starter = originalStarter
         RobotWatchdog.background = originalBackground
+        KeepAlive.resetPendingForTest()
+        RobotWatchdog.cancel(context)
         MessagingSettings(context).setListenerConnected(false)
     }
 

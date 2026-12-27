@@ -109,7 +109,9 @@ class PaidRobotTest {
         KeepAlive.starter = originalStarter
         RobotWatchdog.background = originalBackground
         RobotWatchdog.clock = originalWatchdogClock
+        KeepAlive.resetPendingForTest()
         RoboLigadoService.setRunningForTest(false)
+        RobotWatchdog.cancel(context)
         MessagingSettings(context).setListenerConnected(false)
         Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
     }

@@ -96,6 +96,8 @@ class RobotWatchdogBordasTest {
         RobotWatchdog.licenseRoundRunner = originalLicenseRoundRunner
         RobotWatchdogReceiver.resetTickInFlightForTest()
         StoppedWithoutWarning.bootCountProvider = originalBootCount
+        KeepAlive.resetPendingForTest()
+        RobotWatchdog.cancel(context)
         MessagingSettings(context).setListenerConnected(false)
         grantListener(false)
     }

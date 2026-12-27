@@ -74,6 +74,9 @@ class RoboLigadoServiceTest {
         WhatsAppNotificationService.background = originalListenerBackground
         RoboLigadoService.stopper = originalStopper
         KeepAlive.clock = originalClock
+        KeepAlive.resetPendingForTest()
+        RoboLigadoService.setRunningForTest(false)
+        RobotWatchdog.cancel(context)
         ActivationRuntime.resetForTest()
     }
 

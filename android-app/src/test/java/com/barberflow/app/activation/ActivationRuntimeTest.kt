@@ -9,6 +9,7 @@ import com.barberflow.app.licensing.LicenseVerifier
 import com.barberflow.licensing.DeviceCode
 import java.io.File
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -34,6 +35,10 @@ class ActivationRuntimeTest {
         ActivationRuntime.resetForTest()
         keys = TestKeys(temporary.newFolder("vault"))
         setAndroidId("0123456789abcdef")
+    }
+
+    @After fun tearDown() {
+        ActivationRuntime.resetForTest()
     }
 
     private fun setAndroidId(value: String?) {

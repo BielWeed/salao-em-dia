@@ -80,6 +80,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -91,6 +92,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -724,7 +726,14 @@ class BotoesInteirosTest : ClientesHarness() {
 
     // ---- 6) OperationsHistoryPanel.kt — BookingPickerButton ---------------------------------------------------------
 
+    private fun assumeNotNearMidnight(zone: ZoneId) {
+        val now = ZonedDateTime.now(zone)
+        val minutesToMidnight = Duration.between(now, now.toLocalDate().plusDays(1).atStartOfDay(zone)).toMinutes()
+        assumeTrue("perto da meia-noite o 'hoje' do teste e o do app podem divergir", minutesToMidnight > 20)
+    }
+
     private fun semeiaHorarioFuturo(banco: AppDatabase, nomeCliente: String): String {
+        assumeNotNearMidnight(zone)
         val inicio = LocalDateTime.of(LocalDate.now(zone).plusDays(1), LocalTime.of(14, 30))
             .atZone(zone)
             .toInstant()

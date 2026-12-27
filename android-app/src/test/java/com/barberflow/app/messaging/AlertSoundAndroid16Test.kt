@@ -73,6 +73,8 @@ class AlertSoundAndroid16Test {
         BlindWindowNotice.background = originalBlindWindowBackground
         RoboLigadoService.foregroundStarter = originalForeground
         RoboLigadoService.background = originalBackground
+        KeepAlive.resetPendingForTest()
+        RoboLigadoService.setRunningForTest(false)
     }
 
     private fun android(sdk: Int) = ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", sdk)
