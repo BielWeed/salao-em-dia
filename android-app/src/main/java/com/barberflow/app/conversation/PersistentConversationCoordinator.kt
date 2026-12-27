@@ -448,6 +448,7 @@ class PersistentConversationCoordinator(
             )
         }
         val normalizedInput = normalize(text)
+        val commandInput = trimCommandFormatting(normalizedInput)
         val optionNumber = menuOptionNumber(text)
         val initialMenu = MenuSnapshot.read(db.menus().get(conversationId))
         if (pendingPrompt != null) {
@@ -461,7 +462,7 @@ class PersistentConversationCoordinator(
                 )
             }
         }
-        val restart = normalizedInput in setOf("menu", "reiniciar") || (menusOnly && optionNumber == 0)
+        val restart = commandInput in setOf("menu", "reiniciar") || (menusOnly && optionNumber == 0)
         // Olha o estado da resposta do menu ANTES de cancelSupersededOutbox cancelar pendentes de rajada.
         val menuUndelivered = !timedOut && !restart && preservePendingPrompt && isMenuUndelivered(conversationId, initialMenu)
         // A newer inbound event supersedes unsent prompts while preserving pending confirmations. Never erase evidence of an attempted send.
@@ -474,7 +475,7 @@ class PersistentConversationCoordinator(
         }
         val action = when {
             restart -> null
-            timedOut -> if (normalizedInput in APPOINTMENTS_COMMANDS) {
+            timedOut -> if (commandInput in APPOINTMENTS_COMMANDS) {
                 appointmentsMenu(conversationId, clientId, now, menusOnly)
             } else {
                 null
@@ -688,7 +689,8 @@ class PersistentConversationCoordinator(
         menusOnly: Boolean,
     ): Boolean {
         val optionNumber = menuOptionNumber(text)
-        if (attendantCommand(input) != null || input in setOf("menu", "reiniciar", "voltar", "agendamentos", "meus agendamentos", "consultar")) {
+        val commandInput = trimCommandFormatting(input)
+        if (attendantCommand(input) != null || commandInput in setOf("menu", "reiniciar", "voltar", "agendamentos", "meus agendamentos", "consultar")) {
             return true
         }
         if (menusOnly && optionNumber == 0) return true
@@ -752,14 +754,15 @@ class PersistentConversationCoordinator(
         menuUndelivered: Boolean = false,
     ): Transition {
         val input = normalize(text)
+        val commandInput = trimCommandFormatting(input)
         val optionNumber = menuOptionNumber(text)
         val menu = MenuSnapshot.read(db.menus().get(conversationId))
-        if (input in setOf("menu", "reiniciar")) return mainMenu(conversationId, now, engine)
+        if (commandInput in setOf("menu", "reiniciar")) return mainMenu(conversationId, now, engine)
         attendantCommand(input)?.let { return engine.handle(current, it) }
         if (menusOnly && optionNumber == 0) return mainMenu(conversationId, now, engine)
         // O número de "Voltar" só vale na etapa da lista que o mostrou (a revisão guarda a lista de horários) e depois que ela chegou.
         val choseBack = !menuUndelivered && menu != null && menu.kind == BACK_MENU_KINDS[current.step] && menu.isBackChoice(text)
-        if (input == "voltar" || choseBack) {
+        if (commandInput == "voltar" || choseBack) {
             val back = engine.handle(current, "voltar")
             if (current.mode != ConversationMode.BOOK) {
                 return when {
@@ -1310,14 +1313,15 @@ class PersistentConversationCoordinator(
         menuUndelivered: Boolean = false,
     ): Transition? {
         val input = normalize(text)
+        val commandInput = trimCommandFormatting(input)
         val optionNumber = menuOptionNumber(text)
-        if (input in APPOINTMENTS_COMMANDS) {
+        if (commandInput in APPOINTMENTS_COMMANDS) {
             return appointmentsMenu(conversationId, clientId, now, menusOnly)
         }
-        if (attendantCommand(input) != null || input in setOf("menu", "reiniciar")) return null
+        if (attendantCommand(input) != null || commandInput in setOf("menu", "reiniciar")) return null
         val snapshot = MenuSnapshot.read(db.menus().get(conversationId))
         if (snapshot?.kind == "APPOINTMENTS") {
-            if (input == "voltar") return null
+            if (commandInput == "voltar") return null
             if (menusOnly && optionNumber == 0) return mainMenu(conversationId, now, engine)
             if (menuUndelivered) {
                 return appointmentsMenu(conversationId, clientId, now, menusOnly, page = snapshot.page)
@@ -1406,7 +1410,7 @@ class PersistentConversationCoordinator(
             }
         }
         if (snapshot?.kind == "ACTION") {
-            if (input == "voltar" || (!menuUndelivered && snapshot.isBackChoice(text))) return appointmentsMenu(conversationId, clientId, now, menusOnly)
+            if (commandInput == "voltar" || (!menuUndelivered && snapshot.isBackChoice(text))) return appointmentsMenu(conversationId, clientId, now, menusOnly)
                 .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
             if (menusOnly && optionNumber == 0) return mainMenu(conversationId, now, engine)
             // Cartão ACTION não chegou ao cliente: qualquer entrada não-global reenvia sem agir nem contar inválida.
@@ -2843,7 +2847,7 @@ class PersistentConversationCoordinator(
         Normalizer.Form.NFD,
     ).replace(COMBINING_MARKS, "")
     private fun attendantCommand(normalized: String): String? =
-        normalized.trim { !it.isLetterOrDigit() }.takeIf { it in ATTENDANT_COMMANDS }
+        trimCommandFormatting(normalized).takeIf { it in ATTENDANT_COMMANDS }
     private fun Session.completedAppointmentId(bookingKey: String): String? = if (step != Step.COMPLETE) null else if (mode == ConversationMode.BOOK) bookingKey else targetAppointmentId
     private fun ConversationSessionEntity.toSession() = Session(Step.valueOf(step), service, professional, date, time, paused, ConversationMode.valueOf(mode), targetAppointmentId)
     private fun Session.toEntity(conversationId: String, clientId: String, now: Long, bookingKey: String) =
