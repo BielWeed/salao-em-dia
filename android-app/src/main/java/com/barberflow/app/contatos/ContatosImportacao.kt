@@ -429,16 +429,17 @@ internal class ContatosImportacao(
         private lateinit var conversasPorTelefonePorId: Map<String, NumeroContato>
         /** Mesmas conversas indexadas pelos 8 últimos dígitos de `phoneComparisonKey`, ordenadas por id. */
         private lateinit var conversasPorTelefonePorSufixo: Map<String, List<Pair<MessagingBindingEntity, NumeroContato>>>
-        private lateinit var porChave: Map<String, ContatoReconhecido>
-        private lateinit var chavesRepetidas: Set<String>
+        private lateinit var porChave: Map<String, List<ContatoReconhecido>>
+        /** `contactId`s pedidos por `LOOKUP_KEY` nesta execução (evita que um pedido sumido consuma o sobrevivente em `candidatos.size == 1`). */
+        private lateinit var idsPedidosPorChave: Map<String, Set<Long>>
 
         /** Os contatos com conversa de verdade (e, entre eles, os números de quem tem provisório; ver [provisorioDoMesmoTelefone]). */
         private lateinit var comConversa: List<ContatoReconhecido>
         private val telefonesComProvisorio = TelefonesVistos()
-        /** Contatos válidos marcados (Cliente ou Bloquear) nesta importação, únicos pela chave do contato. */
+        /** Contatos válidos marcados (Cliente ou Bloquear) nesta importação, únicos pela identidade (chave, contactId). */
         private val contatosMarcados = ArrayList<ContatoCelular>()
-        /** Chaves dos contatos marcados Bloquear (e válidos na leitura de agora) nesta importação. */
-        private val chavesParaBloquear = HashSet<String>()
+        /** Identidades (chave, contactId) dos contatos marcados Bloquear (e válidos na leitura de agora) nesta importação. */
+        private val chavesParaBloquear = HashSet<Pair<String, Long>>()
         /** Conversas ligadas a um cliente novo nesta importação: não entram na exceção de bloqueio por conversa própria. */
         private val conversasLigadas = HashSet<String>()
         /** Nomes que viraram cliente nesta importação: Bloquear no outro contato da mesma pessoa não vence o Cliente. */
@@ -495,8 +496,15 @@ internal class ContatosImportacao(
             conversasPorTelefonePorId = porTelefoneId
             conversasPorTelefonePorSufixo = porTelefoneSufixo
             val lista = reconhecerContatos(contatos, todosClientes, conversas, agendaTruncada)
-            porChave = lista.associateBy { it.chave }
-            chavesRepetidas = lista.groupingBy { it.chave }.eachCount().filterValues { it > 1 }.keys
+            porChave = lista.groupBy { it.chave }
+            val idsPedidos = HashMap<String, MutableSet<Long>>()
+            for (escolha in escolhas.escolhas) {
+                idsPedidos.getOrPut(escolha.contato.chave) { HashSet(1) } += escolha.contato.contato.contactId
+            }
+            for (item in escolhas.completarTelefone) {
+                idsPedidos.getOrPut(item.chave) { HashSet(1) } += item.contato.contactId
+            }
+            idsPedidosPorChave = idsPedidos
             comConversa = lista.filter { it.conversaId != null }
             for (item in comConversa) {
                 if (item.provisorioId != null) item.contato.numeros.forEach { telefonesComProvisorio.adicionar(it) }
@@ -507,23 +515,23 @@ internal class ContatosImportacao(
             // contato com o mesmo telefone, esteja ele antes ou depois na lista (F3), salvo quando o bloqueado tem provisório próprio.
             // Entre os clientes, a ordem é a de [vez].
             val ordenadas = escolhas.escolhas.map { it to vez(it) }.sortedBy { it.second }.map { it.first }
-            val vistosBloquear = HashSet<String>()
+            val vistosBloquear = HashSet<Pair<String, Long>>()
             for (escolha in ordenadas) {
                 val pedido = escolha.contato
-                if (!vistosBloquear.add(pedido.chave)) continue
-                val atual = porChave[pedido.chave] ?: continue
-                if (pedido.chave in chavesRepetidas || contactNameKey(atual.contato.nome) != contactNameKey(pedido.contato.nome)) continue
+                if (!vistosBloquear.add(pedido.chave to pedido.contato.contactId)) continue
+                val atual = resolverAtual(pedido.contato) ?: continue
+                if (contactNameKey(atual.contato.nome) != contactNameKey(pedido.contato.nome)) continue
                 contatosMarcados += atual.contato
-                if (escolha.tipo == TipoEscolha.BLOQUEAR) chavesParaBloquear += pedido.chave
+                if (escolha.tipo == TipoEscolha.BLOQUEAR) chavesParaBloquear += atual.chave to atual.contato.contactId
             }
-            val vistos = HashSet<String>()
+            val vistos = HashSet<Pair<String, Long>>()
             for (escolha in ordenadas) {
                 val pedido = escolha.contato
-                if (!vistos.add(pedido.chave)) continue
+                if (!vistos.add(pedido.chave to pedido.contato.contactId)) continue
                 val nome = pedido.contato.nome
-                val atual = porChave[pedido.chave]
-                // Contato que sumiu, que ficou com a chave repetida (não dá para saber qual é) ou com outro nome: a lista é velha.
-                if (atual == null || pedido.chave in chavesRepetidas || contactNameKey(atual.contato.nome) != contactNameKey(nome)) {
+                val atual = resolverAtual(pedido.contato)
+                // Contato que sumiu, que ficou ambíguo na colisão de chave (não dá para saber qual é) ou com outro nome: a lista é velha.
+                if (atual == null || contactNameKey(atual.contato.nome) != contactNameKey(nome)) {
                     pular(nome, MotivoPulo.MUDOU)
                     continue
                 }
@@ -547,12 +555,42 @@ internal class ContatosImportacao(
         }
 
         /**
+         * Resolve o contato atual para [pedido] tolerando colisão de `LOOKUP_KEY`:
+         * - com 1 candidato na chave, preserva a troca de `contactId` quando não há outro `contactId` pedido na mesma chave;
+         * - com mais de 1 candidato, filtra por `contactId`, e em empate de `contactId` desempata por nome e números (se único).
+         */
+        private fun resolverAtual(pedido: ContatoCelular): ContatoReconhecido? {
+            val candidatos = porChave[pedido.chave].orEmpty()
+            return when {
+                candidatos.isEmpty() -> null
+                candidatos.size == 1 -> {
+                    val unico = candidatos[0]
+                    val idsPedidos = idsPedidosPorChave[pedido.chave].orEmpty()
+                    if (unico.contato.contactId == pedido.contactId || idsPedidos.size <= 1) unico else null
+                }
+                else -> {
+                    val porId = candidatos.filter { it.contato.contactId == pedido.contactId }
+                    when {
+                        porId.size == 1 -> porId[0]
+                        porId.size > 1 -> {
+                            val nomePedido = contactNameKey(pedido.nome)
+                            porId.filter {
+                                contactNameKey(it.contato.nome) == nomePedido && it.contato.numeros == pedido.numeros
+                            }.singleOrNull()
+                        }
+                        else -> null
+                    }
+                }
+            }
+        }
+
+        /**
          * A mesma pessoa salva duas vezes nos contatos, com o mesmo número, vira UM cliente: o primeiro a gravar, e o outro é pulado.
          * Por isso vai antes quem tem o cadastro provisório do robô (a conversa e os horários estão nele), depois quem já conversou
          * com conversa ligável ([conversaParaLigar]), e só então o resto. Dentro de cada grupo fica a ordem da lista.
          */
         private suspend fun vez(escolha: EscolhaContato): Int {
-            val atual = porChave[escolha.contato.chave]
+            val atual = resolverAtual(escolha.contato.contato)
             return when {
                 escolha.tipo != TipoEscolha.CLIENTE -> 3
                 atual == null -> 2
@@ -573,10 +611,11 @@ internal class ContatosImportacao(
 
         private suspend fun completarTelefones() {
             // Só quem AINDA é "pelo WhatsApp" na leitura de agora; os outros já foram resolvidos por outra via e ficam calados.
-            val candidatos = escolhas.completarTelefone.map { it.chave }.distinct()
-                .mapNotNull { porChave[it] }
-                .filter { it.chave !in chavesRepetidas && it.reconhecimento is Reconhecimento.JaEClientePeloWhatsApp }
-                .sortedWith(compareBy({ contactNameKey(it.contato.nome) }, { it.chave }))
+            val candidatos = escolhas.completarTelefone
+                .distinctBy { it.chave to it.contato.contactId }
+                .mapNotNull { resolverAtual(it.contato) }
+                .filter { it.reconhecimento is Reconhecimento.JaEClientePeloWhatsApp }
+                .sortedWith(compareBy({ contactNameKey(it.contato.nome) }, { it.chave }, { it.contato.contactId }))
             val porCliente = LinkedHashMap<String, MutableList<ContatoReconhecido>>()
             for (candidato in candidatos) {
                 val clientId = (candidato.reconhecimento as Reconhecimento.JaEClientePeloWhatsApp).clientId
@@ -712,7 +751,7 @@ internal class ContatosImportacao(
             val todosDoDono = comConversa.filter { it.provisorioId == provisorioId }
             val dono = todosDoDono.firstOrNull() ?: return null
             val nome = dono.contato.nome
-            if (todosDoDono.any { it.chave in chavesParaBloquear || it.doisNumeros || it.marcadorId != null }) return null
+            if (todosDoDono.any { (it.chave to it.contato.contactId) in chavesParaBloquear || it.doisNumeros || it.marcadorId != null }) return null
             if (marcadorDoNome(nome) || conversasDoNome(nome).any { it.blocked } || clientes.bindingsOfClientAll(provisorioId).any { it.blocked }) return null
             val numerosDoDono = ArrayList<NumeroContato>(1)
             for (item in todosDoDono) item.contato.numeros.forEach { juntarNumero(numerosDoDono, it) }
@@ -969,7 +1008,7 @@ internal class ContatosImportacao(
             if (!numero.temDdd()) return false
             val comONumero = contatosMarcados.filter { marcado -> marcado.numeros.any { mesmoTelefone(it, numero) } }
             if (comONumero.size <= 1) return true
-            if (comONumero.all { it.chave in chavesParaBloquear }) return true
+            if (comONumero.all { (it.chave to it.contactId) in chavesParaBloquear }) return true
             return comONumero.map { contactNameKey(it.nome) }.distinct().size == 1 && saoMesmaPessoa(comONumero)
         }
 
