@@ -2009,23 +2009,25 @@ class PersistentConversationCoordinator(
         return compareNamedChoices(first, second)
     }
 
-    private fun appointmentSortKey(choice: MenuChoice): Pair<Long, String>? = try {
-        val array = org.json.JSONArray(choice.revision)
-        if (array.length() < 5) {
+    private fun appointmentSortKey(choice: MenuChoice): Pair<Long, String>? {
+        return try {
+            val array = org.json.JSONArray(choice.revision)
+            if (array.length() < 5) {
+                null
+            } else {
+                val startsAt = when (val rawStart = array.opt(4)) {
+                    is Long -> rawStart
+                    is Int -> rawStart.toLong()
+                    is Short -> rawStart.toLong()
+                    is Byte -> rawStart.toLong()
+                    else -> null
+                } ?: return null
+                val id = if (array.isNull(0)) choice.id else array.optString(0, choice.id).ifEmpty { choice.id }
+                startsAt to id
+            }
+        } catch (_: org.json.JSONException) {
             null
-        } else {
-            val startsAt = when (val rawStart = array.opt(4)) {
-                is Long -> rawStart
-                is Int -> rawStart.toLong()
-                is Short -> rawStart.toLong()
-                is Byte -> rawStart.toLong()
-                else -> null
-            } ?: return null
-            val id = if (array.isNull(0)) choice.id else array.optString(0, choice.id).ifEmpty { choice.id }
-            startsAt to id
         }
-    } catch (_: org.json.JSONException) {
-        null
     }
 
     private fun compareAppointmentChoices(first: MenuChoice, second: MenuChoice): Int {
