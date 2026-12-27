@@ -80,6 +80,7 @@ import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.ladosLivres
 import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
+import com.barberflow.app.ui.topoLivreDaFolha
 import com.barberflow.app.ui.updateScreenAfterSave
 import java.time.Instant
 import java.time.ZoneId
@@ -291,6 +292,7 @@ internal fun ClienteEditarSheet(
     )
     ModalBottomSheet(
         onDismissRequest = fechamento.aoDispensar,
+        modifier = Modifier.topoLivreDaFolha(),
         sheetState = sheetState,
         properties = FolhaSemVoltarProprio,
         containerColor = MaterialTheme.colorScheme.surface,

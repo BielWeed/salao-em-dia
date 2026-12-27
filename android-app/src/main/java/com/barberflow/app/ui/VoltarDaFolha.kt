@@ -1,6 +1,13 @@
 package com.barberflow.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
@@ -15,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -26,6 +34,19 @@ import kotlinx.coroutines.launch
  */
 @OptIn(ExperimentalMaterial3Api::class)
 internal val FolhaSemVoltarProprio = ModalBottomSheetProperties(shouldDismissOnBackPress = false)
+
+/**
+ * Impede o topo da folha de subir sob `statusBars` e `displayCutout` (edge-to-edge obrigatório no Android 15+).
+ * Vai no `modifier` externo de [androidx.compose.material3.ModalBottomSheet], e não em `contentWindowInsets`:
+ * na material3 1.3.1, `BottomSheetDefaults.windowInsets` é só `safeDrawing.only(Bottom)` e `contentWindowInsets`
+ * é aplicado dentro do `Surface` acima do `DragHandle`, abrindo um vão em branco mesmo em folha baixa.
+ * No `modifier` externo, `InsetsPaddingModifier` reduz apenas `constraints.maxHeight` e desloca o quadro em `top`:
+ * a folha baixa permanece no mesmo `y` (`top + (H - top - h) = H - h`) e a folha alta para abaixo do recorte/barra.
+ */
+@Composable
+internal fun Modifier.topoLivreDaFolha(): Modifier = windowInsetsPadding(
+    WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top),
+)
 
 /**
  * Coordena o fechamento de uma folha (tocar fora, arrastar e voltar do celular) com gravações em andamento.

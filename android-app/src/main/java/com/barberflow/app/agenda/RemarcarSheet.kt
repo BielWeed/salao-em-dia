@@ -77,6 +77,7 @@ import com.barberflow.app.ui.feedbackErrorMessage
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.ladosLivres
 import com.barberflow.app.ui.rememberFechamentoDaFolha
+import com.barberflow.app.ui.topoLivreDaFolha
 import com.barberflow.app.ui.updateScreenAfterSave
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -476,6 +477,7 @@ internal fun RemarcarSheet(
 
     ModalBottomSheet(
         onDismissRequest = fechamento.aoDispensar,
+        modifier = Modifier.topoLivreDaFolha(),
         sheetState = sheetState,
         properties = FolhaSemVoltarProprio,
         containerColor = MaterialTheme.colorScheme.surface,

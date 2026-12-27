@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.barberflow.app.ui.ladosLivres
 import com.barberflow.app.ui.theme.BarberColors
+import com.barberflow.app.ui.topoLivreDaFolha
 
 /** `Phone.TYPE_MOBILE` e `Phone.TYPE_WORK_MOBILE`: o WhatsApp roda em número de celular, então ele vem escolhido de início. */
 private val TIPOS_DE_CELULAR = setOf(2, 17)
@@ -72,6 +73,7 @@ internal fun QualNumeroSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onCancelar,
+        modifier = Modifier.topoLivreDaFolha(),
         sheetState = sheetState,
         containerColor = cores.surface,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),

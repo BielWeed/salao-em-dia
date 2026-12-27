@@ -135,6 +135,7 @@ import com.barberflow.app.ui.shell.ScreenColumn
 import com.barberflow.app.ui.shell.SubHeader
 import com.barberflow.app.ui.shell.TabHeader
 import com.barberflow.app.ui.theme.BarberColors
+import com.barberflow.app.ui.topoLivreDaFolha
 import com.barberflow.app.ui.updateScreenAfterSave
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -1284,6 +1285,7 @@ internal fun BarbeariaScreen(
         )
         ModalBottomSheet(
             onDismissRequest = fechamento.aoDispensar,
+            modifier = Modifier.topoLivreDaFolha(),
             sheetState = sheetState,
             properties = FolhaSemVoltarProprio,
             containerColor = MaterialTheme.colorScheme.surface,
@@ -1730,6 +1732,7 @@ internal fun BarbeariaScreen(
         )
         ModalBottomSheet(
             onDismissRequest = fechamento.aoDispensar,
+            modifier = Modifier.topoLivreDaFolha(),
             sheetState = sheetState,
             properties = FolhaSemVoltarProprio,
             containerColor = MaterialTheme.colorScheme.surface,
