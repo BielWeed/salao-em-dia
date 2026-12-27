@@ -452,9 +452,10 @@ fun mapaDeFatias(infos: Collection<InfoClasse>, nativas: Set<String>, grupo: Str
         val resultado = LinkedHashSet<String>()
         var c: InfoClasse? = inicio
         var voltas = 0
-        while (c != null && voltas++ < 64) {
-            resultado.addAll(c.metodosTeste)
-            c = c.superclasse?.let { porNome[it] }
+        while (voltas++ < 64) {
+            val atual = c ?: break
+            resultado.addAll(atual.metodosTeste)
+            c = atual.superclasse?.let { porNome[it] }
         }
         cacheTestes[inicio.nome] = resultado
         return resultado
