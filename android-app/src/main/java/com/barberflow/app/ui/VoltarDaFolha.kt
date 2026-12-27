@@ -1,5 +1,6 @@
 package com.barberflow.app.ui
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -51,6 +52,9 @@ internal fun ForcarBarrasClarasDaFolha() {
         val controle = WindowCompat.getInsetsController(janela, janela.decorView)
         controle.isAppearanceLightStatusBars = true
         controle.isAppearanceLightNavigationBars = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            janela.isNavigationBarContrastEnforced = false
+        }
     }
 }
 

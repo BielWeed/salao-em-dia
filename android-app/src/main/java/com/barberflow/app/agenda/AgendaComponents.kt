@@ -200,6 +200,11 @@ internal fun BookingDaySelectorRow(
             SelectableChip(
                 label = chip.label,
                 selected = chip.isSelected,
+                modifier = if (chip.contentDescription != null) {
+                    Modifier.semantics { contentDescription = chip.contentDescription }
+                } else {
+                    Modifier
+                },
                 enabled = enabled,
                 showCheckWhenSelected = false,
                 onClick = { onSelectDate(chip.date) },
@@ -657,7 +662,17 @@ internal fun AgendaDatePickerDialog(
                             headline = {
                                 Text(
                                     text = selectedDate?.format(DATE_BR_FORMATTER) ?: "Escolha uma data",
-                                    modifier = Modifier.padding(16.dp),
+                                    modifier = Modifier
+                                        .padding(16.dp)
+                                        .let { base ->
+                                            if (selectedDate != null) {
+                                                base.semantics {
+                                                    contentDescription = selectedDate.format(COMPACT_DAY_A11Y_FORMATTER)
+                                                }
+                                            } else {
+                                                base
+                                            }
+                                        },
                                 )
                             },
                             showModeToggle = false,
@@ -751,7 +766,17 @@ private fun CompactDatePickerDialog(
                         ),
                         color = pickerColors.headlineContentColor,
                         maxLines = 2,
-                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                        modifier = Modifier
+                            .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                            .let { base ->
+                                if (selectedDate != null) {
+                                    base.semantics {
+                                        contentDescription = selectedDate.format(COMPACT_DAY_A11Y_FORMATTER)
+                                    }
+                                } else {
+                                    base
+                                }
+                            },
                     )
                     HorizontalDivider(color = pickerColors.dividerColor)
                     Row(

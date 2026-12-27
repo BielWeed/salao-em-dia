@@ -2557,7 +2557,7 @@ private fun ServiceRow(
 }
 
 @Composable
-private fun ProfessionalRow(
+internal fun ProfessionalRow(
     professional: ProfessionalEntity,
     scheduleSummary: String,
     hasNoServices: Boolean,
@@ -2601,17 +2601,36 @@ private fun ProfessionalRow(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             NomeComEtiqueta(professional.name, nameColor, if (professional.active) null else "Pausado")
-            Text(
-                text = scheduleSummary,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (hasNoServices) {
-                Text(
-                    text = "Não faz nenhum serviço ainda",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val density = LocalDensity.current
+                val measurer = rememberTextMeasurer()
+                val bodyBase = MaterialTheme.typography.bodySmall
+                val availablePx = constraints.maxWidth
+                val scheduleStyle = remember(scheduleSummary, bodyBase, availablePx, density, measurer) {
+                    estiloSemPartirPalavra(scheduleSummary, bodyBase, availablePx, measurer)
+                }
+                val noServicesText = "Não faz nenhum serviço ainda"
+                val noServicesStyle = remember(hasNoServices, bodyBase, availablePx, density, measurer) {
+                    if (hasNoServices) {
+                        estiloSemPartirPalavra(noServicesText, bodyBase, availablePx, measurer)
+                    } else {
+                        bodyBase
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = scheduleSummary,
+                        style = scheduleStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (hasNoServices) {
+                        Text(
+                            text = noServicesText,
+                            style = noServicesStyle,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
             }
         }
 
@@ -2689,19 +2708,28 @@ private fun decodeIdSet(json: String): Set<String> = runCatching {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NomeComEtiqueta(nome: String, cor: Color, etiqueta: String?) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            text = nome,
-            style = MaterialTheme.typography.titleMedium,
-            color = cor,
-            modifier = Modifier.align(Alignment.CenterVertically),
-        )
-        if (etiqueta != null) {
-            Box(modifier = Modifier.align(Alignment.CenterVertically)) {
-                StatusBadge(etiqueta)
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val baseStyle = MaterialTheme.typography.titleMedium
+        val availablePx = constraints.maxWidth
+        val nameStyle = remember(nome, baseStyle, availablePx, density, measurer) {
+            estiloSemPartirPalavra(nome, baseStyle, availablePx, measurer)
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = nome,
+                style = nameStyle,
+                color = cor,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+            if (etiqueta != null) {
+                Box(modifier = Modifier.align(Alignment.CenterVertically)) {
+                    StatusBadge(etiqueta)
+                }
             }
         }
     }

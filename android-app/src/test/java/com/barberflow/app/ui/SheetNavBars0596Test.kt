@@ -1,6 +1,7 @@
 package com.barberflow.app.ui
 
 import android.content.res.Configuration
+import android.os.Build
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.view.Window
 import androidx.compose.foundation.layout.Column
@@ -74,6 +75,12 @@ class SheetNavBars0596Test : ClientesSheetHarness() {
             "[$rotulo] barra de status deve manter ícones escuros sobre folha clara mesmo em tema escuro",
             controle.isAppearanceLightStatusBars,
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            assertFalse(
+                "[$rotulo] barra de navegação não deve aplicar contraste escuro forçado sobre folha clara",
+                janela.isNavigationBarContrastEnforced,
+            )
+        }
     }
 
     private fun dadosBarbearia(): AppData {

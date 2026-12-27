@@ -27,6 +27,10 @@ internal val AGENDA_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
 internal val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", AGENDA_LOCALE)
 internal val DATE_BR_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy", AGENDA_LOCALE)
 private val MONTH_YEAR_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMMM 'de' yyyy", AGENDA_LOCALE)
+internal val BOOKING_CHIP_A11Y_SAME_YEAR_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("EEEE, d 'de' MMMM", AGENDA_LOCALE)
+internal val BOOKING_CHIP_A11Y_FULL_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("EEEE, d 'de' MMMM 'de' yyyy", AGENDA_LOCALE)
 
 internal const val STATUS_CONFIRMED = "CONFIRMED"
 internal const val DEFAULT_CLIENT_NAME = "Cliente"
@@ -84,6 +88,7 @@ internal data class BookingDayChip(
     val date: LocalDate,
     val label: String,
     val isSelected: Boolean,
+    val contentDescription: String? = null,
 )
 
 internal data class AgendaAppointmentItem(
@@ -455,8 +460,15 @@ internal fun buildBookingDayStrip(
             date = date,
             label = formatBookingDayChipLabel(date, today),
             isSelected = date == effectiveSelected,
+            contentDescription = formatBookingDayChipDescription(date, today),
         )
     }
+}
+
+internal fun formatBookingDayChipDescription(date: LocalDate, today: LocalDate): String? = when {
+    date == today || date == today.plusDays(1) -> null
+    date.year == today.year -> date.format(BOOKING_CHIP_A11Y_SAME_YEAR_FORMATTER)
+    else -> date.format(BOOKING_CHIP_A11Y_FULL_FORMATTER)
 }
 
 internal fun formatBookingDayChipLabel(date: LocalDate, today: LocalDate): String = when {

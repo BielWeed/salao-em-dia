@@ -89,9 +89,30 @@ private val CHANGE_CLIENT_CARD_SHAPE_BOTTOM = RoundedCornerShape(
 
 private val CHANGE_CLIENT_DAY_MONTH_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("dd/MM", AGENDA_LOCALE)
+private val CHANGE_CLIENT_A11Y_DAY_MONTH_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("d 'de' MMMM", AGENDA_LOCALE)
+private val CHANGE_CLIENT_A11Y_FULL_DATE_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("d 'de' MMMM 'de' yyyy", AGENDA_LOCALE)
 
 internal fun shouldShowClientSearch(totalClients: Int): Boolean =
     totalClients > CHANGE_CLIENT_SEARCH_THRESHOLD
+
+private fun formatChangeClientConfirmPrompt(
+    startsAtEpochMs: Long,
+    zone: ZoneId,
+    currentClientName: String,
+    newClientName: String,
+    nowEpochMs: Long,
+    sameYearFormatter: DateTimeFormatter,
+    otherYearFormatter: DateTimeFormatter,
+): String {
+    val startZoned = Instant.ofEpochMilli(startsAtEpochMs).atZone(zone)
+    val todayYear = Instant.ofEpochMilli(nowEpochMs).atZone(zone).year
+    val dateFormatter = if (startZoned.year == todayYear) sameYearFormatter else otherYearFormatter
+    val formattedDate = startZoned.toLocalDate().format(dateFormatter)
+    val time = startZoned.toLocalTime().format(TIME_FORMATTER)
+    return "Passar o horário de $formattedDate às $time de $currentClientName para $newClientName?"
+}
 
 internal fun formatChangeClientConfirmMessage(
     startsAtEpochMs: Long,
@@ -99,14 +120,31 @@ internal fun formatChangeClientConfirmMessage(
     currentClientName: String,
     newClientName: String,
     nowEpochMs: Long = startsAtEpochMs,
-): String {
-    val startZoned = Instant.ofEpochMilli(startsAtEpochMs).atZone(zone)
-    val todayYear = Instant.ofEpochMilli(nowEpochMs).atZone(zone).year
-    val dateFormatter = if (startZoned.year == todayYear) CHANGE_CLIENT_DAY_MONTH_FORMATTER else DATE_BR_FORMATTER
-    val dayMonth = startZoned.toLocalDate().format(dateFormatter)
-    val time = startZoned.toLocalTime().format(TIME_FORMATTER)
-    return "Passar o horário de $dayMonth às $time de $currentClientName para $newClientName?"
-}
+): String = formatChangeClientConfirmPrompt(
+    startsAtEpochMs = startsAtEpochMs,
+    zone = zone,
+    currentClientName = currentClientName,
+    newClientName = newClientName,
+    nowEpochMs = nowEpochMs,
+    sameYearFormatter = CHANGE_CLIENT_DAY_MONTH_FORMATTER,
+    otherYearFormatter = DATE_BR_FORMATTER,
+)
+
+internal fun formatChangeClientConfirmDescription(
+    startsAtEpochMs: Long,
+    zone: ZoneId,
+    currentClientName: String,
+    newClientName: String,
+    nowEpochMs: Long = startsAtEpochMs,
+): String = formatChangeClientConfirmPrompt(
+    startsAtEpochMs = startsAtEpochMs,
+    zone = zone,
+    currentClientName = currentClientName,
+    newClientName = newClientName,
+    nowEpochMs = nowEpochMs,
+    sameYearFormatter = CHANGE_CLIENT_A11Y_DAY_MONTH_FORMATTER,
+    otherYearFormatter = CHANGE_CLIENT_A11Y_FULL_DATE_FORMATTER,
+)
 
 internal fun formatChangeClientSuccessMessage(
     newClientName: String,
@@ -533,6 +571,13 @@ internal fun TrocarClienteConfirmDialog(
         onDismissRequest = onDismiss,
         title = { Text("Trocar cliente?") },
         text = {
+            val confirmDescription = formatChangeClientConfirmDescription(
+                startsAtEpochMs = startsAtEpochMs,
+                zone = zone,
+                currentClientName = currentClientName,
+                newClientName = newClientName,
+                nowEpochMs = nowEpochMs,
+            )
             Text(
                 text = formatChangeClientConfirmMessage(
                     startsAtEpochMs = startsAtEpochMs,
@@ -541,7 +586,9 @@ internal fun TrocarClienteConfirmDialog(
                     newClientName = newClientName,
                     nowEpochMs = nowEpochMs,
                 ),
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .semantics { contentDescription = confirmDescription },
             )
         },
         confirmButton = {
