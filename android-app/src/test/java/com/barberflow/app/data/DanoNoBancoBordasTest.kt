@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.SharedPreferences
 import android.database.sqlite.SQLiteException
 import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -18,6 +19,7 @@ import com.barberflow.app.LocalDataTransfer
 import com.barberflow.app.messaging.BrokenDisk
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotAlerts
+import com.barberflow.app.messaging.sharedPrefsDiskText
 import com.barberflow.app.ui.FreshSandboxRunner
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -34,7 +36,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /** Os limites do guardar: disco que falha, aviso repetido, poda, e o que o "Apagar tudo" leva junto. */
 @RunWith(FreshSandboxRunner::class)
@@ -586,5 +590,103 @@ class DanoNoBancoBordasTest {
         }
         assertTrue("marca deve sair apos recuperar", BancoDanificado.tirar(context, vistaAtual))
         assertTrue("fechar openHelper deve ligar trocadoEmUso para reiniciar com InvalidationTracker limpo", reabriu)
+    }
+
+    @Test fun `tirar zera estado antes de reabrirApp e solta trava antes de chamar reabrirApp`() {
+        semear()
+        val db = abrir()
+        val conexao = db.openHelper.writableDatabase
+        assertTrue("a conexão em uso precisa estar aberta para ligar trocadoEmUso", conexao.isOpen)
+        BancoDanificado.guardar(context, conexao)
+        assertTrue(consultar(db).getOrThrow().isEmpty())
+        val vista = requireNotNull(BancoDanificado.observar(context).value)
+
+        val reabriu = AtomicInteger(0)
+        val probeConcluiu = AtomicBoolean(false)
+        val valorNaOutraThread = AtomicReference<DanoNoBanco?>(vista)
+        val erroNaOutraThread = AtomicReference<Throwable?>(null)
+        BancoDanificado.reabrirApp = {
+            reabriu.incrementAndGet()
+            val probe = Thread {
+                try {
+                    valorNaOutraThread.set(BancoDanificado.observar(context).value)
+                    probeConcluiu.set(true)
+                } catch (t: Throwable) {
+                    erroNaOutraThread.set(t)
+                }
+            }
+            probe.isDaemon = true
+            probe.start()
+            probe.join(2_000L)
+        }
+
+        assertTrue(BancoDanificado.tirar(context, vista))
+
+        assertEquals(1, reabriu.get())
+        assertNull(erroNaOutraThread.get())
+        assertTrue("observar(context) em outra thread nao pode bloquear esperando trava durante reabrirApp", probeConcluiu.get())
+        assertNull("estado deve estar zerado antes de reabrirApp executar", valorNaOutraThread.get())
+        assertNull(marca.getString("arquivo", null))
+        assertNull(BancoDanificado.observar(context).value)
+    }
+
+    @Test fun `gravar faz rollback sincrono com commit quando disco falha e heal preserva a marca`() {
+        BancoDanificado.reabrirApp = {}
+        BancoDanificado.encerrarProcesso = {}
+        semear()
+        estragarCabecalho()
+        assertTrue(consultar(abrir()).getOrThrow().isEmpty())
+        val vista = requireNotNull(BancoDanificado.observar(context).value)
+        val realContext = context
+        val commitCalls = AtomicInteger(0)
+        val applyCalls = AtomicInteger(0)
+        val spyContext = object : ContextWrapper(realContext) {
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+                val delegate = realContext.getSharedPreferences(name, mode)
+                if (name != "banco_danificado") return delegate
+                return object : SharedPreferences by delegate {
+                    override fun edit(): SharedPreferences.Editor {
+                        val editor = delegate.edit()
+                        return object : SharedPreferences.Editor by editor {
+                            override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply { editor.putLong(key, value) }
+                            override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply { editor.putString(key, value) }
+                            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply { editor.putBoolean(key, value) }
+                            override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply { editor.putInt(key, value) }
+                            override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply { editor.putFloat(key, value) }
+                            override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = apply { editor.putStringSet(key, values) }
+                            override fun clear(): SharedPreferences.Editor = apply { editor.clear() }
+                            override fun remove(key: String?): SharedPreferences.Editor = apply { editor.remove(key) }
+                            override fun apply() {
+                                applyCalls.incrementAndGet()
+                                editor.apply()
+                            }
+                            override fun commit(): Boolean {
+                                commitCalls.incrementAndGet()
+                                return editor.commit()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val disco = BrokenDisk(marca)
+        disco.breakIt()
+
+        val resultado = try {
+            BancoDanificado.tirar(spyContext, vista)
+        } finally {
+            disco.heal()
+        }
+
+        assertFalse("sem gravar, tirar devolve false", resultado)
+        assertEquals("rollback em gravar nao pode usar apply assincrono", 0, applyCalls.get())
+        assertEquals("gravar faz commit da tentativa e commit sincrono do rollback", 2, commitCalls.get())
+        assertEquals("apos heal, a marca original permanece na memoria", vista.arquivo, marca.getString("arquivo", null))
+        assertTrue("apos heal, a marca original permanece no disco", sharedPrefsDiskText(marca).contains(vista.arquivo))
+        assertEquals(vista, BancoDanificado.observar(context).value)
+        assertTrue("apos heal, a segunda tentativa limpa a marca", BancoDanificado.tirar(context, vista))
+        assertNull(marca.getString("arquivo", null))
+        assertNull(BancoDanificado.observar(context).value)
+        assertFalse("apos segunda tentativa, a marca sai do disco", sharedPrefsDiskText(marca).contains(vista.arquivo))
     }
 }

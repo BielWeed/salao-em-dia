@@ -224,4 +224,32 @@ class DataMaintenanceLockTest {
         assertTrue(result.exceptionOrNull() is IllegalStateException)
         assertEquals(1, resets)
     }
+
+    @Test(timeout = 30_000)
+    fun `withMaintenance inside withProcessingIfIdle fails immediately without changing isMaintenanceActive`() = runBlocking {
+        withTimeout(5_000) {
+            var maintenanceBlockRan = false
+            val (result, resets) = withResetCount {
+                DataMaintenanceLock.withProcessingIfIdle {
+                    assertFalse(DataMaintenanceLock.isMaintenanceActive)
+                    DataMaintenanceLock.withMaintenance {
+                        maintenanceBlockRan = true
+                    }
+                }
+            }
+            val error = result.exceptionOrNull()
+            assertTrue(
+                "withMaintenance dentro de withProcessingIfIdle deve falhar com IllegalStateException",
+                error is IllegalStateException,
+            )
+            assertTrue(
+                "mensagem deve apontar o aninhamento proibido: ${error?.message}",
+                error?.message?.contains("withProcessingIfIdle") == true,
+            )
+            assertFalse("bloco de manutenção não pode executar", maintenanceBlockRan)
+            assertFalse("isMaintenanceActive não deve permanecer ligado", DataMaintenanceLock.isMaintenanceActive)
+            assertEquals("não deve disparar reset de manutenção", 0, resets)
+            assertEquals("after-ok", DataMaintenanceLock.withProcessingIfIdle { "after-ok" })
+        }
+    }
 }

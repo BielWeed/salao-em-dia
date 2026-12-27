@@ -78,6 +78,9 @@ object DataMaintenanceLock {
         if (coroutineContext[MaintenanceContextKey] != null) {
             return block()
         }
+        check(coroutineContext[ProcessingContextKey] == null) {
+            "withMaintenance não pode rodar dentro de withProcessingIfIdle"
+        }
         coroutineContext.ensureActive()
         return withContext(NonCancellable) {
             activeMaintenanceCount.incrementAndGet()
@@ -106,6 +109,9 @@ object DataMaintenanceLock {
     suspend fun <T> withProcessingIfIdle(block: suspend () -> T): T? {
         if (coroutineContext[ProcessingContextKey] != null) return block()
         if (isMaintenanceActive) return null
+        check(coroutineContext[MaintenanceContextKey] == null) {
+            "withProcessingIfIdle não pode rodar dentro de withMaintenance"
+        }
         return processingMutex.withLock {
             if (isMaintenanceActive) return@withLock null
             withContext(ProcessingContextElement) {

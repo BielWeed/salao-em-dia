@@ -100,21 +100,22 @@ internal object BancoDanificado {
     }
 
     /** A marca para a tela: acende também se o dano aparecer com o app aberto. */
-    fun observar(context: Context): StateFlow<DanoNoBanco?> {
+    fun observar(context: Context): StateFlow<DanoNoBanco?> = synchronized(trava) {
         estado.compareAndSet(null, ler(context))
-        return estado
+        estado
     }
 
     /** Tira a marca só se ainda for a que a dona viu: um dano novo no meio do caminho fica. */
-    fun tirar(context: Context, vista: DanoNoBanco): Boolean = synchronized(trava) {
-        if (ler(context) == vista && gravar(context, null)) {
+    fun tirar(context: Context, vista: DanoNoBanco): Boolean {
+        val precisaReabrir: Boolean
+        synchronized(trava) {
+            if (ler(context) != vista || !gravar(context, null)) return false
             RobotAlerts(context).cancelDataDamaged()
-            if (trocadoEmUso) runCatching { reabrirApp(context) }
             estado.value = null
-            true
-        } else {
-            false
+            precisaReabrir = trocadoEmUso
         }
+        if (precisaReabrir) runCatching { reabrirApp(context) }
+        return true
     }
 
     /**
@@ -218,7 +219,7 @@ internal object BancoDanificado {
         }
         if (montar(dano, moverFalhou).commit()) return true
         // O commit que falha muda a memória e não desfaz: sem repor, a segunda tentativa da dona não faria nada.
-        montar(anterior, anteriorMoverFalhou).apply()
+        montar(anterior, anteriorMoverFalhou).commit()
         return false
     }
 
