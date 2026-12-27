@@ -10,6 +10,8 @@ tag="${1:-$(date +%H%M%S)}"; mkdir -p "$DIR_VER"
 # 1) Screenshot (exec-out evita corrupção de binário por CRLF no Git Bash)
 tmp_png="$(mktemp "$DIR_VER/.screencap.XXXXXX")"
 trap 'rm -f "${tmp_png:-}"' EXIT
+trap 'rm -f "${tmp_png:-}"; trap - INT; kill -INT $$' INT
+trap 'rm -f "${tmp_png:-}"; trap - TERM; kill -TERM $$' TERM
 if ! adbc exec-out screencap -p > "$tmp_png" || [[ ! -s "$tmp_png" ]]; then
   echo "ERRO: falha ao capturar screenshot (adb falhou ou PNG vazio)." >&2
   exit 1

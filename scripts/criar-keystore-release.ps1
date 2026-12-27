@@ -164,13 +164,16 @@ try {
     exit 1
   }
 
+  if (-not $pastaExistia) {
+    $keystoreCriado = $true
+  }
   if (Test-NtfsOrAclSupported $keytoolTarget) {
     Set-OwnerOnlyAcl -LiteralPath $keytoolTarget -IsDirectory $false
   }
   if ($pastaExistia) {
     Move-Item -LiteralPath $keytoolTarget -Destination $keystore
+    $keystoreCriado = $true
   }
-  $keystoreCriado = $true
 
   $linhas = @(
     'storeFile=release.keystore',
