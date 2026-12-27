@@ -2807,8 +2807,14 @@ class PersistentConversationCoordinator(
         booking.id == expected.id && bookingRevision(booking) == expected.revision
     private suspend fun bookingChoice(value: AppointmentEntity): MenuChoice {
         val at = Instant.ofEpochMilli(value.startsAtEpochMs).atZone(businessZone() ?: ZoneId.of("America/Sao_Paulo"))
-        val service = truncateWithEllipsis(db.dao().service(value.serviceId)?.name ?: "Serviço", 28)
-        val professional = truncateWithEllipsis(db.dao().professional(value.professionalId)?.name ?: "Profissional", 20)
+        val service = truncateWithEllipsis(
+            sanitizeInlineTemplateValue(db.dao().service(value.serviceId)?.name ?: "Serviço", "Serviço"),
+            28,
+        )
+        val professional = truncateWithEllipsis(
+            sanitizeInlineTemplateValue(db.dao().professional(value.professionalId)?.name ?: "Profissional", "Profissional"),
+            20,
+        )
         return MenuChoice(
             value.id,
             "$service com $professional, ${at.format(DateTimeFormatter.ofPattern("dd/MM/yyyy 'às' HH:mm"))}",
