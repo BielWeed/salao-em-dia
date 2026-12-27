@@ -299,4 +299,56 @@ class WhatsAppSanitizacao0595Test {
         assertEquals(Step.CONFIRMING, confirmed.session.step)
         assertTrue(confirmed.command is Command.ConfirmBooking)
     }
+
+    @Test
+    fun `ConversationEngine recusa perguntas e pontuacao interrogativa em comandos e REVIEW`() {
+        val engine = ConversationEngine()
+        val cancelReview = Session(
+            step = Step.REVIEW,
+            mode = ConversationMode.CANCEL,
+            targetAppointmentId = "bk-cancel",
+        )
+        val bookingReview = Session(
+            step = Step.REVIEW,
+            service = "cut",
+            professional = "barber",
+            date = "20/09",
+            time = "14:30",
+        )
+        val rescheduleReview = bookingReview.copy(
+            mode = ConversationMode.RESCHEDULE,
+            targetAppointmentId = "bk-reschedule",
+        )
+        val questions = listOf(
+            "confirmar?",
+            "*confirmar?*",
+            "confirmar?!",
+            "confirmar!?",
+            "confirmar？",
+            "¿confirmar?",
+            "\u202Econfirmar\u200B?",
+            "confirmar\u00A0?",
+            "!confirmar",
+            "-confirmar",
+        )
+        for (raw in questions) {
+            for (session in listOf(cancelReview, bookingReview, rescheduleReview)) {
+                val denied = engine.handle(session, raw)
+                assertEquals("'$raw' em ${session.mode} nao deve confirmar", session, denied.session)
+                assertNull("'$raw' em ${session.mode} nao deve emitir comando", denied.command)
+                assertTrue("'$raw' em ${session.mode} deve ser invalido", denied.unrecognizedInput)
+            }
+        }
+        val cancelled = engine.handle(cancelReview, "*confirmár!*")
+        assertEquals(Step.CONFIRMING, cancelled.session.step)
+        assertEquals(Command.CancelBooking("bk-cancel"), cancelled.command)
+
+        val dateSession = Session(step = Step.DATE, service = "cut", professional = "barber")
+        for (raw in listOf("menu?", "*menu?*", "reiniciar?", "voltar?", "atendente?", "falar com atendente?", ".menu", ",voltar")) {
+            val denied = engine.handle(dateSession, raw)
+            assertEquals("'$raw' nao deve alterar ou resetar sessao", dateSession, denied.session)
+            assertNull("'$raw' nao deve emitir comando", denied.command)
+            assertTrue("'$raw' deve ser invalido", denied.unrecognizedInput)
+        }
+    }
 }

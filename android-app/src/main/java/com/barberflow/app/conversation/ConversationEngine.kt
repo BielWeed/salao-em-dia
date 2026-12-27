@@ -25,6 +25,8 @@ sealed interface Command {
 
 private val ENGINE_SPACES = Regex("\\s+")
 private val ENGINE_COMBINING_MARKS = Regex("\\p{M}+")
+private const val ENGINE_COMMAND_START_TRIM = "*_~` "
+private const val ENGINE_COMMAND_END_TRIM = "*_~`.,)! "
 internal val INVISIBLE_FORMAT_MARKS = Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200D\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2063\\u2066-\\u2069\\uFEFF]+")
 internal val CLOCK_TIME_REGEX = Regex("([01]\\d|2[0-3]):[0-5]\\d")
 private val SHORT_DATE_REGEX = Regex("\\d{2}/\\d{2}")
@@ -47,7 +49,8 @@ class ConversationEngine(private val greeting: String = "Olá!", private val inv
         if (current.paused || current.step == Step.HUMAN) return Transition(current, "")
         val commandInput = Normalizer.normalize(input, Normalizer.Form.NFD)
             .replace(ENGINE_COMBINING_MARKS, "")
-            .trim { !it.isLetterOrDigit() }
+            .trimStart { it in ENGINE_COMMAND_START_TRIM }
+            .trimEnd { it in ENGINE_COMMAND_END_TRIM }
         if (commandInput in setOf("atendente", "falar com atendente", "falar com o atendente", "falar com a atendente", "falar com um atendente"))
             return Transition(current.copy(step=Step.HUMAN), "Certo. Um atendente continuará por aqui.")
         if (commandInput in setOf("reiniciar", "menu")) return menu(Session())
