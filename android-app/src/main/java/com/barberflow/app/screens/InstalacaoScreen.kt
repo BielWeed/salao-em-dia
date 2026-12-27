@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.PowerManager
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.BorderStroke
@@ -100,6 +101,7 @@ import com.barberflow.app.messaging.readRobotStatus
 import com.barberflow.app.messaging.rememberRobotStatus
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.finishDespiteRotation
+import com.barberflow.app.ui.tryAcquireTapWindow
 import com.barberflow.app.ui.updateScreenAfterSave
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.Destination
@@ -125,6 +127,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicLong
 
 internal const val PRIVACY_POLICY_URL = "https://bielweed.github.io/privacidade/"
 private const val PRIVACY_POLICY_FALLBACK_MESSAGE = "Abra no navegador: bielweed.github.io/privacidade"
@@ -566,11 +569,14 @@ internal fun InstalacaoScreen(
                 )
             }
 
+            val privacyTapGuard = remember { AtomicLong(-1L) }
             TextButton(
                 onClick = {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_POLICY_URL))
-                    if (!startSettingsActivitySafely(context, intent)) {
-                        Toast.makeText(context, PRIVACY_POLICY_FALLBACK_MESSAGE, Toast.LENGTH_SHORT).show()
+                    if (tryAcquireTapWindow(privacyTapGuard, SystemClock.elapsedRealtime())) {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_POLICY_URL))
+                        if (!startSettingsActivitySafely(context, intent)) {
+                            Toast.makeText(context, PRIVACY_POLICY_FALLBACK_MESSAGE, Toast.LENGTH_SHORT).show()
+                        }
                     }
                 },
                 enabled = !host.busy,

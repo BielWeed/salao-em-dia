@@ -247,7 +247,7 @@ fun OnboardingPanel(
                 val isStepLoading = (index < 3 && progress == null && !catalogError) ||
                     (index >= 3 && !statusRead && !statusError)
                 val compactLabel = when {
-                    isStepError -> "${step.title}, indisponível"
+                    isStepError || !step.actionEnabled -> "${step.title}, indisponível"
                     isStepLoading || loadingCatalog -> "${step.title}, carregando"
                     visualState == EstadoPasso.FEITO -> "${step.title}, feito"
                     else -> "${step.title}, pendente"

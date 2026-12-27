@@ -18,6 +18,7 @@ import com.barberflow.app.ui.shell.MainTab
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import com.barberflow.app.activation.ActivationResult
@@ -217,6 +218,7 @@ class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
         val previousLauncher = settingsActivityLauncher
         try {
             settingsActivityLauncher = { _, _ -> throw ActivityNotFoundException("sem navegador") }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(DOUBLE_TAP_GUARD_MS))
             activity.click("Política de privacidade")
             assertFalse(activity.isFinishing)
             assertEquals(
