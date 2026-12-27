@@ -123,8 +123,10 @@ class ConversationBindings(
      *
      * Como `ready = true` só roda na última linha síncrona de `block` (sem ponto de suspensão antes de
      * `setTransactionSuccessful`/`endTransaction`) e a recuperação captura apenas [CancellationException],
-     * rollback ou falha SQLite no commit nunca disparam [postCommit]. Se houve cancelamento pós-commit,
-     * [postCommit] conclui e a exceção original é relançada ao chamador.
+     * rollback ou falha SQLite no commit nunca disparam [postCommit]. Essa garantia contra rollback só vale
+     * fora de transação externa (`TransactionElement` ausente); em uso aninhado, os chamadores devem apenas
+     * coletar em lista local ou usar no-op. Se houve cancelamento pós-commit, [postCommit] conclui (eventual
+     * falha vira suprimida para não mascarar o cancelamento) e a exceção original é relançada ao chamador.
      */
     private suspend fun <T> runCommittedTransaction(
         needsPostCommit: (T) -> Boolean,
@@ -148,8 +150,18 @@ class ConversationBindings(
             committedValue as T
         }
         if (ready && needsPostCommit(result)) {
-            withContext(NonCancellable) {
-                postCommit(result)
+            if (primaryCancellation != null) {
+                try {
+                    withContext(NonCancellable) {
+                        postCommit(result)
+                    }
+                } catch (postError: Throwable) {
+                    if (postError !== primaryCancellation) primaryCancellation.addSuppressed(postError)
+                }
+            } else {
+                withContext(NonCancellable) {
+                    postCommit(result)
+                }
             }
         }
         if (primaryCancellation != null) throw primaryCancellation

@@ -466,7 +466,7 @@ class BindingsNoticesGuards05100Test {
             enteredAfterCommit.set(true)
             releaseAfterCommit.await(8_400L, TimeUnit.MILLISECONDS)
         }
-        val startedAt = System.currentTimeMillis()
+        val startedAt = System.nanoTime()
         try {
             ReturnToRobotReceiver().onReceive(app, ReturnToRobotReceiver.intentFor(app, chat))
         } finally {
@@ -474,7 +474,10 @@ class BindingsNoticesGuards05100Test {
         }
 
         assertTrue("hook pos-commit deve ter executado", enteredAfterCommit.get())
-        assertTrue("timeout de 8s deve ter disparado", System.currentTimeMillis() - startedAt >= 7_800L)
+        assertTrue(
+            "timeout de 8s deve ter disparado",
+            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt) >= 7_800L,
+        )
         assertNull("aviso deve sair da bandeja mesmo com timeout pos-commit", posted(chat))
         assertFalse(requireNotNull(db.dao().messagingBinding(chat)).paused)
         assertNull(db.dao().conversation(chat))
@@ -548,6 +551,42 @@ class BindingsNoticesGuards05100Test {
             ),
         )
         assertEquals(PAUSE_AUTO_RESUME_MS, requireNotNull(posted(fallbackChat)).timeoutAfter)
+
+        val maxZeroChat = "wa:" + "e".repeat(64)
+        assertTrue(
+            alerts.raise(
+                conversationId = maxZeroChat,
+                displayName = "Bruno Lima",
+                notUnderstoodReturnsAt = "10:00",
+                notUnderstoodReturnsAtEpochMs = Long.MAX_VALUE,
+                nowMs = 0L,
+            ),
+        )
+        assertEquals(PAUSE_AUTO_RESUME_MS, requireNotNull(posted(maxZeroChat)).timeoutAfter)
+
+        val maxNowChat = "wa:" + "f".repeat(64)
+        assertTrue(
+            alerts.raise(
+                conversationId = maxNowChat,
+                displayName = "Carla Dias",
+                notUnderstoodReturnsAt = "10:00",
+                notUnderstoodReturnsAtEpochMs = Long.MAX_VALUE,
+                nowMs = 1_700_000_000_000L,
+            ),
+        )
+        assertEquals(PAUSE_AUTO_RESUME_MS, requireNotNull(posted(maxNowChat)).timeoutAfter)
+
+        val futureCapChat = "wa:" + "0".repeat(64)
+        assertTrue(
+            alerts.raise(
+                conversationId = futureCapChat,
+                displayName = "Diego Alves",
+                notUnderstoodReturnsAt = "10:00",
+                notUnderstoodReturnsAtEpochMs = clock + 24 * 60 * 60_000L,
+                nowMs = clock,
+            ),
+        )
+        assertEquals(PAUSE_AUTO_RESUME_MS, requireNotNull(posted(futureCapChat)).timeoutAfter)
     }
 
     @Test(timeout = 30_000)

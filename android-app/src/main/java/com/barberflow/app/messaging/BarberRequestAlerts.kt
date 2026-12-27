@@ -271,10 +271,10 @@ internal class BarberRequestAlerts(
         private fun requestCode(conversationId: String): Int = NOTIFICATION_ID * 31 + conversationId.hashCode()
 
         private fun notUnderstoodTimeoutMs(returnsAtEpochMs: Long?, nowMs: Long): Long {
-            if (returnsAtEpochMs == null) return PAUSE_AUTO_RESUME_MS
+            if (returnsAtEpochMs == null || returnsAtEpochMs == Long.MAX_VALUE) return PAUSE_AUTO_RESUME_MS
             if (returnsAtEpochMs <= nowMs) return 1L
             val remaining = returnsAtEpochMs - nowMs
-            return if (remaining <= 0L) PAUSE_AUTO_RESUME_MS else remaining
+            return if (remaining <= 0L) PAUSE_AUTO_RESUME_MS else remaining.coerceAtMost(PAUSE_AUTO_RESUME_MS)
         }
     }
 }
