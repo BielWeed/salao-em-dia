@@ -66,7 +66,7 @@ import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.barbearia.formatShortDayMonth
 import com.barberflow.app.barbearia.sortClientsForDisplay
 import com.barberflow.app.contatos.OrigemCliente
-import com.barberflow.app.contatos.contactNameKey
+import com.barberflow.app.contatos.contactNameKey120
 import com.barberflow.app.contatos.decodeOrigem
 import com.barberflow.app.contatos.isContactPreBlock
 import com.barberflow.app.contatos.isMatchableLabel
@@ -282,12 +282,12 @@ private fun nomeRepetido(
     bindings: List<MessagingBindingEntity>,
 ): Boolean {
     if (nomeWhatsApp == null || !isMatchableLabel(nomeWhatsApp)) return true
-    val chave = contactNameKey(nomeWhatsApp)
+    val chave = contactNameKey120(nomeWhatsApp)
     val outroCliente = clients.any { outro ->
         outro.id != clientId && (decodeOrigem(outro.source) as? OrigemCliente.Contatos)
-            ?.let { o -> listOfNotNull(o.nomeNoWhatsApp, o.apelido).any { contactNameKey(it) == chave } } == true
+            ?.let { o -> listOfNotNull(o.nomeNoWhatsApp, o.apelido).any { contactNameKey120(it) == chave } } == true
     }
-    val outraConversa = bindings.any { it.clientId != clientId && contactNameKey(it.displayLabel) == chave }
+    val outraConversa = bindings.any { it.clientId != clientId && contactNameKey120(it.displayLabel) == chave }
     return outroCliente || outraConversa
 }
 

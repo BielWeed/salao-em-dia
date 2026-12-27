@@ -14,10 +14,10 @@ private const val ORIGEM_ROBO = "whatsapp"
 private const val ORIGEM_CONTATOS = "contatos"
 private const val NOME_MAX = 120
 
-/** Marcas que o WhatsApp e o Android põem em volta de um nome e que ninguém enxerga (SHY, ALM, ZWSP, ZWNJ, direção do texto, WJ, BOM). Preserva ZWJ (U+200D). */
+/** Marcas que o WhatsApp e o Android põem em volta de um nome e que ninguém enxerga (SHY, ALM, ZWSP, ZWNJ, direção do texto, WJ, U+2063, BOM). Preserva ZWJ (U+200D). */
 private fun marcaInvisivel(c: Char): Boolean =
     c == '\u00AD' || c == '\u061C' || c == '\u200B' || c == '\u200C' || c == '\u200E' || c == '\u200F' ||
-        c in '\u202A'..'\u202E' || c == '\u2060' || c in '\u2066'..'\u2069' || c == '\uFEFF'
+        c in '\u202A'..'\u202E' || c == '\u2060' || c == '\u2063' || c in '\u2066'..'\u2069' || c == '\uFEFF'
 
 /**
  * O nome como o WhatsApp o mostra, sem as marcas invisíveis, com qualquer espaço (inclusive o sem quebra) virando um só

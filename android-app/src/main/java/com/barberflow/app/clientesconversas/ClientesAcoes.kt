@@ -3,7 +3,7 @@ package com.barberflow.app.clientesconversas
 import androidx.room.withTransaction
 import com.barberflow.app.contatos.apagarMarcasDoMarcador
 import com.barberflow.app.contatos.contactDisplayName
-import com.barberflow.app.contatos.contactNameKey
+import com.barberflow.app.contatos.contactNameKey120
 import com.barberflow.app.contatos.gravarEscolhaDoDono
 import com.barberflow.app.contatos.gravarMarcaComHora
 import com.barberflow.app.contatos.isContactPreBlock
@@ -255,13 +255,13 @@ class ClientesAcoes(
             if (!isContactPreBlock(binding) || !isMatchableLabel(binding.displayLabel)) continue
             val dono = binding.clientId?.let { dao.client(it) }
             if (dono != null && !dono.ehProvisorioDoRobo()) continue
-            candidatos += binding.conversationId to contactNameKey(binding.displayLabel)
+            candidatos += binding.conversationId to contactNameKey120(binding.displayLabel)
         }
         if (candidatos.isEmpty()) return emptySet()
         val chavesOutrasBloqueadas = HashSet<String>()
         for (outra in clientes.allMessagingBindings()) {
             if (!outra.blocked || outra.conversationId in idsDoPedido || !isMatchableLabel(outra.displayLabel)) continue
-            chavesOutrasBloqueadas += contactNameKey(outra.displayLabel)
+            chavesOutrasBloqueadas += contactNameKey120(outra.displayLabel)
         }
         return candidatos.mapNotNullTo(HashSet()) { (id, chave) -> id.takeIf { chave in chavesOutrasBloqueadas } }
     }
@@ -273,10 +273,10 @@ class ClientesAcoes(
      */
     private suspend fun marcadoresTalvezDeOutraPessoa(linhas: List<MessagingBindingEntity>): Set<String> {
         val chavesDasConversas = linhas.filter { !isContactPreBlock(it) && isMatchableLabel(it.displayLabel) }
-            .mapTo(HashSet()) { contactNameKey(it.displayLabel) }
+            .mapTo(HashSet()) { contactNameKey120(it.displayLabel) }
         val ficam = HashSet<String>()
         for (marcador in linhas) {
-            if (!isContactPreBlock(marcador) || contactNameKey(marcador.displayLabel) !in chavesDasConversas) continue
+            if (!isContactPreBlock(marcador) || contactNameKey120(marcador.displayLabel) !in chavesDasConversas) continue
             val dono = marcador.clientId?.let { dao.client(it) }
             if (dono != null && !dono.ehProvisorioDoRobo()) continue
             // Até a 0.5.48 a marca também nascia quando só o nome casava, com a hora da mensagem: mais nova que o pedido dos contatos.

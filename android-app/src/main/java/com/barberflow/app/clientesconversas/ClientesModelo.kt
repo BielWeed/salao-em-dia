@@ -12,7 +12,7 @@ import com.barberflow.app.barbearia.phoneMatchesDigitQuery
 import com.barberflow.app.barbearia.sortClientsForDisplay
 import com.barberflow.app.contatos.OrigemCliente
 import com.barberflow.app.contatos.contactDisplayName
-import com.barberflow.app.contatos.contactNameKey
+import com.barberflow.app.contatos.contactNameKey120
 import com.barberflow.app.contatos.decodeOrigem
 import com.barberflow.app.contatos.isContactPreBlock
 import com.barberflow.app.contatos.isMatchableLabel
@@ -314,7 +314,7 @@ internal fun prepararClientesBase(
             deQuemNaoECliente += b
         }
         if (b.blocked && isMatchableLabel(b.displayLabel)) {
-            val chaveNome = contactNameKey(b.displayLabel)
+            val chaveNome = contactNameKey120(b.displayLabel)
             when {
                 !isContactPreBlock(b) -> reaisBloqueadasPorNome.getOrPut(chaveNome) { ArrayList(1) } += b
                 dono != null -> donosDeMarcadorPorNome.getOrPut(chaveNome) { HashSet(1) } += dono.id

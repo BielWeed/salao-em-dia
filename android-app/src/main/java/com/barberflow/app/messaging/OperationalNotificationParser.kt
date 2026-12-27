@@ -138,7 +138,7 @@ object OperationalNotificationParser {
         } else style.user
         if (hasNonPersonalJid(identityUser)) return null
         val self = personIdentity(identityUser)
-        val selfName = identityUser.name?.toString()?.trim()
+        val selfName = identityUser.name?.toString()?.trim()?.takeIf(::hasVisibleBody)
         val peers = mutableSetOf<Pair<OperationalIdentitySource, String>>()
         var label = "Conversa"
         val parsed = mutableListOf<ParsedMessage>()
@@ -154,7 +154,7 @@ object OperationalNotificationParser {
             val person = message.person
             if (person != null && hasNonPersonalJid(person)) return null
             val identity = person?.let { personIdentity(it) }
-            val senderName = person?.name?.toString()?.trim()
+            val senderName = person?.name?.toString()?.trim()?.takeIf(::hasVisibleBody)
             val own = person == null ||
                 (self != null && identity == self) ||
                 (identity == null && !selfName.isNullOrEmpty() && senderName == selfName)
@@ -173,7 +173,7 @@ object OperationalNotificationParser {
                     peers += identity
                 }
                 if (peers.size > 1 || (anonymousName != null && peers.isNotEmpty())) return null
-                label = person?.name?.toString()?.let { safeTake(it, 160) }?.takeIf { it.isNotBlank() } ?: "Conversa"
+                label = person?.name?.toString()?.let { safeTake(it, 160) }?.takeIf(::hasVisibleBody) ?: "Conversa"
             }
             val fullBody = message.text?.toString()
             // Mensagem do cliente acima de MAX_BODY é ignorada sozinha, sem derrubar o lote nem as mensagens curtas dele.
@@ -222,7 +222,7 @@ object OperationalNotificationParser {
     /** Marcas invisíveis/bidi (mesmo conjunto de `NomeWhatsApp.kt`, preservando ZWJ U+200D). */
     private fun isInvisibleMark(c: Char): Boolean =
         c == '\u00AD' || c == '\u061C' || c == '\u200B' || c == '\u200C' || c == '\u200E' || c == '\u200F' ||
-            c in '\u202A'..'\u202E' || c == '\u2060' || c in '\u2066'..'\u2069' || c == '\uFEFF'
+            c in '\u202A'..'\u202E' || c == '\u2060' || c == '\u2063' || c in '\u2066'..'\u2069' || c == '\uFEFF'
 
     /** Identificadores de grupo, lista de transmissão ou canal não podem ser tratados como conversa 1:1. */
     private val NON_PERSONAL_JID_MARKERS = listOf("@g.us", "@broadcast", "@newsletter")
