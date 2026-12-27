@@ -97,7 +97,9 @@ object MessageTemplates {
     )
     private fun isFormattingOrInvisible(ch: Char): Boolean =
         ch == '*' || ch == '_' || ch == '~' || ch == '`' ||
-            ch == '\uFE0F' || ch in '\u200B'..'\u200F' || ch == '\u2060' || ch == '\uFEFF'
+            ch == '\uFE0F' || ch in '\u200B'..'\u200F' || ch == '\u2060' || ch == '\uFEFF' ||
+            ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' ||
+            ch == '\u061C' || ch == '\u00AD' || ch == '\u2063'
     fun defaultBody(key: String): String = definitions.firstOrNull { it.key == key }?.body ?: ""
 
     /** A saved row equal to the factory body is a restore, not an edit: the text style still applies. */

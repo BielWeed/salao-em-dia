@@ -1,5 +1,8 @@
 package com.barberflow.app.conversation
 
+import java.text.Normalizer
+import java.util.Locale
+
 enum class Step { START, ASK_NAME, SERVICE, PROFESSIONAL, DATE, TIME, REVIEW, CONFIRMING, COMPLETE, HUMAN }
 enum class ConversationMode { BOOK, CANCEL, RESCHEDULE }
 data class Session(val step: Step = Step.START, val service: String? = null, val professional: String? = null, val date: String? = null, val time: String? = null, val paused: Boolean = false,
@@ -21,6 +24,7 @@ sealed interface Command {
 }
 
 private val ENGINE_SPACES = Regex("\\s+")
+private val ENGINE_COMBINING_MARKS = Regex("\\p{M}+")
 internal val INVISIBLE_FORMAT_MARKS = Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200D\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2063\\u2066-\\u2069\\uFEFF]+")
 internal val CLOCK_TIME_REGEX = Regex("([01]\\d|2[0-3]):[0-5]\\d")
 private val SHORT_DATE_REGEX = Regex("\\d{2}/\\d{2}")
@@ -38,13 +42,16 @@ class ConversationEngine(private val greeting: String = "Olá!", private val inv
             .replace(INVISIBLE_FORMAT_MARKS, "")
             .replace('\u00A0', ' ')
             .trim()
-            .lowercase()
+            .lowercase(Locale.ROOT)
             .replace(ENGINE_SPACES, " ")
         if (current.paused || current.step == Step.HUMAN) return Transition(current, "")
-        if (input in setOf("atendente", "falar com atendente", "falar com o atendente", "falar com a atendente", "falar com um atendente"))
+        val commandInput = Normalizer.normalize(input, Normalizer.Form.NFD)
+            .replace(ENGINE_COMBINING_MARKS, "")
+            .trim { !it.isLetterOrDigit() }
+        if (commandInput in setOf("atendente", "falar com atendente", "falar com o atendente", "falar com a atendente", "falar com um atendente"))
             return Transition(current.copy(step=Step.HUMAN), "Certo. Um atendente continuará por aqui.")
-        if (input in setOf("reiniciar", "menu")) return menu(Session())
-        if (input == "voltar") return back(current)
+        if (commandInput in setOf("reiniciar", "menu")) return menu(Session())
+        if (commandInput == "voltar") return back(current)
         if (input.isBlank()) return invalid(current)
         return when (current.step) {
             Step.START, Step.ASK_NAME -> menu(current.copy(step=Step.SERVICE))
@@ -52,7 +59,7 @@ class ConversationEngine(private val greeting: String = "Olá!", private val inv
             Step.PROFESSIONAL -> Transition(current.copy(step=Step.DATE, professional=raw.trim()), "Informe a data (DD/MM ou DD/MM/AAAA):", messageKey = "choose_date")
             Step.DATE -> if (validDate(input)) selected(current.copy(step=Step.TIME, date=input), "Informe o horário (HH:mm):") else invalid(current)
             Step.TIME -> if (CLOCK_TIME_REGEX.matches(input)) selected(current.copy(step=Step.REVIEW, time=input), "Revise os dados e digite confirmar.") else invalid(current)
-            Step.REVIEW -> if (input == "confirmar") {
+            Step.REVIEW -> if (commandInput == "confirmar") {
                 if (current.mode == ConversationMode.CANCEL) {
                     val target = current.targetAppointmentId?.takeIf { it.isNotBlank() } ?: return invalid(current)
                     return Transition(current.copy(step = Step.CONFIRMING), "", Command.CancelBooking(target))

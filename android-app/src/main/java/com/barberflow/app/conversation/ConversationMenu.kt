@@ -14,7 +14,9 @@ import org.json.JSONObject
 
 /** Limite de caracteres por linha exibida no menu numerado (evita mensagens acima de 4096 com nomes longos). */
 internal const val MAX_MENU_LINE_LENGTH = 80
-private val MENU_LINE_BREAKS = Regex("[\r\n]+")
+private val MENU_LINE_BREAKS = Regex("[\r\n\t\\u0085\\u2028\\u2029]+")
+private val MENU_DISPLAY_INVISIBLE_MARKS = Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2063\\u2066-\\u2069\\uFEFF]+")
+private val MENU_INLINE_SPACES = Regex(" +")
 private val MENU_INVISIBLE_MARKS = INVISIBLE_FORMAT_MARKS
 private val MENU_SPACES = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 private val MENU_OPTION_WORD = Regex("(?iu)^(?:op[çc][ãa]o|n[úu]mero)[\\s\\u00A0\\u2007\\u202F]+(?=\\S)")
@@ -153,6 +155,14 @@ interface ConversationMenuDao {
     @Query("DELETE FROM conversation_menus WHERE conversationId=:id") suspend fun delete(id: String)
 }
 
+internal fun sanitizeMenuInline(value: String): String =
+    value
+        .replace(MENU_DISPLAY_INVISIBLE_MARKS, "")
+        .filterNot { it in WHATSAPP_FORMAT_WRAPPERS }
+        .let { MENU_LINE_BREAKS.replace(it, " ") }
+        .let { MENU_INLINE_SPACES.replace(it, " ") }
+        .trim()
+
 /** The number is the position in this committed snapshot, never in a newly queried catalog. */
 internal data class MenuChoice(
     val id: String,
@@ -161,9 +171,10 @@ internal data class MenuChoice(
     val detail: String = "",
 ) {
     fun displayLabel(maxLength: Int = MAX_MENU_LINE_LENGTH): String {
-        val cleanLabel = MENU_LINE_BREAKS.replace(label, " ")
-        val cleanDetail = MENU_LINE_BREAKS.replace(detail, " ")
+        val cleanLabel = sanitizeMenuInline(label)
+        val cleanDetail = sanitizeMenuInline(detail)
         if (cleanDetail.isBlank()) return truncateWithEllipsis(cleanLabel, maxLength)
+        if (cleanLabel.isBlank()) return truncateWithEllipsis(cleanDetail, maxLength)
         val suffix = " $cleanDetail"
         val labelBudget = maxLength - suffix.length
         return if (labelBudget >= 2) {

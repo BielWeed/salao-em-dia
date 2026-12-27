@@ -14,18 +14,76 @@ import java.security.MessageDigest
 
 internal const val MAX_OUTBOUND_BODY_LENGTH = 4000
 
+private fun isExtendOrTagCodePoint(cp: Int): Boolean {
+    val type = Character.getType(cp)
+    return type == Character.NON_SPACING_MARK.toInt() ||
+        type == Character.COMBINING_SPACING_MARK.toInt() ||
+        type == Character.ENCLOSING_MARK.toInt() ||
+        cp in 0xFE00..0xFE0F ||
+        cp in 0xE0100..0xE01EF ||
+        cp == 0x20E3 ||
+        cp in 0xE0020..0xE007F
+}
+
+private fun isEmojiSkinToneModifier(cp: Int): Boolean = cp in 0x1F3FB..0x1F3FF
+
+private fun isRegionalIndicator(cp: Int): Boolean = cp in 0x1F1E6..0x1F1FF
+
+private fun countPrecedingRegionalIndicators(text: String, index: Int): Int {
+    var count = 0
+    var cursor = index
+    while (cursor > 0) {
+        val prev = Character.codePointBefore(text, cursor)
+        if (!isRegionalIndicator(prev)) break
+        count += 1
+        cursor -= Character.charCount(prev)
+    }
+    return count
+}
+
+/**
+ * Calcula o maior índice UTF-16 <= [maxUtf16] que não parte um grafema visível ao meio
+ * (pares substitutos, marcas combinantes/NFD, seletores de variação, keycaps, tags,
+ * modificadores Fitzpatrick, sequências ZWJ e bandeiras Regional Indicator).
+ * Implementação pura em Kotlin (evita `java.text.BreakIterator`, cuja versão do JDK 17
+ * parte sequências ZWJ, bandeiras e tons de pele).
+ */
+internal fun graphemeCutIndex(text: String, maxUtf16: Int): Int {
+    if (maxUtf16 <= 0) return 0
+    if (maxUtf16 >= text.length) return text.length
+    var cut = maxUtf16
+    if (Character.isLowSurrogate(text[cut]) && Character.isHighSurrogate(text[cut - 1])) {
+        cut -= 1
+    }
+    while (cut > 0 && Character.isHighSurrogate(text[cut - 1])) {
+        cut -= 1
+    }
+    while (cut > 0) {
+        val nextCp = Character.codePointAt(text, cut)
+        val prevCp = Character.codePointBefore(text, cut)
+        val shouldStepBack = isExtendOrTagCodePoint(nextCp) ||
+            isEmojiSkinToneModifier(nextCp) ||
+            nextCp == 0x200D ||
+            prevCp == 0x200D ||
+            (isRegionalIndicator(nextCp) && countPrecedingRegionalIndicators(text, cut) % 2 == 1)
+        if (!shouldStepBack) break
+        cut -= Character.charCount(prevCp)
+    }
+    while (cut > 0 && Character.isHighSurrogate(text[cut - 1])) {
+        cut -= 1
+    }
+    return cut
+}
+
 /**
  * Corta [text] para no máximo [maxChars] unidades UTF-16 terminando com "…" quando excede o limite,
- * sem nunca partir um par substituto (emoji/caractere fora do BMP) ao meio.
+ * sem partir pares substitutos, acentos combinantes, emojis com tom de pele, sequências ZWJ ou bandeiras.
  */
 internal fun truncateWithEllipsis(text: String, maxChars: Int): String {
     if (maxChars <= 0) return ""
     if (text.length <= maxChars) return text
     if (maxChars == 1) return "…"
-    var cut = maxChars - 1
-    while (cut > 0 && text[cut - 1].isHighSurrogate()) {
-        cut -= 1
-    }
+    val cut = graphemeCutIndex(text, maxChars - 1)
     return text.substring(0, cut) + "…"
 }
 

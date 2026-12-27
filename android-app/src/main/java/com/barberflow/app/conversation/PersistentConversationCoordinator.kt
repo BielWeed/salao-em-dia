@@ -2403,7 +2403,7 @@ class PersistentConversationCoordinator(
                     val selectedService = expected?.service ?: session.service?.let { db.dao().service(it) }?.let(::serviceChoice)
                     val rawName = db.dao().professional(specificProfessionalId)?.name
                         ?: expected?.professional?.takeIf { it.id == specificProfessionalId }?.label
-                    val boldName = whatsappBold(truncateWithEllipsis(rawName.orEmpty(), MAX_CATALOG_NAME_DISPLAY_LENGTH))
+                    val boldName = whatsappBold(truncateWithEllipsis(sanitizeInlineTemplateValue(rawName.orEmpty()), MAX_CATALOG_NAME_DISPLAY_LENGTH))
                     val noDaysNotice = if (boldName.isNotEmpty()) {
                         "$boldName não tem horário livre nos próximos 7 dias. Escolha outro profissional:"
                     } else {

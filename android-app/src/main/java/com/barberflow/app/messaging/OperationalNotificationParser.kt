@@ -58,15 +58,11 @@ internal val WHATSAPP_NON_TEXT_EXACT_BODIES = setOf(
 private val SPEAKS_OF_DELETING = Regex("""\b(?:apagad\w*|apagou|deleted|eliminad\w*|eliminaste|eliminou|eliminó)""")
 private val SPEAKS_OF_MESSAGE = Regex("""\b(?:mensage\w*|message|mensaje)""")
 
-/** Corta [text] para no máximo [maxChars] unidades UTF-16 sem partir um par substituto (emoji) ao meio. */
+/** Corta [text] para no máximo [maxChars] unidades UTF-16 sem partir grafemas visíveis (emojis, ZWJ, bandeiras, acentos combinantes). */
 internal fun safeTake(text: String, maxChars: Int): String {
     if (maxChars <= 0) return ""
     if (text.length <= maxChars) return text
-    var cut = maxChars
-    while (cut > 0 && text[cut - 1].isHighSurrogate()) {
-        cut -= 1
-    }
-    return text.substring(0, cut)
+    return text.substring(0, graphemeCutIndex(text, maxChars))
 }
 
 object OperationalNotificationParser {

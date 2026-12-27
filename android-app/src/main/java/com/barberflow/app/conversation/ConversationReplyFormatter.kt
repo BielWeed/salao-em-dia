@@ -15,7 +15,9 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val PHONE_DIGIT_RUN = Regex("\\d{4,}")
-private val INVISIBLE_MARKS = Regex("[\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]+")
+private val INVISIBLE_MARKS = Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2063\\u2066-\\u2069\\uFEFF]+")
+private val INLINE_LINE_BREAKS = Regex("[\\r\\n\\u0085\\u2028\\u2029]")
+private val INLINE_FORMAT_CHARS = Regex("[*_~`]+")
 private val SPACE_RUN = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 private val CURLY_APOSTROPHES = Regex("[\u2018\u2019\u00B4`]")
 private val INLINE_WHITESPACE = Regex("\\s+")
@@ -46,9 +48,14 @@ internal fun extractFirstName(raw: String): String? {
 }
 
 private fun cleanInline(value: String): String =
-    value.replace("*", "").replace("\r", " ").replace("\n", " ").replace(INLINE_WHITESPACE, " ").trim()
+    value
+        .replace(INVISIBLE_MARKS, "")
+        .replace(INLINE_FORMAT_CHARS, "")
+        .replace(INLINE_LINE_BREAKS, " ")
+        .replace(INLINE_WHITESPACE, " ")
+        .trim()
 
-/** Remove `*`, `\r`, `\n` e excesso de espaços de valores dinâmicos inseridos em templates/resumos. */
+/** Remove formatação/invisíveis (preservando ZWJ e NBSP), quebras de linha e excesso de espaços de valores dinâmicos. */
 internal fun sanitizeInlineTemplateValue(raw: String, fallback: String = ""): String =
     cleanInline(raw).ifEmpty { cleanInline(fallback) }
 

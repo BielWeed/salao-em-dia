@@ -17,6 +17,7 @@ import com.barberflow.app.domain.eligibleProfessionals as domainEligibleProfessi
 import com.barberflow.app.domain.eligibleServicesForProfessional as domainEligibleServicesForProfessional
 import com.barberflow.app.domain.offerableServices as domainOfferableServices
 import com.barberflow.app.domain.performs
+import com.barberflow.app.messaging.safeTake
 
 @Entity(
     tableName = "appointments",
@@ -579,14 +580,17 @@ internal val OutboxEntity.podeTerChegado: Boolean
 const val BUSINESS_NAME_MAX_LENGTH = 59
 /** U+2063 (separador invisível): distingue o nome salvo na tela nova do título da moldura antiga. */
 const val BUSINESS_NAME_MARK = '\u2063'
-private val BUSINESS_NAME_WHITESPACE = Regex("[\\s\\u00A0]+")
+private val BUSINESS_NAME_WHITESPACE = Regex("[\\s\\u0085\\u00A0\\u2007\\u2028\\u2029\\u202F]+")
+
+private fun isBusinessNameInvisibleMark(ch: Char): Boolean =
+    ch == '\u00AD' || ch == '\u061C' || ch == '\u200B' || ch == '\u200C' || ch == '\u200E' || ch == '\u200F' ||
+        ch in '\u202A'..'\u202E' || ch == '\u2060' || ch == BUSINESS_NAME_MARK || ch in '\u2066'..'\u2069' || ch == '\uFEFF'
 
 fun normalizeBusinessName(raw: String): String = raw
-    .filterNot { it == '*' || it == '_' || it == '~' || it == '`' || it == BUSINESS_NAME_MARK }
+    .filterNot { it == '*' || it == '_' || it == '~' || it == '`' || isBusinessNameInvisibleMark(it) }
     .replace(BUSINESS_NAME_WHITESPACE, " ")
     .trim()
-    .take(BUSINESS_NAME_MAX_LENGTH)
-    .let { if (it.isNotEmpty() && it.last().isHighSurrogate()) it.dropLast(1) else it } // não cortar emoji ao meio
+    .let { safeTake(it, BUSINESS_NAME_MAX_LENGTH) }
     .trimEnd()
 
 /** Nome do salão guardado em frameTitle; vazio quando a coluna traz título de moldura antigo (sem a marca). */
