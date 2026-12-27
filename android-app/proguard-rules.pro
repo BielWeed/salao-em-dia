@@ -34,3 +34,7 @@
 # Enums persistidos/usados como chave por nome (`.name` em RobotAlerts/RobotWatchState e ActivationPanel.activeLicenseKey).
 -keep enum com.barberflow.app.messaging.RobotAlertKind { *; }
 -keep enum com.barberflow.app.activation.ActivationPlan { *; }
+
+# Enums persistidos/hasheados por nome ou serializados no Bundle (rememberSaveable):
+-keep enum com.barberflow.app.messaging.OperationalIdentitySource { *; }
+-keep enum com.barberflow.app.clientesconversas.FiltroClientes { *; }

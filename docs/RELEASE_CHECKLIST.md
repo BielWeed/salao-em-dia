@@ -24,6 +24,7 @@
 
 - [ ] Keystore de produção criado e guardado fora do repositório; backup e responsáveis definidos.
 - [ ] APK release direto assinado (`apksigner verify` aprovado e SHA-256 publicado por canal confiável) e AAB para Google Play gerado via `-Pdistribuicao=play :android-app:bundleRelease` (`android-app-play-release.aab`, sem `chave-atualizacao.pub`).
+- [ ] Quando `isMinifyEnabled = true` for ligado no futuro, arquivar `android-app/build/outputs/mapping/release/mapping.txt` junto de cada release do APK direto (`versionName`/`versionCode`) para desofuscação via `retrace` (o AAB da Google Play já embute `proguard.map`).
 - [ ] Instalação/atualização manual testada sem perda de dados; rollback documentado.
 - [ ] Privacidade e termos revisados juridicamente e aceitos no onboarding.
 

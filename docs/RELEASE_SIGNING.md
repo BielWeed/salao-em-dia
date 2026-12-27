@@ -43,6 +43,8 @@ Get-FileHash android-app/build/outputs/apk/release/android-app-release.apk -Algo
 
 Use a versão de Build Tools instalada (compatível com `compileSdk = 36`) caso diferente. A saída `verify` e o hash devem ser arquivados pelo responsável antes de publicar.
 
+**Arquivamento do `mapping.txt` (quando R8/minificação estiver ativo).** Hoje `isMinifyEnabled` permanece desligado; quando `isMinifyEnabled = true` for ligado no futuro, é obrigatório arquivar `android-app/build/outputs/mapping/release/mapping.txt` junto de cada release do APK direto (identificado por `versionName`/`versionCode`) para desofuscação de stack traces via `retrace`. O AAB da Google Play já embute `proguard.map`.
+
 **Atenção ao código do aparelho.** O Android 8 ou superior deriva o identificador do aparelho também da chave que assinou o app. Por isso o código do aparelho (e o código de ativação gerado para ele) de um APK debug **não vale** no APK de venda: gere o código de ativação com o app já na versão final, assinado com a chave de venda.
 
 Teste atualização de release anterior assinado pela mesma identidade, preservando dados e migrações. Debug usa outra chave; não se deve apagar uma instalação com dados sem exportar e testar restauração. Android pode rejeitar troca de certificado ou downgrade. Migração de dados não é revertida ao instalar APK antigo; suporte deve conservar backup exportado e orientar recuperação, sem apagar banco automaticamente.
