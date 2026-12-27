@@ -36,6 +36,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDialog
 import java.time.Duration
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
 
 /**
  * Testes de tela para [LugarDaLinha]: evita que dois toques rápidos em listas que sobem ao concluir
@@ -114,9 +118,11 @@ class LugarDaLinhaTelaTest : ShellHarness() {
     }
 
     private fun semearLembretes() {
-        val now = System.currentTimeMillis()
-        val start1 = now + 2 * 3_600_000L
-        val start2 = now + 3 * 3_600_000L
+        val zone = ZoneId.of("America/Sao_Paulo")
+        assumeNotNearMidnight(zone)
+        val day = LocalDate.now(zone).plusDays(2)
+        val start1 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start2 = LocalDateTime.of(day, LocalTime.of(15, 0)).atZone(zone).toInstant().toEpochMilli()
         runBlocking {
             db.dao().saveService(ServiceEntity("s1", "Corte", 30, 4_500L))
             db.dao().saveProfessional(ProfessionalEntity("p1", "Marcos"))

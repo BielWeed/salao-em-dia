@@ -236,7 +236,7 @@ class RoboGuiaScreenTest : ShellHarness() {
     }
 
     @Test
-    fun `app details shortcut failing with SecurityException keeps guide alive and points to Apps Salão em Dia`() {
+    fun `app details shortcut failing with SecurityException keeps guide alive and points to Apps Salao em Dia`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
         val previousLauncher = settingsActivityLauncher

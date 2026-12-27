@@ -499,7 +499,7 @@ class AccessibilityDefectsTest : ShellHarness() {
         val monday = LocalDate.of(2031, 2, 3)
         val fakeNow = LocalDateTime.of(monday, LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()
         val start10 = LocalDateTime.of(monday, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
-        val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
+        val futureStart = fakeNow + 2L * 86_400_000L
         val activeChatId = "wa:" + "2".repeat(56) + "abcdef01"
         agendaNowEpochMs = { fakeNow }
         hojeNowEpochMs = { fakeNow }
