@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.provider.Settings
+import androidx.room.InvalidationTracker
 import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
@@ -18,6 +19,8 @@ import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.RobotStatusAttentionRow
 import com.barberflow.licensing.DeviceCode
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -329,6 +332,26 @@ class RobotStatusPerf0596Test {
         assertEquals(50, rows[0].rowCount)
     }
 
+    private suspend fun awaitInvalidation(
+        database: AppDatabase,
+        tables: Array<String>,
+        write: suspend () -> Unit,
+    ) {
+        val notified = CountDownLatch(1)
+        val observer = object : InvalidationTracker.Observer(tables) {
+            override fun onInvalidated(tables: Set<String>) {
+                notified.countDown()
+            }
+        }
+        database.invalidationTracker.addObserver(observer)
+        try {
+            write()
+            assertTrue("InvalidationTracker deve notificar alteração em ${tables.joinToString()}", notified.await(5, TimeUnit.SECONDS))
+        } finally {
+            database.invalidationTracker.removeObserver(observer)
+        }
+    }
+
     @Test
     fun `readConversationStatusCounts hits cache when database and clock stay within validity window`() = runBlocking {
         db.dao().saveMessagingBinding(binding("wa:p1", paused = true, pausedAt = t0))
@@ -337,14 +360,22 @@ class RobotStatusPerf0596Test {
             fetchCount.incrementAndGet()
             db.clientesDao().robotStatusAttentionRows(OperationalMessageProcessor.LOOP_BREAKER_LIMIT)
         }
+        val mono = 1_000L
 
-        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, t0, fetcher))
-        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, t0 + 1_500L, fetcher))
+        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, t0, mono, fetcher))
+        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, t0 + 1_500L, mono + 1_500L, fetcher))
         assertEquals(
             ConversationStatusCounts(needsYou = 1, blocked = 0),
-            readConversationStatusCounts(db, t0 + PAUSE_AUTO_RESUME_MS - 1L, fetcher),
+            readConversationStatusCounts(db, t0 + PAUSE_AUTO_RESUME_MS - 1L, mono + STATUS_COUNTS_CACHE_MAX_TTL_MS - 1L, fetcher),
         )
         assertEquals(1, fetchCount.get())
+
+        // Após o TTL monotônico curto, recomputa mesmo sem mudança no banco.
+        assertEquals(
+            ConversationStatusCounts(needsYou = 1, blocked = 0),
+            readConversationStatusCounts(db, t0 + 6_000L, mono + STATUS_COUNTS_CACHE_MAX_TTL_MS, fetcher),
+        )
+        assertEquals(2, fetchCount.get())
     }
 
     @Test
@@ -355,19 +386,20 @@ class RobotStatusPerf0596Test {
             fetchCount.incrementAndGet()
             db.clientesDao().robotStatusAttentionRows(OperationalMessageProcessor.LOOP_BREAKER_LIMIT)
         }
+        val mono = 1_000L
 
-        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, t0, fetcher))
+        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, t0, mono, fetcher))
         assertEquals(1, fetchCount.get())
 
         val expiry = t0 + PAUSE_AUTO_RESUME_MS
-        assertEquals(ConversationStatusCounts(needsYou = 0, blocked = 0), readConversationStatusCounts(db, expiry, fetcher))
+        assertEquals(ConversationStatusCounts(needsYou = 0, blocked = 0), readConversationStatusCounts(db, expiry, mono, fetcher))
         assertEquals(2, fetchCount.get())
 
-        assertEquals(ConversationStatusCounts(needsYou = 0, blocked = 0), readConversationStatusCounts(db, expiry + 5_000L, fetcher))
+        assertEquals(ConversationStatusCounts(needsYou = 0, blocked = 0), readConversationStatusCounts(db, expiry + 5_000L, mono, fetcher))
         assertEquals(2, fetchCount.get())
 
         // Relógio falso voltando antes do vencimento precisa recomputar e voltar a exibir needsYou = 1.
-        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, expiry - 1L, fetcher))
+        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, expiry - 1L, mono, fetcher))
         assertEquals(3, fetchCount.get())
     }
 
@@ -381,22 +413,23 @@ class RobotStatusPerf0596Test {
             fetchCount.incrementAndGet()
             db.clientesDao().robotStatusAttentionRows(OperationalMessageProcessor.LOOP_BREAKER_LIMIT)
         }
+        val mono = 1_000L
 
         val mid = t0 + PAUSE_AUTO_RESUME_MS + 10_000L
-        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, mid, fetcher))
+        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, mid, mono, fetcher))
         assertEquals(1, fetchCount.get())
 
         // Ainda dentro de [t0 + 1h, later + 1h) -> cache hit.
-        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, t0 + PAUSE_AUTO_RESUME_MS, fetcher))
-        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, later + PAUSE_AUTO_RESUME_MS - 1L, fetcher))
+        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, t0 + PAUSE_AUTO_RESUME_MS, mono, fetcher))
+        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, later + PAUSE_AUTO_RESUME_MS - 1L, mono, fetcher))
         assertEquals(1, fetchCount.get())
 
         // Cruzou o limite superior (later expirou) -> recomputa.
-        assertEquals(ConversationStatusCounts(needsYou = 0, blocked = 0), readConversationStatusCounts(db, later + PAUSE_AUTO_RESUME_MS, fetcher))
+        assertEquals(ConversationStatusCounts(needsYou = 0, blocked = 0), readConversationStatusCounts(db, later + PAUSE_AUTO_RESUME_MS, mono, fetcher))
         assertEquals(2, fetchCount.get())
 
         // Voltou abaixo de t0 + 1h -> ambas ativas.
-        assertEquals(ConversationStatusCounts(needsYou = 2, blocked = 0), readConversationStatusCounts(db, t0 + PAUSE_AUTO_RESUME_MS - 1L, fetcher))
+        assertEquals(ConversationStatusCounts(needsYou = 2, blocked = 0), readConversationStatusCounts(db, t0 + PAUSE_AUTO_RESUME_MS - 1L, mono, fetcher))
         assertEquals(3, fetchCount.get())
     }
 
@@ -407,45 +440,69 @@ class RobotStatusPerf0596Test {
             fetchCount.incrementAndGet()
             db.clientesDao().robotStatusAttentionRows(OperationalMessageProcessor.LOOP_BREAKER_LIMIT)
         }
+        val mono = 1_000L
 
-        assertEquals(ConversationStatusCounts(0, 0), readConversationStatusCounts(db, t0, fetcher))
+        assertEquals(ConversationStatusCounts(0, 0), readConversationStatusCounts(db, t0, mono, fetcher))
         assertEquals(1, fetchCount.get())
 
-        db.dao().saveMessagingBinding(binding("wa:h1", clientId = "c-h1"))
-        db.dao().saveConversation(session("wa:h1", step = "HUMAN", clientId = "c-h1"))
-        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, t0, fetcher))
+        awaitInvalidation(db, arrayOf("messaging_bindings")) {
+            db.dao().saveMessagingBinding(binding("wa:h1", clientId = "c-h1"))
+        }
+        awaitInvalidation(db, arrayOf("conversation_sessions")) {
+            db.dao().saveConversation(session("wa:h1", step = "HUMAN", clientId = "c-h1"))
+        }
+        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, t0, mono, fetcher))
         assertEquals(2, fetchCount.get())
 
-        db.dao().deleteConversation("wa:h1")
-        assertEquals(ConversationStatusCounts(0, 0), readConversationStatusCounts(db, t0, fetcher))
+        awaitInvalidation(db, arrayOf("conversation_sessions")) {
+            db.dao().deleteConversation("wa:h1")
+        }
+        assertEquals(ConversationStatusCounts(0, 0), readConversationStatusCounts(db, t0, mono, fetcher))
         assertEquals(3, fetchCount.get())
     }
 
     @Test
-    fun `readConversationStatusCounts invalidates cache on same-connection raw execSQL writes`() = runBlocking {
+    fun `readConversationStatusCounts recovers from raw execSQL writes via monotonic TTL or refreshVersionsAsync`() = runBlocking {
         val fetchCount = AtomicInteger(0)
         val fetcher: suspend () -> List<RobotStatusAttentionRow> = {
             fetchCount.incrementAndGet()
             db.clientesDao().robotStatusAttentionRows(OperationalMessageProcessor.LOOP_BREAKER_LIMIT)
         }
+        val mono = 1_000L
 
-        assertEquals(ConversationStatusCounts(0, 0), readConversationStatusCounts(db, t0, fetcher))
+        assertEquals(ConversationStatusCounts(0, 0), readConversationStatusCounts(db, t0, mono, fetcher))
         assertEquals(1, fetchCount.get())
 
         db.openHelper.writableDatabase.execSQL(
             "INSERT INTO messaging_bindings (conversationId, displayLabel, clientId, paused, lastSeenAt, automationSince, lastProcessedAt, blocked, invalidStreak, pausedAt) " +
                 "VALUES ('wa:raw', 'Raw', 'c-raw', 1, $t0, 0, 0, 0, 0, $t0)",
         )
-        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, t0, fetcher))
+        // Sem refreshVersionsAsync(), execSQL cru só sai do cache ao vencer o TTL monotônico curto.
+        assertEquals(
+            ConversationStatusCounts(0, 0),
+            readConversationStatusCounts(db, t0, mono + STATUS_COUNTS_CACHE_MAX_TTL_MS - 1L, fetcher),
+        )
+        assertEquals(1, fetchCount.get())
+        assertEquals(
+            ConversationStatusCounts(needsYou = 1, blocked = 0),
+            readConversationStatusCounts(db, t0, mono + STATUS_COUNTS_CACHE_MAX_TTL_MS, fetcher),
+        )
         assertEquals(2, fetchCount.get())
 
-        db.openHelper.writableDatabase.execSQL("UPDATE messaging_bindings SET blocked = 1 WHERE conversationId = 'wa:raw'")
-        assertEquals(ConversationStatusCounts(needsYou = 0, blocked = 1), readConversationStatusCounts(db, t0, fetcher))
+        // Com refreshVersionsAsync(), o observer invalida imediatamente antes do TTL vencer.
+        awaitInvalidation(db, arrayOf("messaging_bindings")) {
+            db.openHelper.writableDatabase.execSQL("UPDATE messaging_bindings SET blocked = 1 WHERE conversationId = 'wa:raw'")
+            db.invalidationTracker.refreshVersionsAsync()
+        }
+        assertEquals(
+            ConversationStatusCounts(needsYou = 0, blocked = 1),
+            readConversationStatusCounts(db, t0, mono + STATUS_COUNTS_CACHE_MAX_TTL_MS, fetcher),
+        )
         assertEquals(3, fetchCount.get())
     }
 
     @Test
-    fun `readConversationStatusCounts invalidates cache on writes from a separate database connection`() = runBlocking {
+    fun `readConversationStatusCounts refreshes cross-connection writes when monotonic TTL expires`() = runBlocking {
         val dbFile = File(temporary.newFolder("disk_db"), "robot-status-perf.db")
         val primaryDb = Room.databaseBuilder(context, AppDatabase::class.java, dbFile.absolutePath).build()
         val externalDb = Room.databaseBuilder(context, AppDatabase::class.java, dbFile.absolutePath).build()
@@ -457,14 +514,24 @@ class RobotStatusPerf0596Test {
                 fetchCount.incrementAndGet()
                 primaryDb.clientesDao().robotStatusAttentionRows(OperationalMessageProcessor.LOOP_BREAKER_LIMIT)
             }
+            val mono = 1_000L
 
-            assertEquals(ConversationStatusCounts(0, 0), readConversationStatusCounts(primaryDb, t0, fetcher))
-            assertEquals(ConversationStatusCounts(0, 0), readConversationStatusCounts(primaryDb, t0 + 1_500L, fetcher))
+            assertEquals(ConversationStatusCounts(0, 0), readConversationStatusCounts(primaryDb, t0, mono, fetcher))
+            assertEquals(ConversationStatusCounts(0, 0), readConversationStatusCounts(primaryDb, t0 + 1_500L, mono + 1_500L, fetcher))
             assertEquals(1, fetchCount.get())
 
-            // Outra instância Room = outra conexão física (sem multi-instance invalidation): só PRAGMA data_version muda.
+            // Outra instância Room sem multi-instance invalidation: cache single-process não depende de pragma_data_version;
+            // ao vencer o TTL monotônico curto, a leitura recomputa e enxerga o commit externo.
             externalDb.dao().saveMessagingBinding(binding("wa:ext", clientId = "c-ext", paused = true, pausedAt = t0))
-            assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(primaryDb, t0 + 3_000L, fetcher))
+            assertEquals(
+                ConversationStatusCounts(0, 0),
+                readConversationStatusCounts(primaryDb, t0 + 3_000L, mono + STATUS_COUNTS_CACHE_MAX_TTL_MS - 1L, fetcher),
+            )
+            assertEquals(1, fetchCount.get())
+            assertEquals(
+                ConversationStatusCounts(needsYou = 1, blocked = 0),
+                readConversationStatusCounts(primaryDb, t0 + 3_000L, mono + STATUS_COUNTS_CACHE_MAX_TTL_MS, fetcher),
+            )
             assertEquals(2, fetchCount.get())
         } finally {
             externalDb.close()
@@ -504,27 +571,39 @@ class RobotStatusPerf0596Test {
             fetchCount.incrementAndGet()
             db.clientesDao().robotStatusAttentionRows(OperationalMessageProcessor.LOOP_BREAKER_LIMIT)
         }
+        val mono = 1_000L
 
-        assertEquals(conversationStatusCounts(bindings, emptyList(), t0), readConversationStatusCounts(db, t0, fetcher))
-        assertEquals(conversationStatusCounts(bindings, emptyList(), Long.MAX_VALUE - 1L), readConversationStatusCounts(db, Long.MAX_VALUE - 1L, fetcher))
-        assertEquals(conversationStatusCounts(bindings, emptyList(), Long.MAX_VALUE), readConversationStatusCounts(db, Long.MAX_VALUE, fetcher))
-        assertEquals(3, readConversationStatusCounts(db, t0 + 10_000L + PAUSE_AUTO_RESUME_MS, fetcher).needsYou)
-        assertEquals(2, readConversationStatusCounts(db, Long.MAX_VALUE, fetcher).needsYou)
+        assertEquals(conversationStatusCounts(bindings, emptyList(), t0), readConversationStatusCounts(db, t0, mono, fetcher))
+        assertEquals(1, fetchCount.get())
+        assertEquals(conversationStatusCounts(bindings, emptyList(), Long.MAX_VALUE - 1L), readConversationStatusCounts(db, Long.MAX_VALUE - 1L, mono, fetcher))
+        assertEquals(2, fetchCount.get())
+        assertEquals(conversationStatusCounts(bindings, emptyList(), Long.MAX_VALUE), readConversationStatusCounts(db, Long.MAX_VALUE, mono, fetcher))
+        assertEquals(3, fetchCount.get())
+        assertEquals(3, readConversationStatusCounts(db, t0 + 10_000L + PAUSE_AUTO_RESUME_MS, mono, fetcher).needsYou)
+        assertEquals(4, fetchCount.get())
+        assertEquals(2, readConversationStatusCounts(db, Long.MAX_VALUE, mono, fetcher).needsYou)
+        assertEquals(5, fetchCount.get())
+        // Segunda leitura no mesmo limite [Long.MAX_VALUE, null) deve reaproveitar o cache sem nova consulta.
+        assertEquals(2, readConversationStatusCounts(db, Long.MAX_VALUE, mono, fetcher).needsYou)
+        assertEquals(5, fetchCount.get())
     }
 
     @Test
     fun `readConversationStatusCounts rethrows CancellationException without corrupting cached counts`() = runBlocking {
+        val mono = 1_000L
         db.dao().saveMessagingBinding(binding("wa:p1", clientId = "c-1", paused = true, pausedAt = t0))
-        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, t0))
+        assertEquals(ConversationStatusCounts(needsYou = 1, blocked = 0), readConversationStatusCounts(db, t0, mono))
 
-        db.dao().saveMessagingBinding(binding("wa:p2", clientId = "c-2", paused = true, pausedAt = t0))
+        awaitInvalidation(db, arrayOf("messaging_bindings")) {
+            db.dao().saveMessagingBinding(binding("wa:p2", clientId = "c-2", paused = true, pausedAt = t0))
+        }
         val cancelled = try {
-            readConversationStatusCounts(db, t0) { throw CancellationException("cancelled") }
+            readConversationStatusCounts(db, t0, mono) { throw CancellationException("cancelled") }
             false
         } catch (_: CancellationException) {
             true
         }
         assertTrue("CancellationException deve ser relançada", cancelled)
-        assertEquals(ConversationStatusCounts(needsYou = 2, blocked = 0), readConversationStatusCounts(db, t0))
+        assertEquals(ConversationStatusCounts(needsYou = 2, blocked = 0), readConversationStatusCounts(db, t0, mono))
     }
 }

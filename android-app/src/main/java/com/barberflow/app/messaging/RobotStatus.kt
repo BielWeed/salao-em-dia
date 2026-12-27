@@ -27,6 +27,7 @@ import com.barberflow.app.data.resolveStoreTimeZone
 import java.time.Instant
 import java.time.ZoneId
 import java.util.WeakHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -181,17 +182,16 @@ internal data class StatusCountsWindow(
             (validUntilNow == null || now < validUntilNow)
 }
 
-private data class DbVersionStamp(
-    val schemaVersion: Long,
-    val dataVersion: Long,
-    val totalChanges: Long,
-)
-
 private data class CachedStatusEntry(
     val generation: Long,
-    val stamp: DbVersionStamp,
+    val schemaVersion: Long,
     val window: StatusCountsWindow,
-)
+    val cachedAtMonotonicMs: Long,
+) {
+    fun isFresh(monotonicNowMs: Long): Boolean =
+        monotonicNowMs >= cachedAtMonotonicMs &&
+            monotonicNowMs - cachedAtMonotonicMs < STATUS_COUNTS_CACHE_MAX_TTL_MS
+}
 
 private class StatusCountsCache {
     val generation = AtomicLong(0L)
@@ -200,8 +200,16 @@ private class StatusCountsCache {
     @Volatile var entry: CachedStatusEntry? = null
 }
 
-private const val STATUS_COUNTS_STAMP_SQL =
-    "SELECT (SELECT schema_version FROM pragma_schema_version), (SELECT data_version FROM pragma_data_version), total_changes()"
+/**
+ * Cache single-process para o singleton [AppDatabase] (sem `enableMultiInstanceInvalidation`).
+ *
+ * Usa `InvalidationTracker.Observer` + `PRAGMA schema_version` (global no cabeçalho do SQLite) + janela de
+ * vencimento das pausas + TTL monotônico curto para autocura caso algo escreva fora dos DAOs do Room.
+ * Não usa `pragma_data_version` nem `total_changes()` porque ambos são contadores por conexão e podem divergir
+ * entre leitores/escritor do pool WAL do Android.
+ */
+internal const val STATUS_COUNTS_CACHE_MAX_TTL_MS = 5_000L
+private const val STATUS_COUNTS_SCHEMA_VERSION_SQL = "PRAGMA schema_version"
 
 private val statusCountsCaches = WeakHashMap<AppDatabase, StatusCountsCache>()
 
@@ -227,25 +235,15 @@ private fun ensureObserverRegistered(db: AppDatabase, cache: StatusCountsCache) 
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            // Segue apenas com o carimbo SQLite (schema_version/data_version + total_changes).
+            // Sem observer ativo, readConversationStatusCounts evita gravar no cache e consulta o banco direto.
         }
     }
 }
 
-private fun readDbVersionStamp(db: AppDatabase): DbVersionStamp? = try {
+private fun readSchemaVersion(db: AppDatabase): Long? = try {
     val sqlite: SupportSQLiteDatabase = db.openHelper.readableDatabase
-    sqlite.query(STATUS_COUNTS_STAMP_SQL).use { cursor ->
-        if (cursor.moveToFirst() && cursor.columnCount >= 3 &&
-            !cursor.isNull(0) && !cursor.isNull(1) && !cursor.isNull(2)
-        ) {
-            DbVersionStamp(
-                schemaVersion = cursor.getLong(0),
-                dataVersion = cursor.getLong(1),
-                totalChanges = cursor.getLong(2),
-            )
-        } else {
-            null
-        }
+    sqlite.query(STATUS_COUNTS_SCHEMA_VERSION_SQL).use { cursor ->
+        if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
     }
 } catch (cancelled: CancellationException) {
     throw cancelled
@@ -323,27 +321,29 @@ internal fun evaluateStatusAttentionRows(
 internal suspend fun readConversationStatusCounts(
     db: AppDatabase,
     now: Long,
+    monotonicNowMs: Long = TimeUnit.NANOSECONDS.toMillis(System.nanoTime()),
     fetchRows: suspend () -> List<RobotStatusAttentionRow> = {
         db.clientesDao().robotStatusAttentionRows(OperationalMessageProcessor.LOOP_BREAKER_LIMIT)
     },
 ): ConversationStatusCounts {
     val cache = statusCountsCacheFor(db)
     val wasRegistered = cache.observerRegistered.get()
-    val firstStamp = readDbVersionStamp(db)
-    val stampBefore = if (firstStamp == null) {
+    val firstSchemaVersion = readSchemaVersion(db)
+    val schemaVersionBefore = if (firstSchemaVersion == null) {
         null
     } else if (wasRegistered) {
-        firstStamp
+        firstSchemaVersion
     } else {
         ensureObserverRegistered(db, cache)
-        readDbVersionStamp(db)
+        readSchemaVersion(db)
     }
     val generationBefore = cache.generation.get()
-    if (stampBefore != null) {
+    if (schemaVersionBefore != null) {
         val cached = cache.entry
         if (cached != null &&
             cached.generation == generationBefore &&
-            cached.stamp == stampBefore &&
+            cached.schemaVersion == schemaVersionBefore &&
+            cached.isFresh(monotonicNowMs) &&
             cached.window.isValidFor(now)
         ) {
             return cached.window.counts
@@ -351,11 +351,11 @@ internal suspend fun readConversationStatusCounts(
     }
     val rows = fetchRows()
     val window = evaluateStatusAttentionRows(rows, now)
-    if (stampBefore != null) {
-        val stampAfter = readDbVersionStamp(db)
+    if (schemaVersionBefore != null && cache.observerRegistered.get()) {
+        val schemaVersionAfter = readSchemaVersion(db)
         val generationAfter = cache.generation.get()
-        if (generationAfter == generationBefore && stampAfter == stampBefore) {
-            cache.entry = CachedStatusEntry(generationBefore, stampBefore, window)
+        if (generationAfter == generationBefore && schemaVersionAfter == schemaVersionBefore) {
+            cache.entry = CachedStatusEntry(generationBefore, schemaVersionBefore, window, monotonicNowMs)
         }
     }
     return window.counts
@@ -453,7 +453,7 @@ suspend fun readRobotStatus(
         throw cancelled
     } catch (_: Exception) {
         // A contagem das conversas é acessória: falha só nela não pode travar o estado nem a chave do robô.
-        statusCountsCacheFor(db).entry = null
+        synchronized(statusCountsCaches) { statusCountsCaches[db]?.entry = null }
         ConversationStatusCounts() to false
     }
     val alertsState = RobotAlerts.alertsState(context)
