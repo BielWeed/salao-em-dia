@@ -199,36 +199,42 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                     return
                 }
                 val launchIntent = Intent(confirmIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                var missingActivity = false
+                var launchSucceeded = false
                 try {
                     context.startActivity(launchIntent)
-                    // Se o usuário saiu ou apagou a tela entre o check e o retorno de startActivity, o Android 10–16
-                    // pode ter bloqueado BAL em silêncio sem SecurityException; marca para reabrir no próximo ON_RESUME.
-                    val stillForeground = UpdateRuntime.isConfirmationLaunchEpochCurrent(context, launchEpoch)
-                    UpdateInstaller.dispatchInstallEvent(
+                    launchSucceeded = true
+                } catch (_: ActivityNotFoundException) {
+                    missingActivity = true
+                } catch (_: RuntimeException) {
+                    // Cobre SecurityException (BAL) e RuntimeException de binder (ex.: IllegalStateException /
+                    // AndroidRuntimeException) antes do finishPending() no finally de receiverBackground; preserva
+                    // confirmIntent para abrir no ON_RESUME.
+                }
+                val event = when {
+                    missingActivity -> {
+                        UpdateInstaller.abandonSession(context, sessionId)
+                        InstallCallbackEvent.Failed(sessionId, UpdateFailureReason.INSTALL_FAILED)
+                    }
+                    launchSucceeded -> {
+                        // Se o usuário saiu ou apagou a tela entre o check e o retorno de startActivity, o Android
+                        // 10–16 pode ter bloqueado BAL em silêncio sem SecurityException; marca para o ON_RESUME.
+                        val stillForeground = UpdateRuntime.isConfirmationLaunchEpochCurrent(context, launchEpoch)
                         InstallCallbackEvent.PendingUserAction(
                             sessionId = sessionId,
                             confirmIntent = storedIntent,
                             launchedFromReceiver = stillForeground,
                             attemptedReceiverLaunch = true,
-                        ),
-                    )
-                } catch (_: ActivityNotFoundException) {
-                    UpdateInstaller.abandonSession(context, sessionId)
-                    UpdateInstaller.dispatchInstallEvent(
-                        InstallCallbackEvent.Failed(sessionId, UpdateFailureReason.INSTALL_FAILED),
-                    )
-                } catch (_: RuntimeException) {
-                    // Cobre SecurityException (BAL) e RuntimeException de binder (ex.: IllegalStateException /
-                    // AndroidRuntimeException) apos finishPending(); preserva confirmIntent para abrir no ON_RESUME.
-                    UpdateInstaller.dispatchInstallEvent(
-                        InstallCallbackEvent.PendingUserAction(
-                            sessionId = sessionId,
-                            confirmIntent = storedIntent,
-                            launchedFromReceiver = false,
-                            attemptedReceiverLaunch = false,
-                        ),
+                        )
+                    }
+                    else -> InstallCallbackEvent.PendingUserAction(
+                        sessionId = sessionId,
+                        confirmIntent = storedIntent,
+                        launchedFromReceiver = false,
+                        attemptedReceiverLaunch = false,
                     )
                 }
+                UpdateInstaller.dispatchInstallEvent(event)
             }
 
             PackageInstaller.STATUS_SUCCESS -> {

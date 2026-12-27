@@ -46,6 +46,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -235,6 +236,11 @@ class UpdateInstallerFgsGuard05100Test {
     @Test(timeout = 30_000)
     fun `receiver ActivityNotFoundException still abandons session and fails`() {
         UpdateInstaller.receiverBackground = { it() }
+        val packageInstaller = app.packageManager.packageInstaller
+        val sessionId = packageInstaller.createSession(
+            PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL),
+        )
+        assertNotNull(packageInstaller.getSessionInfo(sessionId))
         val throwingContext = object : ContextWrapper(app) {
             override fun getApplicationContext(): Context = this
             override fun startActivity(intent: Intent) {
@@ -245,19 +251,24 @@ class UpdateInstallerFgsGuard05100Test {
         UpdateInstaller.setEventListener { events.add(it) }
         UpdateRuntime.onResumeInUpdatePanel(app)
 
-        UpdateInstallReceiver().onReceive(
-            throwingContext,
-            Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
-                putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION)
-                putExtra(PackageInstaller.EXTRA_SESSION_ID, 304)
-                putExtra(Intent.EXTRA_INTENT, Intent("android.content.pm.action.CONFIRM_INSTALL.304"))
-            },
-        )
+        try {
+            UpdateInstallReceiver().onReceive(
+                throwingContext,
+                Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+                    putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION)
+                    putExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId)
+                    putExtra(Intent.EXTRA_INTENT, Intent("android.content.pm.action.CONFIRM_INSTALL.$sessionId"))
+                },
+            )
 
-        assertEquals(
-            listOf(InstallCallbackEvent.Failed(304, UpdateFailureReason.INSTALL_FAILED)),
-            events,
-        )
+            assertNull("ActivityNotFoundException deve abandonar a sessao", packageInstaller.getSessionInfo(sessionId))
+            assertEquals(
+                listOf(InstallCallbackEvent.Failed(sessionId, UpdateFailureReason.INSTALL_FAILED)),
+                events,
+            )
+        } finally {
+            UpdateInstaller.abandonSession(app, sessionId)
+        }
     }
 
     @Test(timeout = 30_000)
@@ -271,6 +282,7 @@ class UpdateInstallerFgsGuard05100Test {
         for ((failure, expectedCanRetry) in cases) {
             state.clearKeepAliveFailure()
             state.keepAliveStartRefused = false
+            state.keepAlivePermanentFailure = false
             val seenTypes = mutableListOf<Int>()
             RoboLigadoService.foregroundStarter = { _, _, _, type ->
                 seenTypes.add(type)
@@ -283,6 +295,7 @@ class UpdateInstallerFgsGuard05100Test {
             assertEquals(listOf(ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE), seenTypes)
             assertTrue(shadowOf(service).isStoppedBySelf)
             assertEquals(expectedCanRetry, state.keepAliveStartRefused)
+            assertEquals(!expectedCanRetry, state.keepAlivePermanentFailure)
             assertNotNull(state.keepAliveFailure)
         }
     }
