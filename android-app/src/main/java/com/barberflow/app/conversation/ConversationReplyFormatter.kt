@@ -16,6 +16,7 @@ import java.util.Locale
 
 private val PHONE_DIGIT_RUN = Regex("\\d{4,}")
 private val INVISIBLE_MARKS = Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2063\\u2066-\\u2069\\uFEFF]+")
+private val INLINE_CONTROL_CHARS = Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]+")
 private val INLINE_LINE_BREAKS = Regex("[\\r\\n\\u0085\\u2028\\u2029]")
 private val INLINE_FORMAT_CHARS = Regex("[*_~`]+")
 private val SPACE_RUN = Regex("[\\s\\u00A0\\u2007\\u202F]+")
@@ -50,6 +51,7 @@ internal fun extractFirstName(raw: String): String? {
 private fun cleanInline(value: String): String =
     value
         .replace(INVISIBLE_MARKS, "")
+        .replace(INLINE_CONTROL_CHARS, "")
         .replace(INLINE_FORMAT_CHARS, "")
         .replace(INLINE_LINE_BREAKS, " ")
         .replace(INLINE_WHITESPACE, " ")

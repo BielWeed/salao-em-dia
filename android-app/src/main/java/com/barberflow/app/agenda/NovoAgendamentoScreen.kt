@@ -102,6 +102,7 @@ import com.barberflow.app.barbearia.hasCatalogNameText
 import com.barberflow.app.barbearia.isValidClientPhone
 import com.barberflow.app.barbearia.limitClientPhone
 import com.barberflow.app.barbearia.sortClientsForDisplay
+import com.barberflow.app.barbearia.stripControlAndInvisibleMarks
 import com.barberflow.app.clientesconversas.candidatosDeCliente
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
@@ -852,19 +853,9 @@ internal fun NovoAgendamentoScreen(
                         },
                         onRequestNewClient = {
                             if (host.busy) return@ClientPickerSection
-                            val trimmed = clientSearch.trim()
-                            if (trimmed.isNotEmpty()) {
-                                if (trimmed.all { it.isDigit() || it in " ()-+" }) {
-                                    newClientName = ""
-                                    newClientPhone = limitClientPhone(trimmed)
-                                } else {
-                                    newClientName = limitCatalogName(trimmed)
-                                    newClientPhone = ""
-                                }
-                            } else {
-                                newClientName = ""
-                                newClientPhone = ""
-                            }
+                            val (prefilledName, prefilledPhone) = prefillNewClientFromSearch(clientSearch)
+                            newClientName = prefilledName
+                            newClientPhone = prefilledPhone
                             newClientPhoneError = false
                             newClientSaveError = null
                             duplicateNewClientId = null
@@ -1829,5 +1820,17 @@ private fun EmptySelectionHint(text: String) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(14.dp),
         )
+    }
+}
+
+/** Preenche nome ou telefone ao abrir "Novo cliente" a partir da busca, ignorando controles e marcas bidi/invisíveis. */
+internal fun prefillNewClientFromSearch(query: String): Pair<String, String> {
+    val trimmed = query.trim()
+    val phoneCandidate = stripControlAndInvisibleMarks(trimmed, preserveZwj = false).trim()
+    if (phoneCandidate.isEmpty()) return "" to ""
+    return if (phoneCandidate.all { it.isDigit() || it in " ()-+" }) {
+        "" to limitClientPhone(phoneCandidate)
+    } else {
+        limitCatalogName(trimmed) to ""
     }
 }

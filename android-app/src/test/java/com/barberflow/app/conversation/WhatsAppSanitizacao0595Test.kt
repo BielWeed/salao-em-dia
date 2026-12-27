@@ -269,10 +269,10 @@ class WhatsAppSanitizacao0595Test {
     }
 
     @Test
-    fun `limitCatalogName respeita ZWNJ e limpa surrogate orfao no limite 120`() {
-        assertEquals("a".repeat(119), limitCatalogName("a".repeat(119) + "e\u200C"))
+    fun `limitCatalogName remove ZWNJ e limpa surrogate orfao no limite 120`() {
+        assertEquals("a".repeat(119) + "e", limitCatalogName("a".repeat(119) + "e\u200C"))
         assertEquals("a".repeat(119), limitCatalogName("a".repeat(119) + "\uD83D"))
-        assertEquals("a".repeat(118) + "e\u200C", limitCatalogName("a".repeat(118) + "e\u200C"))
+        assertEquals("a".repeat(118) + "e", limitCatalogName("a".repeat(118) + "e\u200C"))
         assertEquals("a".repeat(117) + "\u200D", limitCatalogName("a".repeat(117) + "\u200D$flagBr"))
     }
 

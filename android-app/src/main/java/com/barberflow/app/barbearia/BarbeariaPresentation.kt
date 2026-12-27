@@ -16,9 +16,34 @@ internal const val DUPLICATE_PROFESSIONAL_NAME_MESSAGE = "Já existe um profissi
 private val BARBEARIA_LOCALE_PT_BR: Locale = Locale.forLanguageTag("pt-BR")
 private val CATALOG_COMBINING_DIACRITICS = Regex("\\p{InCombiningDiacriticalMarks}+")
 private val CATALOG_WHITESPACE = Regex("[\\s\\u00A0\\u2007\\u202F]+")
-private val CATALOG_INVISIBLE_MARKS = Regex(
-    "[\\u00AD\\u061C\\u200B-\\u200F\\u202A-\\u202E\\u2060\\u2063\\u2066-\\u2069\\uFE0E\\uFE0F\\u20E3\\uFEFF]+",
-)
+private val CATALOG_EXTRA_MARKS = Regex("[\\uFE0E\\uFE0F\\u20E3]+")
+
+private fun isDisallowedControlChar(ch: Char): Boolean =
+    ch <= '\u0008' || ch == '\u000B' || ch == '\u000C' || ch in '\u000E'..'\u001F' || ch == '\u007F'
+
+/**
+ * Remove caracteres de controle C0/DEL (exceto `\t`, `\n`, `\r`) e marcas invisíveis/bidi,
+ * delegando as marcas para [stripInvisibleFormatMarks]. Com [preserveZwj] = true (padrão),
+ * preserva emojis compostos por ZWJ em nomes.
+ */
+internal fun stripControlAndInvisibleMarks(raw: String, preserveZwj: Boolean = true): String {
+    val withoutInvisible = stripInvisibleFormatMarks(raw, preserveZwj = preserveZwj)
+    var firstBad = -1
+    for (i in 0 until withoutInvisible.length) {
+        if (isDisallowedControlChar(withoutInvisible[i])) {
+            firstBad = i
+            break
+        }
+    }
+    if (firstBad < 0) return withoutInvisible
+    return buildString(withoutInvisible.length - 1) {
+        append(withoutInvisible, 0, firstBad)
+        for (i in firstBad + 1 until withoutInvisible.length) {
+            val ch = withoutInvisible[i]
+            if (!isDisallowedControlChar(ch)) append(ch)
+        }
+    }
+}
 private const val STATUS_CONFIRMED = "CONFIRMED"
 
 private val SHORT_WEEKDAYS_UPPER = listOf("Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom")
@@ -100,17 +125,20 @@ internal fun servicePriceErrorMessage(raw: String): String? = when (parsePriceRe
 
 /**
  * Normaliza nome de serviço/profissional/cliente para detecção de duplicidade e validação de branco:
- * remove marcas invisíveis/seletores de variação, colapsa espaços Unicode (inclusive nas pontas),
- * remove acentos e ignora maiúsculas/minúsculas.
+ * remove controles (exceto `\t`, `\n`, `\r`), marcas invisíveis/bidi e seletores de variação,
+ * colapsa espaços Unicode (inclusive nas pontas), remove acentos e ignora maiúsculas/minúsculas.
  */
 internal fun normalizeCatalogName(name: String): String {
-    val withoutInvisible = CATALOG_INVISIBLE_MARKS.replace(name, "")
+    val withoutInvisible = CATALOG_EXTRA_MARKS.replace(
+        stripControlAndInvisibleMarks(name, preserveZwj = false),
+        "",
+    )
     val collapsed = CATALOG_WHITESPACE.replace(withoutInvisible.trim(::isCatalogWhitespace), " ")
     val decomposed = Normalizer.normalize(collapsed, Normalizer.Form.NFD)
     return CATALOG_COMBINING_DIACRITICS.replace(decomposed, "").lowercase(BARBEARIA_LOCALE_PT_BR)
 }
 
-/** Indica se o nome possui conteúdo visível após remover marcas invisíveis/seletores de variação e espaços Unicode. */
+/** Indica se o nome possui conteúdo visível após remover controles, marcas invisíveis/bidi, seletores de variação e espaços Unicode. */
 internal fun hasCatalogNameText(name: String): Boolean = normalizeCatalogName(name).isNotEmpty()
 
 /** Indica se já existe outro serviço com o mesmo nome normalizado (ignorando [excludingId] ao editar). */

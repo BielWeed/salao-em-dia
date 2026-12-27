@@ -16,6 +16,7 @@ import org.json.JSONObject
 internal const val MAX_MENU_LINE_LENGTH = 80
 private val MENU_LINE_BREAKS = Regex("[\r\n\t\\u0085\\u2028\\u2029]+")
 private val MENU_DISPLAY_INVISIBLE_MARKS = Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2063\\u2066-\\u2069\\uFEFF]+")
+private val MENU_CONTROL_CHARS = Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]+")
 private val MENU_INLINE_SPACES = Regex(" +")
 private val MENU_INVISIBLE_MARKS = INVISIBLE_FORMAT_MARKS
 private val MENU_SPACES = Regex("[\\s\\u00A0\\u2007\\u202F]+")
@@ -158,6 +159,7 @@ interface ConversationMenuDao {
 internal fun sanitizeMenuInline(value: String): String =
     value
         .replace(MENU_DISPLAY_INVISIBLE_MARKS, "")
+        .replace(MENU_CONTROL_CHARS, "")
         .filterNot { it in WHATSAPP_FORMAT_WRAPPERS }
         .let { MENU_LINE_BREAKS.replace(it, " ") }
         .let { MENU_INLINE_SPACES.replace(it, " ") }

@@ -635,8 +635,12 @@ const val BUSINESS_NAME_MAX_LENGTH = 59
 const val BUSINESS_NAME_MARK = '\u2063'
 private val BUSINESS_NAME_WHITESPACE = Regex("[\\s\\u0085\\u00A0\\u2007\\u2028\\u2029\\u202F]+")
 
+private fun isBusinessNameControlChar(ch: Char): Boolean =
+    ch <= '\u0008' || ch == '\u000B' || ch == '\u000C' || ch in '\u000E'..'\u001F' || ch == '\u007F'
+
 private fun isBusinessNameInvisibleMark(ch: Char): Boolean =
-    ch == '\u00AD' || ch == '\u061C' || ch == '\u200B' || ch == '\u200C' || ch == '\u200E' || ch == '\u200F' ||
+    isBusinessNameControlChar(ch) ||
+        ch == '\u00AD' || ch == '\u061C' || ch == '\u200B' || ch == '\u200C' || ch == '\u200E' || ch == '\u200F' ||
         ch in '\u202A'..'\u202E' || ch == '\u2060' || ch == BUSINESS_NAME_MARK || ch in '\u2066'..'\u2069' || ch == '\uFEFF'
 
 fun normalizeBusinessName(raw: String): String = raw
