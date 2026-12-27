@@ -172,6 +172,50 @@ class ContatosPhonesFixes0588Test : ClientesHarness() {
     }
 
     @Test
+    fun `ContatosRenomeSync does not migrate marker into collided LOOKUP_KEY or overwrite another marker`() = runBlocking {
+        val banco = criarBanco()
+        val dao = banco.dao()
+        val hashVelha = preBlockId("k-velha")
+        val hashDup = preBlockId("k-dup")
+        dao.saveClient(
+            ClientEntity(
+                id = "c-ana",
+                name = "Ana",
+                phone = "(34) 99111-0001",
+                nameConfirmed = true,
+            ),
+        )
+        dao.saveMessagingBinding(marcador(hashVelha, "Ana Velha", clientId = "c-ana"))
+        dao.saveMessagingBinding(marcador(hashDup, "Bruno", clientId = null))
+        val agenda = listOf(
+            contato(1L, "k-dup", "Ana Nova", num("(34) 99111-0001")),
+            contato(2L, "k-dup", "Bruno", num("(34) 99222-0002")),
+        )
+
+        val resultado = ContatosRenomeSync(banco, FonteFalsa(LeituraContatos.Lidos(agenda, truncado = false)), { true })
+            .sincronizar() as ResultadoRenomeSync.Concluido
+
+        assertEquals(0, resultado.clientesAtualizados)
+        assertEquals(1, resultado.marcadoresAtualizados)
+        val m1 = dao.messagingBinding(hashVelha)
+        assertNotNull(m1)
+        assertEquals("Ana Nova", m1!!.displayLabel)
+        assertTrue(m1.blocked)
+        assertEquals("c-ana", m1.clientId)
+        val m2 = dao.messagingBinding(hashDup)
+        assertNotNull(m2)
+        assertEquals("Bruno", m2!!.displayLabel)
+        assertTrue(m2.blocked)
+        assertNull(m2.clientId)
+
+        val repetido = ContatosRenomeSync(banco, FonteFalsa(LeituraContatos.Lidos(agenda, truncado = false)), { true })
+            .sincronizar() as ResultadoRenomeSync.Concluido
+        assertEquals(0, repetido.clientesAtualizados)
+        assertEquals(0, repetido.marcadoresAtualizados)
+        assertEquals(m2, dao.messagingBinding(hashDup))
+    }
+
+    @Test
     fun `chaveUi isolates colliding LOOKUP_KEY while keeping unique key unchanged`() {
         val dup1 = contato(1L, "k-dup", "Ana Dup", num("(34) 99111-0001"))
         val dup2 = contato(2L, "k-dup", "Bruno Dup", num("(34) 99222-0002"))
@@ -374,12 +418,11 @@ class ContatosPhonesFixes0588Test : ClientesHarness() {
         val mae = contato(3L, "k-mae", "Mãe", num("(34) 99555-0001"))
         val mR1 = marcador(preBlockId("k-r1"), "Rafael")
         val mMaeOrfao = marcador(preBlockId("cliente:c-removido"), "Mãe")
-        val mNaoServivel = marcador(preBlockId("k-tilde"), "~Rafael")
 
         val lista = reconhecerContatos(
             contatos = listOf(r1, r2, mae),
             clientes = emptyList(),
-            conversas = listOf(mR1, mMaeOrfao, mNaoServivel),
+            conversas = listOf(mR1, mMaeOrfao),
             truncado = false,
         )
 
@@ -394,6 +437,18 @@ class ContatosPhonesFixes0588Test : ClientesHarness() {
         assertFalse(lista[2].nomeRepetido)
         assertNull(lista[2].marcadorId)
         assertTrue(lista[2].temSeletor())
+
+        // Rótulo não servível (começa com "~") isolado em par de homônimos não propaga marcador entre eles.
+        val t1 = contato(4L, "k-t1", "~Lucas", num("(34) 99444-0001"))
+        val t2 = contato(5L, "k-t2", "~Lucas", num("(34) 99444-0002"))
+        val mNaoServivel = marcador(preBlockId("k-tilde"), "~Lucas")
+        val listaNaoServivel = reconhecerContatos(
+            contatos = listOf(t1, t2),
+            clientes = emptyList(),
+            conversas = listOf(mNaoServivel),
+            truncado = false,
+        )
+        assertTrue(listaNaoServivel.all { it.nomeRepetido && it.marcadorId == null && it.temSeletor() })
 
         // Na tela, nenhum dos dois Rafael oferece Cliente/Bloquear.
         mostrar {

@@ -247,7 +247,7 @@ internal class ContatosRenomeSync(
                 if (!rotuloCombinaComOCliente(cliente, chaveDoRotulo)) continue
                 val semente = preBlockId(contato.chave)
                 val identidadeAtual = marcador.conversationId == semente || marcador.conversationId == preBlockId("cliente:$clientId")
-                if (!identidadeAtual) novoId = semente
+                if (!identidadeAtual && !indice.hashColidiu(semente)) novoId = semente
                 if (mesmoNome && novoId == marcador.conversationId) continue
             }
             val rotulo = if (chaveDe(contato.nome) == chaveDoRotulo) marcador.displayLabel else nomeParaOrigem(contato.nome) ?: continue
