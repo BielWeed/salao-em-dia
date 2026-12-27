@@ -217,7 +217,9 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                     UpdateInstaller.dispatchInstallEvent(
                         InstallCallbackEvent.Failed(sessionId, UpdateFailureReason.INSTALL_FAILED),
                     )
-                } catch (_: SecurityException) {
+                } catch (_: RuntimeException) {
+                    // Cobre SecurityException (BAL) e RuntimeException de binder (ex.: IllegalStateException /
+                    // AndroidRuntimeException) apos finishPending(); preserva confirmIntent para abrir no ON_RESUME.
                     UpdateInstaller.dispatchInstallEvent(
                         InstallCallbackEvent.PendingUserAction(
                             sessionId = sessionId,

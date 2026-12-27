@@ -1,5 +1,7 @@
 package com.barberflow.app.messaging
 
+import android.app.BackgroundServiceStartNotAllowedException
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.ForegroundServiceTypeException
 import android.app.Notification
 import android.app.NotificationChannel
@@ -116,6 +118,9 @@ class RoboLigadoService : Service() {
             foregroundStarter(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             return null
         } catch (first: Exception) {
+            if (shouldSkipManifestFallback(first)) {
+                return failed(first, canRetry = !isPermanent(first))
+            }
             // Tipo recusado (aparelho 10 a 13 que não conhece "specialUse"): tenta uma vez com o tipo do manifesto.
             try {
                 foregroundStarter(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST)
@@ -125,6 +130,12 @@ class RoboLigadoService : Service() {
             }
         }
     }
+
+    private fun shouldSkipManifestFallback(error: Exception): Boolean =
+        error is SecurityException ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                (error is ForegroundServiceStartNotAllowedException ||
+                    error is BackgroundServiceStartNotAllowedException))
 
     // Tipo inválido ou permissão negada não muda sozinho. Na dúvida, é passageira: continua tentando.
     private fun isPermanent(error: Exception): Boolean =
