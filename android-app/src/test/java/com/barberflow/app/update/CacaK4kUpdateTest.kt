@@ -37,15 +37,18 @@ class CacaK4kUpdateTest : CacaK4UpdateBase() {
     }
 
     @Test fun `caca K4k - the 7 fails the check while the watchdog stored the 8 - the cache of the 8 stays`() {
-        val (v7, release) = startV7WithValidatorHeld(ApkValidationResult.Invalid(ApkValidationError.PACKAGE_MISMATCH))
+        val (_, release) = startV7WithValidatorHeld(ApkValidationResult.Invalid(ApkValidationError.PACKAGE_MISMATCH))
         val v8 = update(8)
         UpdateRuntime.publishBackgroundUpdate(app, v8, manifestIssuedAt = 3_000L)
         assertEquals("o vigia gravou a 8 enquanto a 7 era conferida", v8, store.readCachedUpdate())
 
         release.countDown()
-        awaitInstallFailed()
+        UpdateRuntime.awaitIdleForTest()
 
-        assertEquals(UpdateCheckState.InstallFailed(UpdateFailureReason.INVALID_PACKAGE, v7), UpdateRuntime.state.value)
+        // Desde a 0.5.99 (failOperationFromWorker), a falha da 7 já substituída pela 8 (carimbo maior)
+        // transiciona direto para Available(v8) em vez de sobrescrever a tela com InstallFailed(v7).
+        assertEquals(UpdateCheckState.Available(v8), UpdateRuntime.state.value)
+        assertEquals(v8, UpdateRuntime.availableBannerUpdate.value)
         assertEquals("o cache segue na 8", v8, store.readCachedUpdate())
         assertEquals(3_000L, store.readCachedOfferIssuedAt(8))
         assertTrue("o APK da 8 segue no disco", apkFile(8).exists())
