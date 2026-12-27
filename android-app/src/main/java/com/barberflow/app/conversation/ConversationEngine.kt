@@ -22,6 +22,9 @@ sealed interface Command {
 
 private val ENGINE_SPACES = Regex("\\s+")
 internal val INVISIBLE_FORMAT_MARKS = Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200D\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2063\\u2066-\\u2069\\uFEFF]+")
+internal val CLOCK_TIME_REGEX = Regex("([01]\\d|2[0-3]):[0-5]\\d")
+private val SHORT_DATE_REGEX = Regex("\\d{2}/\\d{2}")
+private val FULL_DATE_REGEX = Regex("\\d{2}/\\d{2}/\\d{4}")
 
 /**
  * Pure, persistent-state-friendly state machine: no Android or messaging dependency.
@@ -48,7 +51,7 @@ class ConversationEngine(private val greeting: String = "Olá!", private val inv
             Step.SERVICE -> selected(current.copy(step=Step.PROFESSIONAL, service=raw.trim()), "Escolha o profissional (ou digite qualquer):")
             Step.PROFESSIONAL -> Transition(current.copy(step=Step.DATE, professional=raw.trim()), "Informe a data (DD/MM ou DD/MM/AAAA):", messageKey = "choose_date")
             Step.DATE -> if (validDate(input)) selected(current.copy(step=Step.TIME, date=input), "Informe o horário (HH:mm):") else invalid(current)
-            Step.TIME -> if (Regex("([01]\\d|2[0-3]):[0-5]\\d").matches(input)) selected(current.copy(step=Step.REVIEW, time=input), "Revise os dados e digite confirmar.") else invalid(current)
+            Step.TIME -> if (CLOCK_TIME_REGEX.matches(input)) selected(current.copy(step=Step.REVIEW, time=input), "Revise os dados e digite confirmar.") else invalid(current)
             Step.REVIEW -> if (input == "confirmar") {
                 if (current.mode == ConversationMode.CANCEL) {
                     val target = current.targetAppointmentId?.takeIf { it.isNotBlank() } ?: return invalid(current)
@@ -67,13 +70,13 @@ class ConversationEngine(private val greeting: String = "Olá!", private val inv
         }
     }
     private fun validDate(input: String): Boolean = when {
-        Regex("\\d{2}/\\d{2}").matches(input) -> try {
+        SHORT_DATE_REGEX.matches(input) -> try {
             java.time.MonthDay.of(input.substring(3).toInt(), input.substring(0, 2).toInt())
             true
         } catch (_: java.time.DateTimeException) {
             false
         }
-        Regex("\\d{2}/\\d{2}/\\d{4}").matches(input) -> try {
+        FULL_DATE_REGEX.matches(input) -> try {
             java.time.LocalDate.parse(
                 input,
                 java.time.format.DateTimeFormatter.ofPattern("dd/MM/uuuu")

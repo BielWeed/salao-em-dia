@@ -126,6 +126,9 @@ object ConversationStyles {
     private val keycapOrEmoji = Regex(
         "([0-9]\uFE0F?\u20E3|\uD83D\uDD1F)|[\\x{1F000}-\\x{1FAFF}\\x{1F1E6}-\\x{1F1FF}\\x{2600}-\\x{27BF}\\x{2B00}-\\x{2BFF}\\x{2300}-\\x{23FF}\\x{2139}\\x{20E3}\\x{FE00}-\\x{FE0F}\\x{200D}]",
     )
+    private val DOUBLE_SPACE = Regex(" {2,}")
+    private val SPACE_BEFORE_NEWLINE = Regex(" +(\r?\n)")
+    private val SPACE_AFTER_NEWLINE = Regex("(\r?\n) +")
 
     /**
      * Factory body for a conversation template under the chosen text style (`PERSONALIZADO` falls back to `PADRAO`).
@@ -151,8 +154,8 @@ object ConversationStyles {
 
     fun stripEmojis(text: String): String =
         keycapOrEmoji.replace(text) { it.groupValues[1] }
-            .replace(Regex(" {2,}"), " ")
-            .replace(Regex(" +(\r?\n)"), "$1")
-            .replace(Regex("(\r?\n) +"), "$1")
+            .replace(DOUBLE_SPACE, " ")
+            .replace(SPACE_BEFORE_NEWLINE, "$1")
+            .replace(SPACE_AFTER_NEWLINE, "$1")
             .trim()
 }

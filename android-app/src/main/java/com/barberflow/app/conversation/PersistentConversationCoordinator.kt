@@ -80,6 +80,7 @@ private val NOT_A_NAME_START = Regex(
 
 private val CURLY_APOSTROPHES = Regex("[\u2018\u2019\u00B4`]")
 private val SPACE_RUN = Regex("[\\s\\u00A0\\u2007\\u202F]+")
+private val COMBINING_MARKS = Regex("\\p{M}+")
 
 private val INTRO_NAME_PHRASES: List<List<String>> = listOf(
     listOf("pode", "me", "chamar", "de"),
@@ -141,7 +142,7 @@ private fun trimEdgeNoise(text: String): String {
 
 private fun stripAccentsLower(text: String): String =
     Normalizer.normalize(text.lowercase(Locale.ROOT), Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "")
+        .replace(COMBINING_MARKS, "")
 
 private val LEADING_GREETING_PHRASES: List<List<String>> = listOf(
     listOf("bom", "dia"),
@@ -243,10 +244,12 @@ internal fun parseClientName(raw: String): String? {
     }
 }
 
+private val TYPED_TIME_REGEX = Regex("^(\\d{1,2})(?::(\\d{2})|[hH](\\d{2})?)$")
+
 /** Parses a direct time typed by the customer ("15:00", "9:30", "15h", "15h30") into canonical "HH:mm". */
 internal fun parseTypedTime(raw: String): String? {
     val trimmed = raw.trim()
-    val match = Regex("^(\\d{1,2})(?::(\\d{2})|[hH](\\d{2})?)$").matchEntire(trimmed) ?: return null
+    val match = TYPED_TIME_REGEX.matchEntire(trimmed) ?: return null
     val hour = match.groupValues[1].toIntOrNull() ?: return null
     val minutePart = match.groupValues[2].ifEmpty { match.groupValues[3] }
     val minute = if (minutePart.isEmpty()) 0 else minutePart.toIntOrNull() ?: return null
@@ -1436,7 +1439,7 @@ class PersistentConversationCoordinator(
                 else if (menusOnly) "Responda *1* para reagendar, *2* para cancelar ou *0* para o menu principal." else "Responda *1* para reagendar, *2* para cancelar ou *voltar* para consultar a lista.", unrecognizedInput = true)
         }
         if (menusOnly) return null
-        val parts = text.trim().split(Regex("\\s+"), limit = 2)
+        val parts = text.trim().split(COMMAND_SPACES, limit = 2)
         val action = normalize(parts.first())
         if (action !in setOf("cancelar", "reagendar")) return null
         val id = parts.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
@@ -2821,7 +2824,7 @@ class PersistentConversationCoordinator(
         else try { ZoneId.of(raw) } catch (_: java.time.DateTimeException) { null }
     }
     private suspend fun slot(date: String?, time: String?): Long? {
-        if (date == null || time == null || !Regex("([01]\\d|2[0-3]):[0-5]\\d").matches(time)) return null
+        if (date == null || time == null || !CLOCK_TIME_REGEX.matches(time)) return null
         val zone = businessZone() ?: return null
         return try {
             val local = LocalDate.parse(date).atTime(LocalTime.parse(time))
@@ -2832,7 +2835,7 @@ class PersistentConversationCoordinator(
     private fun normalize(value: String): String = Normalizer.normalize(
         value.replace(INVISIBLE_FORMAT_MARKS, "").replace(SPACE_RUN, " ").trim().lowercase(Locale.ROOT),
         Normalizer.Form.NFD,
-    ).replace(Regex("\\p{M}+"), "")
+    ).replace(COMBINING_MARKS, "")
     private fun attendantCommand(normalized: String): String? =
         normalized.trim { !it.isLetterOrDigit() }.takeIf { it in ATTENDANT_COMMANDS }
     private fun Session.completedAppointmentId(bookingKey: String): String? = if (step != Step.COMPLETE) null else if (mode == ConversationMode.BOOK) bookingKey else targetAppointmentId
@@ -2857,6 +2860,7 @@ class PersistentConversationCoordinator(
             "falar com um atendente",
         )
         private val APPOINTMENTS_COMMANDS = setOf("agendamentos", "meus agendamentos", "consultar")
+        private val COMMAND_SPACES = Regex("\\s+")
         /** Etapas cuja lista mostra o número de "Voltar". */
         private val BACK_MENU_KINDS = mapOf(Step.PROFESSIONAL to "PROFESSIONALS", Step.DATE to "DATE", Step.TIME to "TIME")
         private val TRACKED_MENU_KINDS = setOf("MAIN", "SERVICES", "PROFESSIONALS", "DATE", "TIME", "APPOINTMENTS", "ACTION")

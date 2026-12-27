@@ -100,13 +100,13 @@ class UpdateVerifier(private val config: UpdateConfiguration) {
         require(data.keys == EXPECTED_PAYLOAD_KEYS)
         require(data.strictString("packageName") == packageName)
         val version = data.strictLong("versionCode").also { require(it in 1..Int.MAX_VALUE.toLong()) }.toInt()
-        val name = data.strictString("versionName").also { require(Regex("[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}").matches(it)) }
+        val name = data.strictString("versionName").also { require(VERSION_NAME_REGEX.matches(it)) }
         val issued = data.strictLong("issuedAt")
         val expires = data.strictLong("expiresAt")
         require(issued >= 0 && expires > issued && expires - issued <= MAX_VALIDITY_MS)
         val url = data.strictString("downloadUrl")
         UpdateConfiguration.secureUri(url)
-        val sha = data.strictString("sha256").also { require(Regex("[a-f0-9]{64}").matches(it)) }
+        val sha = data.strictString("sha256").also { require(SHA256_HEX_REGEX.matches(it)) }
         if (issued > now || expires <= now) {
             throw UpdateManifestValidityException()
         }
@@ -122,6 +122,8 @@ class UpdateVerifier(private val config: UpdateConfiguration) {
         const val MAX_VALIDITY_DAYS = 180L
         const val MAX_VALIDITY_MS = MAX_VALIDITY_DAYS * 86_400_000L
         private val EXPECTED_OUTER_KEYS = setOf("payload", "signature")
+        private val VERSION_NAME_REGEX = Regex("[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}")
+        private val SHA256_HEX_REGEX = Regex("[a-f0-9]{64}")
         private val EXPECTED_PAYLOAD_KEYS = setOf(
             "packageName",
             "versionCode",

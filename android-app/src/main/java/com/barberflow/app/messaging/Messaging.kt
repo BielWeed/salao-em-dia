@@ -7,9 +7,12 @@ sealed interface SendResult { data object Sent: SendResult; data class Unavailab
 interface MessagingAdapter { suspend fun send(conversationId: String, body: String): SendResult }
 
 object SafeLog {
+    private val PHONE_REGEX = Regex("(?<!\\d)\\+?\\d[\\d ()-]{7,}\\d")
+    private val SECRET_REGEX = Regex("(?i)(token|bearer|apikey)[=: ]+[^ ]+")
+
     fun redact(value: String): String = value
-        .replace(Regex("(?<!\\d)\\+?\\d[\\d ()-]{7,}\\d"), "[PHONE]")
-        .replace(Regex("(?i)(token|bearer|apikey)[=: ]+[^ ]+"), "$1=[REDACTED]")
+        .replace(PHONE_REGEX, "[PHONE]")
+        .replace(SECRET_REGEX, "$1=[REDACTED]")
 }
 
 class FakeMessagingAdapter(private val fail: Boolean = false): MessagingAdapter {
