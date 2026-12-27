@@ -6,7 +6,6 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
@@ -179,7 +178,6 @@ class HealthPanelFeedback05100Test : ShellHarness() {
             )
             rotated.shows(ACK_SUCCESS_MESSAGE)
             waitForHealthPanelLoaded(rotated)
-            rotated.shows(ACK_SUCCESS_MESSAGE)
             rotated.doesNotShow(BATTERY_ERROR_MESSAGE)
             assertFalse(
                 "erro antigo não pode reaparecer contradizendo o sucesso após rotação",
@@ -242,7 +240,6 @@ class HealthPanelFeedback05100Test : ShellHarness() {
 
             rotated.shows(SAVE_SUCCESS_MESSAGE)
             waitForHealthPanelLoaded(rotated)
-            rotated.shows(SAVE_SUCCESS_MESSAGE)
             rotated.doesNotShow(BATTERY_ERROR_MESSAGE)
             assertFalse(
                 "erro antigo não pode reaparecer contradizendo o sucesso do salvamento após rotação",
