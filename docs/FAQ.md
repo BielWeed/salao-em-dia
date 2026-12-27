@@ -41,7 +41,7 @@ Não. O MVP responde a conversas recebidas e não oferece disparo em massa.
 
 ## Funciona sem internet?
 
-Agenda, motor e ativação são locais. A ativação é um código assinado conferido no próprio aparelho, sem internet, sem conta e sem servidor (pode ser permanente ou com prazo: teste grátis de 1 a 30 dias, plano pago de 1, 3 ou 6 meses, ou código de revisor de 12 meses na variante Play). No APK direto com canal configurado, além da consulta manual, o app faz checagem automática silenciosa ao abrir e em segundo plano — por alarme (~4 h, mesmo com o robô desligado) e via vigia do robô —, compartilhando o intervalo mínimo de 1 h após sucesso (ou 15 min após falha), enquanto na versão da Play Store não existe permissão `INTERNET` nem autoatualização (só o próprio WhatsApp usa a rede).
+Agenda, motor e ativação são locais. A ativação é um código assinado conferido no próprio aparelho, sem internet, sem conta e sem servidor (pode ser permanente ou com prazo: teste grátis de 1 a 30 dias, plano pago de 1, 3 ou 6 meses, ou código de revisor de 12 meses na variante Play). No APK direto com canal configurado, além da consulta manual, o app faz checagem automática silenciosa ao abrir e em segundo plano — por alarme (~4 h, mesmo com o robô desligado) e via vigia do robô —, compartilhando o intervalo mínimo de 1 h após sucesso (e aguardando 15 min após falha em cada modo), enquanto na versão da Play Store não existe permissão `INTERNET` nem autoatualização (só o próprio WhatsApp usa a rede).
 
 ## Por que não respondeu?
 

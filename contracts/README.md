@@ -96,8 +96,8 @@ ativação (`ActivationController`, alinhada a `license-claims.schema.json`):
     `SHA256withECDSA`.
   - Camada propositalmente mais permissiva nas combinações: aceita `plan` em
     `{"trial", "monthly", "lifetime"}` e `status` em
-    `{"trialing", "active", "past_due"}`; aplica tolerância de `300 s` no
-    passado (`issuedAt <= now + 300s`); para `lifetime`, exige `status="active"`
+    `{"trialing", "active", "past_due"}`; aplica tolerância de até `300 s` no
+    futuro (`issuedAt <= now + 300s`); para `lifetime`, exige `status="active"`
     e `expiresAt=null`; para `trial`/`monthly`, exige `expiresAt` não nulo e
     posterior a `issuedAt` e a `now`, sem impor os pares estritos
     `trial -> "trialing"` ou `monthly -> "active"`.
