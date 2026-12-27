@@ -573,8 +573,14 @@ class ConfirmationWarningNonCancellable0593Test {
         assertEquals(1, settings.dismissedConfirmationWarnings.size)
 
         // Fluxo real ConversationBindings.block com cancelamento em onLeftWaiting antes do callback.
+        // Usa outro cliente/chat para não deduplicar a mensagem idêntica de "Paula Souza".
+        val chat2 = "wa:" + "b".repeat(64)
+        db.dao().saveClient(ClientEntity("client2", "Bruno Lima", ""))
+        bindings.observe(chat2, "Bruno Lima", clock)
+        assertTrue(bindings.link(chat2, "client2"))
+        assertTrue(bindings.resume(chat2, 0))
         db.dao().enqueue(
-            OutboxEntity("reply:ms-block-1", chat, "Horário confirmado", "confirm:ms-block-1|a:apt-ms-block-1"),
+            OutboxEntity("reply:ms-block-1", chat2, "Horário confirmado", "confirm:ms-block-1|a:apt-ms-block-1"),
         )
         lateinit var blockJob: Job
         val cancellingBindings = ConversationBindings(
@@ -585,15 +591,16 @@ class ConfirmationWarningNonCancellable0593Test {
             },
         )
         blockJob = launch(start = CoroutineStart.LAZY) {
-            assertTrue(cancellingBindings.block(chat))
+            assertTrue(cancellingBindings.block(chat2))
         }
         blockJob.start()
         blockJob.join()
 
         assertTrue(blockJob.isCancelled)
-        assertTrue(bindings.get(chat)!!.blocked)
+        assertTrue(bindings.get(chat2)!!.blocked)
         assertEquals("CANCELLED", db.dao().outboxMessage("reply:ms-block-1")?.state)
         assertTrue(settings.isConfirmationWarningRecorded("reply:ms-block-1"))
         assertEquals(2, settings.dismissedConfirmationWarnings.size)
+        assertTrue(settings.dismissedConfirmationWarnings.any { it.message.contains("Bruno Lima") })
     }
 }

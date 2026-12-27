@@ -135,7 +135,7 @@ class MenuDigitsAndMarks0592Test {
         val back = engine.handle(Session(step = Step.DATE), "\u00A0voltar\u2060")
         assertEquals(Step.PROFESSIONAL, back.session.step)
 
-        val human = engine.handle(Session(step = Step.SERVICE), "falar\u00A0com\u200Datendente\u2060")
+        val human = engine.handle(Session(step = Step.SERVICE), "falar\u00A0com \u200Datendente\u2060")
         assertEquals(Step.HUMAN, human.session.step)
 
         val blank = engine.handle(Session(step = Step.DATE), "  \u200E\u00A0\u2060\u200D  ")

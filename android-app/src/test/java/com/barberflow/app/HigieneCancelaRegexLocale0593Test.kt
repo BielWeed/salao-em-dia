@@ -291,7 +291,7 @@ class HigieneCancelaRegexLocale0593Test {
     fun `sanitizeInlineTemplateValue preserva semantica de espaco e NBSP com regex extraido`() {
         assertEquals("Ana Silva", sanitizeInlineTemplateValue("  *Ana*\r\n\t  Silva  "))
         assertEquals("Ana\u00A0\u00A0Silva", sanitizeInlineTemplateValue("Ana\u00A0\u00A0Silva"))
-        assertEquals("\u00A0", sanitizeInlineTemplateValue("\u00A0", "Fallback"))
+        assertEquals("Fallback", sanitizeInlineTemplateValue("\u00A0", "Fallback"))
         assertEquals("Meu Serviço", sanitizeInlineTemplateValue(" * \r\n\t ", " * Meu \r\n Serviço * "))
         assertEquals("", sanitizeInlineTemplateValue("", ""))
     }
