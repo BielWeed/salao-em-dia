@@ -222,6 +222,49 @@ private fun formatRelativeDayForDates(
     }
 }
 
+/** Coleta os IDs de agendamentos necessários para resolver lembretes visíveis e eventos sem `clientId`. */
+internal fun collectHistoryReferencedAppointmentIds(
+    visibleReminders: List<ReminderEntity>,
+    visibleEvents: List<AuditEventEntity>,
+): Set<String> {
+    val neededAppointmentIds = HashSet<String>(visibleReminders.size + visibleEvents.size)
+    for (reminder in visibleReminders) {
+        neededAppointmentIds.add(reminder.appointmentId)
+    }
+    for (event in visibleEvents) {
+        if (event.clientId.isNullOrBlank()) {
+            event.appointmentId?.let { neededAppointmentIds.add(it) }
+        }
+    }
+    return neededAppointmentIds
+}
+
+/** Coleta os IDs de clientes necessários para agendamentos futuros, lembretes visíveis e eventos visíveis. */
+internal fun collectHistoryReferencedClientIds(
+    visibleReminders: List<ReminderEntity>,
+    visibleEvents: List<AuditEventEntity>,
+    appointmentsById: Map<String, AppointmentEntity>,
+    futureAppointments: List<AppointmentEntity>,
+): Set<String> {
+    val neededClientIds = HashSet<String>()
+    for (booking in futureAppointments) {
+        neededClientIds.add(booking.clientId)
+    }
+    for (reminder in visibleReminders) {
+        val booking = appointmentsById[reminder.appointmentId] ?: continue
+        val reminderClientId = reminderClientIdFromRequestKey(reminder.requestKey)
+        neededClientIds.add(reminderClientId ?: booking.clientId)
+    }
+    for (event in visibleEvents) {
+        val eventClientId = event.clientId?.takeIf { it.isNotBlank() }
+            ?: event.appointmentId?.let { appointmentsById[it]?.clientId }
+        if (eventClientId != null) {
+            neededClientIds.add(eventClientId)
+        }
+    }
+    return neededClientIds
+}
+
 /** Monta todo o estado de apresentação da tela de lembretes e histórico. */
 internal fun buildHistoryScreenModel(
     appointments: List<AppointmentEntity>,
@@ -236,23 +279,14 @@ internal fun buildHistoryScreenModel(
         .sortedByDescending { it.occurredAt }
         .take(MAX_VISIBLE_HISTORY_ITEMS)
 
-    val neededAppointmentIds = HashSet<String>(visibleReminders.size + visibleEvents.size)
-    for (reminder in visibleReminders) {
-        neededAppointmentIds.add(reminder.appointmentId)
-    }
-    for (event in visibleEvents) {
-        if (event.clientId.isNullOrBlank()) {
-            event.appointmentId?.let { neededAppointmentIds.add(it) }
-        }
-    }
+    val neededAppointmentIds = collectHistoryReferencedAppointmentIds(visibleReminders, visibleEvents)
 
-    val appointmentsByIdMap = if (neededAppointmentIds.isEmpty()) {
+    val appointmentsByIdMap: HashMap<String, AppointmentEntity>? = if (neededAppointmentIds.isEmpty()) {
         null
     } else {
-        HashMap<String, AppointmentEntity>(neededAppointmentIds.size * 2)
+        HashMap(neededAppointmentIds.size * 2)
     }
     val futureCandidates = ArrayList<AppointmentEntity>()
-    val neededClientIds = HashSet<String>()
 
     for (booking in appointments) {
         if (booking.id in neededAppointmentIds) {
@@ -260,22 +294,15 @@ internal fun buildHistoryScreenModel(
         }
         if (booking.status == "CONFIRMED" && booking.startsAtEpochMs > nowEpochMs) {
             futureCandidates.add(booking)
-            neededClientIds.add(booking.clientId)
         }
     }
 
-    for (reminder in visibleReminders) {
-        val booking = appointmentsByIdMap?.get(reminder.appointmentId) ?: continue
-        val reminderClientId = reminderClientIdFromRequestKey(reminder.requestKey)
-        neededClientIds.add(reminderClientId ?: booking.clientId)
-    }
-    for (event in visibleEvents) {
-        val eventClientId = event.clientId?.takeIf { it.isNotBlank() }
-            ?: event.appointmentId?.let { appointmentsByIdMap?.get(it)?.clientId }
-        if (eventClientId != null) {
-            neededClientIds.add(eventClientId)
-        }
-    }
+    val neededClientIds = collectHistoryReferencedClientIds(
+        visibleReminders = visibleReminders,
+        visibleEvents = visibleEvents,
+        appointmentsById = appointmentsByIdMap ?: emptyMap(),
+        futureAppointments = futureCandidates,
+    )
 
     val clientNamesById = if (neededClientIds.isEmpty()) {
         emptyMap()

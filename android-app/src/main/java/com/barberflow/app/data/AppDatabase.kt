@@ -338,6 +338,10 @@ data class ConversationSessionEntity(
     )
     suspend fun hasAnyBusinessData(): Int
     @Query("SELECT * FROM appointments ORDER BY startsAtEpochMs,id") fun appointments(): Flow<List<AppointmentEntity>>
+    @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND startsAtEpochMs > :now ORDER BY startsAtEpochMs,id")
+    suspend fun futureConfirmedAppointmentsStartingAfter(now: Long): List<AppointmentEntity>
+    @Query("SELECT * FROM appointments WHERE id IN (:ids)")
+    suspend fun appointmentsByIds(ids: List<String>): List<AppointmentEntity>
     @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY startsAtEpochMs,id")
     suspend fun confirmedAppointmentsOverlapping(start: Long, end: Long): List<AppointmentEntity>
     @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND endsAtEpochMs > :now ORDER BY startsAtEpochMs,id")
@@ -365,6 +369,8 @@ data class ConversationSessionEntity(
     @Query("DELETE FROM services WHERE id=:id") suspend fun deleteService(id: String)
     @Query("DELETE FROM professionals WHERE id=:id") suspend fun deleteProfessional(id: String)
     @Query("SELECT * FROM clients ORDER BY name,id") fun clients(): Flow<List<ClientEntity>>
+    @Query("SELECT * FROM clients WHERE id IN (:ids)")
+    suspend fun clientsByIds(ids: List<String>): List<ClientEntity>
     @Query("SELECT * FROM working_hours ORDER BY dayOfWeek,startMinute,id") fun workingHours(): Flow<List<WorkingHoursEntity>>
     @Query("SELECT * FROM working_hours ORDER BY dayOfWeek,startMinute,id") suspend fun allWorkingHours(): List<WorkingHoursEntity>
     @Query("SELECT * FROM time_blocks ORDER BY startsAtEpochMs,id") fun timeBlocks(): Flow<List<TimeBlockEntity>>
@@ -392,6 +398,8 @@ data class ConversationSessionEntity(
     @Insert suspend fun recordOperation(value: BookingOperationEntity)
     @Query("SELECT * FROM conversation_sessions WHERE conversationId=:id") suspend fun conversation(id: String): ConversationSessionEntity?
     @Query("SELECT * FROM conversation_sessions ORDER BY updatedAt DESC,conversationId") fun conversations(): Flow<List<ConversationSessionEntity>>
+    @Query("SELECT * FROM conversation_sessions WHERE step = 'HUMAN' ORDER BY updatedAt DESC,conversationId")
+    fun humanConversationsFlow(): Flow<List<ConversationSessionEntity>>
     @Query("SELECT * FROM conversation_sessions ORDER BY updatedAt DESC,conversationId") suspend fun allConversations(): List<ConversationSessionEntity>
     @Upsert suspend fun saveConversation(value: ConversationSessionEntity)
     @Upsert suspend fun saveConversations(values: List<ConversationSessionEntity>)

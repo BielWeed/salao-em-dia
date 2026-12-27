@@ -76,6 +76,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -160,7 +161,7 @@ internal class OperationalDataFlows(
             messagingBindings = { db.dao().messagingBindings() },
             settings = { db.dao().settings() },
             professionalServices = { db.dao().professionalServices() },
-            conversations = { db.dao().conversations() },
+            conversations = { db.dao().humanConversationsFlow() },
         )
     }
 }
@@ -252,7 +253,7 @@ internal fun OperationalApp(
     val conversationsOrNull: List<ConversationSessionEntity>? by remember(dataFlows, dbRetry) {
         val seq = retrySeq
         safeDatabaseFlow(
-            create = { dataFlows.conversations().onEach { conversationsFailed = false; retryAnswered = seq } },
+            create = { dataFlows.conversations().distinctUntilChanged().onEach { conversationsFailed = false; retryAnswered = seq } },
             onFailure = { conversationsFailed = true; retryAnswered = seq },
         )
     }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)

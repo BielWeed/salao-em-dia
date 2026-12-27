@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.room.invalidationTrackerFlow
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.AuditEventEntity
@@ -87,11 +88,14 @@ import com.barberflow.app.history.DEFAULT_REMINDER_LEAD_MINUTES
 import com.barberflow.app.history.HistoryEventModel
 import com.barberflow.app.history.HistoryScreenModel
 import com.barberflow.app.history.MAX_REMINDER_LEAD_MINUTES
+import com.barberflow.app.history.MAX_VISIBLE_HISTORY_ITEMS
 import com.barberflow.app.history.MIN_REMINDER_LEAD_MINUTES
 import com.barberflow.app.history.ReminderCardModel
 import com.barberflow.app.history.ReminderLeadOption
 import com.barberflow.app.history.ReminderStatusKind
 import com.barberflow.app.history.buildHistoryScreenModel
+import com.barberflow.app.history.collectHistoryReferencedAppointmentIds
+import com.barberflow.app.history.collectHistoryReferencedClientIds
 import com.barberflow.app.history.computeReminderDueEpochMs
 import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.estiloSemPartirPalavra
@@ -117,6 +121,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
@@ -131,6 +138,16 @@ private data class HistoryRawSnapshot(
     val emittedAtEpochMs: Long,
     val emittedSeq: Long,
 )
+
+private data class HistoryScopedSnapshot(
+    val reminders: List<ReminderEntity>,
+    val audit: List<AuditEventEntity>,
+    val zone: ZoneId,
+    val emittedAtEpochMs: Long,
+    val emittedSeq: Long,
+)
+
+private const val HISTORY_IN_QUERY_CHUNK_SIZE = 500
 
 private val EmptyHistoryScreenModel = HistoryScreenModel(
     reminders = emptyList(),
@@ -152,6 +169,12 @@ internal class HistoryDataFlows(
     val auditEvents: () -> Flow<List<AuditEventEntity>>,
     val clients: () -> Flow<List<ClientEntity>>,
     val settings: () -> Flow<BotSettingsEntity?>,
+    val tableInvalidations: (() -> Flow<Unit>)? = null,
+    val loadScoped: (suspend (
+        reminders: List<ReminderEntity>,
+        audit: List<AuditEventEntity>,
+        nowEpochMs: Long,
+    ) -> Pair<List<AppointmentEntity>, List<ClientEntity>>)? = null,
 ) {
     companion object {
         fun from(db: AppDatabase): HistoryDataFlows = HistoryDataFlows(
@@ -160,6 +183,48 @@ internal class HistoryDataFlows(
             auditEvents = { db.dao().auditEvents() },
             clients = { db.dao().clients() },
             settings = { db.dao().settings() },
+            tableInvalidations = {
+                db.invalidationTrackerFlow("appointments", "clients", emitInitialState = true)
+                    .conflate()
+                    .map { Unit }
+                    .flowOn(Dispatchers.IO)
+            },
+            loadScoped = { reminders, audit, nowEpochMs ->
+                withContext(Dispatchers.IO) {
+                    val dao = db.dao()
+                    val visibleReminders = reminders.take(MAX_VISIBLE_HISTORY_ITEMS)
+                    val visibleEvents = audit
+                        .sortedByDescending { it.occurredAt }
+                        .take(MAX_VISIBLE_HISTORY_ITEMS)
+                    val futureAppointments = dao.futureConfirmedAppointmentsStartingAfter(nowEpochMs)
+                    val futureById = futureAppointments.associateBy { it.id }
+                    val referencedIds = collectHistoryReferencedAppointmentIds(visibleReminders, visibleEvents)
+                        .filterNot { it in futureById }
+                    val referencedAppointments = if (referencedIds.isEmpty()) {
+                        emptyList()
+                    } else {
+                        referencedIds.distinct().chunked(HISTORY_IN_QUERY_CHUNK_SIZE).flatMap { chunk ->
+                            dao.appointmentsByIds(chunk)
+                        }
+                    }
+                    val scopedAppointments = (futureAppointments + referencedAppointments).distinctBy { it.id }
+                    val appointmentsById = scopedAppointments.associateBy { it.id }
+                    val neededClientIds = collectHistoryReferencedClientIds(
+                        visibleReminders = visibleReminders,
+                        visibleEvents = visibleEvents,
+                        appointmentsById = appointmentsById,
+                        futureAppointments = futureAppointments,
+                    )
+                    val scopedClients = if (neededClientIds.isEmpty()) {
+                        emptyList()
+                    } else {
+                        neededClientIds.distinct().chunked(HISTORY_IN_QUERY_CHUNK_SIZE).flatMap { chunk ->
+                            dao.clientsByIds(chunk)
+                        }
+                    }
+                    scopedAppointments to scopedClients
+                }
+            },
         )
     }
 }
@@ -223,42 +288,85 @@ internal fun OperationsHistoryPanel(
         model = null
         refreshNow()
         try {
-            combine(
-                dataFlows.appointments(),
-                dataFlows.displayReminders(),
-                dataFlows.auditEvents(),
-                dataFlows.clients(),
-                dataFlows.settings(),
-            ) { bookings, pending, history, people, settings ->
-                HistoryRawSnapshot(
-                    appointments = bookings,
-                    reminders = pending,
-                    audit = history,
-                    clients = people,
-                    zone = runCatching { ZoneId.of(settings?.timezone ?: "America/Sao_Paulo") }
-                        .getOrDefault(ZoneId.of("America/Sao_Paulo")),
-                    emittedAtEpochMs = System.currentTimeMillis(),
-                    emittedSeq = clockSeq.incrementAndGet(),
-                )
-            }
-                .combine(snapshotFlow { nowTick }) { raw, (tickNow, tickSeq) ->
-                    raw to if (raw.emittedSeq >= tickSeq) raw.emittedAtEpochMs else tickNow
+            val loadScoped = dataFlows.loadScoped
+            val tableInvalidations = dataFlows.tableInvalidations
+            if (loadScoped != null && tableInvalidations != null) {
+                combine(
+                    dataFlows.displayReminders(),
+                    dataFlows.auditEvents(),
+                    dataFlows.settings(),
+                    tableInvalidations(),
+                ) { pending, history, settings, _ ->
+                    HistoryScopedSnapshot(
+                        reminders = pending,
+                        audit = history,
+                        zone = runCatching { ZoneId.of(settings?.timezone ?: "America/Sao_Paulo") }
+                            .getOrDefault(ZoneId.of("America/Sao_Paulo")),
+                        emittedAtEpochMs = System.currentTimeMillis(),
+                        emittedSeq = clockSeq.incrementAndGet(),
+                    )
                 }
-                .collectLatest { (raw, effectiveNow) ->
-                    val computed = withContext(Dispatchers.Default) {
-                        buildHistoryScreenModel(
-                            appointments = raw.appointments,
-                            reminders = raw.reminders,
-                            audit = raw.audit,
-                            clients = raw.clients,
-                            nowEpochMs = effectiveNow,
-                            zone = raw.zone,
-                        )
+                    .combine(snapshotFlow { nowTick }) { raw, (tickNow, tickSeq) ->
+                        raw to if (raw.emittedSeq >= tickSeq) raw.emittedAtEpochMs else tickNow
                     }
-                    appointments = raw.appointments
-                    model = computed
-                    loading = false
+                    .collectLatest { (raw, effectiveNow) ->
+                        val (scopedAppointments, scopedClients) = loadScoped(
+                            raw.reminders,
+                            raw.audit,
+                            effectiveNow,
+                        )
+                        val computed = withContext(Dispatchers.Default) {
+                            buildHistoryScreenModel(
+                                appointments = scopedAppointments,
+                                reminders = raw.reminders,
+                                audit = raw.audit,
+                                clients = scopedClients,
+                                nowEpochMs = effectiveNow,
+                                zone = raw.zone,
+                            )
+                        }
+                        appointments = scopedAppointments
+                        model = computed
+                        loading = false
+                    }
+            } else {
+                combine(
+                    dataFlows.appointments(),
+                    dataFlows.displayReminders(),
+                    dataFlows.auditEvents(),
+                    dataFlows.clients(),
+                    dataFlows.settings(),
+                ) { bookings, pending, history, people, settings ->
+                    HistoryRawSnapshot(
+                        appointments = bookings,
+                        reminders = pending,
+                        audit = history,
+                        clients = people,
+                        zone = runCatching { ZoneId.of(settings?.timezone ?: "America/Sao_Paulo") }
+                            .getOrDefault(ZoneId.of("America/Sao_Paulo")),
+                        emittedAtEpochMs = System.currentTimeMillis(),
+                        emittedSeq = clockSeq.incrementAndGet(),
+                    )
                 }
+                    .combine(snapshotFlow { nowTick }) { raw, (tickNow, tickSeq) ->
+                        raw to if (raw.emittedSeq >= tickSeq) raw.emittedAtEpochMs else tickNow
+                    }
+                    .collectLatest { (raw, effectiveNow) ->
+                        val computed = withContext(Dispatchers.Default) {
+                            buildHistoryScreenModel(
+                                appointments = raw.appointments,
+                                reminders = raw.reminders,
+                                audit = raw.audit,
+                                clients = raw.clients,
+                                nowEpochMs = effectiveNow,
+                                zone = raw.zone,
+                            )
+                        }
+                        appointments = raw.appointments
+                        model = computed
+                        loading = false
+                    }
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
