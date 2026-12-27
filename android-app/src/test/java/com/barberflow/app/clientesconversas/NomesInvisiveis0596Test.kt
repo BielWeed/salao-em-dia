@@ -73,10 +73,10 @@ class NomesInvisiveis0596Test : ClientesSheetHarness() {
     }
 
     @Test
-    fun `editing only phone preserves legacy client with nbsp name`() {
+    fun `editing only phone preserves legacy client with zwsp name`() {
         val legado = ClientEntity(
-            id = "c-legado-nbsp",
-            name = "\u00A0",
+            id = "c-legado-zwsp",
+            name = "\u200B",
             phone = "",
             source = "whatsapp",
             nameConfirmed = true,
@@ -86,23 +86,23 @@ class NomesInvisiveis0596Test : ClientesSheetHarness() {
         digitar(ClientesTextos.CAMPO_TELEFONE, "(34) 99123-4567")
         clicar(ClientesTextos.SALVAR_CLIENTE)
         esperar("o telefone mudou") { clienteNoBanco(legado.id)?.phone == "(34) 99123-4567" }
-        assertEquals("\u00A0", clienteNoBanco(legado.id)?.name)
+        assertEquals("\u200B", clienteNoBanco(legado.id)?.name)
         esperar("a folha fechou") { !aberta }
     }
 
     @Test
     fun `editing legacy client name to another invisible mark is rejected`() {
         val legado = ClientEntity(
-            id = "c-legado-nbsp-edit",
-            name = "\u00A0",
+            id = "c-legado-zwsp-edit",
+            name = "\u200B",
             phone = "(34) 99123-4567",
         )
         semear(listOf(legado))
         abrir(legado)
-        digitar(ClientesTextos.CAMPO_NOME, "\u200B")
+        digitar(ClientesTextos.CAMPO_NOME, "\u200E")
         clicar(ClientesTextos.SALVAR_CLIENTE)
         mostra(ClientesTextos.INFORME_NOME)
-        assertEquals("\u00A0", clienteNoBanco(legado.id)?.name)
+        assertEquals("\u200B", clienteNoBanco(legado.id)?.name)
         assertTrue(aberta)
     }
 
