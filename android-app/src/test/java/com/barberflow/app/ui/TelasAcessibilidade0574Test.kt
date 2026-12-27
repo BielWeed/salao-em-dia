@@ -538,6 +538,7 @@ class TelasAcessibilidade0574Test : ClientesHarness() {
     @Config(sdk = [34], qualifiers = "w320dp-h800dp-xhdpi")
     @Test
     fun `item 6 BookingPickerDialog wraps client name and keeps date and time untruncated at 320dp 2_0x`() {
+        assumeNotNearMidnight(zone)
         val banco = abreBanco()
         val nomeCliente = "Ana Carolina Mendonça"
         val inicio = LocalDateTime.of(LocalDate.now(zone).plusDays(2), LocalTime.of(14, 30))

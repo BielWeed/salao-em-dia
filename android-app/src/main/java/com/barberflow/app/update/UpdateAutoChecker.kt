@@ -185,7 +185,7 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
             } else {
                 editor.putLong(KEY_LAST_BACKGROUND_FAILURE_MS, timestampMs)
             }
-            editor.apply()
+            editor.commit()
         }
     }
 
@@ -312,7 +312,7 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         } else {
             editor.putString(KEY_LAST_BACKGROUND_DIAGNOSTIC, diagnostic.take(MAX_DIAGNOSTIC_LENGTH))
         }
-        editor.apply()
+        editor.commit()
     }
 
     companion object {

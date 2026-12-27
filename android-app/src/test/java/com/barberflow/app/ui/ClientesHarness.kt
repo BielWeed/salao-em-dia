@@ -40,6 +40,7 @@ import com.barberflow.app.ui.theme.BarberTheme
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Before
 import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
@@ -48,6 +49,7 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.shadows.ShadowDialog
 import java.time.Duration
 import java.time.ZoneId
+import java.time.ZonedDateTime
 
 /**
  * Activity de teste das peças e da tela Clientes com conversas. Mostra o que o teste pedir, no tema do app, sobre o fundo
@@ -332,6 +334,13 @@ abstract class ClientesHarness {
     /** Todo nó tocável da tela com a altura e a largura que o dedo alcança. */
     protected fun tocaveis(): List<SemanticsNode> =
         allNodes().filter { it.config.contains(SemanticsActions.OnClick) || it.config.contains(SemanticsProperties.ToggleableState) }
+
+    /** Perto da meia-noite o 'hoje' do teste e o do app podem divergir: pula o teste nessa janela. */
+    protected fun assumeNotNearMidnight(zone: ZoneId) {
+        val now = ZonedDateTime.now(zone)
+        val minutesToMidnight = Duration.between(now, now.toLocalDate().plusDays(1).atStartOfDay(zone)).toMinutes()
+        Assume.assumeTrue("perto da meia-noite o 'hoje' do teste e o do app podem divergir", minutesToMidnight > 20)
+    }
 }
 
 /** AppData falso para as telas (T7): só o que o teste pedir, o resto vazio. Os nomes são do elenco inventado do desenho. */

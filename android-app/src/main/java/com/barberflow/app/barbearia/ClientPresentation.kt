@@ -616,11 +616,12 @@ internal fun buildClientStatuses(
     if (appointments.isEmpty()) return emptyMap()
     val today = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
     val todayStartMs = today.atStartOfDay(zone).toInstant().toEpochMilli()
-    val tomorrowStartMs = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    // +2 dias no limite superior cobre zonas IANA com fall-back cruzando meia-noite para trás.
+    val todayWindowEndMs = today.plusDays(2).atStartOfDay(zone).toInstant().toEpochMilli()
     return appointments
         .filter { it.status == STATUS_CONFIRMED }
         .groupBy { it.clientId }
-        .mapValues { (_, list) -> summarizeClientStatus(list, nowEpochMs, zone, today, todayStartMs, tomorrowStartMs) }
+        .mapValues { (_, list) -> summarizeClientStatus(list, nowEpochMs, zone, today, todayStartMs, todayWindowEndMs) }
 }
 
 private fun summarizeClientStatus(
@@ -629,7 +630,7 @@ private fun summarizeClientStatus(
     zone: ZoneId,
     today: LocalDate = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate(),
     todayStartMs: Long = today.atStartOfDay(zone).toInstant().toEpochMilli(),
-    tomorrowStartMs: Long = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(),
+    todayWindowEndMs: Long = today.plusDays(2).atStartOfDay(zone).toInstant().toEpochMilli(),
 ): ClientStatusLabel {
     if (confirmed.isEmpty()) return EMPTY_CLIENT_STATUS
 
@@ -639,22 +640,27 @@ private fun summarizeClientStatus(
 
     for (appointment in confirmed) {
         val start = appointment.startsAtEpochMs
-        // Limites do dia em vez de converter o fuso de cada horário antigo.
+        // Limites amplos (+2 dias) evitam converter o fuso de horários antigos ou muito distantes,
+        // e o filtro por toLocalDate() impede classificar fall-back pós-meia-noite do dia anterior como hoje.
         if (start < todayStartMs) continue
-        if (start < tomorrowStartMs) {
-            if (start >= nowEpochMs) {
-                if (firstTodayUpcomingMs == null || start < firstTodayUpcomingMs) {
-                    firstTodayUpcomingMs = start
+        if (start < todayWindowEndMs) {
+            val startDate = Instant.ofEpochMilli(start).atZone(zone).toLocalDate()
+            if (startDate.isBefore(today)) continue
+            if (startDate == today) {
+                if (start >= nowEpochMs) {
+                    if (firstTodayUpcomingMs == null || start < firstTodayUpcomingMs) {
+                        firstTodayUpcomingMs = start
+                    }
+                } else {
+                    if (lastTodayPastMs == null || start > lastTodayPastMs) {
+                        lastTodayPastMs = start
+                    }
                 }
-            } else {
-                if (lastTodayPastMs == null || start > lastTodayPastMs) {
-                    lastTodayPastMs = start
-                }
+                continue
             }
-        } else {
-            if (nextFutureMs == null || start < nextFutureMs) {
-                nextFutureMs = start
-            }
+        }
+        if (nextFutureMs == null || start < nextFutureMs) {
+            nextFutureMs = start
         }
     }
 

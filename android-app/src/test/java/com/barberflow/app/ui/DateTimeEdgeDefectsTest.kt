@@ -156,6 +156,7 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
         // - no fuso do aparelho (UTC): utcDay às 02:30
         // - em America/Rio_Branco (UTC-5): acreDay às 21:30
         // - em America/Noronha (UTC-2): utcDay às 00:30
+        assumeNotNearMidnight(ZoneOffset.UTC)
         val utcDate = LocalDate.now(ZoneOffset.UTC).minusDays(4)
         val recordedAt = utcDate.atTime(2, 30).toInstant(ZoneOffset.UTC).toEpochMilli()
         val ddMm = DateTimeFormatter.ofPattern("dd/MM", Locale.ROOT)

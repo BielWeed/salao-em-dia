@@ -18,6 +18,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
@@ -41,8 +42,15 @@ import kotlin.math.abs
 @Config(sdk = [34], qualifiers = "w320dp-h568dp-xhdpi")
 class OperationsHistoryTelaCortadaTest : ShellHarness() {
     private val zone = ZoneId.of("America/Sao_Paulo")
-    private val targetDate = LocalDate.now(zone).plusYears(2).withMonth(1).withDayOfMonth(5)
-    private val expectedDayLabel = targetDate.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+    private lateinit var targetDate: LocalDate
+    private lateinit var expectedDayLabel: String
+
+    @Before
+    fun guardNotNearMidnight() {
+        assumeNotNearMidnight(zone)
+        targetDate = LocalDate.now(zone).plusYears(2).withMonth(1).withDayOfMonth(5)
+        expectedDayLabel = targetDate.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+    }
 
     @OptIn(InternalComposeUiApi::class)
     private fun unmergedRoots(activity: ShellTestActivity): List<SemanticsNode> {

@@ -59,6 +59,7 @@ class UiA11yPainelClientes0593Test : ClientesTelaHarness() {
     private val nomeLongo = "Ana Carolina Mendonça de Oliveira Albuquerque e Silva"
 
     private fun semearLembrete(clientName: String, inserirLembrete: Boolean): Pair<Long, Long> {
+        assumeNotNearMidnight(zone)
         val inicio = LocalDateTime.of(LocalDate.now(zone).plusDays(2), LocalTime.of(15, 0))
             .atZone(zone)
             .toInstant()

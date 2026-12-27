@@ -758,9 +758,9 @@ class SettingsPanelDefectsTest : ShellHarness() {
     @Test
     fun `example conversation dialog uses the salon timezone from bot settings instead of system default`() {
         val systemZone = ZoneId.systemDefault()
+        assumeNotNearMidnight(systemZone)
         val otherZone = listOf(ZoneId.of("Pacific/Kiritimati"), ZoneId.of("Etc/GMT+12"))
             .first { LocalDate.now(it) != LocalDate.now(systemZone) }
-        assumeNotNearMidnight(systemZone)
         assumeNotNearMidnight(otherZone)
         val formatter = DateTimeFormatter.ofPattern("dd/MM")
         val expectedTomorrow = LocalDate.now(otherZone).plusDays(1).format(formatter)
