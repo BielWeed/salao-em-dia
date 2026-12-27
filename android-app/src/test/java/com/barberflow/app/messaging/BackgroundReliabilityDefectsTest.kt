@@ -837,7 +837,8 @@ class BackgroundReliabilityDefectsTest {
             1,
             keepAliveSource.windowed(rawPattern.length).count { it == rawPattern },
         )
-        assertTrue(keepAliveSource.contains("val shouldRun = robotShouldRunForPause(settings)"))
+        assertTrue(keepAliveSource.contains("robotShouldRunForPause(settings)"))
+        assertTrue(keepAliveSource.contains("val shouldRun = !settings.pausedAsStored || hourlyPause"))
         assertFalse(
             "RobotWatchdog não pode repetir leitura dupla de pausa fora de underOperationalLock",
             watchdogSource.contains(rawPattern),

@@ -535,6 +535,7 @@ class WhatsAppNotificationReliability0587Test {
             val service = controller.get()
             service.databaseProvider = { memoryDb }
             service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
             service.activeNotificationsProvider = { emptyArray() }
             service.onListenerConnected()
 
@@ -624,6 +625,7 @@ class WhatsAppNotificationReliability0587Test {
             val service = controller.get()
             service.databaseProvider = { memoryDb }
             service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
             service.activeNotificationsProvider = { emptyArray() }
             service.onListenerConnected()
 
@@ -745,11 +747,13 @@ class WhatsAppNotificationReliability0587Test {
             val service = controller.get()
             service.databaseProvider = { memoryDb }
             service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
             service.activeNotificationsProvider = { emptyArray() }
             service.onListenerConnected()
 
             val postedBatch2 = AtomicBoolean(false)
             val sawBatch2ClaimPending = AtomicBoolean(false)
+            val claimedReads = AtomicInteger(0)
             val currentTray = java.util.concurrent.atomic.AtomicReference(arrayOf(sbn1))
             service.activeNotificationsProvider = {
                 val (state, attempts) = memoryDb.openHelper.readableDatabase
@@ -757,7 +761,11 @@ class WhatsAppNotificationReliability0587Test {
                     .use { cursor ->
                         if (cursor.moveToFirst()) cursor.getString(0) to cursor.getInt(1) else "" to 0
                     }
-                if (state == "UNCERTAIN" && attempts == 1 && postedBatch2.compareAndSet(false, true)) {
+                // 1ª leitura após claim é deferGate (recebe sbn1); a 2ª é OperationalAndroidAdapter.send()
+                // para exercitar de fato SendResult.Unavailable("Notificação atualizada").
+                if (state == "UNCERTAIN" && attempts == 1 && claimedReads.incrementAndGet() == 2 &&
+                    postedBatch2.compareAndSet(false, true)
+                ) {
                     currentTray.set(arrayOf(sbn2))
                     // Coloca batch2 em waiting[chatId] e faz adapter.send devolver "Notificação atualizada".
                     service.onNotificationPosted(sbn2)
@@ -773,6 +781,7 @@ class WhatsAppNotificationReliability0587Test {
             waitUntil("batch2 reivindicar a confirmação PENDING sem cancelamento prematuro", timeoutMs = 15_000L) {
                 sawBatch2ClaimPending.get() || dao.outboxMessage(outboxId)?.let { it.state == "CANCELLED" && it.attempts == 1 } == true
             }
+            assertTrue("batch2 deve ter sido disparado na leitura de adapter.send()", postedBatch2.get())
             assertTrue("batch1 não pode cancelar confirmação PENDING em corrida de Notificação atualizada", sawBatch2ClaimPending.get())
         } finally {
             controller.destroy()

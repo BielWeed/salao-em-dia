@@ -295,7 +295,17 @@ class ContatosImportacaoIndiceTest {
             contatosBloqTel.forEach { add(it to MarcaContato(TipoEscolha.BLOQUEAR)) }
             contatosMarcados.forEach { add(it to MarcaContato(TipoEscolha.BLOQUEAR)) }
         }
-        val escolhas = daTela(agenda, *marcas.toTypedArray())
+        // Marcadores adicionados após a tela montar a lista ainda chegam em gravar() (escolhasValidas já os teria descartado).
+        val baseEscolhas = daTela(agenda, *marcas.toTypedArray())
+        val listaAgora = reconhecerContatos(agenda, clientes.allClients(), clientes.allMessagingBindings(), truncado = false)
+        val chavesMarcados = contatosMarcados.mapTo(HashSet()) { it.chave }
+        val escolhasMarcados = listaAgora
+            .filter { it.chave in chavesMarcados }
+            .map { EscolhaContato(it, TipoEscolha.BLOQUEAR, null) }
+        val escolhas = ContatosEscolhas(
+            escolhas = baseEscolhas.escolhas + escolhasMarcados,
+            completarTelefone = baseEscolhas.completarTelefone,
+        )
         fonte.leitura = LeituraContatos.Lidos(agenda, truncado = false)
 
         val recibo = (importacao.gravar(escolhas) as ResultadoGravacao.Gravado).recibo

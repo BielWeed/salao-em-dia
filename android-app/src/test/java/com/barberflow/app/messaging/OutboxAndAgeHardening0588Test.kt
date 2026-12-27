@@ -273,7 +273,7 @@ class OutboxAndAgeHardening0588Test {
         val row2 = requireNotNull(db.dao().outboxMessage("ob-2"))
         assertEquals("PENDING", row2.state)
         assertEquals("piscada de rebind na 3ª tentativa não pode virar FAILED", 2, row2.attempts)
-        assertTrue(shadowOf(context).broadcastIntents.isEmpty())
+        assertTrue(shadowOf(context as android.app.Application).broadcastIntents.isEmpty())
     }
 
     @Test
@@ -451,7 +451,7 @@ class OutboxAndAgeHardening0588Test {
             assertTrue("active == null deve registrar diagnóstico via onUnreadable", sawUnreadableDiag.get())
             assertEquals("SENT", row.state)
             assertEquals("attempts deve permanecer 1 após unclaim da piscada + envio real", 1, row.attempts)
-            assertEquals(1, shadowOf(context).broadcastIntents.size)
+            assertEquals(1, shadowOf(context as android.app.Application).broadcastIntents.size)
         } finally {
             safetyPrefs.unregisterOnSharedPreferenceChangeListener(diagListener)
             controller.destroy()
@@ -522,7 +522,7 @@ class OutboxAndAgeHardening0588Test {
             assertTrue("piscada em extraPermitted precisa ter ocorrido", blinkedInExtra.get())
             assertEquals("SENT", row.state)
             assertEquals(1, row.attempts)
-            assertEquals(1, shadowOf(context).broadcastIntents.size)
+            assertEquals(1, shadowOf(context as android.app.Application).broadcastIntents.size)
         } finally {
             controller.destroy()
             keysDir.deleteRecursively()
@@ -569,7 +569,7 @@ class OutboxAndAgeHardening0588Test {
         val row = requireNotNull(db.dao().outboxMessage("ob-cancel-auth"))
         assertEquals("PENDING", row.state)
         assertEquals(0, row.attempts)
-        assertTrue(shadowOf(context).broadcastIntents.isEmpty())
+        assertTrue(shadowOf(context as android.app.Application).broadcastIntents.isEmpty())
     }
 
     @Test(timeout = 15_000)
@@ -681,7 +681,7 @@ class OutboxAndAgeHardening0588Test {
         dispatchJob.join()
 
         assertNotNull(cancelledRef.get())
-        assertEquals(1, shadowOf(context).broadcastIntents.size)
+        assertEquals(1, shadowOf(context as android.app.Application).broadcastIntents.size)
         val row = requireNotNull(db.dao().outboxMessage("ob-cancel-started"))
         assertEquals("após PendingIntent.send() iniciar sem retorno confirmado deve manter UNCERTAIN", "UNCERTAIN", row.state)
         assertEquals(1, row.attempts)
@@ -788,7 +788,7 @@ class OutboxAndAgeHardening0588Test {
         assertEquals(noticeBody, notice.body)
         assertEquals("PENDING", partner.state)
         assertEquals(0, partner.attempts)
-        assertTrue(shadowOf(context).broadcastIntents.isEmpty())
+        assertTrue(shadowOf(context as android.app.Application).broadcastIntents.isEmpty())
     }
 
     // ---------- f8c3d5c3: CancellationException no finally nunca esconde falha fatal do Room ----------
@@ -893,7 +893,7 @@ class OutboxAndAgeHardening0588Test {
             val adapter = OperationalAndroidAdapter(context, bad, sbn.key, { sbn }, { 7L }, { true }, { it() }, now = { 2_000L })
             assertEquals(SendResult.Unavailable("Evento fora do prazo"), adapter.send(bad.identityHash, "Oi"))
         }
-        assertTrue(shadowOf(context).broadcastIntents.isEmpty())
+        assertTrue(shadowOf(context as android.app.Application).broadcastIntents.isEmpty())
     }
 
     // ---------- #4: rejeitar @g.us, @broadcast e @newsletter ----------
