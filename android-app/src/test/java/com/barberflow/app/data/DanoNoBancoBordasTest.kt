@@ -610,12 +610,15 @@ class DanoNoBancoBordasTest {
         val reabriu = AtomicInteger(0)
         val probeConcluiu = AtomicBoolean(false)
         val valorNaOutraThread = AtomicReference<DanoNoBanco?>(vista)
+        val recuperacaoNaOutraThread = AtomicReference<DanoNoBanco?>(vista)
         val erroNaOutraThread = AtomicReference<Throwable?>(null)
         BancoDanificado.reabrirApp = {
             reabriu.incrementAndGet()
             val probe = Thread {
                 try {
                     valorNaOutraThread.set(BancoDanificado.observar(context).value)
+                    // Adquire BancoDanificado.trava de fato (observar() sai no fast-path apos inicializado).
+                    recuperacaoNaOutraThread.set(BancoDanificado.recuperacaoEmCurso(context))
                     probeConcluiu.set(true)
                 } catch (t: Throwable) {
                     erroNaOutraThread.set(t)
@@ -630,7 +633,8 @@ class DanoNoBancoBordasTest {
 
         assertEquals(1, reabriu.get())
         assertNull(erroNaOutraThread.get())
-        assertTrue("observar(context) em outra thread nao pode bloquear esperando trava durante reabrirApp", probeConcluiu.get())
+        assertTrue("recuperacaoEmCurso(context) em outra thread nao pode bloquear esperando trava durante reabrirApp", probeConcluiu.get())
+        assertNull("marca ja foi limpa antes de reabrirApp executar", recuperacaoNaOutraThread.get())
         assertEquals("estado deve permanecer preenchido durante reabrirApp", vista, valorNaOutraThread.get())
         assertNull(marca.getString("arquivo", null))
         assertNull(BancoDanificado.observar(context).value)

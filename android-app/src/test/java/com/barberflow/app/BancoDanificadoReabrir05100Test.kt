@@ -438,4 +438,36 @@ class BancoDanificadoReabrir05100Test {
         assertTrue(BancoDanificado.temRecuperacaoEmCurso(context, vistaSemHora))
         assertFalse(BancoDanificado.temRecuperacaoEmCurso(context, vistaSemHora.copy(hora = 1L)))
     }
+
+    @Test(timeout = 30_000)
+    fun `temRecuperacaoEmCurso retorna false sem excecao para tipos invalidos`() {
+        val vista = DanoNoBanco(15_000L, "barber-flow.db.danificado-15000")
+
+        assertTrue(
+            marca.edit().clear()
+                .putInt("arquivo", 123)
+                .putLong("hora", vista.hora)
+                .putBoolean("recuperacao_em_curso", true)
+                .commit(),
+        )
+        assertFalse(BancoDanificado.temRecuperacaoEmCurso(context, vista))
+
+        assertTrue(
+            marca.edit().clear()
+                .putString("arquivo", vista.arquivo)
+                .putString("hora", "15000")
+                .putBoolean("recuperacao_em_curso", true)
+                .commit(),
+        )
+        assertFalse(BancoDanificado.temRecuperacaoEmCurso(context, vista))
+
+        assertTrue(
+            marca.edit().clear()
+                .putString("arquivo", vista.arquivo)
+                .putLong("hora", vista.hora)
+                .putString("recuperacao_em_curso", "true")
+                .commit(),
+        )
+        assertFalse(BancoDanificado.temRecuperacaoEmCurso(context, vista))
+    }
 }
