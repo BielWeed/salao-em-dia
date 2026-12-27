@@ -4,8 +4,27 @@ import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import java.util.concurrent.atomic.AtomicLong
 
 internal const val ESPERA_MUDANCA_LUGAR_MS = 500L
+internal const val DOUBLE_TAP_GUARD_MS = 800L
+
+/**
+ * Guarda leve contra duplo-toque rápido usando um relógio monotônico em ms.
+ * O estado inicial `< 0L` garante que o primeiro toque sempre passe mesmo quando
+ * o relógio começa em `0L` (ex.: Robolectric).
+ */
+internal fun tryAcquireTapWindow(
+    lastTapMs: AtomicLong,
+    nowMs: Long,
+    windowMs: Long = DOUBLE_TAP_GUARD_MS,
+): Boolean {
+    while (true) {
+        val prev = lastTapMs.get()
+        if (prev >= 0L && nowMs >= prev && nowMs - prev < windowMs) return false
+        if (lastTapMs.compareAndSet(prev, nowMs)) return true
+    }
+}
 
 /**
  * Evita que o segundo toque de um toque duplo acerte a linha que acabou de subir para o lugar da anterior.

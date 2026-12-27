@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,6 +38,7 @@ import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.operationalExecute
 import com.barberflow.app.ui.rememberFilePickerGuard
 import com.barberflow.app.ui.runInsideOverlay
+import com.barberflow.app.ui.tryAcquireTapWindow
 import com.barberflow.app.ui.updateScreenAfterSave
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +46,7 @@ import kotlinx.coroutines.withContext
 import java.io.OutputStream
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 internal suspend fun <T> acknowledgeUncertainAndWarnings(
     db: AppDatabase,
@@ -69,6 +72,9 @@ internal suspend fun writeDiagnosticJsonToUri(
     report
 }
 
+internal fun shouldRefreshAfterHostBusy(previousBusy: Boolean?, currentBusy: Boolean): Boolean =
+    previousBusy == true && !currentBusy
+
 @Composable
 fun HealthPanel(
     db: AppDatabase,
@@ -93,6 +99,9 @@ fun HealthPanel(
     var lastRefreshedZoneId by rememberSaveable { mutableStateOf<String?>(null) }
     var unrestrictedBattery by remember { mutableStateOf<Boolean?>(null) }
     var diaryLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var previousHostBusy by remember { mutableStateOf<Boolean?>(null) }
+    var hostBusyReloadKey by remember { mutableIntStateOf(0) }
+    val batteryTapGuard = remember { AtomicLong(-1L) }
     val acknowledgeInFlight = remember { AtomicBoolean(false) }
     val acknowledgeRunner = hostExecute ?: remember(scope) {
         operationalExecute(
@@ -110,7 +119,13 @@ fun HealthPanel(
             NotificationManagerCompat.getEnabledListenerPackages(targetContext).contains(targetContext.packageName),
             activation.view().automationAllowed, Build.VERSION.SDK_INT, BuildConfig.VERSION_CODE))
     }
-    LaunchedEffect(refresh, externalRefreshKey, zone) {
+    LaunchedEffect(hostBusy) {
+        if (shouldRefreshAfterHostBusy(previousHostBusy, hostBusy)) {
+            hostBusyReloadKey++
+        }
+        previousHostBusy = hostBusy
+    }
+    LaunchedEffect(refresh, externalRefreshKey, zone, hostBusyReloadKey) {
         val currentZoneId = zone.id
         val isNewTrigger = lastRefreshedRefresh != refresh ||
             lastRefreshedExternalKey != externalRefreshKey ||
@@ -330,9 +345,11 @@ fun HealthPanel(
             onClick = { if (!loading && !hostBusy) refresh++ },
         ) { Text("Atualizar diagnóstico") }
         OutlinedButton(onClick = {
-            if (!openBatterySettingsFromHealth(context)) {
-                feedback = "Não foi possível abrir as configurações de bateria. Abra Configurações › Apps › Salão em Dia."
-                feedbackIsError = true
+            if (tryAcquireTapWindow(batteryTapGuard, SystemClock.elapsedRealtime())) {
+                if (!openBatterySettingsFromHealth(context)) {
+                    feedback = "Não foi possível abrir as configurações de bateria. Abra Configurações › Apps › Salão em Dia."
+                    feedbackIsError = true
+                }
             }
         }) { Text("Conferir configurações de bateria") }
         Text("O arquivo de suporte contém versões, permissões e contagens. Não contém nomes, telefones, mensagens, identificadores ou tokens. Ele é diferente da exportação completa de dados, em Instalação › Cópia de segurança.")

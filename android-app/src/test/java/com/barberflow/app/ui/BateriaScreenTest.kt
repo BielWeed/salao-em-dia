@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -41,6 +42,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.Duration
 
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
@@ -161,6 +163,7 @@ class BateriaScreenTest : ShellHarness() {
                 throw SecurityException("ROM bloqueou todas as telas de configuração")
             }
 
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(DOUBLE_TAP_GUARD_MS))
             activity.click("Conferir configurações de bateria")
             assertFalse(activity.isFinishing)
             assertEquals(2, tried.size)

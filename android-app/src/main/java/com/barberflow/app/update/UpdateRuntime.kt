@@ -3,6 +3,7 @@ package com.barberflow.app.update
 import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,6 +51,7 @@ object UpdateRuntime {
 
     private val startupCleanupDone = AtomicBoolean(false)
     private val downloadActive = AtomicBoolean(false)
+    private val permissionSettingsLaunchInFlight = AtomicBoolean(false)
 
     /**
      * `issuedAt` do manifesto que trouxe cada oferta que este processo já viu, por `versionCode` (caça K4a). O cache guarda UMA versão
@@ -72,7 +74,13 @@ object UpdateRuntime {
     private var pendingConfirmIntent: Intent? = null
     private var pendingConfirmForResume: Boolean = false
     private var pendingReceiverLaunchEpoch: Long? = null
+    private var confirmationLaunchInFlight: Boolean = false
+    private var lastConfirmationLaunchSessionId: Int = -1
+    private var lastConfirmationLaunchAtMs: Long = -1L
     private var awaitingPermissionSettingsReturn: Boolean = false
+
+    /** Janela curta para bloquear duplo-toque em "Tentar de novo" sem abandonar a sessão ativa. */
+    internal const val CONFIRM_LAUNCH_COOLDOWN_MS: Long = 1_000L
 
     /** Tempo máximo após abrir Ajustes para continuar a atualização sozinho se o Android 11+ encerrou o processo. */
     internal const val PERMISSION_RETURN_TIMEOUT_MS: Long = 10L * 60L * 1_000L
@@ -137,6 +145,9 @@ object UpdateRuntime {
 
     @Volatile
     internal var clockMillis: () -> Long = System::currentTimeMillis
+
+    @Volatile
+    internal var elapsedClock: () -> Long = SystemClock::elapsedRealtime
 
     @Volatile
     internal var installedVersionCodeProvider: () -> Int = { BuildConfig.VERSION_CODE }
@@ -1137,58 +1148,68 @@ object UpdateRuntime {
 
     fun openPermissionSettings(context: Context) {
         if (!selfUpdateEnabled()) return
-        val appContext = context.applicationContext ?: context
-        lastAppContext = appContext
-        val current = preparePermissionSettings(appContext) ?: return
-        val opened = try {
-            permissionSettingsOpener(context)
-        } catch (error: Throwable) {
-            rollbackPermissionSettings(appContext)
-            throw error
-        }
-        if (!opened) {
-            failPermissionSettingsUnavailable(appContext, current.update)
+        if (!permissionSettingsLaunchInFlight.compareAndSet(false, true)) return
+        try {
+            val appContext = context.applicationContext ?: context
+            lastAppContext = appContext
+            val current = preparePermissionSettings(appContext) ?: return
+            val opened = try {
+                permissionSettingsOpener(context)
+            } catch (error: Throwable) {
+                rollbackPermissionSettings(appContext)
+                throw error
+            }
+            if (!opened) {
+                failPermissionSettingsUnavailable(appContext, current.update)
+            }
+        } finally {
+            permissionSettingsLaunchInFlight.set(false)
         }
     }
 
     internal suspend fun openPermissionSettingsFromUi(context: Context) {
         if (!selfUpdateEnabled()) return
-        val appContext = context.applicationContext ?: context
-        val prepared = AtomicReference<UpdateCheckState.NeedsPermission?>(null)
-        val openerInvoked = AtomicBoolean(false)
+        if (!permissionSettingsLaunchInFlight.compareAndSet(false, true)) return
         try {
-            withContext(Dispatchers.IO) {
-                lastAppContext = appContext
-                preparePermissionSettings(appContext)?.also { prepared.set(it) }
-            }
-            val current = prepared.get() ?: return
-            val opened = withContext(Dispatchers.Main.immediate) {
-                openerInvoked.set(true)
-                permissionSettingsOpener(context)
-            }
-            if (!opened) {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    failPermissionSettingsUnavailable(appContext, current.update)
+            val appContext = context.applicationContext ?: context
+            val prepared = AtomicReference<UpdateCheckState.NeedsPermission?>(null)
+            val openerInvoked = AtomicBoolean(false)
+            try {
+                withContext(Dispatchers.IO) {
+                    lastAppContext = appContext
+                    preparePermissionSettings(appContext)?.also { prepared.set(it) }
                 }
-            }
-        } catch (cancelled: CancellationException) {
-            if (prepared.get() != null && !openerInvoked.get()) {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    rollbackPermissionSettings(appContext)
+                val current = prepared.get() ?: return
+                val opened = withContext(Dispatchers.Main.immediate) {
+                    openerInvoked.set(true)
+                    permissionSettingsOpener(context)
                 }
-            }
-            throw cancelled
-        } catch (error: Throwable) {
-            if (prepared.get() != null) {
-                try {
+                if (!opened) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        failPermissionSettingsUnavailable(appContext, current.update)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                if (prepared.get() != null && !openerInvoked.get()) {
                     withContext(NonCancellable + Dispatchers.IO) {
                         rollbackPermissionSettings(appContext)
                     }
-                } catch (cancelled: CancellationException) {
-                    if (error !== cancelled) error.addSuppressed(cancelled)
                 }
+                throw cancelled
+            } catch (error: Throwable) {
+                if (prepared.get() != null) {
+                    try {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            rollbackPermissionSettings(appContext)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        if (error !== cancelled) error.addSuppressed(cancelled)
+                    }
+                }
+                throw error
             }
-            throw error
+        } finally {
+            permissionSettingsLaunchInFlight.set(false)
         }
     }
 
@@ -1415,7 +1436,12 @@ object UpdateRuntime {
         if (!selfUpdateEnabled()) return
         val pendingConfirm = synchronized(scopeLock) { onSecondaryActionLocked(context) }
         if (pendingConfirm != null) {
-            launchStoredConfirmation(context, pendingConfirm.first, pendingConfirm.second)
+            var launched = false
+            try {
+                launched = launchStoredConfirmation(context, pendingConfirm.first, pendingConfirm.second)
+            } finally {
+                finishConfirmationLaunch(pendingConfirm.second, resetCooldown = !launched)
+            }
         }
     }
 
@@ -1423,6 +1449,7 @@ object UpdateRuntime {
         if (!selfUpdateEnabled()) return
         val consumed = AtomicReference<Pair<Intent, Int>?>(null)
         val attempted = AtomicBoolean(false)
+        val launchedOk = AtomicBoolean(false)
         try {
             withContext(Dispatchers.IO) {
                 synchronized(scopeLock) {
@@ -1430,12 +1457,14 @@ object UpdateRuntime {
                 }
             }
             val pendingConfirm = consumed.get() ?: return
-            launchConfirmationFromUi(
-                context = context,
-                confirmIntent = pendingConfirm.first,
-                confirmSessionId = pendingConfirm.second,
-                expectedEpoch = null,
-                attempted = attempted,
+            launchedOk.set(
+                launchConfirmationFromUi(
+                    context = context,
+                    confirmIntent = pendingConfirm.first,
+                    confirmSessionId = pendingConfirm.second,
+                    expectedEpoch = null,
+                    attempted = attempted,
+                ),
             )
         } catch (cancelled: CancellationException) {
             val pendingConfirm = consumed.get()
@@ -1445,6 +1474,29 @@ object UpdateRuntime {
                 }
             }
             throw cancelled
+        } finally {
+            consumed.get()?.let { pendingConfirm ->
+                finishConfirmationLaunch(pendingConfirm.second, resetCooldown = !launchedOk.get())
+            }
+        }
+    }
+
+    private fun isConfirmationLaunchProtectedLocked(sessionId: Int, nowElapsedMs: Long): Boolean {
+        if (confirmationLaunchInFlight) return true
+        if (sessionId == -1 || lastConfirmationLaunchSessionId != sessionId) return false
+        val lastAt = lastConfirmationLaunchAtMs
+        return lastAt >= 0L && nowElapsedMs >= lastAt && nowElapsedMs - lastAt < CONFIRM_LAUNCH_COOLDOWN_MS
+    }
+
+    private fun finishConfirmationLaunch(sessionId: Int, resetCooldown: Boolean) {
+        synchronized(confirmLock) {
+            if (lastConfirmationLaunchSessionId == sessionId) {
+                confirmationLaunchInFlight = false
+                if (resetCooldown) {
+                    lastConfirmationLaunchSessionId = -1
+                    lastConfirmationLaunchAtMs = -1L
+                }
+            }
         }
     }
 
@@ -1462,16 +1514,33 @@ object UpdateRuntime {
                     return null
                 }
                 val confirmSessionId = activeSessionId
+                val nowElapsedMs = elapsedClock()
+                var skipStartUpdate = false
                 val confirmToLaunch = synchronized(confirmLock) {
-                    val intent = pendingConfirmIntent
-                    pendingConfirmIntent = null
-                    pendingConfirmForResume = false
-                    pendingReceiverLaunchEpoch = null
-                    intent
+                    if (confirmationLaunchInFlight) {
+                        skipStartUpdate = true
+                        null
+                    } else {
+                        val intent = pendingConfirmIntent
+                        if (intent != null && confirmSessionId != -1) {
+                            pendingConfirmIntent = null
+                            pendingConfirmForResume = false
+                            pendingReceiverLaunchEpoch = null
+                            confirmationLaunchInFlight = true
+                            lastConfirmationLaunchSessionId = confirmSessionId
+                            lastConfirmationLaunchAtMs = nowElapsedMs
+                            intent
+                        } else if (confirmSessionId != -1 && isConfirmationLaunchProtectedLocked(confirmSessionId, nowElapsedMs)) {
+                            skipStartUpdate = true
+                            null
+                        } else {
+                            null
+                        }
+                    }
                 }
                 if (confirmToLaunch != null && confirmSessionId != -1) {
                     return confirmToLaunch to confirmSessionId
-                } else {
+                } else if (!skipStartUpdate) {
                     startUpdate(context, current.update)
                 }
             }
@@ -1496,16 +1565,18 @@ object UpdateRuntime {
         context: Context,
         confirmIntent: Intent,
         expectedSessionId: Int,
-    ) {
-        if (expectedSessionId == -1) return
+    ): Boolean {
+        if (expectedSessionId == -1) return false
         val stillCurrentBeforeLaunch = synchronized(scopeLock) {
             activeSessionId == expectedSessionId
         }
-        if (!stillCurrentBeforeLaunch) return
+        if (!stillCurrentBeforeLaunch) return false
         val failure = UpdateInstaller.launchConfirmationIntent(context, confirmIntent)
         if (failure != null) {
             handleLaunchConfirmationFailure(context, expectedSessionId, failure)
+            return false
         }
+        return true
     }
 
     private suspend fun launchConfirmationFromUi(
@@ -1514,7 +1585,7 @@ object UpdateRuntime {
         confirmSessionId: Int,
         expectedEpoch: Long?,
         attempted: AtomicBoolean,
-    ) {
+    ): Boolean {
         val failure = withContext(Dispatchers.Main.immediate) {
             val stillResumed = expectedEpoch == null || synchronized(confirmLock) {
                 isPanelResumed && panelLifecycleEpoch == expectedEpoch
@@ -1526,17 +1597,21 @@ object UpdateRuntime {
                 UpdateInstaller.launchConfirmationIntent(context, confirmIntent)
             }
         }
-        if (!attempted.get() && expectedEpoch != null) {
-            withContext(NonCancellable + Dispatchers.IO) {
-                restorePendingConfirmationForResume(confirmIntent, confirmSessionId)
+        if (!attempted.get()) {
+            if (expectedEpoch != null) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    restorePendingConfirmationForResume(confirmIntent, confirmSessionId)
+                }
             }
-            return
+            return false
         }
         if (failure != null) {
             withContext(NonCancellable + Dispatchers.IO) {
                 handleLaunchConfirmationFailure(context, confirmSessionId, failure)
             }
+            return false
         }
+        return true
     }
 
     private fun restorePendingConfirmationForResume(confirmIntent: Intent, expectedSessionId: Int) {
@@ -1547,6 +1622,11 @@ object UpdateRuntime {
                     pendingConfirmIntent = Intent(confirmIntent)
                     pendingConfirmForResume = true
                     pendingReceiverLaunchEpoch = null
+                }
+                if (lastConfirmationLaunchSessionId == expectedSessionId) {
+                    confirmationLaunchInFlight = false
+                    lastConfirmationLaunchSessionId = -1
+                    lastConfirmationLaunchAtMs = -1L
                 }
             }
         }
@@ -1573,6 +1653,9 @@ object UpdateRuntime {
             pendingConfirmIntent = null
             pendingConfirmForResume = false
             pendingReceiverLaunchEpoch = null
+            confirmationLaunchInFlight = false
+            lastConfirmationLaunchSessionId = -1
+            lastConfirmationLaunchAtMs = -1L
         }
     }
 
@@ -1882,6 +1965,9 @@ object UpdateRuntime {
                     } else {
                         null
                     }
+                    confirmationLaunchInFlight = false
+                    lastConfirmationLaunchSessionId = -1
+                    lastConfirmationLaunchAtMs = -1L
                 }
                 _state.value = UpdateCheckState.AwaitingConfirmation(update)
             }
@@ -2003,9 +2089,13 @@ object UpdateRuntime {
             pendingConfirmIntent = null
             pendingConfirmForResume = false
             pendingReceiverLaunchEpoch = null
+            confirmationLaunchInFlight = false
+            lastConfirmationLaunchSessionId = -1
+            lastConfirmationLaunchAtMs = -1L
         }
         startupCleanupDone.set(false)
         downloadActive.set(false)
+        permissionSettingsLaunchInFlight.set(false)
         lastAppContext = null
         activeSessionId = -1
         activeInstallUpdate = null
@@ -2020,6 +2110,7 @@ object UpdateRuntime {
         sessionAbandoner = UpdateInstaller::abandonSession
         apkInstaller = ::defaultInstallApk
         clockMillis = System::currentTimeMillis
+        elapsedClock = SystemClock::elapsedRealtime
         installedVersionCodeProvider = { BuildConfig.VERSION_CODE }
         _availableBannerUpdate.value = null
         _state.value = initialStateFromBuildConfig()

@@ -144,6 +144,8 @@ fun UpdatePanel() {
                             UpdateRuntime.startUpdateIfShownFromUi(context, available.update)
                         }
                         UpdateActionKind.OPEN_PERMISSION -> {
+                            // Mantém `scope` da composição: precisa do Context da Activity (sem NEW_TASK)
+                            // e do cancelamento ao sair/girar para fazer rollback sem vazar Activity no workScope.
                             scope.launch {
                                 UpdateRuntime.openPermissionSettingsFromUi(context)
                             }
@@ -156,6 +158,8 @@ fun UpdatePanel() {
         if (presentation.showCheckButton) {
             OutlinedButton(
                 onClick = {
+                    // Mantém `scope` da composição: em AwaitingConfirmation lança a Intent pela Activity
+                    // e depende do cancelamento para restaurar pendingConfirmIntent (sem reter Activity no workScope).
                     scope.launch {
                         UpdateRuntime.onSecondaryActionFromUi(context)
                     }

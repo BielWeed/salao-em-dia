@@ -1136,6 +1136,7 @@ fun SettingsPanel(
                     enabled = !busy,
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     onClick = {
+                        if (!confirmDiscardExit) return@TextButton
                         confirmDiscardExit = false
                         if (onBack != null) {
                             onBack()

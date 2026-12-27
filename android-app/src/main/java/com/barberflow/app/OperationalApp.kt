@@ -704,6 +704,11 @@ internal fun OperationalApp(
     val tabStates = rememberSaveableStateHolder()
     // Exportar, restaurar, apagar ou salvar agendamento em andamento: o voltar não tira o usuário no meio.
     val backBlocked = isBackBlocked(busy, destination)
+    fun backFrom(expected: Destination) {
+        if (!isBackBlocked(busy, nav.destination)) {
+            backTargetFrom(nav, expected)?.let(go)
+        }
+    }
     // A tela aberta pode ocupar o pé (a faixa Desfazer de Clientes): o aviso geral sobe esse tanto em vez de cobri-la.
     val feedbackBottomReserve = remember { mutableStateOf(0.dp) }
     val pendingNotificationNavigation = hasPendingNotificationNavigation()
@@ -763,7 +768,7 @@ internal fun OperationalApp(
                 Destination.Bateria -> {
                     val etapasPendentes = rememberEtapasPendentes()
                     BateriaScreen(
-                        onBack = { nav.onBack()?.let(go) },
+                        onBack = { backFrom(Destination.Bateria) },
                         etapasPendentes = etapasPendentes,
                         onProximo = openEtapaInstalacao,
                     )
@@ -771,17 +776,17 @@ internal fun OperationalApp(
                 Destination.RoboGuia -> {
                     val etapasPendentes = rememberEtapasPendentes()
                     RoboGuiaScreen(
-                        onBack = { nav.onBack()?.let(go) },
+                        onBack = { backFrom(Destination.RoboGuia) },
                         etapasPendentes = etapasPendentes,
                         onProximo = openEtapaInstalacao,
                     )
                 }
-                Destination.Instalacao -> InstalacaoScreen(db, data, host, onBack = { if (!backBlocked) nav.onBack()?.let(go) }, onOpen = { navigate(Destination.InstalacaoItem(it)) })
+                Destination.Instalacao -> InstalacaoScreen(db, data, host, onBack = { backFrom(Destination.Instalacao) }, onOpen = { navigate(Destination.InstalacaoItem(it)) })
                 is Destination.InstalacaoItem -> {
                     val etapasPendentes = if (destination.item == InstallItem.ATIVACAO) rememberEtapasPendentes() else emptyList()
                     InstalacaoItemScreen(
                         item = destination.item, db = db, data = data, host = host, copia = copia,
-                        onBack = { if (!backBlocked) nav.onBack()?.let(go) },
+                        onBack = { backFrom(destination) },
                         onboardingNavigate = navigate, onOpenBarbearia = openBarbeariaSection, onboardingFinish = finishOnboarding,
                         etapasPendentes = etapasPendentes, onProximoEtapa = openEtapaInstalacao,
                         backBlocked = backBlocked,
@@ -830,6 +835,9 @@ internal fun isBackBlocked(busy: Boolean, destination: Destination): Boolean =
             destination == Destination.Tab(MainTab.CLIENTES) ||
             destination is Destination.NovoAgendamento
         )
+
+internal fun backTargetFrom(current: AppNavigationState, expected: Destination): AppNavigationState? =
+    if (current.destination == expected) current.onBack() else null
 
 internal fun novoAgendamentoBackTarget(current: AppNavigationState): AppNavigationState? =
     if (current.destination is Destination.NovoAgendamento) current.onBack() else null
