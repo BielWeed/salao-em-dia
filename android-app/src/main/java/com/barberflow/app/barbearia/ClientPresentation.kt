@@ -117,9 +117,10 @@ internal fun limitClientPhone(raw: String, maxChars: Int = MAX_PHONE_LENGTH): St
  */
 internal fun isValidClientPhone(raw: String): Boolean {
     val rawTrimmed = raw.trim()
-    val trimmed = stripInvisibleFormatMarks(rawTrimmed).trim()
-    if (trimmed.isEmpty()) return true
+    if (rawTrimmed.isEmpty()) return true
     if (rawTrimmed.length > MAX_PHONE_LENGTH) return false
+    val trimmed = stripInvisibleFormatMarks(rawTrimmed).trim()
+    if (trimmed.isEmpty()) return false
     if (trimmed.any { it.isLetter() }) return false
     val main = trimForComparison(trimmed)
     val mainDigits = digitsOnly(main)

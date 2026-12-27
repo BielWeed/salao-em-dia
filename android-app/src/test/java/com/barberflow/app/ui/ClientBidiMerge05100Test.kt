@@ -109,6 +109,9 @@ class ClientBidiMerge05100Test : ClientesSheetHarness() {
             clientPhoneErrorText(bidiExcess),
         )
         assertFalse(isValidClientPhone("\u200E" + "1".repeat(64)))
+        assertFalse(isValidClientPhone("\u200E+55 34 99999-9999," + "1".repeat(46)))
+        assertFalse(isValidClientPhone("\u200E"))
+        assertFalse(isValidClientPhone("\u200E".repeat(65)))
     }
 
     @Test(timeout = 30_000)
