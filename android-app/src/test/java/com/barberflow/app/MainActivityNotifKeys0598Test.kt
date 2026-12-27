@@ -1,0 +1,381 @@
+package com.barberflow.app
+
+import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import com.barberflow.app.ui.FreshSandboxRunner
+import com.barberflow.app.update.SharedPrefsUpdateCheckStore
+import com.barberflow.app.update.UpdateRuntime
+import java.time.Duration
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
+
+@RunWith(FreshSandboxRunner::class)
+@Config(sdk = [34])
+class MainActivityNotifKeys0598Test {
+    private val context: Context get() = RuntimeEnvironment.getApplication()
+    private val notifications: NotificationManager get() = context.getSystemService(NotificationManager::class.java)
+    private val originalRebinder = AppStartup.listenerRebinder
+    private var controller: ActivityController<MainActivity>? = null
+
+    @Before
+    fun setUp() {
+        UpdateRuntime.resetForTest()
+        context.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().clear().commit()
+        context.getSharedPreferences("onboarding", Context.MODE_PRIVATE)
+            .edit().clear().putBoolean("completed", true).commit()
+        notifications.cancelAll()
+        AppStartup.listenerRebinder = { }
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(notifications).setNotificationsEnabled(true)
+    }
+
+    @After
+    fun tearDown() {
+        controller?.let { runCatching { it.pause().stop().destroy() } }
+        controller = null
+        UpdateRuntime.resetForTest()
+        context.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().clear().commit()
+        context.getSharedPreferences("onboarding", Context.MODE_PRIVATE)
+            .edit().clear().commit()
+        AppStartup.listenerRebinder = originalRebinder
+    }
+
+    @Test(timeout = 30_000)
+    fun `cold launch u1 then onNewIntent u2 then save and recreate with original u1 does not reopen Updates`() {
+        val u1 = MainActivity.openUpdatesIntent(context)
+        val u2 = MainActivity.openActivationIntent(context, source = "trial")
+        assertEquals(0, u1.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+
+        val started = Robolectric.buildActivity(MainActivity::class.java, Intent(u1)).setup()
+        controller = started
+        val activity = started.get()
+
+        shows(activity, "Atualizações", "Versão do app")
+        assertFalse(MainActivity.wantsOpenUpdates(activity.intent))
+
+        started.newIntent(Intent(u2))
+        settle(activity)
+        shows(activity, "Ativação", "Código deste aparelho")
+        assertFalse(MainActivity.wantsOpenActivation(activity.intent))
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle(activity)
+        shows(activity, "Para o robô funcionar")
+
+        val savedState = Bundle()
+        started.pause().stop().saveInstanceState(savedState).destroy()
+        controller = null
+
+        val recreatedController = Robolectric.buildActivity(
+            MainActivity::class.java,
+            Intent(u1),
+        ).setup(savedState)
+        controller = recreatedController
+        val recreated = recreatedController.get()
+
+        shows(recreated, "Para o robô funcionar")
+        assertTrue(
+            "u1 já consumida na abertura fria não pode reabrir Atualizações após onNewIntent(u2)",
+            texts(recreated).none { it.contains("Versão do app") },
+        )
+        assertFalse("extra reapresentado em u1 deve ser limpo", MainActivity.wantsOpenUpdates(recreated.intent))
+        assertNull(
+            "token reapresentado em u1 deve ser limpo",
+            recreated.intent.getStringExtra(MainActivity.EXTRA_NOTIFICATION_TOKEN),
+        )
+    }
+
+    @Test(timeout = 60_000)
+    fun `cold launch u1 then 20 onNewIntents then save and recreate with original u1 never evicts launch key`() {
+        val u1 = MainActivity.openUpdatesIntent(context)
+        assertEquals(0, u1.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+
+        val started = Robolectric.buildActivity(MainActivity::class.java, Intent(u1)).setup()
+        controller = started
+        val activity = started.get()
+
+        shows(activity, "Atualizações", "Versão do app")
+        assertFalse(MainActivity.wantsOpenUpdates(activity.intent))
+
+        for (index in 2..20) {
+            started.newIntent(MainActivity.openActivationIntent(context, source = "trial-$index"))
+            settle(activity)
+        }
+        started.newIntent(MainActivity.openRoboGuiaIntent(context, source = "guia-21"))
+        settle(activity)
+        shows(activity, "Ligar o robô do WhatsApp", "3 passos rápidos. Leva 1 minuto.")
+        assertFalse(MainActivity.wantsOpenRoboGuia(activity.intent))
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle(activity)
+        shows(activity, "Para o robô funcionar")
+
+        val savedState = Bundle()
+        started.pause().stop().saveInstanceState(savedState).destroy()
+        controller = null
+
+        val recreatedController = Robolectric.buildActivity(
+            MainActivity::class.java,
+            Intent(u1),
+        ).setup(savedState)
+        controller = recreatedController
+        val recreated = recreatedController.get()
+
+        shows(recreated, "Para o robô funcionar")
+        assertTrue(
+            "u1 nunca pode ser expulsa mesmo após 20 onNewIntents",
+            texts(recreated).none { it.contains("Versão do app") },
+        )
+        assertFalse("extra reapresentado em u1 deve ser limpo", MainActivity.wantsOpenUpdates(recreated.intent))
+        assertNull(recreated.intent.getStringExtra(MainActivity.EXTRA_NOTIFICATION_TOKEN))
+    }
+
+    @Test(timeout = 30_000)
+    fun `recreation after process death with unseen notification u99 opens destination normally`() {
+        val u1 = MainActivity.openUpdatesIntent(context)
+        val u2 = MainActivity.openActivationIntent(context, source = "trial")
+        val u99 = MainActivity.openRoboGuiaIntent(context, source = "guia-99")
+
+        val started = Robolectric.buildActivity(MainActivity::class.java, Intent(u1)).setup()
+        controller = started
+        val activity = started.get()
+        shows(activity, "Atualizações", "Versão do app")
+
+        started.newIntent(Intent(u2))
+        settle(activity)
+        shows(activity, "Ativação", "Código deste aparelho")
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle(activity)
+        shows(activity, "Para o robô funcionar")
+
+        val savedState = Bundle()
+        started.pause().stop().saveInstanceState(savedState).destroy()
+        controller = null
+
+        val recreatedController = Robolectric.buildActivity(
+            MainActivity::class.java,
+            Intent(u99),
+        ).setup(savedState)
+        controller = recreatedController
+        val recreated = recreatedController.get()
+
+        shows(recreated, "Ligar o robô do WhatsApp", "3 passos rápidos. Leva 1 minuto.")
+        assertFalse("extra de u99 deve ser consumido após abrir o destino", MainActivity.wantsOpenRoboGuia(recreated.intent))
+        assertNull(recreated.intent.getStringExtra(MainActivity.EXTRA_NOTIFICATION_TOKEN))
+    }
+
+    @Test(timeout = 30_000)
+    fun `recreation with FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY still ignores unseen notification`() {
+        val u1 = MainActivity.openUpdatesIntent(context)
+        val u2 = MainActivity.openActivationIntent(context, source = "trial")
+        val unseenFromHistory = MainActivity.openRoboGuiaIntent(context, source = "guia-history")
+            .addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+
+        val started = Robolectric.buildActivity(MainActivity::class.java, Intent(u1)).setup()
+        controller = started
+        val activity = started.get()
+        shows(activity, "Atualizações", "Versão do app")
+
+        started.newIntent(Intent(u2))
+        settle(activity)
+        shows(activity, "Ativação", "Código deste aparelho")
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle(activity)
+        shows(activity, "Para o robô funcionar")
+
+        val savedState = Bundle()
+        started.pause().stop().saveInstanceState(savedState).destroy()
+        controller = null
+
+        val recreatedController = Robolectric.buildActivity(
+            MainActivity::class.java,
+            unseenFromHistory,
+        ).setup(savedState)
+        controller = recreatedController
+        val recreated = recreatedController.get()
+
+        shows(recreated, "Para o robô funcionar")
+        assertTrue(
+            "FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY deve continuar ignorando até notificação não vista",
+            texts(recreated).none { it.contains("Ligar o robô do WhatsApp") },
+        )
+    }
+
+    @Test(timeout = 60_000)
+    fun `eviction drops oldest non-launch key while keeping launch key and newest keys`() {
+        val u1 = MainActivity.openUpdatesIntent(context)
+        val u2 = MainActivity.openActivationIntent(context, source = "trial-2")
+        val u17 = MainActivity.openRoboGuiaIntent(context, source = "guia-17")
+
+        val started = Robolectric.buildActivity(MainActivity::class.java, Intent(u1)).setup()
+        controller = started
+        val activity = started.get()
+        shows(activity, "Atualizações", "Versão do app")
+
+        started.newIntent(Intent(u2))
+        settle(activity)
+        for (index in 3..16) {
+            started.newIntent(MainActivity.openActivationIntent(context, source = "trial-$index"))
+            settle(activity)
+        }
+        started.newIntent(Intent(u17))
+        settle(activity)
+        shows(activity, "Ligar o robô do WhatsApp", "3 passos rápidos. Leva 1 minuto.")
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle(activity)
+        shows(activity, "Para o robô funcionar")
+
+        val savedState1 = Bundle()
+        started.pause().stop().saveInstanceState(savedState1).destroy()
+        controller = null
+
+        val u1Controller = Robolectric.buildActivity(MainActivity::class.java, Intent(u1)).setup(savedState1)
+        controller = u1Controller
+        val u1Recreated = u1Controller.get()
+        shows(u1Recreated, "Para o robô funcionar")
+        assertTrue(
+            "u1 (chave de abertura) deve continuar bloqueada após 16 onNewIntents",
+            texts(u1Recreated).none { it.contains("Versão do app") },
+        )
+        assertFalse(MainActivity.wantsOpenUpdates(u1Recreated.intent))
+
+        val savedState2 = Bundle()
+        u1Controller.pause().stop().saveInstanceState(savedState2).destroy()
+        controller = null
+
+        val u17Controller = Robolectric.buildActivity(MainActivity::class.java, Intent(u17)).setup(savedState2)
+        controller = u17Controller
+        val u17Recreated = u17Controller.get()
+        shows(u17Recreated, "Para o robô funcionar")
+        assertTrue(
+            "u17 (mais recente) deve continuar bloqueada",
+            texts(u17Recreated).none { it.contains("Ligar o robô do WhatsApp") },
+        )
+        assertFalse(MainActivity.wantsOpenRoboGuia(u17Recreated.intent))
+
+        val savedState3 = Bundle()
+        u17Controller.pause().stop().saveInstanceState(savedState3).destroy()
+        controller = null
+
+        val u2Controller = Robolectric.buildActivity(MainActivity::class.java, Intent(u2)).setup(savedState3)
+        controller = u2Controller
+        val u2Recreated = u2Controller.get()
+        shows(u2Recreated, "Ativação", "Código deste aparelho")
+        assertFalse(MainActivity.wantsOpenActivation(u2Recreated.intent))
+    }
+
+    @Test(timeout = 30_000)
+    fun `legacy single consumed_notification_key bundle entry is respected after in-flight upgrade`() {
+        val u1 = MainActivity.openUpdatesIntent(context)
+        val token = requireNotNull(u1.getStringExtra(MainActivity.EXTRA_NOTIFICATION_TOKEN))
+        val legacyKey = "u=true|a=false|r=false|b=false|t=|d=${u1.dataString.orEmpty()}|k=$token"
+        val legacyState = Bundle().apply {
+            putString("consumed_notification_key", legacyKey)
+        }
+
+        val started = Robolectric.buildActivity(MainActivity::class.java, Intent(u1)).setup(legacyState)
+        controller = started
+        val activity = started.get()
+
+        shows(activity, "PREVISTO NO DIA")
+        assertTrue(
+            "chave legada salva antes do upgrade deve impedir replay de u1",
+            texts(activity).none { it.contains("Versão do app") },
+        )
+        assertFalse(MainActivity.wantsOpenUpdates(activity.intent))
+
+        val afterLegacy = Bundle()
+        started.pause().stop().saveInstanceState(afterLegacy).destroy()
+        controller = null
+
+        val u99 = MainActivity.openActivationIntent(context, source = "trial-99")
+        val nextController = Robolectric.buildActivity(MainActivity::class.java, Intent(u99)).setup(afterLegacy)
+        controller = nextController
+        val next = nextController.get()
+
+        shows(next, "Ativação", "Código deste aparelho")
+        assertFalse(MainActivity.wantsOpenActivation(next.intent))
+    }
+
+    @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
+    private fun settle(activity: MainActivity) {
+        repeat(3) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            val windows = listOf(activity.window.decorView) +
+                ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+            windows.filter { it.isAttachedToWindow }.mapNotNull { findRoot(it) }.forEach { it.measureAndLayoutForTest() }
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun findRoot(view: View): RootForTest? {
+        if (view is RootForTest) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findRoot(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun roots(activity: MainActivity): List<SemanticsNode> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.rootSemanticsNode }
+    }
+
+    private fun SemanticsNode.walk(): Sequence<SemanticsNode> = sequence {
+        yield(this@walk)
+        children.forEach { yieldAll(it.walk()) }
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun texts(activity: MainActivity): List<String> =
+        roots(activity).flatMap { it.walk().toList() }.flatMap { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+        }
+
+    private fun shows(activity: MainActivity, vararg expected: String) {
+        settle(activity)
+        var on = texts(activity)
+        var tries = 0
+        while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 40) {
+            Thread.sleep(25)
+            settle(activity)
+            on = texts(activity)
+        }
+        for (text in expected) {
+            assertTrue("esperava '$text' na tela; tem: $on", on.any { it.contains(text) })
+        }
+    }
+}

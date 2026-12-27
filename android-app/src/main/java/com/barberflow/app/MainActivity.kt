@@ -32,7 +32,8 @@ class MainActivity : ComponentActivity() {
     private var openTabRequest by mutableIntStateOf(0)
     private var openTabName by mutableStateOf<String?>(null)
     private var pendingInitialDestinationKey by mutableStateOf<String?>(null)
-    private var consumedNotificationKey: String? = null
+    private var launchNotificationKey: String? = null
+    private val consumedNotificationKeys = LinkedHashSet<String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,13 +46,16 @@ class MainActivity : ComponentActivity() {
             openTabRequest = savedInstanceState.getInt(STATE_OPEN_TAB_REQUEST, 0)
             openTabName = savedInstanceState.getString(STATE_OPEN_TAB_NAME)
             pendingInitialDestinationKey = savedInstanceState.getString(STATE_PENDING_INITIAL_DESTINATION)
-            consumedNotificationKey = savedInstanceState.getString(STATE_CONSUMED_NOTIFICATION_KEY)
+            restoreConsumedNotificationKeys(savedInstanceState)
         }
         val request = readNotificationRequest(intent, checkHistoryFlag = true)
         if (request != null) {
             clearNotificationExtras(intent)
-            if (savedInstanceState == null || request.key != consumedNotificationKey) {
-                consumedNotificationKey = request.key
+            if (savedInstanceState == null || !isNotificationKeyConsumed(request.key)) {
+                if (launchNotificationKey == null) {
+                    launchNotificationKey = request.key
+                }
+                recordConsumedNotificationKey(request.key)
                 if (savedInstanceState == null) {
                     // Persiste o destino inicial até OperationalApp montar `nav` (evita perder o destino ao girar sobre DadosDanificadosTela).
                     pendingInitialDestinationKey = encodeInitialDestination(request)
@@ -67,7 +71,7 @@ class MainActivity : ComponentActivity() {
             val incoming = readNotificationRequest(newIntent, checkHistoryFlag = false)
             if (incoming != null) {
                 clearNotificationExtras(newIntent)
-                consumedNotificationKey = incoming.key
+                recordConsumedNotificationKey(incoming.key)
                 applyNotificationRequest(incoming)
             }
         }
@@ -104,7 +108,47 @@ class MainActivity : ComponentActivity() {
         outState.putInt(STATE_OPEN_TAB_REQUEST, openTabRequest)
         outState.putString(STATE_OPEN_TAB_NAME, openTabName)
         outState.putString(STATE_PENDING_INITIAL_DESTINATION, pendingInitialDestinationKey)
-        outState.putString(STATE_CONSUMED_NOTIFICATION_KEY, consumedNotificationKey)
+        outState.putString(STATE_LAUNCH_NOTIFICATION_KEY, launchNotificationKey)
+        outState.putStringArrayList(STATE_CONSUMED_NOTIFICATION_KEYS, ArrayList(consumedNotificationKeys))
+    }
+
+    private fun restoreConsumedNotificationKeys(savedInstanceState: Bundle) {
+        launchNotificationKey = savedInstanceState.getString(STATE_LAUNCH_NOTIFICATION_KEY)
+            ?.takeIf { it.isNotEmpty() }
+        consumedNotificationKeys.clear()
+        val savedKeys = savedInstanceState.getStringArrayList(STATE_CONSUMED_NOTIFICATION_KEYS)
+        if (savedKeys != null) {
+            for (key in savedKeys) {
+                if (!key.isNullOrEmpty()) {
+                    recordConsumedNotificationKey(key)
+                }
+            }
+        } else {
+            savedInstanceState.getString(STATE_CONSUMED_NOTIFICATION_KEY)
+                ?.takeIf { it.isNotEmpty() }
+                ?.let(::recordConsumedNotificationKey)
+        }
+        val pinned = launchNotificationKey
+        if (pinned != null && pinned !in consumedNotificationKeys) {
+            recordConsumedNotificationKey(pinned)
+        }
+    }
+
+    private fun isNotificationKeyConsumed(key: String): Boolean =
+        key == launchNotificationKey || key in consumedNotificationKeys
+
+    private fun recordConsumedNotificationKey(key: String) {
+        // Remove e reinsere para preservar a ordem da mais antiga para a mais recente.
+        consumedNotificationKeys.remove(key)
+        consumedNotificationKeys.add(key)
+        val pinned = launchNotificationKey
+        val iterator = consumedNotificationKeys.iterator()
+        while (consumedNotificationKeys.size > MAX_CONSUMED_NOTIFICATION_KEYS && iterator.hasNext()) {
+            val candidate = iterator.next()
+            if (candidate != pinned) {
+                iterator.remove()
+            }
+        }
     }
 
     private fun applyNotificationRequest(request: NotificationRequest) {
@@ -136,7 +180,10 @@ class MainActivity : ComponentActivity() {
         private const val STATE_OPEN_TAB_REQUEST = "open_tab_request"
         private const val STATE_OPEN_TAB_NAME = "open_tab_name"
         private const val STATE_PENDING_INITIAL_DESTINATION = "pending_initial_destination"
+        private const val STATE_LAUNCH_NOTIFICATION_KEY = "launch_notification_key"
+        private const val STATE_CONSUMED_NOTIFICATION_KEYS = "consumed_notification_keys"
         private const val STATE_CONSUMED_NOTIFICATION_KEY = "consumed_notification_key"
+        private const val MAX_CONSUMED_NOTIFICATION_KEYS = 16
         private const val INITIAL_DEST_UPDATES = "UPDATES"
         private const val INITIAL_DEST_ACTIVATION = "ACTIVATION"
         private const val INITIAL_DEST_ROBO_GUIA = "ROBO_GUIA"
