@@ -128,7 +128,7 @@ class EpochWindowPerf0596Test {
         )
         assertEquals(LocalTime.of(1, 0), dstDayItems.first().startsAt)
         assertEquals(LocalTime.of(23, 59, 59, 999_000_000), dstDayItems.last().startsAt)
-        assertEquals(LocalTime.of(0, 29, 59, 999_000_000), dstDayItems.last().endsAt)
+        assertEquals(LocalTime.of(0, 30), dstDayItems.last().endsAt)
     }
 
     @Test
@@ -226,8 +226,16 @@ class EpochWindowPerf0596Test {
 
     @Test
     fun `sao paulo and utc exact midnight 00_00_00_000 and 23_59_59_999 and cross midnight match reference`() {
-        val zones = listOf(ZoneId.of("America/Sao_Paulo"), ZoneId.of("UTC"))
-        val dates = listOf(LocalDate.of(2018, 11, 4), LocalDate.of(2025, 6, 15))
+        val sp = ZoneId.of("America/Sao_Paulo")
+        val spDst2018 = LocalDate.of(2018, 11, 4)
+        assertEquals(
+            23L * 3_600_000L,
+            spDst2018.plusDays(1).atStartOfDay(sp).toInstant().toEpochMilli() -
+                spDst2018.atStartOfDay(sp).toInstant().toEpochMilli(),
+        )
+
+        val zones = listOf(sp, ZoneId.of("UTC"))
+        val dates = listOf(spDst2018, LocalDate.of(2025, 6, 15))
 
         for (zone in zones) {
             for (date in dates) {
@@ -333,6 +341,41 @@ class EpochWindowPerf0596Test {
             filterAgendaAppointments(entries, clients, professionals, services, date, AgendaViewMode.WEEK, zone, dayStartMs, professionalFilterId = null),
             filterAgendaAppointments(entries, clients, professionals, services, date, AgendaViewMode.WEEK, zone, dayStartMs, professionalFilterId = "   "),
         )
+    }
+
+    @Test
+    fun `st johns dst fall back crossing midnight backwards 2010-11-06 matches reference`() {
+        val stJohns = ZoneId.of("America/St_Johns")
+        val day6 = LocalDate.of(2010, 11, 6)
+        val day7 = LocalDate.of(2010, 11, 7)
+        val day7First0000Ms = Instant.parse("2010-11-07T02:30:00Z").toEpochMilli()
+        val day6Fallback2301Ms = Instant.parse("2010-11-07T02:31:00Z").toEpochMilli()
+        val day7Second0000Ms = Instant.parse("2010-11-07T03:30:00Z").toEpochMilli()
+        assertEquals(day6, Instant.ofEpochMilli(day6Fallback2301Ms).atZone(stJohns).toLocalDate())
+        assertEquals(day7, Instant.ofEpochMilli(day7First0000Ms).atZone(stJohns).toLocalDate())
+        assertTrue(day6Fallback2301Ms > day7.atStartOfDay(stJohns).toInstant().toEpochMilli())
+
+        val entries = listOf(
+            AppointmentEntity("stjohns-day7-first", "cli-1", "pro-1", "svc-1", day7First0000Ms, day7First0000Ms + 20L * 60_000L, APPOINTMENT_STATUS_CONFIRMED),
+            AppointmentEntity("stjohns-2301-repeated", "cli-2", "pro-1", "svc-2", day6Fallback2301Ms, day6Fallback2301Ms + 20L * 60_000L, APPOINTMENT_STATUS_CONFIRMED),
+            AppointmentEntity("stjohns-day7-second", "cli-3", "pro-2", "svc-3", day7Second0000Ms, day7Second0000Ms + 30L * 60_000L, APPOINTMENT_STATUS_CONFIRMED),
+        )
+
+        for (targetDate in listOf(day6, day7)) {
+            assertEquivalentAcrossAllFunctions(
+                appointments = entries,
+                date = targetDate,
+                nowTime = LocalTime.of(22, 0),
+                nowEpochMs = day7First0000Ms - 60_000L,
+                zone = stJohns,
+                professionalFilterId = null,
+            )
+        }
+
+        val day6Items = filterAgendaAppointments(entries, clients, professionals, services, day6, AgendaViewMode.DAY, stJohns, day7First0000Ms - 60_000L)
+        assertEquals(listOf("stjohns-2301-repeated"), day6Items.map { it.id })
+        val day7Items = filterAgendaAppointments(entries, clients, professionals, services, day7, AgendaViewMode.DAY, stJohns, day7First0000Ms - 60_000L)
+        assertEquals(listOf("stjohns-day7-first", "stjohns-day7-second"), day7Items.map { it.id })
     }
 
     private fun generateYearAppointments(count: Int): List<AppointmentEntity> {

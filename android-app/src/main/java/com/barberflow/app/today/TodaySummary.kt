@@ -66,7 +66,8 @@ fun buildTodaySummary(
     val professionalsById = professionals.associateBy { it.id }
 
     val dayStartMs = today.atStartOfDay(zone).toInstant().toEpochMilli()
-    val dayEndMs = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    // +2 dias no limite superior cobre zonas IANA com fall-back cruzando meia-noite para tras.
+    val dayEndMs = today.plusDays(2).atStartOfDay(zone).toInstant().toEpochMilli()
 
     val dayEntries = appointments
         .mapNotNull { appointment ->

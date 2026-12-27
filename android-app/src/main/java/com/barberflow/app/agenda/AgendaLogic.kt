@@ -383,7 +383,8 @@ internal fun buildAgendaWeekStrip(
     val endExclusive = weekStart.plusDays(daysCount.toLong())
     val filter = professionalFilterId?.takeIf { it.isNotBlank() }
     val weekStartMs = weekStart.atStartOfDay(zone).toInstant().toEpochMilli()
-    val weekEndMs = endExclusive.atStartOfDay(zone).toInstant().toEpochMilli()
+    // +1 dia alem de endExclusive cobre zonas IANA com fall-back cruzando meia-noite para tras.
+    val weekEndMs = endExclusive.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
 
     val datesWithConfirmed = HashSet<LocalDate>(daysCount.coerceAtMost(16))
     for (appointment in appointments) {
@@ -575,7 +576,8 @@ internal fun filterAgendaAppointments(
     val filter = professionalFilterId?.takeIf { it.isNotBlank() }
     val today = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
     val periodStartMs = startDate.atStartOfDay(zone).toInstant().toEpochMilli()
-    val periodEndMs = endDate.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    // +2 dias no limite superior cobre zonas IANA com fall-back cruzando meia-noite para tras.
+    val periodEndMs = endDate.plusDays(2).atStartOfDay(zone).toInstant().toEpochMilli()
 
     val clientsById = clients.associateBy { it.id }
     val professionalsById = professionals.associateBy { it.id }
