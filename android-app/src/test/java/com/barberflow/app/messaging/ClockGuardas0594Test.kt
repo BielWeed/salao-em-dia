@@ -636,7 +636,7 @@ class ClockGuardas0594Test {
                 delay(400)
 
                 assertEquals(7, reads.get())
-                assertTrue(shadowOf(context).broadcastIntents.none { it.action == fx.actionName })
+                assertTrue(shadowOf(app).broadcastIntents.none { it.action == fx.actionName })
             }
         }
     }
@@ -677,7 +677,7 @@ class ClockGuardas0594Test {
                 withTimeout(15_000) { secondExhaustion.await() }
                 withTimeout(5_000) { secondSweepRead.await() }
                 withTimeout(5_000) {
-                    while (shadowOf(context).broadcastIntents.none { it.action == fx.actionName } ||
+                    while (shadowOf(app).broadcastIntents.none { it.action == fx.actionName } ||
                         fx.memoryDb.dao().outboxMessage("reply:${fx.eventKey}")?.state != "SENT"
                     ) {
                         delay(50)
@@ -685,7 +685,7 @@ class ClockGuardas0594Test {
                 }
 
                 assertTrue(reads.get() >= 8)
-                assertEquals(1, shadowOf(context).broadcastIntents.count { it.action == fx.actionName })
+                assertEquals(1, shadowOf(app).broadcastIntents.count { it.action == fx.actionName })
                 assertEquals("SENT", fx.memoryDb.dao().outboxMessage("reply:${fx.eventKey}")?.state)
             }
         }
@@ -727,7 +727,7 @@ class ClockGuardas0594Test {
                 withTimeout(15_000) { secondExhaustion.await() }
                 withTimeout(5_000) { secondSweepRead.await() }
                 withTimeout(5_000) {
-                    while (shadowOf(context).broadcastIntents.none { it.action == fx.actionName } ||
+                    while (shadowOf(app).broadcastIntents.none { it.action == fx.actionName } ||
                         fx.memoryDb.dao().outboxMessage("reply:${fx.eventKey}")?.state != "SENT"
                     ) {
                         delay(50)
@@ -735,7 +735,7 @@ class ClockGuardas0594Test {
                 }
 
                 assertTrue(reads.get() >= 8)
-                assertEquals(1, shadowOf(context).broadcastIntents.count { it.action == fx.actionName })
+                assertEquals(1, shadowOf(app).broadcastIntents.count { it.action == fx.actionName })
                 assertEquals("SENT", fx.memoryDb.dao().outboxMessage("reply:${fx.eventKey}")?.state)
             }
         }
@@ -772,7 +772,7 @@ class ClockGuardas0594Test {
                 val row = requireNotNull(fx.memoryDb.dao().outboxMessage("reply:${fx.eventKey}"))
                 assertNotEquals("SENT", row.state)
                 assertNotEquals("UNCERTAIN", row.state)
-                assertTrue(shadowOf(context).broadcastIntents.none { it.action == fx.actionName })
+                assertTrue(shadowOf(app).broadcastIntents.none { it.action == fx.actionName })
             }
         }
     }
@@ -797,14 +797,14 @@ class ClockGuardas0594Test {
                 fx.service.onNotificationPosted(fx.sbn)
                 withTimeout(15_000) { pacingRan.await() }
                 withTimeout(5_000) {
-                    while (shadowOf(context).broadcastIntents.none { it.action == fx.actionName } ||
+                    while (shadowOf(app).broadcastIntents.none { it.action == fx.actionName } ||
                         fx.memoryDb.dao().outboxMessage("reply:${fx.eventKey}")?.state != "SENT"
                     ) {
                         delay(25)
                     }
                 }
 
-                assertEquals(1, shadowOf(context).broadcastIntents.count { it.action == fx.actionName })
+                assertEquals(1, shadowOf(app).broadcastIntents.count { it.action == fx.actionName })
                 assertEquals("SENT", fx.memoryDb.dao().outboxMessage("reply:${fx.eventKey}")?.state)
             }
         }
