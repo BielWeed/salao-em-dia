@@ -210,7 +210,7 @@ fun HealthPanel(
             Text("Notificações: ${if (state.notificationPermission) "permissão concedida" else "permissão pendente"}; serviço ${if (state.listenerConnected) "conectado" else "desconectado"}")
             Text("Licença: ${if (state.licenseAllowed) "válida para automação" else "automação não autorizada pelo cache local"}")
             Text("Bateria: ${when (unrestrictedBattery) { true -> "sem otimização para o aplicativo"; false -> "otimização ativa; teste a operação em segundo plano"; null -> "estado não consultado" }}")
-            Text("Respostas: ${report.outbox.pending} pendentes, ${report.outbox.failed} falhas, ${report.outbox.uncertain} incertas, ${report.outbox.sent} marcadas como enviadas, ${report.outbox.cancelled} canceladas.")
+            Text(formatOutboxCountsLine(report.outbox))
             if (diaryLines.isNotEmpty()) {
                 Text("Diário do robô", style = MaterialTheme.typography.titleMedium)
                 diaryLines.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -320,7 +320,7 @@ fun HealthPanel(
                     }
                 }
             }
-            if (report.outbox.unknown > 0) Text("Há ${report.outbox.unknown} registros com estado não reconhecido; procure suporte com o diagnóstico.")
+            formatUnknownOutboxNotice(report.outbox.unknown)?.let { Text(it) }
             Text("Banco v${report.schemaVersion} • Android API ${state.androidApi} • versão ${state.appVersionCode}")
             if (state.androidApi < Build.VERSION_CODES.P) Text(UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
             Text("Aceite pelo Android não confirma entrega. Reinício precisa de nova notificação compatível; validação física permanece pendente.")
@@ -372,4 +372,23 @@ internal fun openBatterySettingsFromHealth(
         ),
     )
     return intents.any { startSettingsActivitySafely(context, it, launcher) }
+}
+
+private fun formatCountLabel(count: Long, singular: String, plural: String): String =
+    "$count ${if (count == 1L) singular else plural}"
+
+internal fun formatOutboxCountsLine(outbox: DiagnosticOutboxCounts): String =
+    "Respostas: " +
+        "${formatCountLabel(outbox.pending, "pendente", "pendentes")}, " +
+        "${formatCountLabel(outbox.failed, "falha", "falhas")}, " +
+        "${formatCountLabel(outbox.uncertain, "incerta", "incertas")}, " +
+        "${formatCountLabel(outbox.sent, "marcada como enviada", "marcadas como enviadas")}, " +
+        "${formatCountLabel(outbox.cancelled, "cancelada", "canceladas")}."
+
+internal fun formatUnknownOutboxNotice(unknownCount: Long): String? = when {
+    unknownCount <= 0L -> null
+    unknownCount == 1L ->
+        "Há 1 registro com estado não reconhecido; procure suporte com o diagnóstico."
+    else ->
+        "Há $unknownCount registros com estado não reconhecido; procure suporte com o diagnóstico."
 }
