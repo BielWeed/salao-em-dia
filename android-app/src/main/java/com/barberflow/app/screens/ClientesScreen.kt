@@ -705,7 +705,7 @@ internal fun ClientesTela(
 
     if (detalheChave != null && linhaDoDetalhe != null) {
         val linha = linhaDoDetalhe
-        val detalhe = remember(linha, data.clients, data.messagingBindings, data.conversations, data.appointments, nowEpochMs, roboAgora, data.conversationsFailed) {
+        val detalhe = remember(linha, data.clients, data.messagingBindings, data.conversations, data.appointments, nowEpochMs, data.zone, roboAgora, data.conversationsFailed) {
             montarDetalhe(
                 linha = linha,
                 clients = data.clients,

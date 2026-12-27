@@ -466,7 +466,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                         key = { row ->
                             when (row) {
                                 is AgendaTimelineRow.Booked -> "booked-${row.item.id}"
-                                is AgendaTimelineRow.FreeSlot -> "free-${row.date}-${row.time}-${row.professionalId}"
+                                is AgendaTimelineRow.FreeSlot -> "free-${row.date}-${row.time}-${row.sortEpochMs}-${row.professionalId}"
                             }
                         },
                     ) { row ->
