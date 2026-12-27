@@ -32,13 +32,13 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 
 /**
- * Testes do lote 0.5.96-dispatcher-lgpd:
- * 1) FileDispatcherCacheStore cifra `dispatcher_cache.v1` em repouso (AES-256-GCM via AndroidKeyStoreSecretBox)
- *    com alias/AAD isolados, IV novo por escrita e sem PII em texto claro;
- * 2) Lê cache legado em texto claro (<= 0.5.95) na atualização e regrava cifrado no próximo write();
- * 3) Falha fechado quando `encrypt()` falha (sem texto claro em disco, preserva arquivo já cifrado, remove legado);
- * 4) Descarta payload `enc1:` adulterado/ilegível, arquivo vazio ou acima de 16 MiB sem crashar nem vazar PII;
- * 5) Poda conversas próprias considerando o overhead do envelope cifrado (`MAX_PLAINTEXT_BYTES` e pós-cifra);
+ * Testes do lote 0.5.96-dispatcher-lgpd (atualizados para o envelope enc2: de 0.5.97):
+ * 1) FileDispatcherCacheStore cifra `dispatcher_cache.v1` em repouso (envelope AES-256-GCM com DEK cifrada via
+ *    AndroidKeyStoreSecretBox), alias/AAD isolados, DEK/IV novos por escrita e sem PII em texto claro;
+ * 2) Lê cache legado em texto claro (<= 0.5.95) na atualização e regrava em enc2: no próximo write();
+ * 3) Falha fechado quando `encryptBytes()` falha (sem texto claro em disco, preserva enc1:/enc2:, remove legado);
+ * 4) Descarta payload enc2:/enc1: adulterado/ilegível, arquivo vazio ou acima de 16 MiB sem crashar nem vazar PII;
+ * 5) Poda conversas próprias considerando o overhead do envelope enc2: (`MAX_PLAINTEXT_BYTES` e pós-cifra);
  * 6) UpdateBackgroundCheck não registra `error.message` bruto em `RejectedExecutionException`.
  */
 @RunWith(FreshSandboxRunner::class)
@@ -144,20 +144,29 @@ class DispatcherLgpd0596Test {
             .toString()
     }
 
-    private fun extractIv(ciphertext: String): String {
-        val body = ciphertext.removePrefix(FileDispatcherCacheStore.ENCRYPTED_PREFIX)
-        val separator = body.indexOf(':')
-        assertTrue("ciphertext deve conter separador IV:dados", separator > 0)
-        return body.substring(0, separator)
+    private fun extractEnvelopeParts(ciphertext: String): Triple<String, String, String> {
+        assertTrue(ciphertext.startsWith(FileDispatcherCacheStore.ENCRYPTED_V2_PREFIX))
+        val parts = ciphertext.removePrefix(FileDispatcherCacheStore.ENCRYPTED_V2_PREFIX).split(':')
+        assertEquals("envelope enc2 deve ter exatamente 3 segmentos", 3, parts.size)
+        return Triple(parts[0], parts[1], parts[2])
     }
 
     private fun flipFirstCiphertextByte(ciphertext: String): String {
-        val body = ciphertext.removePrefix(FileDispatcherCacheStore.ENCRYPTED_PREFIX)
-        val separator = body.indexOf(':')
-        val iv = body.substring(0, separator)
-        val bytes = Base64.getDecoder().decode(body.substring(separator + 1))
+        val (wrappedDek, iv, payload) = extractEnvelopeParts(ciphertext)
+        val bytes = Base64.getDecoder().decode(payload)
         bytes[0] = (bytes[0].toInt() xor 0xFF).toByte()
-        return "${FileDispatcherCacheStore.ENCRYPTED_PREFIX}$iv:${Base64.getEncoder().encodeToString(bytes)}"
+        return "${FileDispatcherCacheStore.ENCRYPTED_V2_PREFIX}$wrappedDek:$iv:${Base64.getEncoder().encodeToString(bytes)}"
+    }
+
+    private fun syntheticValidEnc2(): String {
+        val encoder = Base64.getEncoder()
+        return "${FileDispatcherCacheStore.ENCRYPTED_V2_PREFIX}${encoder.encodeToString(ByteArray(60))}:" +
+            "${encoder.encodeToString(ByteArray(12))}:${encoder.encodeToString(ByteArray(16))}"
+    }
+
+    private fun failingByteBox(): ByteSecretBox = object : ByteSecretBox {
+        override fun encryptBytes(plaintext: ByteArray): ByteArray? = null
+        override fun decryptBytes(wrapped: ByteArray): ByteArray = throw IllegalStateException("indisponível")
     }
 
     private fun testUpdateConfiguration(): UpdateConfiguration {
@@ -171,14 +180,17 @@ class DispatcherLgpd0596Test {
     }
 
     @Test
-    fun `dispatcher cache write encrypts with enc1 prefix fresh IV no plaintext PII and read restores exactly`() {
+    fun `dispatcher cache write encrypts with enc2 prefix fresh dek and IV no plaintext PII and read restores exactly`() {
         val store = FileDispatcherCacheStore.forContext(context)
         val snapshot = sampleSnapshot()
 
         assertTrue(store.write(snapshot, store.currentClearEpoch()))
         assertTrue(cacheFile.isFile)
         val storedFirst = cacheFile.readText(Charsets.UTF_8)
-        assertTrue("arquivo deve começar com enc1:", storedFirst.startsWith(FileDispatcherCacheStore.ENCRYPTED_PREFIX))
+        assertTrue("arquivo deve começar com enc2:", storedFirst.startsWith(FileDispatcherCacheStore.ENCRYPTED_PREFIX))
+        val (wrappedFirst, ivFirst, _) = extractEnvelopeParts(storedFirst)
+        assertEquals(80, wrappedFirst.length)
+        assertEquals(16, ivFirst.length)
         assertFalse("{{pix}} não pode aparecer em texto claro", storedFirst.contains("{{pix}}"))
         assertFalse("nome não pode aparecer em texto claro", storedFirst.contains("Maria Silva"))
         assertFalse("telefone não pode aparecer em texto claro", storedFirst.contains("98765-4321"))
@@ -187,18 +199,22 @@ class DispatcherLgpd0596Test {
         assertFalse("eventKey não pode aparecer em texto claro", storedFirst.contains("ev-pix-1"))
         assertEquals(snapshot, store.read())
 
-        // Mesmo snapshot regravado precisa gerar IV aleatório novo.
+        // Mesmo snapshot regravado precisa gerar DEK cifrada e IV aleatórios novos.
         assertTrue(store.write(snapshot, store.currentClearEpoch()))
         val storedSecond = cacheFile.readText(Charsets.UTF_8)
         assertTrue(storedSecond.startsWith(FileDispatcherCacheStore.ENCRYPTED_PREFIX))
+        val (wrappedSecond, ivSecond, _) = extractEnvelopeParts(storedSecond)
         assertNotEquals("nova escrita deve gerar ciphertext diferente", storedFirst, storedSecond)
-        assertNotEquals("nova escrita deve gerar IV diferente", extractIv(storedFirst), extractIv(storedSecond))
+        assertNotEquals("nova escrita deve gerar wrappedDek diferente", wrappedFirst, wrappedSecond)
+        assertNotEquals("nova escrita deve gerar IV diferente", ivFirst, ivSecond)
         assertEquals(snapshot, store.read())
     }
 
     @Test
     fun `dispatcher cache secret box is cryptographically isolated from messaging settings and blind window`() {
         val secretName = "Helena Isolamento"
+        // Garante chave efêmera v1 presente no sandbox para exercitar falha real de tag GCM (AEADBadTagException).
+        checkNotNull(FileDispatcherCacheStore.LEGACY_V1_SECRET_BOX.encrypt("""{"v":1}"""))
         val settings = MessagingSettings(context, now = { baseClock })
         assertTrue(settings.recordDismissedConfirmationWarning("Aviso para $secretName", baseClock))
         val settingsCipher = requireNotNull(safetyPrefs.getString("op_dismissed_confirmations", null))
@@ -272,11 +288,7 @@ class DispatcherLgpd0596Test {
     @Test
     fun `dispatcher cache encrypt returning null fails closed without writing plaintext`() {
         val snapshot = sampleSnapshot()
-        val failingBox = object : SecretBox {
-            override fun encrypt(plaintext: String): String? = null
-            override fun decrypt(ciphertext: String): String = throw IllegalStateException("indisponível")
-        }
-        val failingStore = FileDispatcherCacheStore(cacheFile, failingBox)
+        val failingStore = FileDispatcherCacheStore(cacheFile, dekBox = failingByteBox())
 
         assertFalse(failingStore.write(snapshot, failingStore.currentClearEpoch()))
         assertFalse("não pode criar arquivo em texto claro", cacheFile.exists())
@@ -294,13 +306,9 @@ class DispatcherLgpd0596Test {
     fun `dispatcher cache encrypt returning null preserves encrypted file and deletes legacy plaintext file`() {
         val defaultStore = FileDispatcherCacheStore.forContext(context)
         val snapshot = sampleSnapshot()
-        val failingBox = object : SecretBox {
-            override fun encrypt(plaintext: String): String? = null
-            override fun decrypt(ciphertext: String): String = throw IllegalStateException("indisponível")
-        }
-        val failingStore = FileDispatcherCacheStore(cacheFile, failingBox)
+        val failingStore = FileDispatcherCacheStore(cacheFile, dekBox = failingByteBox())
 
-        // Caso A: arquivo anterior já estava cifrado -> deve permanecer intacto byte a byte.
+        // Caso A: arquivo anterior já estava cifrado em enc2: -> deve permanecer intacto byte a byte.
         assertTrue(defaultStore.write(snapshot, defaultStore.currentClearEpoch()))
         val encryptedBytes = cacheFile.readBytes()
         ShadowLog.clear()
@@ -310,11 +318,24 @@ class DispatcherLgpd0596Test {
         assertEquals(snapshot, defaultStore.read())
         assertEquals(1, ShadowLog.getLogsForTag("DispatcherCacheStore").size)
 
-        // Caso B: arquivo anterior era legado em texto claro -> removido em falha de cifra (fail-closed).
+        // Caso B: arquivo anterior já estava cifrado em enc1: (0.5.96) -> deve permanecer intacto byte a byte.
+        val legacyV1Cipher = requireNotNull(
+            FileDispatcherCacheStore.LEGACY_V1_SECRET_BOX.encrypt(legacyPlaintextJson(snapshot)),
+        )
+        cacheFile.writeText(legacyV1Cipher, Charsets.UTF_8)
+        val legacyV1Bytes = cacheFile.readBytes()
+        ShadowLog.clear()
+        assertFalse(failingStore.write(sampleSnapshot(body = "Outro {{pix}} segredo"), failingStore.currentClearEpoch()))
+        assertTrue(cacheFile.isFile)
+        assertArrayEquals(legacyV1Bytes, cacheFile.readBytes())
+        assertEquals(snapshot, defaultStore.read())
+        assertEquals(1, ShadowLog.getLogsForTag("DispatcherCacheStore").size)
+
+        // Caso C: arquivo anterior era legado em texto claro -> removido em falha de cifra (fail-closed).
         cacheFile.writeText(legacyPlaintextJson(snapshot), Charsets.UTF_8)
         ShadowLog.clear()
         assertFalse(failingStore.write(snapshot, failingStore.currentClearEpoch()))
-        assertFalse("legado em texto claro deve ser removido quando encrypt() falha", cacheFile.exists())
+        assertFalse("legado em texto claro deve ser removido quando encryptBytes() falha", cacheFile.exists())
         assertFalse(tmpFile.exists())
         val legacyLogs = ShadowLog.getLogsForTag("DispatcherCacheStore")
         assertEquals(1, legacyLogs.size)
@@ -324,34 +345,34 @@ class DispatcherLgpd0596Test {
     }
 
     @Test
-    fun `dispatcher cache encrypt returning unprefixed blank or throwing exception fails closed without PII leak`() {
+    fun `dispatcher cache encrypt returning short empty dek or throwing exception fails closed without PII leak`() {
         val snapshot = sampleSnapshot()
         val epoch = FileDispatcherCacheStore.forContext(context).currentClearEpoch()
 
-        // 1) Retorno sem prefixo "enc1:" (ex.: texto claro acidental).
-        val unprefixedBox = object : SecretBox {
-            override fun encrypt(plaintext: String): String? = plaintext
-            override fun decrypt(ciphertext: String): String = ciphertext
+        // 1) Retorno com DEK crua sem IV/tag (32 B < 60 B).
+        val shortDekBox = object : ByteSecretBox {
+            override fun encryptBytes(plaintext: ByteArray): ByteArray? = plaintext.copyOf()
+            override fun decryptBytes(wrapped: ByteArray): ByteArray = wrapped
         }
-        assertFalse(FileDispatcherCacheStore(cacheFile, unprefixedBox).write(snapshot, epoch))
+        assertFalse(FileDispatcherCacheStore(cacheFile, dekBox = shortDekBox).write(snapshot, epoch))
         assertFalse(cacheFile.exists())
 
-        // 2) Retorno contendo somente o prefixo "enc1:".
-        val emptyBodyBox = object : SecretBox {
-            override fun encrypt(plaintext: String): String? = FileDispatcherCacheStore.ENCRYPTED_PREFIX
-            override fun decrypt(ciphertext: String): String = ""
+        // 2) Retorno vazio.
+        val emptyDekBox = object : ByteSecretBox {
+            override fun encryptBytes(plaintext: ByteArray): ByteArray? = ByteArray(0)
+            override fun decryptBytes(wrapped: ByteArray): ByteArray = ByteArray(0)
         }
-        assertFalse(FileDispatcherCacheStore(cacheFile, emptyBodyBox).write(snapshot, epoch))
+        assertFalse(FileDispatcherCacheStore(cacheFile, dekBox = emptyDekBox).write(snapshot, epoch))
         assertFalse(cacheFile.exists())
 
         // 3) Exceção anônima com PII na mensagem.
         ShadowLog.clear()
-        val throwingBox = object : SecretBox {
-            override fun encrypt(plaintext: String): String? =
+        val throwingBox = object : ByteSecretBox {
+            override fun encryptBytes(plaintext: ByteArray): ByteArray? =
                 throw object : RuntimeException("segredo-encrypt-Maria-98765-{{pix}}") {}
-            override fun decrypt(ciphertext: String): String = ""
+            override fun decryptBytes(wrapped: ByteArray): ByteArray = ByteArray(0)
         }
-        val throwingStore = FileDispatcherCacheStore(cacheFile, throwingBox)
+        val throwingStore = FileDispatcherCacheStore(cacheFile, dekBox = throwingBox)
         assertFalse(throwingStore.write(snapshot, throwingStore.currentClearEpoch()))
         assertFalse(cacheFile.exists())
         assertFalse(tmpFile.exists())
@@ -366,39 +387,45 @@ class DispatcherLgpd0596Test {
     }
 
     @Test
-    fun `dispatcher cache read discards corrupted enc1 tampered GCM wrong version and anonymous decrypt error`() {
+    fun `dispatcher cache read discards corrupted enc2 tampered GCM wrong version and anonymous decrypt error`() {
         val store = FileDispatcherCacheStore.forContext(context)
         cacheFile.parentFile?.mkdirs()
 
-        // 1) Payload enc1: malformado com suposta PII.
-        cacheFile.writeText("enc1:adulterado-Joao-11999999999", Charsets.UTF_8)
+        // 1) Payload enc2: malformado com suposta PII.
+        cacheFile.writeText("enc2:adulterado-Joao-11999999999", Charsets.UTF_8)
         assertEquals(DispatcherCacheSnapshot.EMPTY, store.read())
         assertFalse(cacheFile.exists())
 
-        // 2) Ciphertext válido com byte adulterado (tag GCM inválida).
+        // 2) Ciphertext enc2: válido com byte adulterado (tag GCM inválida).
         assertTrue(store.write(sampleSnapshot(), store.currentClearEpoch()))
         val validCipher = cacheFile.readText(Charsets.UTF_8)
         cacheFile.writeText(flipFirstCiphertextByte(validCipher), Charsets.UTF_8)
         assertEquals(DispatcherCacheSnapshot.EMPTY, store.read())
         assertFalse(cacheFile.exists())
 
-        // 3) Ciphertext válido contendo versão incompatível.
+        // 3) Payload enc1: legado contendo versão incompatível.
         val wrongVersionBox = object : SecretBox {
             override fun encrypt(plaintext: String): String? = "enc1:v2"
             override fun decrypt(ciphertext: String): String = """{"v":2,"firstSeen":{},"own":[]}"""
         }
         cacheFile.writeText("enc1:v2", Charsets.UTF_8)
-        assertEquals(DispatcherCacheSnapshot.EMPTY, FileDispatcherCacheStore(cacheFile, wrongVersionBox).read())
+        assertEquals(
+            DispatcherCacheSnapshot.EMPTY,
+            FileDispatcherCacheStore(cacheFile, legacySecretBox = wrongVersionBox).read(),
+        )
         assertFalse(cacheFile.exists())
 
-        // 4) Exceção anônima no decrypt() usa fallback "Exception" sem vazar mensagem.
-        val anonymousDecryptBox = object : SecretBox {
-            override fun encrypt(plaintext: String): String? = null
-            override fun decrypt(ciphertext: String): String =
+        // 4) Exceção anônima no decryptBytes() usa fallback "Exception" sem vazar mensagem.
+        val anonymousDecryptBox = object : ByteSecretBox {
+            override fun encryptBytes(plaintext: ByteArray): ByteArray? = null
+            override fun decryptBytes(wrapped: ByteArray): ByteArray =
                 throw object : RuntimeException("pii-decrypt-Carlos-11888888888") {}
         }
-        cacheFile.writeText("enc1:qualquer", Charsets.UTF_8)
-        assertEquals(DispatcherCacheSnapshot.EMPTY, FileDispatcherCacheStore(cacheFile, anonymousDecryptBox).read())
+        cacheFile.writeText(syntheticValidEnc2(), Charsets.UTF_8)
+        assertEquals(
+            DispatcherCacheSnapshot.EMPTY,
+            FileDispatcherCacheStore(cacheFile, dekBox = anonymousDecryptBox).read(),
+        )
         assertFalse(cacheFile.exists())
 
         val logs = ShadowLog.getLogsForTag("DispatcherCacheStore")
@@ -435,29 +462,26 @@ class DispatcherLgpd0596Test {
     }
 
     @Test
-    fun `dispatcher cache prunes oldest own conversation when encrypted payload exceeds MAX_CACHE_BYTES`() {
-        val maxCacheBytes = 16 * 1024 * 1024
-        val oversizedCipher = FileDispatcherCacheStore.ENCRYPTED_PREFIX + "a".repeat(maxCacheBytes)
-        val compactCipher = FileDispatcherCacheStore.ENCRYPTED_PREFIX + "b".repeat(64)
+    fun `dispatcher cache prunes oldest own conversation when payload exceeds maxCacheBytes`() {
+        val conv0 = sampleSnapshot(id = chat0, eventKey = "ev-0", body = "Primeira {{pix}} " + "a".repeat(300)).ownConversations.single()
+        val conv1 = sampleSnapshot(id = chat1, eventKey = "ev-1", body = "Segunda {{pix}} " + "b".repeat(300)).ownConversations.single()
         val snapshot = DispatcherCacheSnapshot(
             firstSeenAt = linkedMapOf("ev-0" to baseClock, "ev-1" to baseClock),
-            ownConversations = listOf(
-                sampleSnapshot(id = chat0, eventKey = "ev-0", body = "Primeira {{pix}}").ownConversations.single(),
-                sampleSnapshot(id = chat1, eventKey = "ev-1", body = "Segunda {{pix}}").ownConversations.single(),
-            ),
+            ownConversations = listOf(conv0, conv1),
         )
-        val prunedBox = object : SecretBox {
-            override fun encrypt(plaintext: String): String? {
-                return if (plaintext.contains(chat0)) oversizedCipher else compactCipher
-            }
+        val oneConvOnly = snapshot.copy(ownConversations = listOf(conv1))
+        val sizeOne = legacyPlaintextJson(oneConvOnly).toByteArray(Charsets.UTF_8).size
+        val sizeTwo = legacyPlaintextJson(snapshot).toByteArray(Charsets.UTF_8).size
+        val targetPlain = sizeOne + 32
+        val maxCacheBytes = 256 + (((targetPlain + 16 + 2) / 3) * 4)
+        val limitPlain = FileDispatcherCacheStore.computeMaxPlaintextBytes(maxCacheBytes)
+        assertTrue("limite ($limitPlain) deve caber 1 conversa ($sizeOne) e rejeitar 2 ($sizeTwo)", sizeOne <= limitPlain && limitPlain < sizeTwo)
 
-            override fun decrypt(ciphertext: String): String =
-                legacyPlaintextJson(snapshot.copy(ownConversations = listOf(snapshot.ownConversations.last())))
-        }
-        val store = FileDispatcherCacheStore(cacheFile, prunedBox)
+        val store = FileDispatcherCacheStore(cacheFile, maxCacheBytes = maxCacheBytes)
 
         assertTrue(store.write(snapshot, store.currentClearEpoch()))
-        assertEquals(compactCipher, cacheFile.readText(Charsets.UTF_8))
+        assertTrue(cacheFile.readText(Charsets.UTF_8).startsWith(FileDispatcherCacheStore.ENCRYPTED_V2_PREFIX))
+        assertEquals(oneConvOnly, store.read())
         val logs = ShadowLog.getLogsForTag("DispatcherCacheStore")
         assertEquals(1, logs.size)
         assertEquals(Log.WARN, logs.single().type)
@@ -467,13 +491,16 @@ class DispatcherLgpd0596Test {
     }
 
     @Test
-    fun `dispatcher cache MAX_PLAINTEXT_BYTES fits enc1 envelope and Base64 within 16 MiB`() {
+    fun `dispatcher cache MAX_PLAINTEXT_BYTES fits enc2 envelope and Base64 within 16 MiB`() {
         val maxCacheBytes = 16 * 1024 * 1024
         val gcmTagBytes = 16
+        val wrappedDekBase64Bytes = ((12 + 32 + gcmTagBytes + 2) / 3) * 4
         val ivBase64Bytes = ((12 + 2) / 3) * 4
         val cipherBase64Bytes = ((FileDispatcherCacheStore.MAX_PLAINTEXT_BYTES + gcmTagBytes + 2) / 3) * 4
-        val worstCaseTotalBytes = FileDispatcherCacheStore.ENCRYPTED_PREFIX.length +
-            ivBase64Bytes + 1 + cipherBase64Bytes
+        val worstCaseTotalBytes = FileDispatcherCacheStore.ENCRYPTED_V2_PREFIX.length +
+            wrappedDekBase64Bytes + 1 + ivBase64Bytes + 1 + cipherBase64Bytes
+        assertEquals(80, wrappedDekBase64Bytes)
+        assertEquals(16, ivBase64Bytes)
         assertTrue(
             "payload cifrado ($worstCaseTotalBytes) deve caber em $maxCacheBytes bytes",
             worstCaseTotalBytes <= maxCacheBytes,
@@ -482,18 +509,15 @@ class DispatcherLgpd0596Test {
 
     @Test
     fun `dispatcher cache preserves legacy file when write is skipped due to oversized payload`() {
-        val maxCacheBytes = 16 * 1024 * 1024
-        val oversizedCipher = FileDispatcherCacheStore.ENCRYPTED_PREFIX + "x".repeat(maxCacheBytes)
-        val snapshot = sampleSnapshot()
+        val snapshot = DispatcherCacheSnapshot(
+            firstSeenAt = linkedMapOf("ev-grande" to baseClock),
+            ownConversations = emptyList(),
+        )
         val legacyText = legacyPlaintextJson(snapshot)
         cacheFile.parentFile?.mkdirs()
         cacheFile.writeText(legacyText, Charsets.UTF_8)
 
-        val alwaysOversizedBox = object : SecretBox {
-            override fun encrypt(plaintext: String): String? = oversizedCipher
-            override fun decrypt(ciphertext: String): String = ""
-        }
-        val store = FileDispatcherCacheStore(cacheFile, alwaysOversizedBox)
+        val store = FileDispatcherCacheStore(cacheFile, maxCacheBytes = 256)
 
         assertFalse(store.write(snapshot, store.currentClearEpoch()))
         assertTrue("falha por limite não deve apagar arquivo legado", cacheFile.isFile)
@@ -501,17 +525,17 @@ class DispatcherLgpd0596Test {
     }
 
     @Test
-    fun `dispatcher cache write respects stale clearEpoch without calling encrypt`() {
+    fun `dispatcher cache write respects stale clearEpoch without calling encryptBytes`() {
         var encryptCalls = 0
-        val countingBox = object : SecretBox {
-            override fun encrypt(plaintext: String): String? {
+        val countingBox = object : ByteSecretBox {
+            override fun encryptBytes(plaintext: ByteArray): ByteArray? {
                 encryptCalls += 1
                 return null
             }
 
-            override fun decrypt(ciphertext: String): String = ""
+            override fun decryptBytes(wrapped: ByteArray): ByteArray = ByteArray(0)
         }
-        val store = FileDispatcherCacheStore(cacheFile, countingBox)
+        val store = FileDispatcherCacheStore(cacheFile, dekBox = countingBox)
         val staleEpoch = store.currentClearEpoch()
         store.clear()
 

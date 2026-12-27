@@ -10,7 +10,12 @@ import java.io.FileOutputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 internal data class PersistedOwnConversation(
     val id: String,
@@ -52,28 +57,35 @@ internal interface DispatcherCacheStore {
  * na thread principal. Escrita atômica via arquivo temporário + `fd.sync()` + `renameTo` (com fallback `Files.move`
  * para sobrescrever em JVM/Windows durante testes Robolectric).
  *
- * Ordem de travas: [FILE_LOCK] é sempre folha (nunca adquire `dispatcher.lock`, `operationalLock` nem `BLIND_LOCK`).
+ * Ordem de travas: [FILE_LOCK] pode adquirir apenas `AndroidKeyStoreSecretBox.keyLock` (folha; nenhuma delas
+ * adquire `dispatcher.lock`, `operationalLock` nem `BLIND_LOCK`).
  */
 internal class FileDispatcherCacheStore internal constructor(
     private val file: File,
-    private val secretBox: SecretBox = DEFAULT_SECRET_BOX,
+    private val dekBox: ByteSecretBox = DEFAULT_DEK_SECRET_BOX,
+    private val legacySecretBox: SecretBox = LEGACY_V1_SECRET_BOX,
+    private val maxCacheBytes: Int = MAX_CACHE_BYTES,
 ) : DispatcherCacheStore {
+    private val maxPlaintextBytes: Int = computeMaxPlaintextBytes(maxCacheBytes)
+
     override fun currentClearEpoch(): Long = clearEpoch.get()
 
     override fun read(): DispatcherCacheSnapshot = synchronized(FILE_LOCK) {
         if (!file.isFile) return@synchronized DispatcherCacheSnapshot.EMPTY
         val length = file.length()
-        if (length <= 0L || length > MAX_CACHE_BYTES) {
+        if (length <= 0L || length > maxCacheBytes) {
             runCatching { file.delete() }
             return@synchronized DispatcherCacheSnapshot.EMPTY
         }
         try {
             val raw = file.readText(Charsets.UTF_8)
-            val jsonText = if (raw.startsWith(ENCRYPTED_PREFIX)) {
-                secretBox.decrypt(raw)
-            } else {
-                // Legado em texto claro (<= 0.5.95): leitura transparente para migração; próximo write() regrava cifrado.
-                raw
+            val jsonText = when {
+                raw.startsWith(ENCRYPTED_V2_PREFIX) -> decryptEnvelopeV2(raw)
+                raw.startsWith(ENCRYPTED_V1_PREFIX) -> legacySecretBox.decrypt(raw)
+                else -> {
+                    // Legado em texto claro (<= 0.5.95): leitura transparente para migração; próximo write() regrava em enc2:.
+                    raw
+                }
             }
             val root = JSONObject(jsonText)
             if (root.optInt("v", 0) != VERSION) {
@@ -129,7 +141,7 @@ internal class FileDispatcherCacheStore internal constructor(
             }
             moveReplacing(tmp, file)
         } catch (error: Exception) {
-            Log.w(TAG, "falha ao gravar cache do dispatcher: ${error.javaClass.simpleName}")
+            Log.w(TAG, "falha ao gravar cache do dispatcher: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
             false
         } finally {
             if (tmp.exists()) runCatching { tmp.delete() }
@@ -140,6 +152,11 @@ internal class FileDispatcherCacheStore internal constructor(
         class Ready(val bytes: ByteArray) : EncodeResult
         data object EncryptFailed : EncodeResult
         data object Skipped : EncodeResult
+    }
+
+    private sealed interface EnvelopeResult {
+        class Success(val value: String) : EnvelopeResult
+        data object Failed : EnvelopeResult
     }
 
     private fun encodeWithinLimit(snapshot: DispatcherCacheSnapshot): EncodeResult {
@@ -153,35 +170,33 @@ internal class FileDispatcherCacheStore internal constructor(
                 Log.w(TAG, "falha ao codificar cache do dispatcher: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
                 return EncodeResult.Skipped
             }
-            val plainBytesLength = json.toByteArray(Charsets.UTF_8).size
-            if (plainBytesLength > MAX_PLAINTEXT_BYTES) {
-                if (own.isEmpty()) {
-                    Log.w(TAG, "cache do dispatcher acima do limite ($plainBytesLength bytes em claro); gravacao ignorada")
-                    return EncodeResult.Skipped
+            val plainBytes = json.toByteArray(Charsets.UTF_8)
+            val encoded = try {
+                if (plainBytes.size > maxPlaintextBytes) {
+                    if (own.isEmpty()) {
+                        Log.w(TAG, "cache do dispatcher acima do limite (${plainBytes.size} bytes em claro); gravacao ignorada")
+                        return EncodeResult.Skipped
+                    }
+                    own = own.subList(1, own.size)
+                    dropped += 1
+                    continue
                 }
-                own = own.subList(1, own.size)
-                dropped += 1
-                continue
+                encryptEnvelopeV2(plainBytes)
+            } finally {
+                plainBytes.fill(0)
             }
-            val encrypted = try {
-                secretBox.encrypt(json)
-            } catch (error: Exception) {
-                Log.w(TAG, "falha ao cifrar cache do dispatcher: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
-                return EncodeResult.EncryptFailed
+            val encodedString = when (encoded) {
+                is EnvelopeResult.Success -> encoded.value
+                EnvelopeResult.Failed -> return EncodeResult.EncryptFailed
             }
-            if (encrypted == null || !encrypted.startsWith(ENCRYPTED_PREFIX) || encrypted.length <= ENCRYPTED_PREFIX.length) {
-                Log.w(TAG, "cache do dispatcher não gravado: falha ao cifrar")
-                return EncodeResult.EncryptFailed
-            }
-            val bytes = encrypted.toByteArray(Charsets.UTF_8)
-            if (bytes.size <= MAX_CACHE_BYTES) {
+            if (encodedString.length <= maxCacheBytes) {
                 if (dropped > 0) {
                     Log.w(TAG, "cache do dispatcher podado: $dropped conversa(s) removida(s) para caber no limite")
                 }
-                return EncodeResult.Ready(bytes)
+                return EncodeResult.Ready(encodedString.toByteArray(Charsets.US_ASCII))
             }
             if (own.isEmpty()) {
-                Log.w(TAG, "cache do dispatcher acima do limite (${bytes.size} bytes); gravacao ignorada")
+                Log.w(TAG, "cache do dispatcher acima do limite (${encodedString.length} bytes); gravacao ignorada")
                 return EncodeResult.Skipped
             }
             own = own.subList(1, own.size)
@@ -189,26 +204,97 @@ internal class FileDispatcherCacheStore internal constructor(
         }
     }
 
+    private fun encryptEnvelopeV2(plainBytes: ByteArray): EnvelopeResult {
+        val dekBytes = ByteArray(DEK_BYTES)
+        var dekKey: SecretKeySpec? = null
+        return try {
+            secureRandom.nextBytes(dekBytes)
+            val wrappedDek = dekBox.encryptBytes(dekBytes)
+            if (wrappedDek == null || wrappedDek.size < MIN_WRAPPED_DEK_BYTES) {
+                Log.w(TAG, "cache do dispatcher não gravado: falha ao cifrar")
+                return EnvelopeResult.Failed
+            }
+            val encoder = Base64.getEncoder()
+            val wrappedDekB64 = encoder.encodeToString(wrappedDek)
+            val iv = ByteArray(GCM_IV_BYTES).also { secureRandom.nextBytes(it) }
+            val key = SecretKeySpec(dekBytes, "AES").also { dekKey = it }
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.updateAAD("$PAYLOAD_AAD_PREFIX$wrappedDekB64".toByteArray(Charsets.UTF_8))
+            val encrypted = cipher.doFinal(plainBytes)
+            EnvelopeResult.Success(
+                "${ENCRYPTED_V2_PREFIX}${wrappedDekB64}:${encoder.encodeToString(iv)}:${encoder.encodeToString(encrypted)}",
+            )
+        } catch (error: Exception) {
+            Log.w(TAG, "falha ao cifrar cache do dispatcher: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
+            EnvelopeResult.Failed
+        } finally {
+            dekBytes.fill(0)
+            dekKey?.let { key -> runCatching { key.destroy() } }
+        }
+    }
+
+    private fun decryptEnvelopeV2(ciphertext: String): String {
+        require(ciphertext.startsWith(ENCRYPTED_V2_PREFIX)) { "Prefixo inválido." }
+        val body = ciphertext.removePrefix(ENCRYPTED_V2_PREFIX)
+        val firstSep = body.indexOf(':')
+        require(firstSep > 0 && firstSep < body.lastIndex) { "Formato inválido." }
+        val secondSep = body.indexOf(':', firstSep + 1)
+        require(secondSep > firstSep + 1 && secondSep < body.lastIndex && body.indexOf(':', secondSep + 1) == -1) {
+            "Formato inválido."
+        }
+        val wrappedDekB64 = body.substring(0, firstSep)
+        val ivB64 = body.substring(firstSep + 1, secondSep)
+        val cipherB64 = body.substring(secondSep + 1)
+        val decoder = Base64.getDecoder()
+        val wrappedDek = decoder.decode(wrappedDekB64)
+        require(wrappedDek.size >= MIN_WRAPPED_DEK_BYTES) { "DEK inválida." }
+        val iv = decoder.decode(ivB64)
+        require(iv.size == GCM_IV_BYTES) { "IV inválido." }
+        val encrypted = decoder.decode(cipherB64)
+        require(encrypted.size >= GCM_TAG_BYTES) { "Dados cifrados inválidos." }
+        val dekBytes = dekBox.decryptBytes(wrappedDek)
+        var dekKey: SecretKeySpec? = null
+        return try {
+            require(dekBytes.size == DEK_BYTES) { "DEK inválida." }
+            val key = SecretKeySpec(dekBytes, "AES").also { dekKey = it }
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.updateAAD("$PAYLOAD_AAD_PREFIX$wrappedDekB64".toByteArray(Charsets.UTF_8))
+            val plainBytes = cipher.doFinal(encrypted)
+            try {
+                String(plainBytes, Charsets.UTF_8)
+            } finally {
+                plainBytes.fill(0)
+            }
+        } finally {
+            dekBytes.fill(0)
+            dekKey?.let { key -> runCatching { key.destroy() } }
+        }
+    }
+
     private fun deleteIfLegacyPlaintext() {
         if (!file.isFile) return
-        // Preserva o arquivo anterior quando já está cifrado; remove legado em texto claro em falha de cifra (fail-closed).
+        // Preserva o arquivo anterior quando já está cifrado (enc1: ou enc2:); remove legado em texto claro em falha de cifra (fail-closed).
         if (hasEncryptedPrefix(file) == false) {
             runCatching { file.delete() }
         }
     }
 
     private fun hasEncryptedPrefix(target: File): Boolean? {
-        val prefixBytes = ENCRYPTED_PREFIX.toByteArray(Charsets.UTF_8)
+        val maxPrefixLength = ENCRYPTED_PREFIXES.maxOf { it.size }
         return try {
             FileInputStream(target).use { stream ->
-                val buffer = ByteArray(prefixBytes.size)
+                val buffer = ByteArray(maxPrefixLength)
                 var offset = 0
                 while (offset < buffer.size) {
                     val read = stream.read(buffer, offset, buffer.size - offset)
                     if (read <= 0) return@use false
                     offset += read
                 }
-                buffer.contentEquals(prefixBytes)
+                ENCRYPTED_PREFIXES.any { prefix ->
+                    prefix.size <= offset && prefix.indices.all { index -> buffer[index] == prefix[index] }
+                }
             }
         } catch (_: Exception) {
             null
@@ -242,11 +328,11 @@ internal class FileDispatcherCacheStore internal constructor(
                 )
                 true
             } catch (error: Exception) {
-                Log.w(TAG, "falha ao mover cache do dispatcher (fallback): ${error.javaClass.simpleName}")
+                Log.w(TAG, "falha ao mover cache do dispatcher (fallback): ${error.javaClass.simpleName.ifBlank { "Exception" }}")
                 false
             }
         } catch (error: Exception) {
-            Log.w(TAG, "falha ao mover cache do dispatcher: ${error.javaClass.simpleName}")
+            Log.w(TAG, "falha ao mover cache do dispatcher: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
             false
         }
     }
@@ -344,27 +430,53 @@ internal class FileDispatcherCacheStore internal constructor(
 
     companion object {
         const val FILE_NAME = "dispatcher_cache.v1"
-        internal const val ENCRYPTED_PREFIX = MessagingSettings.DISMISSED_ENCRYPTED_PREFIX
+        internal const val ENCRYPTED_V1_PREFIX = MessagingSettings.DISMISSED_ENCRYPTED_PREFIX
+        internal const val ENCRYPTED_V2_PREFIX = "enc2:"
+        internal const val ENCRYPTED_PREFIX = ENCRYPTED_V2_PREFIX
         private const val TAG = "DispatcherCacheStore"
-        private val DEFAULT_SECRET_BOX = AndroidKeyStoreSecretBox(
+        private const val DEK_BYTES = 32
+        private const val GCM_IV_BYTES = 12
+        private const val GCM_TAG_BITS = 128
+        private const val GCM_TAG_BYTES = 16
+        private const val MIN_WRAPPED_DEK_BYTES = GCM_IV_BYTES + DEK_BYTES + GCM_TAG_BYTES
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val PAYLOAD_AAD_PREFIX = "dispatcher_cache_v2_payload:"
+        internal val LEGACY_V1_SECRET_BOX = AndroidKeyStoreSecretBox(
             keyAlias = "salao_dispatcher_cache_v1",
             aad = "dispatcher_cache_v1",
             tag = TAG,
             encryptFailureMessage = "não consegui cifrar cache do dispatcher",
             keyStoreUnavailableMessage = "AndroidKeyStore indisponível ao cifrar cache do dispatcher",
-            prefix = ENCRYPTED_PREFIX,
+            prefix = ENCRYPTED_V1_PREFIX,
         )
+        private val DEFAULT_DEK_SECRET_BOX = AndroidKeyStoreSecretBox(
+            keyAlias = "salao_dispatcher_cache_v2",
+            aad = "dispatcher_cache_v2_dek",
+            tag = TAG,
+            encryptFailureMessage = "não consegui cifrar chave do cache do dispatcher",
+            keyStoreUnavailableMessage = "AndroidKeyStore indisponível ao cifrar chave do cache do dispatcher",
+            prefix = ENCRYPTED_V2_PREFIX,
+        )
+        private val ENCRYPTED_PREFIXES = listOf(
+            ENCRYPTED_V2_PREFIX.toByteArray(Charsets.US_ASCII),
+            ENCRYPTED_V1_PREFIX.toByteArray(Charsets.US_ASCII),
+        )
+        private val secureRandom = SecureRandom()
         private const val TMP_SUFFIX = ".tmp"
         private const val VERSION = 1
         private const val MAX_OWN_BODY_CHARS = 4096
         private const val MAX_CACHE_BYTES = 16 * 1024 * 1024
-        // Margem para prefixo "enc1:", IV (12 B -> 16 B Base64), ":" e expansão 4/3 do Base64.
-        private const val ENCRYPTED_OVERHEAD_MARGIN_BYTES = 64
-        private const val GCM_TAG_BYTES = 16
+        // Overhead exato de "enc2:<80-char-b64>:<16-char-b64>:": 5 + 80 + 1 + 16 + 1 = 103 bytes.
+        // Margem de 256 bytes acomoda o cabeçalho enc2: e a expansão 4/3 do Base64 com folga de 153 bytes.
+        private const val ENCRYPTED_OVERHEAD_MARGIN_BYTES = 256
         internal const val MAX_PLAINTEXT_BYTES =
             ((MAX_CACHE_BYTES - ENCRYPTED_OVERHEAD_MARGIN_BYTES) / 4) * 3 - GCM_TAG_BYTES
         private val FILE_LOCK = Any()
         private val clearEpoch = AtomicLong(0L)
+
+        internal fun computeMaxPlaintextBytes(maxCacheBytes: Int): Int =
+            ((((maxCacheBytes - ENCRYPTED_OVERHEAD_MARGIN_BYTES).coerceAtLeast(0)) / 4) * 3 - GCM_TAG_BYTES)
+                .coerceAtLeast(0)
 
         fun forContext(context: Context): FileDispatcherCacheStore {
             val app = context.applicationContext ?: context

@@ -25,7 +25,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Cifra valores sensíveis curtos em repouso (ex.: avisos de confirmação com nome de cliente).
+ * Cifra valores sensíveis curtos em repouso (ex.: avisos de confirmação com nome de cliente e chaves DEK).
  * Em aparelhos Android reais usa AES-256-GCM com chave não-exportável no `AndroidKeyStore`.
  */
 internal interface SecretBox {
@@ -36,6 +36,18 @@ internal interface SecretBox {
     fun decrypt(ciphertext: String): String
 }
 
+/**
+ * Cifra blocos binários curtos em repouso (ex.: DEK de 32 bytes para envelope encryption).
+ * Em aparelhos Android reais usa AES-256-GCM com chave não-exportável no `AndroidKeyStore`.
+ */
+internal interface ByteSecretBox {
+    /** Devolve `iv (12 B) || ciphertext+tag`, ou `null` quando a cifra não está disponível. */
+    fun encryptBytes(plaintext: ByteArray): ByteArray?
+
+    /** Decifra um bloco produzido por [encryptBytes]; lança exceção em formato inválido, adulteração ou chave ausente. */
+    fun decryptBytes(wrapped: ByteArray): ByteArray
+}
+
 internal class AndroidKeyStoreSecretBox(
     private val keyAlias: String,
     aad: String,
@@ -43,24 +55,13 @@ internal class AndroidKeyStoreSecretBox(
     private val encryptFailureMessage: String,
     private val keyStoreUnavailableMessage: String,
     private val prefix: String = MessagingSettings.DISMISSED_ENCRYPTED_PREFIX,
-) : SecretBox {
+) : SecretBox, ByteSecretBox {
     private val aadBytes = aad.toByteArray(Charsets.UTF_8)
     @Volatile private var testOnlyEphemeralKey: SecretKey? = null
 
     override fun encrypt(plaintext: String): String? {
         return try {
-            val (key, useExplicitIv) = resolveKeyForEncrypt() ?: return null
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            if (useExplicitIv) {
-                val iv = ByteArray(GCM_IV_BYTES).also { secureRandom.nextBytes(it) }
-                cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-            } else {
-                cipher.init(Cipher.ENCRYPT_MODE, key)
-            }
-            cipher.updateAAD(aadBytes)
-            val iv = cipher.iv
-            check(iv != null && iv.size == GCM_IV_BYTES)
-            val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+            val (iv, encrypted) = encryptRaw(plaintext.toByteArray(Charsets.UTF_8)) ?: return null
             val encoder = Base64.getEncoder()
             "${prefix}${encoder.encodeToString(iv)}:${encoder.encodeToString(encrypted)}"
         } catch (error: Exception) {
@@ -81,11 +82,53 @@ internal class AndroidKeyStoreSecretBox(
         require(iv.size == GCM_IV_BYTES) { "IV inválido." }
         val encrypted = decoder.decode(body.substring(separator + 1))
         require(encrypted.size >= GCM_TAG_BYTES) { "Dados cifrados inválidos." }
+        return String(decryptRaw(iv, encrypted), Charsets.UTF_8)
+    }
+
+    override fun encryptBytes(plaintext: ByteArray): ByteArray? {
+        return try {
+            val (iv, encrypted) = encryptRaw(plaintext) ?: return null
+            val wrapped = ByteArray(iv.size + encrypted.size)
+            System.arraycopy(iv, 0, wrapped, 0, iv.size)
+            System.arraycopy(encrypted, 0, wrapped, iv.size, encrypted.size)
+            wrapped
+        } catch (error: Exception) {
+            Log.w(tag, "$encryptFailureMessage: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
+            null
+        }
+    }
+
+    override fun decryptBytes(wrapped: ByteArray): ByteArray {
+        require(wrapped.size >= GCM_IV_BYTES + GCM_TAG_BYTES) { "Envelope inválido." }
+        val iv = wrapped.copyOfRange(0, GCM_IV_BYTES)
+        val encrypted = wrapped.copyOfRange(GCM_IV_BYTES, wrapped.size)
+        return decryptRaw(iv, encrypted)
+    }
+
+    private fun encryptRaw(plaintext: ByteArray): Pair<ByteArray, ByteArray>? {
+        val (key, useExplicitIv) = resolveKeyForEncrypt() ?: return null
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        if (useExplicitIv) {
+            val iv = ByteArray(GCM_IV_BYTES).also { secureRandom.nextBytes(it) }
+            cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        } else {
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+        }
+        cipher.updateAAD(aadBytes)
+        val iv = cipher.iv
+        check(iv != null && iv.size == GCM_IV_BYTES)
+        val encrypted = cipher.doFinal(plaintext)
+        return iv to encrypted
+    }
+
+    private fun decryptRaw(iv: ByteArray, encrypted: ByteArray): ByteArray {
+        require(iv.size == GCM_IV_BYTES) { "IV inválido." }
+        require(encrypted.size >= GCM_TAG_BYTES) { "Dados cifrados inválidos." }
         val key = resolveKeyForDecrypt() ?: throw IllegalStateException("Chave indisponível.")
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         cipher.updateAAD(aadBytes)
-        return String(cipher.doFinal(encrypted), Charsets.UTF_8)
+        return cipher.doFinal(encrypted)
     }
 
     private fun resolveKeyForEncrypt(): Pair<SecretKey, Boolean>? = synchronized(keyLock) {
