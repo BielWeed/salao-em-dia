@@ -44,6 +44,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.barberflow.app.barbearia.formatPhone
@@ -162,17 +164,51 @@ internal fun EscolherClienteConteudo(
 ) {
     val cores = MaterialTheme.colorScheme
     val scrollState = rememberScrollState()
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
     val confirmarHabilitado = !ocupado && escolhido != null && candidatos.any { it.id == escolhido }
     BoxWithConstraints(Modifier.fillMaxWidth().ladosLivres().navigationBarsPadding()) {
         val alturaDisponivel = maxHeight
-        val escala = LocalDensity.current.fontScale
         val alturaFinita = alturaDisponivel != Dp.Infinity
-        // Em paisagem (< 420dp) ou tela baixa (< 600dp) com erro aberto ou letra grande (>= 1.3x), o topo, a lista, o erro e
-        // os botões podem passar da altura da folha; aí a folha inteira rola e a lista usa teto finito (sem weight).
-        val rolarFolhaToda = alturaFinita && (
-            alturaDisponivel < 420.dp ||
-                (alturaDisponivel < 600.dp && (!erro.isNullOrBlank() || escala >= 1.3f))
-            )
+        // Só rola a folha inteira quando os elementos fixos (cabeçalho, instrução, erro e botões) não deixam ao menos
+        // 44 dp úteis para a lista na altura disponível; assim em paisagem normal Confirmar/Voltar/erro ficam à vista sem
+        // rolar e, quando o conteúdo passa da altura, a folha toda rola sem esmagar a lista a 0 dp.
+        val rolarFolhaToda = if (!alturaFinita) {
+            false
+        } else {
+            val larguraTextoPx = with(density) { (maxWidth - 48.dp).coerceAtLeast(0.dp).roundToPx() }
+            val larguraTituloPx = with(density) { (maxWidth - 100.dp).coerceAtLeast(0.dp).roundToPx() }
+            val alturaTitulo = with(density) {
+                textMeasurer.measure(
+                    text = titulo,
+                    style = MaterialTheme.typography.titleLarge,
+                    constraints = Constraints(maxWidth = larguraTituloPx),
+                ).size.height.toDp()
+            }
+            val alturaInstrucao = with(density) {
+                textMeasurer.measure(
+                    text = ClientesTextos.ESCOLHER_CLIENTE_TEXTO,
+                    style = MaterialTheme.typography.bodyMedium,
+                    constraints = Constraints(maxWidth = larguraTextoPx),
+                ).size.height.toDp()
+            }
+            val alturaErro = if (erro.isNullOrBlank()) {
+                0.dp
+            } else {
+                12.dp + with(density) {
+                    textMeasurer.measure(
+                        text = erro,
+                        style = MaterialTheme.typography.bodyMedium,
+                        constraints = Constraints(maxWidth = larguraTextoPx),
+                    ).size.height.toDp()
+                }
+            }
+            val alturaCabecalho = 4.dp + maxOf(48.dp, alturaTitulo)
+            val alturaRodape = 12.dp + 56.dp + 48.dp + 24.dp
+            val alturaFixa = alturaCabecalho + 16.dp + alturaInstrucao + alturaErro + alturaRodape
+            val alturaMinimaLista = if (candidatos.isEmpty()) 0.dp else 44.dp
+            alturaDisponivel < alturaFixa + alturaMinimaLista
+        }
         val colunaModifier = Modifier
             .fillMaxWidth()
             .then(if (rolarFolhaToda) Modifier.verticalScroll(scrollState) else Modifier)

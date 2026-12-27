@@ -1280,7 +1280,7 @@ private fun UpcomingAppointmentCard(
                         )
                         if (item.isNext && item.countdownLabel != null) {
                             Spacer(Modifier.height(6.dp))
-                            UpcomingCountdownBadge(label = item.countdownLabel)
+                            UpcomingCountdownBadge(label = item.countdownLabel, enabled = enabled)
                         } else if (!item.isNext && item.priceLabel != null) {
                             Spacer(Modifier.height(4.dp))
                             Text(
@@ -1342,6 +1342,7 @@ private fun UpcomingAppointmentCard(
                         Spacer(Modifier.width(8.dp))
                         UpcomingCountdownBadge(
                             label = item.countdownLabel,
+                            enabled = enabled,
                             modifier = Modifier.widthIn(max = trailingMaxWidth),
                         )
                     } else if (!item.isNext && item.priceLabel != null) {
@@ -1363,17 +1364,27 @@ private fun UpcomingAppointmentCard(
 @Composable
 private fun UpcomingCountdownBadge(
     label: String,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     Surface(
         modifier = modifier,
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.primaryContainer,
+        color = if (enabled) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = if (enabled) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.sp),
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            color = if (enabled) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = UPCOMING_CARD_DISABLED_TEXT_ALPHA)
+            },
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
     }

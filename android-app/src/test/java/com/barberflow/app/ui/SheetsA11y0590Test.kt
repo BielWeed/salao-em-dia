@@ -1,12 +1,20 @@
 package com.barberflow.app.ui
 
 import android.provider.ContactsContract.CommonDataKinds.Phone
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.unit.dp
 import com.barberflow.app.clientesconversas.EscolherClienteConteudo
 import com.barberflow.app.contatos.ContatoCelular
 import com.barberflow.app.contatos.NumeroContato
@@ -73,6 +81,9 @@ class SheetsA11y0590Test : ClientesHarness() {
 
     private fun janelaDeCima(): SemanticsNode = roots().last()
 
+    private fun caixaDaFolha(): Rect =
+        allNodes().first { it.config.getOrNull(SemanticsProperties.TestTag) == "caixa-folha" }.boundsInRoot
+
     private fun rolarFolhaAteOFim() {
         repeat(6) {
             val rolavel = janelaDeCima().walk().firstOrNull {
@@ -87,86 +98,134 @@ class SheetsA11y0590Test : ClientesHarness() {
         }
     }
 
-    private fun confereBotaoVisivelSemCorte(rotulo: String) {
-        val janela = janelaDeCima().boundsInRoot
+    private fun confereBotaoVisivelSemCorte(rotulo: String, limites: Rect) {
         val botao = clickableWithText(rotulo)
         val b = botao.boundsInRoot
         assertTrue(
-            "'$rotulo' deve ter ao menos 48 dp de altura visível (veio ${b.height / density} dp; bounds=$b em $janela)",
+            "'$rotulo' deve ter ao menos 48 dp de altura visível (veio ${b.height / density} dp; bounds=$b em $limites)",
             b.height >= 47.5f * density && b.width > 0f,
         )
         assertTrue(
-            "'$rotulo' deve ficar inteiro dentro da janela ($janela); bounds=$b",
-            b.top >= janela.top - 0.5f &&
-                b.bottom <= janela.bottom + 0.5f &&
-                b.left >= janela.left - 0.5f &&
-                b.right <= janela.right + 0.5f,
+            "'$rotulo' deve ficar inteiro dentro dos limites ($limites); bounds=$b",
+            b.top >= limites.top - 0.5f &&
+                b.bottom <= limites.bottom + 0.5f &&
+                b.left >= limites.left - 0.5f &&
+                b.right <= limites.right + 0.5f,
         )
     }
 
     @Config(sdk = [34], qualifiers = "w640dp-h360dp-land-xhdpi")
     @Test
-    fun `CorrigirConversaSheet em paisagem com erro a 1_0x mantem lista visivel e botoes alcancaveis sem corte`() {
+    fun `CorrigirConversaSheet em paisagem 312dp com erro curto a 1_0x mantem lista, erro e botoes visiveis sem rolar`() {
         mostrar(fontScale = 1.0f) {
-            EscolherClienteConteudo(
-                titulo = "É outro cliente",
-                candidatos = clientes,
-                escolhido = "c1",
-                ocupado = false,
-                erro = "Não foi possível trocar o cliente.",
-                onEscolher = {},
-                onVoltar = {},
-                onConfirmar = {},
-            )
+            Box(Modifier.fillMaxWidth().height(312.dp).semantics { testTag = "caixa-folha" }) {
+                EscolherClienteConteudo(
+                    titulo = "É outro cliente",
+                    candidatos = clientes,
+                    escolhido = "c1",
+                    ocupado = false,
+                    erro = "Não foi possível trocar o cliente.",
+                    onEscolher = {},
+                    onVoltar = {},
+                    onConfirmar = {},
+                )
+            }
         }
 
-        val primeiroCliente = nodeWithText("Adriano Costa").boundsInRoot
-        assertTrue(
-            "LazyColumn não pode ficar esmagada a 0dp (Adriano Costa=$primeiroCliente)",
-            primeiroCliente.height > 0f,
-        )
+        val caixa = caixaDaFolha()
         val rolaveis = janelaDeCima().walk().filter {
             it.config.contains(SemanticsActions.ScrollBy) &&
                 it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
         }.toList()
-        assertTrue("em paisagem a folha inteira também deve rolar (roláveis=${rolaveis.size})", rolaveis.size >= 2)
-
-        rolarFolhaAteOFim()
-        mostra("Não foi possível trocar o cliente.")
-        confereBotaoVisivelSemCorte("Confirmar")
-        confereBotaoVisivelSemCorte("Voltar")
+        assertEquals("com folga para lista + erro + botões, só a LazyColumn rola", 1, rolaveis.size)
+        val listaBounds = rolaveis.single().boundsInRoot
+        assertTrue(
+            "LazyColumn não pode ficar esmagada (altura=${listaBounds.height / density}dp; bounds=$listaBounds)",
+            listaBounds.height >= 44f * density,
+        )
+        nodeWithText("Adriano Costa")
+        val erroBounds = nodeWithText("Não foi possível trocar o cliente.").boundsInRoot
+        assertTrue(
+            "erro precisa estar visível dentro da folha sem rolar (erro=$erroBounds, caixa=$caixa)",
+            erroBounds.height > 0f && erroBounds.bottom <= caixa.bottom + 0.5f,
+        )
+        confereBotaoVisivelSemCorte("Confirmar", caixa)
+        confereBotaoVisivelSemCorte("Voltar", caixa)
     }
 
     @Config(sdk = [34], qualifiers = "w640dp-h360dp-land-xhdpi")
     @Test
-    fun `CorrigirConversaSheet em paisagem a 1_3x sem erro mantem lista visivel e botoes alcancaveis sem corte`() {
+    fun `CorrigirConversaSheet em paisagem 312dp a 1_3x sem erro mantem lista e botoes visiveis sem rolar`() {
         mostrar(fontScale = 1.3f) {
-            EscolherClienteConteudo(
-                titulo = "É outro cliente",
-                candidatos = clientes,
-                escolhido = "c1",
-                ocupado = false,
-                erro = null,
-                onEscolher = {},
-                onVoltar = {},
-                onConfirmar = {},
-            )
+            Box(Modifier.fillMaxWidth().height(312.dp).semantics { testTag = "caixa-folha" }) {
+                EscolherClienteConteudo(
+                    titulo = "É outro cliente",
+                    candidatos = clientes,
+                    escolhido = "c1",
+                    ocupado = false,
+                    erro = null,
+                    onEscolher = {},
+                    onVoltar = {},
+                    onConfirmar = {},
+                )
+            }
         }
 
-        val primeiroCliente = nodeWithText("Adriano Costa").boundsInRoot
-        assertTrue(
-            "LazyColumn não pode ficar esmagada a 0dp (Adriano Costa=$primeiroCliente)",
-            primeiroCliente.height > 0f,
-        )
+        val caixa = caixaDaFolha()
         val rolaveis = janelaDeCima().walk().filter {
             it.config.contains(SemanticsActions.ScrollBy) &&
                 it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
         }.toList()
-        assertTrue("em paisagem a 1.3x a folha inteira deve rolar (roláveis=${rolaveis.size})", rolaveis.size >= 2)
+        assertEquals("em 1.3x sem erro, só a LazyColumn rola", 1, rolaveis.size)
+        val listaBounds = rolaveis.single().boundsInRoot
+        assertTrue(
+            "LazyColumn não pode ficar esmagada (altura=${listaBounds.height / density}dp; bounds=$listaBounds)",
+            listaBounds.height >= 44f * density,
+        )
+        nodeWithText("Adriano Costa")
+        confereBotaoVisivelSemCorte("Confirmar", caixa)
+        confereBotaoVisivelSemCorte("Voltar", caixa)
+    }
+
+    @Config(sdk = [34], qualifiers = "w640dp-h360dp-land-xhdpi")
+    @Test
+    fun `CorrigirConversaSheet em paisagem 312dp com erro a 1_3x rola folha toda sem esmagar lista nem cortar botoes`() {
+        mostrar(fontScale = 1.3f) {
+            Box(Modifier.fillMaxWidth().height(312.dp).semantics { testTag = "caixa-folha" }) {
+                EscolherClienteConteudo(
+                    titulo = "É outro cliente",
+                    candidatos = clientes,
+                    escolhido = "c1",
+                    ocupado = false,
+                    erro = "Não foi possível trocar o cliente.",
+                    onEscolher = {},
+                    onVoltar = {},
+                    onConfirmar = {},
+                )
+            }
+        }
+
+        val caixa = caixaDaFolha()
+        val rolaveis = janelaDeCima().walk().filter {
+            it.config.contains(SemanticsActions.ScrollBy) &&
+                it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
+        }.toList()
+        assertTrue("quando fixos + 44dp passam da altura, a folha inteira deve rolar (roláveis=${rolaveis.size})", rolaveis.size >= 2)
+        val listaBounds = rolaveis.last().boundsInRoot
+        assertTrue(
+            "LazyColumn não pode ficar esmagada a 0dp (altura=${listaBounds.height / density}dp; bounds=$listaBounds)",
+            listaBounds.height >= 44f * density,
+        )
+        nodeWithText("Adriano Costa")
 
         rolarFolhaAteOFim()
-        confereBotaoVisivelSemCorte("Confirmar")
-        confereBotaoVisivelSemCorte("Voltar")
+        val erroBounds = nodeWithText("Não foi possível trocar o cliente.").boundsInRoot
+        assertTrue(
+            "erro precisa estar visível após rolar (erro=$erroBounds, caixa=$caixa)",
+            erroBounds.height > 0f && erroBounds.top >= caixa.top - 0.5f && erroBounds.bottom <= caixa.bottom + 0.5f,
+        )
+        confereBotaoVisivelSemCorte("Confirmar", caixa)
+        confereBotaoVisivelSemCorte("Voltar", caixa)
     }
 
     @Test
@@ -240,15 +299,23 @@ class SheetsA11y0590Test : ClientesHarness() {
     }
 
     @Test
-    fun `UpcomingAppointmentCard desabilitado preserva contraste AA de texto sobre surfaceVariant`() {
+    fun `UpcomingAppointmentCard e badge desabilitados preservam contraste AA sobre surfaceVariant`() {
         val disabledPrimary = compositeOver(
             BarberColorScheme.onSurface.copy(alpha = UPCOMING_CARD_DISABLED_TEXT_ALPHA),
             BarberColorScheme.surfaceVariant,
         )
         val primaryContrast = contrastRatio(disabledPrimary, BarberColorScheme.surfaceVariant)
         val secondaryContrast = contrastRatio(BarberColorScheme.onSurfaceVariant, BarberColorScheme.surfaceVariant)
+        val badgeBorderContrast = contrastRatio(BarberColorScheme.outline, BarberColorScheme.surfaceVariant)
+        val disabledBadgeText = compositeOver(
+            BarberColorScheme.onPrimaryContainer.copy(alpha = UPCOMING_CARD_DISABLED_TEXT_ALPHA),
+            BarberColorScheme.surface,
+        )
+        val badgeTextContrast = contrastRatio(disabledBadgeText, BarberColorScheme.surface)
 
         assertTrue("texto principal desabilitado deve ser >= 4.5:1 sobre surfaceVariant; veio $primaryContrast", primaryContrast >= 4.5)
         assertTrue("texto secundário desabilitado deve ser >= 4.5:1 sobre surfaceVariant; veio $secondaryContrast", secondaryContrast >= 4.5)
+        assertTrue("borda da pílula desabilitada deve ser >= 3:1 sobre surfaceVariant; veio $badgeBorderContrast", badgeBorderContrast >= 3.0)
+        assertTrue("texto da pílula desabilitada deve ser >= 4.5:1 sobre surface; veio $badgeTextContrast", badgeTextContrast >= 4.5)
     }
 }
