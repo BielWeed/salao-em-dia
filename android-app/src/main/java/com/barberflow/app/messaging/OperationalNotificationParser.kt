@@ -291,7 +291,7 @@ object OperationalNotificationParser {
     /** Identificadores de grupo, lista de transmissão ou canal não podem ser tratados como conversa 1:1. */
     private val NON_PERSONAL_JID_MARKERS = listOf("@g.us", "@broadcast", "@newsletter")
 
-    private fun isNonPersonalJid(raw: String): Boolean {
+    internal fun isNonPersonalJid(raw: String): Boolean {
         val normalized = raw
             .filterNot { isInvisibleMark(it) || it.isISOControl() }
             .trim { it.isWhitespace() || Character.isSpaceChar(it) || it <= '\u0020' }
@@ -299,7 +299,7 @@ object OperationalNotificationParser {
         return NON_PERSONAL_JID_MARKERS.any { normalized.contains(it) }
     }
 
-    private fun hasNonPersonalJid(person: Person): Boolean {
+    internal fun hasNonPersonalJid(person: Person): Boolean {
         val key = person.key
         val uri = person.uri
         return (key != null && isNonPersonalJid(key)) || (uri != null && isNonPersonalJid(uri))
