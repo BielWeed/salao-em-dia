@@ -445,12 +445,18 @@ internal fun ClientesTela(
         editarAberto = true
     }
 
-    // O aviso geral do host (FeedbackBanner) sobe acima da faixa Desfazer em vez de cobri-la: a tela diz quanto ocupa no pé.
+    // O aviso geral do host (FeedbackBanner) sobe acima da faixa Desfazer ou do FAB em vez de cobri-los: a tela diz quanto ocupa no pé.
     val reservaDoPe = LocalFeedbackBottomReserve.current
     val densidade = LocalDensity.current
     var alturaDoPePx by remember { mutableIntStateOf(0) }
-    // Lido AQUI (e não dentro do SideEffect) para a tela recompor quando a faixa entra, sai ou muda de altura.
-    val reservaAgora = if (aviso != null) with(densidade) { alturaDoPePx.toDp() } + 8.dp else 0.dp
+    val temPeVisivel = (!carregando && modelo.vazio != VazioClientes.TODOS) || aviso != null
+    // Lido AQUI (e não dentro do SideEffect) para a tela recompor quando a faixa ou o FAB entra, sai ou muda de altura.
+    // Com aviso, o padding inferior de 16.dp está fora do onSizeChanged; com FAB, está dentro do LabeledFab (offset y = 16.dp).
+    val reservaAgora = when {
+        aviso != null -> with(densidade) { alturaDoPePx.toDp() } + 8.dp
+        temPeVisivel && alturaDoPePx > 0 -> (with(densidade) { alturaDoPePx.toDp() } - 16.dp).coerceAtLeast(0.dp) + 8.dp
+        else -> 0.dp
+    }
     SideEffect { reservaDoPe?.value = reservaAgora }
     DisposableEffect(reservaDoPe) { onDispose { reservaDoPe?.value = 0.dp } }
 
@@ -680,7 +686,7 @@ internal fun ClientesTela(
         // O botão flutuante some na tela de "Nenhum cliente ainda" (o "Cadastrar à mão" já está no meio) e dá lugar à faixa
         // Desfazer. O botão compartilhado já traz 24 dp à direita e 16 embaixo; o offset devolve isso para a faixa caber
         // com a mesma margem dos dois lados.
-        if ((!carregando && modelo.vazio != VazioClientes.TODOS) || aviso != null) {
+        if (temPeVisivel) {
             FabOuAvisoDesfazer(
                 aviso = aviso,
                 avisoId = avisoId,

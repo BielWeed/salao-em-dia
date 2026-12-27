@@ -35,8 +35,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -92,6 +96,7 @@ import com.barberflow.app.today.UpcomingAppointmentCardModel
 import com.barberflow.app.today.buildTodayPresentation
 import com.barberflow.app.today.formatConversationAttention
 import com.barberflow.app.ui.AoLadoOuEmbaixo
+import com.barberflow.app.ui.LocalFeedbackBottomReserve
 import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.maiorPalavraPx
 import com.barberflow.app.ui.tryAcquireTapWindow
@@ -212,7 +217,18 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         }
     }
     val listState = rememberLazyListState()
-    val listBottomPadding = if (LocalDensity.current.fontScale >= 1.5f) 128.dp else 96.dp
+    val reservaDoPe = LocalFeedbackBottomReserve.current
+    val densidade = LocalDensity.current
+    var fabHeightPx by remember { mutableIntStateOf(0) }
+    // Desconta o padding inferior de 16.dp do LabeledFab para o banner ficar 8.dp acima do topo visível.
+    val reservaAgora = if (fabHeightPx > 0) {
+        (with(densidade) { fabHeightPx.toDp() } - 16.dp).coerceAtLeast(0.dp) + 8.dp
+    } else {
+        0.dp
+    }
+    SideEffect { reservaDoPe?.value = reservaAgora }
+    DisposableEffect(reservaDoPe) { onDispose { reservaDoPe?.value = 0.dp } }
+    val listBottomPadding = if (densidade.fontScale >= 1.5f) 128.dp else 96.dp
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -310,7 +326,9 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
 
         NovoAgendamentoFab(
             onClick = { host.navigate(Destination.NovoAgendamento()) },
-            modifier = Modifier.align(Alignment.BottomEnd),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .onSizeChanged { fabHeightPx = it.height },
         )
     }
 }

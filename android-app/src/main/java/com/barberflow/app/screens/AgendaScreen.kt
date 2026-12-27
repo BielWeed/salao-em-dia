@@ -39,8 +39,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +61,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -104,6 +108,7 @@ import com.barberflow.app.agenda.weekMondayForPage
 import com.barberflow.app.agenda.weekPageForDate
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.ui.AoLadoOuEmbaixo
+import com.barberflow.app.ui.LocalFeedbackBottomReserve
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.TabHeader
 import com.barberflow.app.ui.theme.BarberColors
@@ -271,7 +276,18 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         }
     }
 
-    val listBottomPadding = if (LocalDensity.current.fontScale >= 1.5f) 120.dp else 96.dp
+    val reservaDoPe = LocalFeedbackBottomReserve.current
+    val densidade = LocalDensity.current
+    var fabHeightPx by remember { mutableIntStateOf(0) }
+    // Desconta o padding inferior de 16.dp do LabeledFab para o banner ficar 8.dp acima do topo visível.
+    val reservaAgora = if (fabHeightPx > 0) {
+        (with(densidade) { fabHeightPx.toDp() } - 16.dp).coerceAtLeast(0.dp) + 8.dp
+    } else {
+        0.dp
+    }
+    SideEffect { reservaDoPe?.value = reservaAgora }
+    DisposableEffect(reservaDoPe) { onDispose { reservaDoPe?.value = 0.dp } }
+    val listBottomPadding = if (densidade.fontScale >= 1.5f) 120.dp else 96.dp
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -545,7 +561,9 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     ),
                 )
             },
-            modifier = Modifier.align(Alignment.BottomEnd),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .onSizeChanged { fabHeightPx = it.height },
         )
     }
 

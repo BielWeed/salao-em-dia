@@ -50,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -65,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -114,6 +116,7 @@ import com.barberflow.app.screens.limitCatalogName
 import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.DicaDaBusca
 import com.barberflow.app.ui.FeedbackNotice
+import com.barberflow.app.ui.LocalFeedbackBottomReserve
 import com.barberflow.app.ui.feedbackErrorMessage
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.rememberAvatarInitialsStyle
@@ -549,8 +552,21 @@ internal fun NovoAgendamentoScreen(
     val scrollFooter = screenHeightDp < 480 ||
         (density.fontScale >= 1.5f && screenHeightDp <= 640) ||
         imeOpen
+    val reservaDoPe = LocalFeedbackBottomReserve.current
+    var footerHeightPx by remember { mutableIntStateOf(0) }
+    // Com rodapé fixo, desconta 8.dp porque o host já soma 16.dp em bottom: o banner fica 8.dp acima do topo.
+    val reservaAgora = if (!scrollFooter && footerHeightPx > 0) {
+        (with(density) { footerHeightPx.toDp() } - 8.dp).coerceAtLeast(0.dp)
+    } else {
+        0.dp
+    }
+    SideEffect { reservaDoPe?.value = reservaAgora }
+    DisposableEffect(reservaDoPe) { onDispose { reservaDoPe?.value = 0.dp } }
     val confirmFooter: @Composable () -> Unit = {
-        Surface(color = MaterialTheme.colorScheme.surface) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            modifier = if (scrollFooter) Modifier else Modifier.onSizeChanged { footerHeightPx = it.height },
+        ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Column(
