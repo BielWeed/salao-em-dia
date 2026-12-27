@@ -159,7 +159,7 @@ class ClienteSheetsLetraGrandeTest : ClientesSheetHarness() {
         abrirDetalhe("Marcos Silva", escala = 2f)
         confereTextos("duas conversas 2x")
         confereToque("duas conversas 2x")
-        clicar("Corrigir")
+        tocar(nodeWithDescription("Corrigir conversa Marcos"), "Corrigir conversa Marcos")
         mostra("Corrigir conversa")
         confereTextos("corrigir 2x")
         confereToque("corrigir 2x")
@@ -179,7 +179,7 @@ class ClienteSheetsLetraGrandeTest : ClientesSheetHarness() {
     fun `picker of clients at 2x keeps confirmar reachable`() {
         semear(listOf(marcos, andre, bruno), listOf(conversa("m1", "Marcos", marcos, paused = true), conversa("m2", "Marcos Silva", marcos, paused = true)))
         abrirDetalhe("Marcos Silva", escala = 2f)
-        clicar("Corrigir")
+        tocar(nodeWithDescription("Corrigir conversa Marcos"), "Corrigir conversa Marcos")
         clicar("É outro cliente")
         mostra("Confirmar", "André Souza")
         confereToque("lista 2x")
@@ -300,7 +300,7 @@ class ClienteSheetsLetraGrandeTest : ClientesSheetHarness() {
         comFoto()
         semear(listOf(marcos), listOf(conversa("m1", "Marcos", marcos, paused = true), conversa("m2", "Marcos Silva", marcos, paused = true)))
         abrirDetalhe("Marcos Silva")
-        clicar("Corrigir")
+        tocar(nodeWithDescription("Corrigir conversa Marcos"), "Corrigir conversa Marcos")
         capturar("t6-06b-corrigir-conversa")
     }
 
@@ -358,7 +358,7 @@ class ClienteSheetsLetraGrandeTest : ClientesSheetHarness() {
         comFoto()
         semear(listOf(marcos), listOf(conversa("m1", "Marcos", marcos, paused = true), conversa("m2", "Marcos Silva", marcos, paused = true)))
         abrirDetalhe("Marcos Silva")
-        clicar("Corrigir")
+        tocar(nodeWithDescription("Corrigir conversa Marcos"), "Corrigir conversa Marcos")
         clicar("Separar de Marcos Silva")
         capturar("t6p-06b-confirmar-separar")
     }

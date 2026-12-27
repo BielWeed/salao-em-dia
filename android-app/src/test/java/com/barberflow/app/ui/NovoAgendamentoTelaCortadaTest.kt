@@ -644,8 +644,13 @@ class NovoAgendamentoTelaCortadaTest : ShellHarness() {
                 } else {
                     relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
                 }
-                activity.shows("Novo agendamento", "Buscar")
-                activity.doesNotShow("Buscar por nome ou telefone")
+                activity.shows("Novo agendamento")
+                assertTrue(
+                    "dica comprida não deve aparecer em 320dp ${escala}x",
+                    unmergedRoots(activity).asReversed().flatMap { it.walk().toList() }.none { node ->
+                        node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Buscar por nome ou telefone" }
+                    },
+                )
                 confereInteiro(activity.findUnmergedTextNode("Novo agendamento"), "título Novo agendamento 320dp ${escala}x")
                 confereInteiro(activity.findUnmergedTextNode("Buscar"), "dica busca 320dp ${escala}x")
                 activity.findSearchField()
@@ -672,15 +677,20 @@ class NovoAgendamentoTelaCortadaTest : ShellHarness() {
                 } else {
                     relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
                 }
-                activity.shows("Novo agendamento", "Buscar")
-                activity.doesNotShow("Buscar por nome ou telefone")
+                activity.shows("Novo agendamento")
+                assertTrue(
+                    "dica comprida não deve aparecer em 360dp ${escala}x",
+                    unmergedRoots(activity).asReversed().flatMap { it.walk().toList() }.none { node ->
+                        node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Buscar por nome ou telefone" }
+                    },
+                )
                 confereInteiro(activity.findUnmergedTextNode("Novo agendamento"), "título Novo agendamento 360dp ${escala}x")
                 confereInteiro(activity.findUnmergedTextNode("Buscar"), "dica busca 360dp ${escala}x")
             }
 
             ShellTestActivity.fontScale = 1.0f
             val normal = relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
-            normal.shows("Novo agendamento", "Buscar por nome ou telefone")
+            normal.shows("Novo agendamento")
             val tituloNormal = normal.findUnmergedTextNode("Novo agendamento")
             confereInteiro(tituloNormal, "título Novo agendamento 360dp 1.0x")
             val layoutTitulo = layoutMedido(tituloNormal)

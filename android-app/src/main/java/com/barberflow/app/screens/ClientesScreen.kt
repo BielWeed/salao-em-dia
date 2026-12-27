@@ -1208,7 +1208,12 @@ private fun WaitingForBarberRow(
                 .semantics { contentDescription = "$WAITING_RETURN_LABEL: ${request.name}" },
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White),
         ) {
-            Text(WAITING_RETURN_LABEL, maxLines = 2, textAlign = TextAlign.Center)
+            Text(
+                text = WAITING_RETURN_LABEL,
+                maxLines = 2,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
         }
     }
     if (stackButton) {

@@ -31,10 +31,15 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         semearElenco()
         abrirTela()
         mostra(
-            "4 CADASTRADOS", "Clientes", "Instalação", "Robô ligado · atendendo 2 agora", "Buscar por nome ou telefone",
+            "4 CADASTRADOS", "Clientes", "Instalação", "Robô ligado · atendendo 2 agora",
             "Trazer dos contatos", "+55 34 99877-1203", "Escreveu há 5 min · não é cliente", "Ver todos que escreveram (3)",
             "André Souza", "(34) 99811-2020", "Veio 28 nov", "Bruno Lima", "Com você · volta 09:58", "Veio 3 dez",
             "Renato Dias", "Rodrigo Alves", "Bloqueado", "Novo cliente",
+        )
+        val dicaBusca = textoSolto("Buscar por nome ou telefone")
+        assertTrue(
+            "campo de busca não deve duplicar a dica no nó mesclado",
+            nodeWithDescription(ClientesTextos.DESCRICAO_BUSCA).config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
         )
         assertTrue("o filtro Todos começa escolhido", filtroSelecionado("Todos") == true)
         // Os números dos filtros são os totais: Com você = Bruno, Renato e Thiago; Bloqueados = Rodrigo e o número bloqueado.
@@ -44,7 +49,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         naoMostra("Thiago", "+55 34 99102-7744", "+55 34 98811-0022", "Mostrar menos")
 
         val ordem = listOf(
-            topo("4 CADASTRADOS"), topo("Robô ligado · atendendo 2 agora"), topo("Buscar por nome ou telefone"),
+            topo("4 CADASTRADOS"), topo("Robô ligado · atendendo 2 agora"), dicaBusca.boundsInRoot.top,
             topoDaDescricao("Todos"), topo("Trazer dos contatos"), topo("+55 34 99877-1203"), topo("Ver todos que escreveram (3)"),
             topo("André Souza"), topo("Bruno Lima"), topo("Renato Dias"), topo("Rodrigo Alves"),
         )
@@ -74,9 +79,10 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         abrirTela()
         clicar("Com você")
         mostra(
-            "Buscar em Com você", "Renato Dias", "Você corrigiu a conversa", "Só volta quando você devolver",
+            "Renato Dias", "Você corrigiu a conversa", "Só volta quando você devolver",
             "Thiago", "Você respondeu", "Volta sozinho às 09:40", "Bruno Lima", "Volta sozinho às 09:58",
         )
+        textoSolto("Buscar em Com você")
         naoMostra("André Souza", "Rodrigo Alves", "Trazer dos contatos", "Ver todos que escreveram (3)")
         assertTrue(filtroSelecionado("Com você, 3") == true)
         // A ordem do robô: quem não volta sozinho primeiro, depois por quem volta mais cedo.
@@ -97,7 +103,8 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         semearElenco()
         abrirTela()
         clicar("Bloqueados")
-        mostra("Buscar em Bloqueados", "O robô não responde estas pessoas.", "Rodrigo Alves", "+55 34 98811-0022", "Bloquear dos contatos")
+        mostra("O robô não responde estas pessoas.", "Rodrigo Alves", "+55 34 98811-0022", "Bloquear dos contatos")
+        textoSolto("Buscar em Bloqueados")
         naoMostra("Trazer dos contatos", "Bruno Lima")
         val antes = conversasDoBanco().size
         clicar("Bloquear dos contatos")
@@ -192,7 +199,11 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
             "NENHUM CADASTRADO", "Robô ligado", "Nenhum cliente ainda", "Trazer dos contatos", "Cadastrar à mão",
         )
         // Sem cliente e sem bloqueado os filtros somem; sem lista não há o que buscar; o botão flutuante dá lugar ao do meio.
-        naoMostra("Novo cliente", "Buscar por nome ou telefone")
+        naoMostra("Novo cliente")
+        assertTrue(
+            "sem lista a dica da busca não aparece nem sem mesclar",
+            allUnmergedNodes().none { it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { t -> t.text == "Buscar por nome ou telefone" } },
+        )
         assertNull(nodeWithDescriptionOrNull("Todos"))
 
         clicar("Cadastrar à mão")
@@ -354,7 +365,9 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         clicar("Desbloquear")
         esperar("desbloqueou") { binding(estranhoBloqueado.conversationId)?.blocked == false }
         // Sem cadastrado nem bloqueado os filtros somem: a tela tem de voltar para Todos, com a pessoa à vista.
-        esperar("a tela voltou para Todos") { texts().contains("Buscar por nome ou telefone") }
+        esperar("a tela voltou para Todos") {
+            allUnmergedNodes().any { it.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == "Buscar por nome ou telefone" }
+        }
         mostra("+55 34 98811-0022")
         naoMostra("Ninguém bloqueado", "Bloquear dos contatos")
         assertNull("os filtros sumiram porque não há o que filtrar", nodeWithDescriptionOrNull("Todos"))

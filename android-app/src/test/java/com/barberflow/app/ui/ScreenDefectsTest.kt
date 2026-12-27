@@ -247,9 +247,19 @@ class ScreenDefectsTest : ShellHarness() {
         val conversas = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
         conversas.shows("Maria")
         conversas.click("Maria")
-        conversas.shows("Corrigir", "Lucas Zap")
+        conversas.shows("Lucas Zap")
+        assertTrue(
+            roots(conversas).asReversed().flatMap { it.walk().toList() }.any { node ->
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Corrigir conversa Lucas Zap")
+            },
+        )
         val conversasRotated = recreateActivity()
-        conversasRotated.shows("Corrigir", "Lucas Zap")
+        conversasRotated.shows("Lucas Zap")
+        assertTrue(
+            roots(conversasRotated).asReversed().flatMap { it.walk().toList() }.any { node ->
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Corrigir conversa Lucas Zap")
+            },
+        )
 
         // 4) NovoAgendamentoScreen: seletor de horário (encaixe) sobrevive à rotação
         val novo = relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = "2031-02-03")))
@@ -336,7 +346,13 @@ class ScreenDefectsTest : ShellHarness() {
         val conversas = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
         conversas.shows("Maria")
         conversas.click("Maria")
-        conversas.click("Corrigir")
+        conversas.shows("Maria Zap")
+        val corrigirDialog = roots(conversas).asReversed().flatMap { it.walk().toList() }.first { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Corrigir conversa Maria Zap")
+        }
+        check(corrigirDialog.config[SemanticsActions.OnClick].action!!.invoke()) { "Corrigir recusou o toque" }
+        settle()
         conversas.click("É outro cliente")
         conversas.shows("Confirmar")
         val dialogRotated = recreateActivity()

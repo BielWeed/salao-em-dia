@@ -93,6 +93,12 @@ class ClientesFolhasTelaPequenaTest : ClientesSheetHarness() {
                 no.walk().any { f -> f.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == texto } }
         } ?: error("nenhum botão '$texto' na janela de cima; textos: ${texts()}")
 
+    private fun botaoDescricaoNaJanelaDeCima(descricao: String): SemanticsNode =
+        janelaDeCima().walk().firstOrNull { no ->
+            no.config.contains(SemanticsActions.OnClick) &&
+                no.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains(descricao)
+        } ?: error("nenhum botão '$descricao' na janela de cima; descrições: ${descriptions()}")
+
     private fun confereBotaoInteiroNaJanelaDeCima(rotulo: String): SemanticsNode {
         val janela = janelaDeCima().boundsInRoot
         val botao = botaoNaJanelaDeCima(rotulo)
@@ -173,7 +179,7 @@ class ClientesFolhasTelaPequenaTest : ClientesSheetHarness() {
         abrirDetalhe("Marcos Silva", escala = 1.3f)
 
         rolarJanelaDeCimaAteOFim()
-        tocar(botaoNaJanelaDeCima("Corrigir"), "Corrigir")
+        tocar(botaoDescricaoNaJanelaDeCima("Corrigir conversa Marcos"), "Corrigir conversa Marcos")
         tocar(botaoNaJanelaDeCima("É outro cliente"), "É outro cliente")
 
         confereBotaoInteiroNaJanelaDeCima("Confirmar")
@@ -196,7 +202,7 @@ class ClientesFolhasTelaPequenaTest : ClientesSheetHarness() {
         abrirDetalhe("Marcos Silva", escala = 2.0f)
 
         rolarJanelaDeCimaAteOFim()
-        tocar(botaoNaJanelaDeCima("Corrigir"), "Corrigir")
+        tocar(botaoDescricaoNaJanelaDeCima("Corrigir conversa Marcos"), "Corrigir conversa Marcos")
         rolarJanelaDeCimaAteOFim()
         tocar(botaoNaJanelaDeCima("É outro cliente"), "É outro cliente")
 
@@ -256,7 +262,7 @@ class ClientesFolhasTelaPequenaTest : ClientesSheetHarness() {
         abrirDetalhe(nomeLongo, escala = 1.3f)
 
         rolarJanelaDeCimaAteOFim()
-        tocar(botaoNaJanelaDeCima("Corrigir"), "Corrigir")
+        tocar(botaoDescricaoNaJanelaDeCima("Corrigir conversa Guilherme Trabalho"), "Corrigir conversa Guilherme Trabalho")
         rolarJanelaDeCimaAteOFim()
         tocar(botaoNaJanelaDeCima("Separar de $nomeLongo"), "Separar de $nomeLongo")
 
@@ -279,7 +285,7 @@ class ClientesFolhasTelaPequenaTest : ClientesSheetHarness() {
         abrirDetalhe("Marcos Silva", escala = 2.0f)
 
         rolarJanelaDeCimaAteOFim()
-        tocar(botaoNaJanelaDeCima("Corrigir"), "Corrigir")
+        tocar(botaoDescricaoNaJanelaDeCima("Corrigir conversa Marcos"), "Corrigir conversa Marcos")
         rolarJanelaDeCimaAteOFim()
         tocar(botaoNaJanelaDeCima("Separar de Marcos Silva"), "Separar de Marcos Silva")
 

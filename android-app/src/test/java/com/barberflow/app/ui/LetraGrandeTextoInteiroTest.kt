@@ -782,8 +782,13 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
             activity.click("Trocar cliente")
 
             val subtitulo = "Gerson Almeida · Corte completo · Henrique"
-            activity.shows("Trocar cliente", subtitulo, "Buscar")
-            activity.doesNotShow("Buscar por nome")
+            activity.shows("Trocar cliente", subtitulo)
+            assertTrue(
+                "dica comprida não deve aparecer em 320dp 2.0x",
+                unmergedRoots(activity).asReversed().flatMap { it.walk().toList() }.none { node ->
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Buscar por nome" }
+                },
+            )
             confereInteiro(activity.findUnmergedText("Trocar cliente"), "título Trocar cliente 320dp 2.0x")
             confereInteiro(activity.findUnmergedText(subtitulo), "subtítulo Trocar cliente 320dp 2.0x")
             confereInteiro(activity.findUnmergedText("Buscar"), "dica busca Trocar cliente 320dp 2.0x")
@@ -814,7 +819,7 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
             activity.click("Gerson Almeida")
             activity.click("Trocar cliente")
 
-            activity.shows("Trocar cliente", "Buscar por nome")
+            activity.shows("Trocar cliente")
             val titulo = activity.findUnmergedText("Trocar cliente")
             confereInteiro(titulo, "título Trocar cliente 360dp 1.0x")
             assertEquals("título Trocar cliente em 1 linha em 1.0x", 1, layoutMedido(titulo).lineCount)

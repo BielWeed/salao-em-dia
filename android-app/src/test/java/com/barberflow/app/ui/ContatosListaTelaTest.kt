@@ -13,6 +13,7 @@ import com.barberflow.app.contatos.TipoEscolha
 import com.barberflow.app.contatos.rememberContatosListaEstado
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,7 +36,7 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
     fun `the list shows each kind of row from the design`() {
         abrir()
         mostra(
-            "Contatos do celular", "7 contatos. Escolha só quem importa.", "Buscar nos contatos",
+            "Contatos do celular", "7 contatos. Escolha só quem importa.",
             "Todos", "Já conversaram", "Escolhidos",
             "André Souza", "(34) 99811-2020", "Já é cliente",
             "Carlos Mendes", "(34) 99321-4455", "Distribuidora Gelo", "(34) 3232-1100",
@@ -44,6 +45,8 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
             "Rafael", "2 com este nome",
             "Nada escolhido ainda", "Salvar escolhas",
         )
+        textoSolto("Buscar nos contatos")
+        assertNotNull(nodeWithDescriptionOrNull(ContatosTextos.BUSCA_CONTATOS))
         // Quem já é cliente (de qualquer jeito) não tem seletor: só se escolhe quem ainda não é.
         assertNull(allNodes().firstOrNull { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Cliente, André Souza") })
         assertNull(allNodes().firstOrNull { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Cliente, Gustavo Reis") })

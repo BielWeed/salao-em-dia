@@ -480,7 +480,13 @@ class AccessibilityDefectsTest : ShellHarness() {
             agenda.shows("Cliente 01")
             agenda.click("Cliente 01")
             agenda.click("Trocar cliente")
-            agenda.shows("ESCOLHA O CLIENTE", "Buscar por nome")
+            agenda.shows("ESCOLHA O CLIENTE")
+            assertTrue(
+                "esperava dica 'Buscar por nome' na árvore sem mesclar",
+                unmergedRoots(agenda).asReversed().flatMap { it.walk().toList() }.any { node ->
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Buscar por nome" }
+                },
+            )
             val trocarFieldEmpty = agenda.findEditableByContentDescription(searchContentDescription)
             assertNotNull("TrocarClienteStep precisa expor contentDescription vazio", trocarFieldEmpty)
             check(trocarFieldEmpty!!.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Cliente 05")))
@@ -760,16 +766,16 @@ class AccessibilityDefectsTest : ShellHarness() {
 
         // 1) ClientesScreen -> WaitingForBarberRow (verifica isolado do ClienteLinha abaixo do cartão)
         val clientes = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        clientes.shows("Esperando atendimento (1)", "Joana Costa", "Devolver ao robô")
+        clientes.shows("Esperando atendimento (1)", "Joana Costa")
         val waitingHeading = roots(clientes).first().walk().firstOrNull { node ->
             node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Esperando atendimento (1)" }
         }
         val returnButton = roots(clientes).first().walk().firstOrNull { node ->
             node.config.contains(SemanticsActions.OnClick) &&
-                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Devolver ao robô" }
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == "Devolver ao robô: Joana Costa" }
         }
         assertNotNull("esperava cabeçalho 'Esperando atendimento (1)'", waitingHeading)
-        assertNotNull("esperava botão 'Devolver ao robô'", returnButton)
+        assertNotNull("esperava botão 'Devolver ao robô: Joana Costa'", returnButton)
 
         val standaloneWaitingInitials = roots(clientes).first().walk().filter { node ->
             !node.config.contains(SemanticsActions.OnClick) &&

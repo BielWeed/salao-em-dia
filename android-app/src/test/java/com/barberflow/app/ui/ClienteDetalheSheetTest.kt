@@ -79,6 +79,9 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
     private val rodrigo = cliente("Rodrigo Alves", "(34) 99258-6610")
     private val marcos = cliente("Marcos Silva", "(34) 99633-1290")
 
+    private fun clicarCorrigir(nomeNoWhatsApp: String) =
+        tocar(nodeWithDescription("Corrigir conversa $nomeNoWhatsApp"), "Corrigir conversa $nomeNoWhatsApp")
+
     // ---- 04: Com você ------------------------------------------------------------------------------------------------
 
     @Test
@@ -90,8 +93,9 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
             "Bruno Lima", "(34) 99702-3344 · Cadastrado por você", "Última visita 3 dez",
             "ROBÔ PARA ESTA PESSOA", "Com você — robô pausado",
             "Você respondeu no WhatsApp, então o robô parou. Ele volta sozinho às 09:58.",
-            "Devolver ao robô", "Bloquear", "NO WHATSAPP", "Aparece como “Bruno Lima”", "Corrigir", "Editar",
+            "Devolver ao robô", "Bloquear", "NO WHATSAPP", "Aparece como “Bruno Lima”", "Editar",
         )
+        assertNotNull(nodeWithDescriptionOrNull("Corrigir conversa Bruno Lima"))
         naoMostra("Desbloquear", "É um cliente que já tenho")
 
         clicar("Devolver ao robô")
@@ -161,7 +165,8 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
     fun `robot answering detail shows only bloquear`() {
         semear(listOf(andre), listOf(conversa("a1", "André Souza", andre)), horarios = listOf(horaDe(andre.id, "10:00", "2026-11-28")))
         abrir("André Souza")
-        mostra("Respondendo", "O robô responde esta pessoa sozinho.", "Bloquear", "Aparece como “André Souza”", "Corrigir")
+        mostra("Respondendo", "O robô responde esta pessoa sozinho.", "Bloquear", "Aparece como “André Souza”")
+        assertNotNull(nodeWithDescriptionOrNull("Corrigir conversa André Souza"))
         naoMostra("Devolver ao robô", "Desbloquear")
     }
 
@@ -434,7 +439,9 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         mostra(
             "2 conversas neste cliente", "Aparece como “Marcos”", "Aparece como “Marcos Silva”", "Bloquear",
         )
-        assertEquals(2, allNodes().count { it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { t -> t.text == "Corrigir" } })
+        assertNotNull(nodeWithDescriptionOrNull("Corrigir conversa Marcos"))
+        assertNotNull(nodeWithDescriptionOrNull("Corrigir conversa Marcos Silva"))
+        assertEquals(0, allNodes().count { it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { t -> t.text == "Corrigir" } })
         naoMostra("Devolver ao robô")
     }
 
@@ -445,7 +452,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         semear(listOf(marcos, andre), listOf(a, b))
         abrir("Marcos Silva")
         // O primeiro Corrigir é o da primeira conversa da lista.
-        clicar("Corrigir")
+        clicarCorrigir("Marcos")
         mostra(
             "Corrigir conversa", "ESTA CONVERSA APARECE COMO “MARCOS”", "É outro cliente", "Escolher o cliente certo",
             "Separar de Marcos Silva", "O robô pergunta o nome de novo",
@@ -468,7 +475,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         val b = conversa("m2", "Marcos Silva", marcos, paused = true)
         semear(listOf(marcos, andre), listOf(a, b))
         abrir("Marcos Silva")
-        clicar("Corrigir")
+        clicarCorrigir("Marcos")
         clicar("É outro cliente")
         mostra("É outro cliente", "André Souza", "Confirmar")
         naoMostra("Marcos Silva")
@@ -491,7 +498,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         val b = conversa("m2", "Marcos Silva", marcos, paused = true)
         semear(listOf(marcos, zelia, ana, atila, erico), listOf(a, b))
         abrir("Marcos Silva")
-        clicar("Corrigir")
+        clicarCorrigir("Marcos")
         clicar("É outro cliente")
         mostra("ana", "Átila", "Érico", "Zélia", "Confirmar")
         val esperada = listOf("ana", "Átila", "Érico", "Zélia")
@@ -503,7 +510,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
     fun `voltar in corrigir goes back to the detail inside the same sheet`() {
         semear(listOf(marcos), listOf(conversa("m1", "Marcos", marcos, paused = true), conversa("m2", "Marcos Silva", marcos, paused = true)))
         abrir("Marcos Silva")
-        clicar("Corrigir")
+        clicarCorrigir("Marcos")
         mostra("Corrigir conversa")
         tocar(nodeWithDescription("Voltar"), "Voltar")
         mostra("2 conversas neste cliente", "NO WHATSAPP")
@@ -514,7 +521,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
     fun `the phone back button goes one step at a time and only closes the sheet from the detail`() {
         semear(listOf(marcos, andre), listOf(conversa("m1", "Marcos", marcos, paused = true), conversa("m2", "Marcos Silva", marcos, paused = true)))
         abrir("Marcos Silva")
-        clicar("Corrigir")
+        clicarCorrigir("Marcos")
         clicar("É outro cliente")
         mostra("André Souza", "Confirmar")
         val voltarDoCelular = {
@@ -603,7 +610,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
 
         clicar("Devolver ao robô")
         esperar("erro aparece no detalhe") { texts().contains("Não foi possível devolver ao robô.") }
-        clicar("Corrigir")
+        clicarCorrigir("Bruno Lima")
         mostra("Corrigir conversa")
         naoMostra("Não foi possível devolver ao robô.")
         tocar(nodeWithDescription("Voltar"), "Voltar")
@@ -632,7 +639,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         val b = conversa("m2", "Marcos Silva", marcos, paused = true)
         semear(listOf(marcos, andre), listOf(a, b))
         abrir("Marcos Silva")
-        clicar("Corrigir")
+        clicarCorrigir("Marcos")
         clicar("É outro cliente")
         runBlocking { db.clientesDao().deleteMessagingBinding(a.conversationId) }
 
@@ -680,7 +687,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
             }
         }
 
-        clicar("Corrigir")
+        clicarCorrigir("Marcos")
         clicar("É outro cliente")
         runBlocking { db.clientesDao().deleteMessagingBinding(a.conversationId) }
         clicar("André Souza")
@@ -692,7 +699,8 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         Snapshot.sendApplyNotifications()
         settle()
 
-        mostra("Aparece como “Marcos Silva”", "Bloquear", "Corrigir")
+        mostra("Aparece como “Marcos Silva”", "Bloquear")
+        assertNotNull(nodeWithDescriptionOrNull("Corrigir conversa Marcos Silva"))
         naoMostra("Não foi possível trocar o cliente.", "É outro cliente", "Corrigir conversa")
 
         conversasNoBanco.add(0, a)

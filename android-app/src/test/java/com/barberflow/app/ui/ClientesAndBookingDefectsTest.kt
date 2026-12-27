@@ -202,8 +202,9 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
     ) {
         val erroPadrao = "Não foi possível salvar. Seus dados anteriores foram preservados."
         instalarTravaDeBindings(dbLocal)
-        activity.flowShows("Esperando atendimento (1)", "Devolver ao robô")
-        activity.flowClick("Devolver ao robô")
+        activity.flowShows("Esperando atendimento (1)")
+        activity.flowShowsDescriptionPrefix("Devolver ao robô:")
+        activity.flowClickDescriptionPrefix("Devolver ao robô:")
         activity.flowShows(erroPadrao)
         activity.flowClick(erroPadrao)
         activity.flowDoesNotShow(erroPadrao)
@@ -270,6 +271,53 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         } ?: error("nenhum botão '$label' na tela; textos: ${flowTexts(this)}")
         val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
         check(ret) { "o botão '$label' recusou o toque" }
+        flowSettle()
+    }
+
+    private fun flowDescriptions(activity: ClientesRotationFlowActivity): List<String> =
+        flowRoots(activity).flatMap { root ->
+            root.walk().toList().flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+        }
+
+    private fun ClientesRotationFlowActivity.flowShowsDescription(expected: String) {
+        var on = flowDescriptions(this)
+        var tries = 0
+        while (on.none { it == expected } && tries++ < 40) {
+            Thread.sleep(25)
+            flowSettle()
+            on = flowDescriptions(this)
+        }
+        assertTrue("esperava descrição '$expected' na tela; tem: $on", on.any { it == expected })
+    }
+
+    private fun ClientesRotationFlowActivity.flowShowsDescriptionPrefix(prefix: String) {
+        var on = flowDescriptions(this)
+        var tries = 0
+        while (on.none { it.startsWith(prefix) } && tries++ < 40) {
+            Thread.sleep(25)
+            flowSettle()
+            on = flowDescriptions(this)
+        }
+        assertTrue("esperava descrição começando com '$prefix' na tela; tem: $on", on.any { it.startsWith(prefix) })
+    }
+
+    private fun ClientesRotationFlowActivity.flowClickDescription(description: String) {
+        val node = flowRoots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
+        } ?: error("nenhum botão com descrição '$description' na tela; descrições: ${flowDescriptions(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão '$description' recusou o toque" }
+        flowSettle()
+    }
+
+    private fun ClientesRotationFlowActivity.flowClickDescriptionPrefix(prefix: String) {
+        val node = flowRoots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.startsWith(prefix) }
+        } ?: error("nenhum botão com descrição '$prefix*' na tela; descrições: ${flowDescriptions(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão '$prefix*' recusou o toque" }
         flowSettle()
     }
 
@@ -1355,8 +1403,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             val activity = launchClientesFlow(dbLocal)
             activity.flowShows("Danilo Farias")
             activity.flowClick("Danilo Farias")
-            activity.flowShows("Corrigir")
-            activity.flowClick("Corrigir")
+            activity.flowShowsDescription("Corrigir conversa Dani Zap")
+            activity.flowClickDescription("Corrigir conversa Dani Zap")
             activity.flowShows("Separar de Danilo Farias")
             activity.flowClick("Separar de Danilo Farias")
             activity.flowShows("Separar")
@@ -1428,13 +1476,14 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 )
             }
             val activity = launchClientesFlow(dbLocal)
-            activity.flowShows("Esperando atendimento (1)", "Caio Ferraz", "Devolver ao robô")
+            activity.flowShows("Esperando atendimento (1)", "Caio Ferraz")
+            activity.flowShowsDescription("Devolver ao robô: Caio Ferraz")
 
             // 1) Cartão "Esperando atendimento" em ClientesScreen.
             val rotated: ClientesRotationFlowActivity
             try {
                 segurar.set(true)
-                activity.flowClick("Devolver ao robô")
+                activity.flowClickDescription("Devolver ao robô: Caio Ferraz")
                 assertTrue("esperava a devolução do cartão entrar no banco", gravando.get().await(10, TimeUnit.SECONDS))
                 rotated = recreateFlowActivity()
             } finally {
@@ -1511,8 +1560,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             val activity = launchClientesFlow(dbLocal)
             activity.flowShows("Mateus Pinto")
             activity.flowClick("Mateus Pinto")
-            activity.flowShows("Corrigir")
-            activity.flowClick("Corrigir")
+            activity.flowShowsDescription("Corrigir conversa Mateus Zap")
+            activity.flowClickDescription("Corrigir conversa Mateus Zap")
             activity.flowShows("É outro cliente")
             activity.flowClick("É outro cliente")
             activity.flowShows("Rafael Souza", "Confirmar")
@@ -1921,8 +1970,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
 
             activity.flowShows("Jonas Queiroz")
             activity.flowClick("Jonas Queiroz")
-            activity.flowShows("Corrigir")
-            activity.flowClick("Corrigir")
+            activity.flowShowsDescription("Corrigir conversa Jonas Zap")
+            activity.flowClickDescription("Corrigir conversa Jonas Zap")
             activity.flowShows("Separar de Jonas Queiroz")
             activity.flowClick("Separar de Jonas Queiroz")
             activity.flowShows("Separar")
@@ -2026,8 +2075,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             val activity = launchClientesFlow(dbLocal)
             activity.flowShows("Lúcio Duarte")
             activity.flowClick("Lúcio Duarte")
-            activity.flowShows("Corrigir")
-            activity.flowClick("Corrigir")
+            activity.flowShowsDescription("Corrigir conversa Lúcio Zap")
+            activity.flowClickDescription("Corrigir conversa Lúcio Zap")
             activity.flowShows("É outro cliente")
             activity.flowClick("É outro cliente")
             activity.flowShows("Elias Aguiar", "Confirmar")
@@ -2268,8 +2317,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             val activity = launchClientesFlow(dbLocal)
             activity.flowShows("Kleber Ramos")
             activity.flowClick("Kleber Ramos")
-            activity.flowShows("Corrigir")
-            activity.flowClick("Corrigir")
+            activity.flowShowsDescription("Corrigir conversa Kleber Zap")
+            activity.flowClickDescription("Corrigir conversa Kleber Zap")
             activity.flowShows("É outro cliente")
             activity.flowClick("É outro cliente")
             activity.flowShows("Otávio Lima", "Confirmar")

@@ -200,7 +200,8 @@ class ClientesWaitingForBarberTest {
         assertTrue("Pediram para falar com uma pessoa. O robô não responde eles até você devolver." in on)
         assertTrue("Pediu há 12 min" in on)
         assertTrue("Pediu há 3 h" in on)
-        assertEquals(2, on.count { it == "Devolver ao robô" })
+        assertEquals(2, activity.returnButtons().size)
+        assertEquals(0, on.count { it == "Devolver ao robô" })
         // Linha na lista: o selo "Pediu atendimento" (âmbar) marca os dois clientes.
         assertEquals(2, activity.count("Pediu atendimento"))
         // Quem espera há mais tempo aparece primeiro.

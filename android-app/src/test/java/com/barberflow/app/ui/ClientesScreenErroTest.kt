@@ -9,6 +9,8 @@ import com.barberflow.app.data.ConversationSessionEntity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,7 +50,8 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         semearElencoComPedido()
         abrirTela()
         // Lida com sucesso: os números e os estados aparecem e não há erro.
-        mostra("André Souza", "Bruno Lima", ClientesTextos.BOTAO_DEVOLVER)
+        mostra("André Souza", "Bruno Lima")
+        assertNotNull(nodeWithDescriptionOrNull("${ClientesTextos.BOTAO_DEVOLVER}: André Souza"))
         naoMostra(ClientesTextos.ERRO_TITULO, ClientesTextos.ERRO_TENTAR_DE_NOVO)
         assertTrue("com a leitura boa o filtro tem número", descriptions().any { it.startsWith("Com você, ") })
         assertTrue(linhaNaTela("André Souza"), ClientesTextos.PEDIU_BARBEIRO in linhaNaTela("André Souza"))
@@ -67,6 +70,7 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         assertTrue(linhaNaTela("Rodrigo Alves"), ClientesTextos.BLOQUEADO in linhaNaTela("Rodrigo Alves"))
         buscar("")
         naoMostra(ClientesTextos.BOTAO_DEVOLVER, ClientesTextos.PEDIU_BARBEIRO)
+        assertNull(nodeWithDescriptionOrNull("${ClientesTextos.BOTAO_DEVOLVER}: André Souza"))
         mostra(ClientesTextos.ROBO_LIGADO)
         // Anúncio calmo pelo leitor de tela.
         assertEquals(LiveRegionMode.Polite, nodeWithText(ClientesTextos.ERRO_TITULO).config.getOrNull(SemanticsProperties.LiveRegion))
@@ -80,7 +84,7 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         esperar("a lista voltou ao normal") { !texts().contains(ClientesTextos.ERRO_TITULO) }
         assertEquals(1, tentativas.get())
         naoMostra(ClientesTextos.ERRO_TENTAR_DE_NOVO)
-        mostra(ClientesTextos.BOTAO_DEVOLVER)
+        assertNotNull(nodeWithDescriptionOrNull("${ClientesTextos.BOTAO_DEVOLVER}: André Souza"))
         assertTrue(linhaNaTela("André Souza"), ClientesTextos.PEDIU_BARBEIRO in linhaNaTela("André Souza"))
         assertTrue("os números voltaram", descriptions().any { it.startsWith("Com você, ") })
     }

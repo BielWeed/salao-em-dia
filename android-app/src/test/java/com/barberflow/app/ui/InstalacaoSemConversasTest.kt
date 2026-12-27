@@ -336,7 +336,12 @@ class InstalacaoSemConversasTest : ShellHarness() {
         // 1) Toque duplo em "Confirmar" do É outro cliente.
         activity.click("Lucas")
         activity.shows("Aparece como")
-        activity.click("Corrigir")
+        val corrigirOutro = roots(activity).asReversed().flatMap { it.walk().toList() }.first { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Corrigir conversa Lucas Zap")
+        }
+        check(corrigirOutro.config[SemanticsActions.OnClick].action!!.invoke()) { "Corrigir recusou o toque" }
+        settle()
         activity.click("É outro cliente")
         activity.shows("Pedro", "Confirmar")
         activity.click("Pedro")
@@ -350,7 +355,12 @@ class InstalacaoSemConversasTest : ShellHarness() {
         while (texts(activity).any { it == "Corrigir conversa" } && tentativas++ < 40) { Thread.sleep(25); settle() }
         activity.click("Pedro")
         activity.shows("Aparece como")
-        activity.click("Corrigir")
+        val corrigirSeparar = roots(activity).asReversed().flatMap { it.walk().toList() }.first { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Corrigir conversa Lucas Zap")
+        }
+        check(corrigirSeparar.config[SemanticsActions.OnClick].action!!.invoke()) { "Corrigir recusou o toque" }
+        settle()
         activity.click("Separar de Pedro")
         activity.shows("Separar")
         activity.tocarDuasVezes("Separar")

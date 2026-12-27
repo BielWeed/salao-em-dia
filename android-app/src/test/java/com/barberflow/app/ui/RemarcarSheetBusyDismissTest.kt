@@ -210,6 +210,15 @@ class RemarcarSheetBusyDismissTest {
         roots(activity).flatMap { it.walk().toList() }
             .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
 
+    @OptIn(InternalComposeUiApi::class)
+    private fun unmergedTexts(activity: RemarcarSheetBusyTestActivity): List<String> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+            .flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+    }
+
     private fun RemarcarSheetBusyTestActivity.shows(vararg expected: String) {
         var on = texts(this)
         var tries = 0
@@ -630,7 +639,8 @@ class RemarcarSheetBusyDismissTest {
 
         activity.shows("Trocar cliente")
         activity.click("Trocar cliente")
-        activity.shows("Buscar por nome", "Maria")
+        activity.shows("Maria")
+        assertTrue("dica 'Buscar por nome' precisa aparecer na árvore sem mesclar", "Buscar por nome" in unmergedTexts(activity))
         activity.setSearchQuery("Mar")
         assertFalse("Limpar busca começa habilitado", findClickableByDescription(activity, "Limpar busca").config.contains(SemanticsProperties.Disabled))
 

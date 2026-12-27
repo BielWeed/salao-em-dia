@@ -102,7 +102,7 @@ class UiA11yEstados0598Test : ClientesSheetHarness() {
 
     private fun botoesCorrigir() = roots().asReversed().flatMap { it.walk().toList() }.filter { node ->
         node.config.contains(SemanticsActions.OnClick) &&
-            node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == ClientesTextos.CORRIGIR } }
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.startsWith("Corrigir conversa ") }
     }
 
     private fun seedCadastrosProntos() {
@@ -341,7 +341,7 @@ class UiA11yEstados0598Test : ClientesSheetHarness() {
         val botoes = botoesCorrigir()
         assertEquals(2, botoes.size)
         assertEquals(
-            2,
+            0,
             allNodes().count { it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { t -> t.text == "Corrigir" } },
         )
         val descs = botoes.flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }

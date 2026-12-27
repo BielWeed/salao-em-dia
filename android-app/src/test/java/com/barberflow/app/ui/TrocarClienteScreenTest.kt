@@ -1,7 +1,9 @@
 package com.barberflow.app.ui
 
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
@@ -29,6 +31,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -46,6 +49,15 @@ class TrocarClienteScreenTest : ShellHarness() {
 
     private val zone = ZoneId.of("America/Sao_Paulo")
     private val dayMonthFormatter = DateTimeFormatter.ofPattern("dd/MM", Locale.forLanguageTag("pt-BR"))
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun unmergedTexts(activity: ShellTestActivity): List<String> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+            .flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+    }
 
     private fun <T> awaitDb(read: suspend () -> T, ok: (T) -> Boolean): T {
         var value = runBlocking { read() }
@@ -143,6 +155,7 @@ class TrocarClienteScreenTest : ShellHarness() {
         activity.click("Trocar cliente")
         activity.shows("ESCOLHA O CLIENTE", "Maria", "(11) 90000-0001", "atual", "João", "(11) 90000-0002")
         activity.doesNotShow("Buscar por nome")
+        assertFalse("dica de busca não deve aparecer com <= 8 clientes", "Buscar por nome" in unmergedTexts(activity))
         assertTrue("o cliente atual precisa aparecer desabilitado", activity.isDisabled("atual"))
         assertTrue("a linha de Maria (atual) precisa estar desabilitada", activity.isDisabled("Maria"))
         assertFalse("outro cliente precisa estar habilitado", activity.isDisabled("João"))
@@ -220,7 +233,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         activity.shows("Maria")
         activity.click("Maria")
         activity.click("Trocar cliente")
-        activity.shows("Buscar por nome", "Maria", "atual")
+        activity.shows("Maria", "atual")
+        assertTrue("dica 'Buscar por nome' precisa aparecer na árvore sem mesclar", "Buscar por nome" in unmergedTexts(activity))
     }
 
     @Test fun `Remarcar rejects confirming a slot that became past and preserves original appointment`() {
@@ -801,7 +815,8 @@ class TrocarClienteScreenTest : ShellHarness() {
             searchActivity.shows("Alberto")
             searchActivity.click("Alberto")
             searchActivity.click("Trocar cliente")
-            searchActivity.shows("Buscar por nome", "Bruno")
+            searchActivity.shows("Bruno")
+            assertTrue("dica 'Buscar por nome' precisa aparecer na árvore sem mesclar", "Buscar por nome" in unmergedTexts(searchActivity))
             searchActivity.click("Bruno")
             searchActivity.shows("Passar o horário de 19/02 às 14:00 de Alberto para Bruno?", "Passar horário")
 
@@ -834,7 +849,8 @@ class TrocarClienteScreenTest : ShellHarness() {
             doubleMoveActivity.shows("Alberto")
             doubleMoveActivity.click("Alberto")
             doubleMoveActivity.click("Trocar cliente")
-            doubleMoveActivity.shows("Buscar por nome", "Bruno")
+            doubleMoveActivity.shows("Bruno")
+            assertTrue("dica 'Buscar por nome' precisa aparecer na árvore sem mesclar", "Buscar por nome" in unmergedTexts(doubleMoveActivity))
             doubleMoveActivity.click("Bruno")
             doubleMoveActivity.shows("Passar o horário de 19/02 às 14:00 de Alberto para Bruno?", "Passar horário")
 

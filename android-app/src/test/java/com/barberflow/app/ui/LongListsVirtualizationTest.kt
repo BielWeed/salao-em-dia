@@ -1,6 +1,7 @@
 package com.barberflow.app.ui
 
 import android.content.Context
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -26,6 +27,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -151,7 +153,13 @@ class LongListsVirtualizationTest : ShellHarness() {
             agenda.shows("Cliente 001")
             agenda.click("Cliente 001")
             agenda.click("Trocar cliente")
-            agenda.shows("ESCOLHA O CLIENTE", "Buscar por nome", "Cliente 001", "atual")
+            agenda.shows("ESCOLHA O CLIENTE", "Cliente 001", "atual")
+            @OptIn(InternalComposeUiApi::class)
+            val temBusca = (listOf(agenda.window.decorView) + ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView })
+                .mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+                .flatMap { it.walk().toList() }
+                .any { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Buscar por nome" } }
+            assertTrue("dica 'Buscar por nome' precisa aparecer na árvore sem mesclar", temBusca)
 
             val sheetRoot = roots(agenda).last()
             val sheetInitialNames = sheetRoot.allTexts().filter { clientNameRegex.matches(it) }
@@ -190,8 +198,13 @@ class LongListsVirtualizationTest : ShellHarness() {
             val clientes = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
             clientes.shows("Cliente 001")
             clientes.click("Cliente 001")
-            clientes.shows("Corrigir")
-            clientes.click("Corrigir")
+            clientes.shows("Aparece como")
+            val corrigir = roots(clientes).asReversed().flatMap { it.walk().toList() }.first { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Corrigir conversa Cliente 001 Zap")
+            }
+            check(corrigir.config[SemanticsActions.OnClick].action!!.invoke()) { "Corrigir recusou o toque" }
+            settle()
             clientes.click("É outro cliente")
             clientes.shows("Confirmar", "Cliente 002")
 

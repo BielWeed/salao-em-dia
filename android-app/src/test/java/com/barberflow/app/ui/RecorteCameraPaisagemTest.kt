@@ -822,15 +822,15 @@ class RecorteCameraPaisagemTest {
         aplicarInsetsNaJanelaDeCima(cutoutEsquerdaDp = 40, navDireitaDp = 48)
         conferirDentro("DETALHE/esq", recortePx, barraPx, "Editar") { clickableWithText("Editar") }
         conferirDentro("DETALHE/esq", recortePx, barraPx, "Bloquear") { clickableWithText("Bloquear") }
-        conferirDentro("DETALHE/esq", recortePx, barraPx, "Corrigir") { clickableWithText("Corrigir") }
+        conferirDentro("DETALHE/esq", recortePx, barraPx, "Corrigir") { nodeWithDescription("Corrigir conversa Bruno Lima") }
 
         // DETALHE — celular virado: barra à esquerda (48 dp) e recorte à direita (40 dp).
         aplicarInsetsNaJanelaDeCima(navEsquerdaDp = 48, cutoutDireitaDp = 40)
         conferirDentro("DETALHE/dir", barraPx, recortePx, "Editar") { clickableWithText("Editar") }
         conferirDentro("DETALHE/dir", barraPx, recortePx, "Bloquear") { clickableWithText("Bloquear") }
-        val botaoCorrigir = conferirDentro("DETALHE/dir", barraPx, recortePx, "Corrigir") { clickableWithText("Corrigir") }
+        val botaoCorrigir = conferirDentro("DETALHE/dir", barraPx, recortePx, "Corrigir") { nodeWithDescription("Corrigir conversa Bruno Lima") }
 
-        tocar(botaoCorrigir, "Corrigir")
+        tocar(botaoCorrigir, "Corrigir conversa Bruno Lima")
 
         // CORRIGIR — câmera à esquerda (40 dp) e barra à direita (48 dp).
         aplicarInsetsNaJanelaDeCima(cutoutEsquerdaDp = 40, navDireitaDp = 48)

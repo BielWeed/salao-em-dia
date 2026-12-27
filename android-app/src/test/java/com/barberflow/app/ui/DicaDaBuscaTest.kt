@@ -3,10 +3,13 @@ package com.barberflow.app.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import com.barberflow.app.contatos.ContatosListaTela
 import com.barberflow.app.contatos.LeituraContatos
 import com.barberflow.app.contatos.rememberContatosListaEstado
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
@@ -33,31 +36,47 @@ class DicaDaBuscaTest : ClientesHarness() {
         )
     }
 
+    private fun mostraDica(texto: String) {
+        textoSolto(texto)
+        naoMostra(texto)
+    }
+
+    private fun naoMostraDica(texto: String) {
+        assertTrue(
+            "não esperava '$texto' na árvore sem mesclar",
+            allUnmergedNodes().none { no ->
+                no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == texto }
+            },
+        )
+        naoMostra(texto)
+    }
+
     @Test
     fun `the whole hint shows at normal size`() {
         dica(1.0f)
-        mostra("Buscar por nome ou telefone")
+        mostraDica("Buscar por nome ou telefone")
     }
 
     @Test
     fun `the hint becomes one whole word when large letters do not fit`() {
         dica(2.0f)
-        mostra("Buscar")
-        naoMostra("Buscar por nome ou telefone")
+        mostraDica("Buscar")
+        naoMostraDica("Buscar por nome ou telefone")
     }
 
     @Test
     fun `the contacts search keeps its hint at normal size`() {
         contatos(1.0f)
-        mostra("Buscar nos contatos")
+        mostraDica("Buscar nos contatos")
+        nodeWithDescription("Buscar nos contatos")
     }
 
     @Test
     @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
     fun `the contacts search shortens its hint at 2_0x on a narrow screen`() {
         contatos(2.0f)
-        mostra("Buscar")
-        naoMostra("Buscar nos contatos")
+        mostraDica("Buscar")
+        naoMostraDica("Buscar nos contatos")
         nodeWithDescription("Buscar nos contatos")
     }
 }

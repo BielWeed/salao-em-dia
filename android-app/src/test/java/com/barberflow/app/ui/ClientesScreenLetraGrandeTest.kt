@@ -55,8 +55,14 @@ class ClientesScreenLetraGrandeTest : ClientesTelaHarness() {
         abrirTela(escala = 2f)
         // A 2x o cabeçalho, o cartão do robô e a busca ocupam quase a tela: só o começo da lista existe (a lista é preguiçosa).
         mostra("Trazer dos contatos", "Novo cliente")
-        mostra("Buscar")
-        naoMostra("Buscar por nome ou telefone")
+        textoSolto("Buscar")
+        assertTrue(
+            "dica comprida não deve aparecer em 2x",
+            allUnmergedNodes().none { no ->
+                no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Buscar por nome ou telefone" }
+            },
+        )
+        naoMostra("Buscar", "Buscar por nome ou telefone")
         confereToque("tela 2x")
         clicar("Com você")
         mostra("Instalação")
