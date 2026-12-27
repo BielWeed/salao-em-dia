@@ -8,12 +8,21 @@ import android.content.Intent
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.HEALTH_FEEDBACK_ERROR_TAG
+import com.barberflow.app.HealthPanelFeedback
+import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.instalacao.ERRO_ABRIR_AJUSTE_BATERIA
@@ -28,6 +37,8 @@ import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
+import com.barberflow.app.ui.theme.BarberColorScheme
+import com.barberflow.app.ui.theme.BarberTheme
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +51,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Duration
@@ -366,6 +378,166 @@ class BateriaScreenTest : ShellHarness() {
         } finally {
             BatteryReminder.cancel(context)
             context.getSharedPreferences(BatteryReminder.PREFS_FILE, Context.MODE_PRIVATE).edit().clear().commit()
+        }
+    }
+
+    @Test
+    fun `health panel uses plain language, 48dp buttons and highlights error feedback visually`() {
+        val previousLauncher = settingsActivityLauncher
+        try {
+            ActivationRuntime.resetForTest()
+            settingsActivityLauncher = { _, _ -> throw SecurityException("bloqueado pela ROM") }
+
+            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+            activity.click("Ferramentas de suporte")
+            activity.shows(
+                "Saúde do sistema",
+                "Estado atualizado localmente.",
+                "Consulta local, sem enviar informações para fora deste aparelho.",
+                "Licença: automação não liberada pelos dados salvos no aparelho",
+                "Não contém nomes, telefones, mensagens, identificadores ou chaves de acesso.",
+                "O Android aceitar o envio não garante entrega ao cliente. Após reiniciar o aparelho, pode ser preciso receber uma nova mensagem para responder.",
+            )
+
+            val currentTexts = texts(activity)
+            assertTrue("não deve renderizar Text vazio; textos=$currentTexts", currentTexts.none { it.isEmpty() })
+            for (jargon in listOf("servidor", "cache local", "tokens", "validação física")) {
+                assertTrue(
+                    "jargão '$jargon' não deve aparecer no HealthPanel; textos=$currentTexts",
+                    currentTexts.none { it.contains(jargon, ignoreCase = true) },
+                )
+            }
+
+            val density = activity.resources.displayMetrics.density
+            for (label in listOf(
+                "Atualizar diagnóstico",
+                "Conferir configurações de bateria",
+                "Salvar diagnóstico sem dados pessoais",
+            )) {
+                val button = roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+                    node.config.contains(SemanticsActions.OnClick) &&
+                        node.walk().any { child ->
+                            child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label }
+                        }
+                }
+                assertNotNull("botão '$label' não encontrado", button)
+                val heightDp = button!!.boundsInRoot.height / density
+                assertTrue("botão '$label' precisa ter altura >= 48dp; veio ${heightDp}dp", heightDp >= 47.5f)
+            }
+
+            assertTrue(
+                "sem erro não deve exibir contêiner visual de erro",
+                roots(activity).flatMap { it.walk().toList() }
+                    .none { it.config.getOrNull(SemanticsProperties.TestTag) == HEALTH_FEEDBACK_ERROR_TAG },
+            )
+
+            activity.click("Conferir configurações de bateria")
+            val expectedError =
+                "Não foi possível abrir as configurações de bateria. Abra Configurações › Apps › Salão em Dia."
+            activity.shows(expectedError)
+
+            val errorContainer = roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.TestTag) == HEALTH_FEEDBACK_ERROR_TAG
+            }
+            assertNotNull("erro do HealthPanel precisa de contêiner visual de destaque", errorContainer)
+            assertEquals(
+                LiveRegionMode.Assertive,
+                errorContainer!!.config.getOrNull(SemanticsProperties.LiveRegion),
+            )
+            val errorTextNode = errorContainer.walk().firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == expectedError } &&
+                    node.config.contains(SemanticsActions.GetTextLayoutResult)
+            }
+            assertNotNull("texto de erro precisa estar dentro do contêiner", errorTextNode)
+            val layoutResults = mutableListOf<TextLayoutResult>()
+            val gotLayout = errorTextNode!!.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layoutResults) == true
+            assertTrue("esperava TextLayoutResult do erro", gotLayout && layoutResults.isNotEmpty())
+            assertEquals(BarberColorScheme.onErrorContainer, layoutResults.first().layoutInput.style.color)
+            assertTrue(
+                "contêiner de erro precisa envolver o texto com respiro visual",
+                errorContainer.boundsInRoot.height > errorTextNode.boundsInRoot.height,
+            )
+
+            activity.click("Atualizar diagnóstico")
+            activity.shows("Estado atualizado localmente.")
+            assertTrue(
+                "após atualizar sem erro, contêiner visual de erro deve sumir",
+                roots(activity).flatMap { it.walk().toList() }
+                    .none { it.config.getOrNull(SemanticsProperties.TestTag) == HEALTH_FEEDBACK_ERROR_TAG },
+            )
+        } finally {
+            settingsActivityLauncher = previousLauncher
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
+    @Test
+    fun `health panel feedback hides empty text when blank and highlights only non-blank error`() {
+        val localController = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            val hostActivity = localController.get()
+            val feedbackState = mutableStateOf("")
+            val isErrorState = mutableStateOf(false)
+            hostActivity.setContent {
+                BarberTheme {
+                    HealthPanelFeedback(
+                        feedback = feedbackState.value,
+                        feedbackIsError = isErrorState.value,
+                    )
+                }
+            }
+            fun settleHost() {
+                repeat(3) {
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+                    findRoot(hostActivity.window.decorView)?.measureAndLayoutForTest()
+                }
+            }
+            fun allNodes(): List<SemanticsNode> =
+                findRoot(hostActivity.window.decorView)?.semanticsOwner?.rootSemanticsNode?.walk()?.toList().orEmpty()
+
+            settleHost()
+            assertTrue(
+                "feedback vazio não pode gerar nó de texto nem liveRegion",
+                allNodes().none {
+                    it.config.contains(SemanticsProperties.Text) ||
+                        it.config.contains(SemanticsProperties.LiveRegion) ||
+                        it.config.getOrNull(SemanticsProperties.TestTag) == HEALTH_FEEDBACK_ERROR_TAG
+                },
+            )
+
+            feedbackState.value = "   "
+            isErrorState.value = true
+            settleHost()
+            assertTrue(
+                "feedback em branco não pode gerar nó de texto nem destaque de erro",
+                allNodes().none {
+                    it.config.contains(SemanticsProperties.Text) ||
+                        it.config.contains(SemanticsProperties.LiveRegion) ||
+                        it.config.getOrNull(SemanticsProperties.TestTag) == HEALTH_FEEDBACK_ERROR_TAG
+                },
+            )
+
+            feedbackState.value = "Falha de diagnóstico"
+            isErrorState.value = true
+            settleHost()
+            val errorNode = allNodes().firstOrNull {
+                it.config.getOrNull(SemanticsProperties.TestTag) == HEALTH_FEEDBACK_ERROR_TAG
+            }
+            assertNotNull("erro não vazio precisa do contêiner visual de erro", errorNode)
+            assertEquals(LiveRegionMode.Assertive, errorNode!!.config.getOrNull(SemanticsProperties.LiveRegion))
+
+            feedbackState.value = ""
+            isErrorState.value = false
+            settleHost()
+            assertTrue(
+                "limpar feedback deve remover o texto e o contêiner de erro",
+                allNodes().none {
+                    it.config.contains(SemanticsProperties.Text) ||
+                        it.config.getOrNull(SemanticsProperties.TestTag) == HEALTH_FEEDBACK_ERROR_TAG
+                },
+            )
+        } finally {
+            runCatching { localController.pause().stop().destroy() }
         }
     }
 

@@ -92,7 +92,7 @@ class PaymentScreenTest : ShellHarness() {
         activity.shows("Mensagens do robô", warning)
 
         save("BARBEARIA", "+553432101234")
-        activity.shows("Estilo, tempo de resposta e métricas")
+        activity.shows("Estilo, tempo de resposta e contagens")
         activity.doesNotShow(warning)
 
         save("PIX", "+553478121234")
@@ -118,7 +118,7 @@ class PaymentScreenTest : ShellHarness() {
         settle()
 
         save("PIX", "+5534999991234")
-        activity.shows("Estilo, tempo de resposta e métricas")
+        activity.shows("Estilo, tempo de resposta e contagens")
         activity.doesNotShow(warning)
     }
 

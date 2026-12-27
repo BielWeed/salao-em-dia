@@ -357,7 +357,7 @@ internal fun InstalacaoScreen(
                 InstalacaoActionRow(
                     icon = Icons.Outlined.Edit,
                     title = InstallItem.MENSAGENS.label,
-                    subtitle = pixKeyWarning ?: "Estilo, tempo de resposta e métricas",
+                    subtitle = pixKeyWarning ?: "Estilo, tempo de resposta e contagens",
                     trailingLabel = pixKeyWarning?.let { "Atenção" },
                     trailingColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     onClick = { onOpen(InstallItem.MENSAGENS) },

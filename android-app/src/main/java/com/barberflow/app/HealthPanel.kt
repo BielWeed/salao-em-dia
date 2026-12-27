@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.activation.ActivationRuntime
@@ -74,6 +75,42 @@ internal suspend fun writeDiagnosticJsonToUri(
 
 internal fun shouldRefreshAfterHostBusy(previousBusy: Boolean?, currentBusy: Boolean): Boolean =
     previousBusy == true && !currentBusy
+
+internal const val HEALTH_FEEDBACK_ERROR_TAG = "health_feedback_error"
+
+@Composable
+internal fun HealthPanelFeedback(
+    feedback: String,
+    feedbackIsError: Boolean,
+) {
+    if (feedback.isBlank()) return
+    if (feedbackIsError) {
+        Surface(
+            color = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics {
+                    liveRegion = LiveRegionMode.Assertive
+                    testTag = HEALTH_FEEDBACK_ERROR_TAG
+                },
+        ) {
+            Text(
+                text = feedback,
+                style = LocalTextStyle.current.copy(color = MaterialTheme.colorScheme.onErrorContainer),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            )
+        }
+    } else {
+        Text(
+            text = feedback,
+            modifier = Modifier.semantics {
+                liveRegion = LiveRegionMode.Polite
+            },
+        )
+    }
+}
 
 @Composable
 fun HealthPanel(
@@ -206,24 +243,15 @@ fun HealthPanel(
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.semantics { heading() },
         )
-        Text("Consulta local, sem enviar informações ao servidor. Atualize após alterar permissões ou voltar do WhatsApp.")
+        Text("Consulta local, sem enviar informações para fora deste aparelho. Atualize após alterar permissões ou voltar do WhatsApp.")
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Text(
-            text = feedback,
-            modifier = if (feedback.isNotBlank()) {
-                Modifier.semantics {
-                    liveRegion = if (feedbackIsError) LiveRegionMode.Assertive else LiveRegionMode.Polite
-                }
-            } else {
-                Modifier
-            },
-        )
+        HealthPanelFeedback(feedback = feedback, feedbackIsError = feedbackIsError)
         snapshot?.let { report ->
             val state = report.safety
             Text("Automação: ${if (state.paused) "pausada" else "ativada"}")
             Text("Consentimento operacional: ${if (state.operationalConsent) "registrado" else "não concedido"}; teste técnico: ${if (state.testConsent) "autorizado" else "desativado"}")
             Text("Notificações: ${if (state.notificationPermission) "permissão concedida" else "permissão pendente"}; serviço ${if (state.listenerConnected) "conectado" else "desconectado"}")
-            Text("Licença: ${if (state.licenseAllowed) "válida para automação" else "automação não autorizada pelo cache local"}")
+            Text("Licença: ${if (state.licenseAllowed) "válida para automação" else "automação não liberada pelos dados salvos no aparelho"}")
             Text("Bateria: ${when (unrestrictedBattery) { true -> "sem otimização para o aplicativo"; false -> "otimização ativa; teste a operação em segundo plano"; null -> "estado não consultado" }}")
             Text(formatOutboxCountsLine(report.outbox))
             if (diaryLines.isNotEmpty()) {
@@ -338,21 +366,25 @@ fun HealthPanel(
             formatUnknownOutboxNotice(report.outbox.unknown)?.let { Text(it) }
             Text("Banco v${report.schemaVersion} • Android API ${state.androidApi} • versão ${state.appVersionCode}")
             if (state.androidApi < Build.VERSION_CODES.P) Text(UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
-            Text("Aceite pelo Android não confirma entrega. Reinício precisa de nova notificação compatível; validação física permanece pendente.")
+            Text("O Android aceitar o envio não garante entrega ao cliente. Após reiniciar o aparelho, pode ser preciso receber uma nova mensagem para responder.")
         }
         OutlinedButton(
             enabled = !loading && !hostBusy,
             onClick = { if (!loading && !hostBusy) refresh++ },
+            modifier = Modifier.heightIn(min = 48.dp),
         ) { Text("Atualizar diagnóstico") }
-        OutlinedButton(onClick = {
-            if (tryAcquireTapWindow(batteryTapGuard, SystemClock.elapsedRealtime())) {
-                if (!openBatterySettingsFromHealth(context)) {
-                    feedback = "Não foi possível abrir as configurações de bateria. Abra Configurações › Apps › Salão em Dia."
-                    feedbackIsError = true
+        OutlinedButton(
+            onClick = {
+                if (tryAcquireTapWindow(batteryTapGuard, SystemClock.elapsedRealtime())) {
+                    if (!openBatterySettingsFromHealth(context)) {
+                        feedback = "Não foi possível abrir as configurações de bateria. Abra Configurações › Apps › Salão em Dia."
+                        feedbackIsError = true
+                    }
                 }
-            }
-        }) { Text("Conferir configurações de bateria") }
-        Text("O arquivo de suporte contém versões, permissões e contagens. Não contém nomes, telefones, mensagens, identificadores ou tokens. Ele é diferente da exportação completa de dados, em Instalação › Cópia de segurança.")
+            },
+            modifier = Modifier.heightIn(min = 48.dp),
+        ) { Text("Conferir configurações de bateria") }
+        Text("O arquivo de suporte contém versões, permissões e contagens. Não contém nomes, telefones, mensagens, identificadores ou chaves de acesso. Ele é diferente da exportação completa de dados, em Instalação › Cópia de segurança.")
         Button(
             enabled = !loading && !hostBusy,
             onClick = {
@@ -367,6 +399,7 @@ fun HealthPanel(
                     }
                 }
             },
+            modifier = Modifier.heightIn(min = 48.dp),
         ) { Text("Salvar diagnóstico sem dados pessoais") }
     }
 }
