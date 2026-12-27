@@ -43,11 +43,41 @@ import kotlinx.coroutines.withContext
 
 /** Vale para o processo, não para a tela: girar o celular no meio não pode liberar "Começar do zero" sobre a cópia que está entrando. */
 private object SaidaDoDano {
+    private val trava = Any()
     var emCurso by mutableStateOf(false)
     var falha by mutableStateOf<Pair<DanoNoBanco, String>?>(null)
+    @Volatile var saidaAtiva = false
+    @Volatile var reconciliacaoAtiva = false
+
+    fun tentarIniciarSaida(): Boolean = synchronized(trava) {
+        if (saidaAtiva || reconciliacaoAtiva) return@synchronized false
+        saidaAtiva = true
+        true
+    }
+
+    fun finalizarSaida() = synchronized(trava) {
+        saidaAtiva = false
+    }
+
+    fun tentarIniciarReconciliacao(): Boolean = synchronized(trava) {
+        if (saidaAtiva || reconciliacaoAtiva) return@synchronized false
+        reconciliacaoAtiva = true
+        true
+    }
+
+    fun finalizarReconciliacao() = synchronized(trava) {
+        reconciliacaoAtiva = false
+    }
 }
 
 private val reconciliacaoMutex = Mutex()
+
+private fun apagarSentinela(db: AppDatabase, chave: String) {
+    db.openHelper.writableDatabase.execSQL(
+        "DELETE FROM inbound_events WHERE eventKey = ?",
+        arrayOf<Any>(chave),
+    )
+}
 
 /**
  * Guarda o aviso de limpeza de preferências pendente fora de "banco_danificado" (que é limpo ao sair da tela):
@@ -90,12 +120,21 @@ internal fun DadosDanificadosTela(
 ) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    var reconciliando by remember(dano) { mutableStateOf(BancoDanificado.temRecuperacaoEmCurso(context, dano)) }
+    var reconciliando by remember(dano) {
+        mutableStateOf(
+            !SaidaDoDano.emCurso &&
+                !SaidaDoDano.saidaAtiva &&
+                BancoDanificado.temRecuperacaoEmCurso(context, dano),
+        )
+    }
     val ocupado = SaidaDoDano.emCurso || reconciliando
     val aviso = SaidaDoDano.falha?.takeIf { it.first == dano }?.second.orEmpty()
     var confirmar by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(dano) {
-        if (!reconciliando) return@LaunchedEffect
+        if (!reconciliando || SaidaDoDano.emCurso || SaidaDoDano.saidaAtiva) {
+            reconciliando = false
+            return@LaunchedEffect
+        }
         try {
             val erroAoTirar = withContext(NonCancellable + Dispatchers.IO) {
                 reconciliarRecuperacaoConcluida(context, db, dano)
@@ -118,11 +157,13 @@ internal fun DadosDanificadosTela(
         falha: (Throwable?) -> String,
         falhaAoTirarMarca: String,
     ) {
-        if (SaidaDoDano.emCurso || reconciliando) return
+        if (SaidaDoDano.emCurso || reconciliando || !SaidaDoDano.tentarIniciarSaida()) return
         SaidaDoDano.emCurso = true
         SaidaDoDano.falha = null
         val vista = dano
+        var entrou = false
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            entrou = true
             var novaFalha: Pair<DanoNoBanco, String>? = null
             try {
                 withContext(NonCancellable + Dispatchers.IO) {
@@ -144,10 +185,11 @@ internal fun DadosDanificadosTela(
                         if (avisoPersistido) {
                             BancoDanificado.marcarPosTrabalhoConcluido(context, vistaAtual)
                         }
-                        if (BancoDanificado.tirar(context, vistaAtual)) {
-                            val chave = BancoDanificado.chaveSentinelaRecuperacao(vistaAtual)
-                            runCatching { db.dao().deleteInboundEvent(chave) }
-                        } else if (BancoDanificado.observar(context).value == vistaAtual) {
+                        val chave = BancoDanificado.chaveSentinelaRecuperacao(vistaAtual)
+                        val tirou = BancoDanificado.tirar(context, vistaAtual) {
+                            apagarSentinela(db, chave)
+                        }
+                        if (!tirou && BancoDanificado.observar(context).value == vistaAtual) {
                             novaFalha = vistaAtual to falhaAoTirarMarca
                         }
                     } catch (cancelled: CancellationException) {
@@ -168,9 +210,14 @@ internal fun DadosDanificadosTela(
                         if (novaFalha != null) SaidaDoDano.falha = novaFalha
                     } finally {
                         SaidaDoDano.emCurso = false
+                        SaidaDoDano.finalizarSaida()
                     }
                 }
             }
+        }
+        if (!entrou) {
+            SaidaDoDano.emCurso = false
+            SaidaDoDano.finalizarSaida()
         }
     }
     val filePickerGuard = rememberFilePickerGuard()
@@ -285,81 +332,88 @@ internal suspend fun reconciliarRecuperacaoConcluida(
     db: AppDatabase,
     dano: DanoNoBanco,
 ): String? = reconciliacaoMutex.withLock {
-    if (!BancoDanificado.temRecuperacaoEmCurso(context, dano)) return@withLock null
-    val chave = BancoDanificado.chaveSentinelaRecuperacao(dano)
-    val codigo = db.dao().inboundEventAt(chave)
-    if (!BancoDanificado.temRecuperacaoEmCurso(context, dano)) return@withLock null
-    if (codigo == null) {
-        BancoDanificado.limparRecuperacaoEmCurso(context, dano)
-        return@withLock null
-    }
-    val ehErase = codigo == BancoDanificado.SENTINELA_ERASE
-    val ehRestore = codigo == BancoDanificado.SENTINELA_RESTORE_ENCAIXE_TRUE ||
-        codigo == BancoDanificado.SENTINELA_RESTORE_ENCAIXE_FALSE ||
-        codigo == BancoDanificado.SENTINELA_RESTORE_ENCAIXE_NULL
-    if (!ehErase && !ehRestore) {
-        BancoDanificado.limparRecuperacaoEmCurso(context, dano)
-        return@withLock null
-    }
-    if (!BancoDanificado.posTrabalhoConcluido(context, dano)) {
-        val encaixeOk = try {
-            when (codigo) {
-                BancoDanificado.SENTINELA_RESTORE_ENCAIXE_TRUE -> salvarPermitirEncaixe(context, true)
-                BancoDanificado.SENTINELA_RESTORE_ENCAIXE_FALSE -> salvarPermitirEncaixe(context, false)
-                else -> limparPermitirEncaixe(context)
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Throwable) {
-            false
+    if (!SaidaDoDano.tentarIniciarReconciliacao()) return@withLock null
+    try {
+        if (!BancoDanificado.temRecuperacaoEmCurso(context, dano)) return@withLock null
+        val chave = BancoDanificado.chaveSentinelaRecuperacao(dano)
+        val codigo = db.dao().inboundEventAt(chave)
+        if (!BancoDanificado.temRecuperacaoEmCurso(context, dano)) return@withLock null
+        if (codigo == null) {
+            BancoDanificado.limparRecuperacaoEmCurso(context, dano)
+            return@withLock null
         }
-        val cutoffOk = try {
-            RobotWatchState(context).recordOwnSpeechCutoff(System.currentTimeMillis().coerceAtLeast(0L))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Throwable) {
-            false
+        val ehErase = codigo == BancoDanificado.SENTINELA_ERASE
+        val ehRestore = codigo == BancoDanificado.SENTINELA_RESTORE_ENCAIXE_TRUE ||
+            codigo == BancoDanificado.SENTINELA_RESTORE_ENCAIXE_FALSE ||
+            codigo == BancoDanificado.SENTINELA_RESTORE_ENCAIXE_NULL
+        if (!ehErase && !ehRestore) {
+            BancoDanificado.limparRecuperacaoEmCurso(context, dano)
+            return@withLock null
         }
-        val robotPrefsOk = try {
-            clearLocalDataAndStopRobotExtras(context) { MessagingSettings(context).clearLocalData() }
-            true
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Throwable) {
-            false
-        }
-        if (ehErase) {
-            try {
-                initializeStoreTimezoneIfEmpty(db)
+        if (!BancoDanificado.posTrabalhoConcluido(context, dano)) {
+            val encaixeOk = try {
+                when (codigo) {
+                    BancoDanificado.SENTINELA_RESTORE_ENCAIXE_TRUE -> salvarPermitirEncaixe(context, true)
+                    BancoDanificado.SENTINELA_RESTORE_ENCAIXE_FALSE -> salvarPermitirEncaixe(context, false)
+                    else -> limparPermitirEncaixe(context)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Exception) {
-                Log.w("DadosDanificadosTela", "initializeStoreTimezoneIfEmpty falhou na reconciliação: ${error.javaClass.simpleName}")
+            } catch (_: Throwable) {
+                false
+            }
+            val cutoffOk = try {
+                RobotWatchState(context).recordOwnSpeechCutoff(System.currentTimeMillis().coerceAtLeast(0L))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                false
+            }
+            val robotPrefsOk = try {
+                clearLocalDataAndStopRobotExtras(context) { MessagingSettings(context).clearLocalData() }
+                true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                false
+            }
+            if (ehErase) {
+                try {
+                    initializeStoreTimezoneIfEmpty(db)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Log.w("DadosDanificadosTela", "initializeStoreTimezoneIfEmpty falhou na reconciliação: ${error.javaClass.simpleName}")
+                }
+            }
+            if (!BancoDanificado.temRecuperacaoEmCurso(context, dano)) return@withLock null
+            val avisoPendente = if (ehErase) ERASE_PREFERENCES_CLEANUP_NOTICE else RESTORE_PREFERENCES_CLEANUP_NOTICE
+            val avisoPersistido = if (encaixeOk && cutoffOk && robotPrefsOk) {
+                AvisoLimpezaPosDano.limpar(context)
+            } else {
+                AvisoLimpezaPosDano.guardar(context, avisoPendente)
+            }
+            if (avisoPersistido) {
+                BancoDanificado.marcarPosTrabalhoConcluido(context, dano)
             }
         }
         if (!BancoDanificado.temRecuperacaoEmCurso(context, dano)) return@withLock null
-        val avisoPendente = if (ehErase) ERASE_PREFERENCES_CLEANUP_NOTICE else RESTORE_PREFERENCES_CLEANUP_NOTICE
-        val avisoPersistido = if (encaixeOk && cutoffOk && robotPrefsOk) {
-            AvisoLimpezaPosDano.limpar(context)
+        val tirou = BancoDanificado.tirar(context, dano) {
+            apagarSentinela(db, chave)
+        }
+        if (tirou) {
+            null
+        } else if (BancoDanificado.observar(context).value == dano) {
+            if (ehErase) {
+                "Os dados foram apagados, mas não deu para tirar este aviso do celular. Tente de novo."
+            } else {
+                "Os dados foram restaurados, mas não deu para tirar este aviso do celular. Tente de novo."
+            }
         } else {
-            AvisoLimpezaPosDano.guardar(context, avisoPendente)
+            null
         }
-        if (avisoPersistido) {
-            BancoDanificado.marcarPosTrabalhoConcluido(context, dano)
-        }
-    }
-    if (!BancoDanificado.temRecuperacaoEmCurso(context, dano)) return@withLock null
-    if (BancoDanificado.tirar(context, dano)) {
-        runCatching { db.dao().deleteInboundEvent(chave) }
-        null
-    } else if (BancoDanificado.observar(context).value == dano) {
-        if (ehErase) {
-            "Os dados foram apagados, mas não deu para tirar este aviso do celular. Tente de novo."
-        } else {
-            "Os dados foram restaurados, mas não deu para tirar este aviso do celular. Tente de novo."
-        }
-    } else {
-        null
+    } finally {
+        SaidaDoDano.finalizarReconciliacao()
     }
 }
 

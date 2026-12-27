@@ -173,7 +173,7 @@ internal object BancoDanificado {
     }
 
     /** Tira a marca só se ainda for a que a dona viu: um dano novo no meio do caminho fica. */
-    fun tirar(context: Context, vista: DanoNoBanco): Boolean {
+    fun tirar(context: Context, vista: DanoNoBanco, aposLimpar: () -> Unit = {}): Boolean {
         val precisaReabrir: Boolean
         synchronized(trava) {
             if (ler(context) != vista || !gravar(context, null)) return false
@@ -181,6 +181,7 @@ internal object BancoDanificado {
             estado.value = null
             precisaReabrir = trocadoEmUso
         }
+        runCatching { aposLimpar() }
         if (precisaReabrir) runCatching { reabrirApp(context) }
         return true
     }

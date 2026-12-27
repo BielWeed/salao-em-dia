@@ -15,6 +15,9 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.node.RootForTest
@@ -60,7 +63,11 @@ import org.robolectric.shadows.ShadowDialog
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class BancoDanificadoSigkillTestActivity : ComponentActivity() {
@@ -639,12 +646,25 @@ class BancoDanificadoSigkill0595Test {
         assertEquals(listOf("Cliente Da Copia"), clientes(db))
         esperar({ "sentinela de restore deve ser apagada apos tirar()" }) { runBlocking { db.dao().inboundEventAt(chaveRestore) } == null }
 
-        // Novo dano seguido de comecarDoZero real tambem remove marca e sentinela.
+        // Novo dano seguido de comecarDoZero real tambem remove marca e sentinela ANTES de reabrirApp.
         val reabriu = AtomicInteger(0)
-        BancoDanificado.reabrirApp = { reabriu.incrementAndGet() }
+        val marcaVaziaNoReabrir = AtomicBoolean(false)
+        val estadoNuloNoReabrir = AtomicBoolean(false)
+        val sentinelaExistiaNoReabrir = AtomicBoolean(true)
+        var chaveEraseRef = ""
+        BancoDanificado.reabrirApp = {
+            marcaVaziaNoReabrir.set(marca.all.isEmpty())
+            estadoNuloNoReabrir.set(BancoDanificado.observar(context).value == null)
+            val existe = db.openHelper.writableDatabase
+                .query("SELECT 1 FROM inbound_events WHERE eventKey = ?", arrayOf<Any>(chaveEraseRef))
+                .use { it.moveToFirst() }
+            sentinelaExistiaNoReabrir.set(existe)
+            reabriu.incrementAndGet()
+        }
         BancoDanificado.guardar(context, db.openHelper.writableDatabase)
         val vistaErase = requireNotNull(BancoDanificado.observar(context).value)
         val chaveErase = BancoDanificado.chaveSentinelaRecuperacao(vistaErase)
+        chaveEraseRef = chaveErase
         tela.mostra(TITULO_DANO)
 
         tela.tocar("Começar do zero")
@@ -653,7 +673,152 @@ class BancoDanificadoSigkill0595Test {
         tela.mostra("Hoje")
         assertTrue(marca.all.isEmpty())
         assertTrue(clientes(db).isEmpty())
-        assertEquals(1, reabriu.get())
-        esperar({ "sentinela de erase deve ser apagada apos tirar()" }) { runBlocking { db.dao().inboundEventAt(chaveErase) } == null }
+        esperar({ "reabrirApp deve rodar apos concluir comecarDoZero" }) { reabriu.get() == 1 }
+        assertTrue("marca deve estar vazia antes de reabrirApp", marcaVaziaNoReabrir.get())
+        assertTrue("estado deve estar nulo antes de reabrirApp", estadoNuloNoReabrir.get())
+        assertFalse("sentinela deve ter sido apagada antes de reabrirApp", sentinelaExistiaNoReabrir.get())
+        assertNull(runBlocking { db.dao().inboundEventAt(chaveErase) })
+    }
+
+    @Test fun `rotacao durante restaurarCopia antes do commit preserva recuperacao_em_curso e grava sentinela`() {
+        val bytes = copiaBoa()
+        semear()
+        estragarCabecalho()
+        val db = abrir()
+        val tela = montar { OperationalApp(db) }
+        tela.mostra(TITULO_DANO)
+        val vista = requireNotNull(BancoDanificado.observar(context).value)
+        val chave = BancoDanificado.chaveSentinelaRecuperacao(vista)
+
+        val leuStream = CountDownLatch(1)
+        val liberacao = CountDownLatch(1)
+        val uri = Uri.parse("content://teste/copia-lenta.json")
+        val streamLento = object : InputStream() {
+            private val delegado = ByteArrayInputStream(bytes)
+            private val sinalizado = AtomicBoolean(false)
+
+            private fun aguardarSePrimeiro() {
+                if (sinalizado.compareAndSet(false, true)) {
+                    leuStream.countDown()
+                    check(liberacao.await(5, TimeUnit.SECONDS)) { "liberacao do stream expirou" }
+                }
+            }
+
+            override fun read(): Int {
+                aguardarSePrimeiro()
+                return delegado.read()
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                aguardarSePrimeiro()
+                return delegado.read(b, off, len)
+            }
+        }
+        shadowOf(context.contentResolver).registerInputStream(uri, streamLento)
+        tela.tocar("Restaurar uma cópia")
+        val pedido = shadowOf(tela).nextStartedActivityForResult
+        shadowOf(tela).receiveResult(pedido.intent, Activity.RESULT_OK, Intent().setData(uri))
+        assentar()
+
+        try {
+            assertTrue("restaurarCopia deveria ter entrado no stream", leuStream.await(5, TimeUnit.SECONDS))
+            assertTrue(BancoDanificado.temRecuperacaoEmCurso(context, vista))
+            assertNull(runBlocking { db.dao().inboundEventAt(chave) })
+
+            // Observa gravacao atomica da sentinela durante a transacao de restore (tabela fora de WIPE_TABLES).
+            db.openHelper.writableDatabase.execSQL("CREATE TABLE auditoria_sentinela (eventKey TEXT NOT NULL, receivedAt INTEGER NOT NULL)")
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER trg_auditoria_sentinela AFTER INSERT ON inbound_events " +
+                    "BEGIN INSERT INTO auditoria_sentinela(eventKey, receivedAt) VALUES (NEW.eventKey, NEW.receivedAt); END",
+            )
+
+            val girada = requireNotNull(controller).recreate().get()
+            assentar()
+            assertNull(runBlocking { reconciliarRecuperacaoConcluida(context, db, vista) })
+            assertTrue("rotacao antes do commit nao pode limpar recuperacao_em_curso", BancoDanificado.temRecuperacaoEmCurso(context, vista))
+            assertTrue(desligado("Começar do zero") && desligado("Restaurar uma cópia"))
+
+            liberacao.countDown()
+            girada.mostra("Hoje")
+            assertTrue(marca.all.isEmpty())
+            assertEquals(listOf("Cliente Da Copia"), clientes(db))
+            val sentinelaGravada = db.openHelper.writableDatabase
+                .query("SELECT receivedAt FROM auditoria_sentinela WHERE eventKey = ?", arrayOf<Any>(chave))
+                .use { if (it.moveToFirst()) it.getLong(0) else null }
+            assertEquals(BancoDanificado.SENTINELA_RESTORE_ENCAIXE_TRUE, sentinelaGravada)
+            esperar({ "sentinela de restore deve ser apagada apos tirar()" }) { runBlocking { db.dao().inboundEventAt(chave) } == null }
+        } finally {
+            liberacao.countDown()
+        }
+    }
+
+    @Test fun `rotacao durante comecarDoZero com sentinela antiga nao dispara tirar nem reabrirApp prematuros`() {
+        semear()
+        val db = abrir()
+        val reabriu = AtomicInteger(0)
+        val zerarLiberado = AtomicBoolean(false)
+        val reabriuAntes = AtomicBoolean(false)
+        val sentinelaExistiaNoReabrir = AtomicBoolean(true)
+        var chaveRef = ""
+        BancoDanificado.reabrirApp = {
+            if (!zerarLiberado.get()) reabriuAntes.set(true)
+            val existe = db.openHelper.writableDatabase
+                .query("SELECT 1 FROM inbound_events WHERE eventKey = ?", arrayOf<Any>(chaveRef))
+                .use { it.moveToFirst() }
+            sentinelaExistiaNoReabrir.set(existe)
+            reabriu.incrementAndGet()
+        }
+        BancoDanificado.guardar(context, db.openHelper.writableDatabase)
+        val vista = requireNotNull(BancoDanificado.observar(context).value)
+        val chave = BancoDanificado.chaveSentinelaRecuperacao(vista)
+        chaveRef = chave
+        runBlocking { db.dao().insertEvent(InboundEventEntity(chave, BancoDanificado.SENTINELA_ERASE)) }
+
+        val entrouZerar = CountDownLatch(1)
+        val liberacao = CountDownLatch(1)
+        montar {
+            val dano by remember { BancoDanificado.observar(context) }.collectAsState()
+            dano?.let {
+                DadosDanificadosTela(
+                    db = db,
+                    dano = it,
+                    zerar = {
+                        entrouZerar.countDown()
+                        check(liberacao.await(5, TimeUnit.SECONDS)) { "liberacao do zerar expirou" }
+                        RestoreCompletion.COMPLETE
+                    },
+                )
+            }
+        }
+        val tela = requireNotNull(controller).get()
+
+        try {
+            tela.tocar("Começar do zero")
+            tela.tocar("Sim, começar do zero")
+            assertTrue("sair() deveria ter entrado em zerar", entrouZerar.await(5, TimeUnit.SECONDS))
+            assertTrue(BancoDanificado.temRecuperacaoEmCurso(context, vista))
+
+            requireNotNull(controller).recreate().get()
+            assentar()
+            assertNull(runBlocking { reconciliarRecuperacaoConcluida(context, db, vista) })
+            assertEquals("rotacao com sentinela nao pode disparar reabrirApp durante sair()", 0, reabriu.get())
+            assertEquals(vista, BancoDanificado.observar(context).value)
+            assertTrue(BancoDanificado.temRecuperacaoEmCurso(context, vista))
+            assertEquals(BancoDanificado.SENTINELA_ERASE, runBlocking { db.dao().inboundEventAt(chave) })
+            assertTrue(desligado("Começar do zero") && desligado("Restaurar uma cópia"))
+
+            zerarLiberado.set(true)
+            liberacao.countDown()
+            esperar({ "marca deveria sair e reabrirApp rodar apos concluir zerar" }) {
+                BancoDanificado.observar(context).value == null && reabriu.get() == 1
+            }
+            assertEquals(1, reabriu.get())
+            assertFalse(reabriuAntes.get())
+            assertFalse("sentinela deve ter sido apagada antes de reabrirApp", sentinelaExistiaNoReabrir.get())
+            assertTrue(marca.all.isEmpty())
+            assertNull(runBlocking { db.dao().inboundEventAt(chave) })
+        } finally {
+            liberacao.countDown()
+        }
     }
 }
