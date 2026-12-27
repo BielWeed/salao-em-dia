@@ -1,5 +1,7 @@
 # Configuração, contagens consentidas e atualização manual
 
+> **Status:** substituído pelo comportamento atual em `docs/CONFIGURATION_GUIDE.md`, `docs/OPERATIONS.md` e `docs/UPDATE_CHANNEL.md` (não há mais edição livre nem catálogo de 34 mensagens na interface; a restauração preserva `conversation_preferences` mantendo apenas textos legados nos padrões e consentimento desligado; no APK direto, a atualização baixa e valida o APK por SHA-256 e assinatura antes do `PackageInstaller`, sem depender apenas de abrir o navegador).
+
 Room7 adiciona preferências e contagens separadas por fonte operacional/simulador. O coordenador carrega preferências dentro da transação e cria motor imutável por entrada; não há configuração mutável compartilhada. O mesmo commit grava evento, estado, reserva, métrica e outbox. Uma falha posterior reverte as contagens; deduplicação e pausas saem antes de contar.
 
 O usuário pode editar saudação e prefixo de entrada inválida, sem remover instruções do fluxo determinístico. Timeout permitido de1a120minutos. Coleta desligada por padrão; revogação limpa métricas na mesma transação. Backup exporta registros, mas restauração não importa consentimento ou contagens e retorna preferências aos padrões.

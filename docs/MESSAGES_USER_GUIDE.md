@@ -23,7 +23,7 @@ Ao tentar sair com alterações pendentes, o app pede confirmação (**"Sair sem
 
 ## Dados e restauração
 
-Os modelos ficam no banco local e entram na exportação explícita de dados. Como na política anterior, restaurar catálogo e agenda limpa conversas, escolhas, modelos e consentimentos de automação, retomando os padrões. O diálogo de restauração informa esse comportamento. A atualização normal do APK preserva os dados existentes.
+Não há mais modelos livres editáveis na interface; as escolhas configuradas em **Mensagens do robô** (**Nome do salão**, **Jeito de falar**, **Pagamento** e **Tempo de espera da conversa**, gravadas em `conversation_preferences`) ficam no banco local e entram na exportação explícita de dados. Ao restaurar catálogo e agenda, essas preferências de conversa são restauradas (com o consentimento de contagens locais desligado e eventuais textos legados mantidos nos padrões), enquanto conversas automáticas, confirmações pendentes, fila de saída e consentimentos de automação são limpos, mantendo o robô pausado. O diálogo de restauração informa esse comportamento. A atualização normal do APK preserva os dados existentes.
 
 ## Roteiro de conferência no aparelho
 
