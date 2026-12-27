@@ -291,8 +291,9 @@ class MessagingSettings internal constructor(
             .putLong("notification_observed_at", now()).commit())
     }
 
-    internal fun setListenerConnected(value: Boolean) {
+    internal fun setListenerConnected(value: Boolean, persistLastKnown: Boolean = true) {
         connected = value
+        if (!persistLastKnown) return
         // A marca "estava conectado" sobrevive a processo morto: e o que o contador "parou sem avisar" le na proxima abertura.
         RobotWatchState(appContext).setLastKnownConnected(
             value,

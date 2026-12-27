@@ -1092,10 +1092,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
     }
 
-    private fun clearListenerConnectedIfCurrent(): Boolean = synchronized(activeInstanceLock) {
+    private fun clearListenerConnectedIfCurrent(persistLastKnown: Boolean = true): Boolean = synchronized(activeInstanceLock) {
         if (activeInstance != null && activeInstance !== this) return false
         activeInstance = null
-        settings.setListenerConnected(false)
+        settings.setListenerConnected(false, persistLastKnown = persistLastKnown)
         true
     }
 
@@ -1698,7 +1698,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
         )
     }
     override fun onListenerDisconnected() {
-        val cleared = clearListenerConnectedIfCurrent()
+        // Mantém listenerConnected = false em memória sem .apply() duplicado; persistDisconnectedIfStillDown() grava em background com .commit().
+        val cleared = clearListenerConnectedIfCurrent(persistLastKnown = false)
         cancelTraySweep()
         if (!cleared) return
         background(
@@ -1890,7 +1891,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
         observationUpdates.close()
         dispatcher?.close()
         scope.cancel()
-        if (clearListenerConnectedIfCurrent()) {
+        if (clearListenerConnectedIfCurrent(persistLastKnown = false)) {
+            // Exceção consciente na Main thread: commit() único sob activeInstanceLock -> LAST_CONNECTED_LOCK evita falso "parou sem avisar" após SIGKILL pós-onDestroy().
             persistDisconnectedIfStillDown()
         }
         super.onDestroy()

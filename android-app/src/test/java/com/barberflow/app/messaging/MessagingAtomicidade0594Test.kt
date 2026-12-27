@@ -189,6 +189,20 @@ class MessagingAtomicidade0594Test {
         MessagingSettings(context).setListenerConnected(false)
     }
 
+    private fun runOnBackgroundThread(block: () -> Unit) {
+        val failure = AtomicReference<Throwable?>(null)
+        val worker = thread(start = true, isDaemon = true) {
+            try {
+                block()
+            } catch (error: Throwable) {
+                failure.compareAndSet(null, error)
+            }
+        }
+        worker.join(5_000L)
+        assertFalse("thread de fundo não terminou em 5 s", worker.isAlive)
+        failure.get()?.let { throw it }
+    }
+
     @Test
     fun `keepAlive mutators are atomic single-apply edits and idempotent`() {
         val spy = RecordingPrefsContext(context, "robot_watch")
@@ -519,7 +533,7 @@ class MessagingAtomicidade0594Test {
         assertEquals("Main thread nunca usa commit()", 0, spy.commitCalls.get())
 
         spy.resetCounters()
-        thread { settings.setListenerConnected(false) }.join()
+        runOnBackgroundThread { settings.setListenerConnected(false) }
         assertEquals("background usa commit()", 1, spy.commitCalls.get())
         assertEquals(0, spy.applyCalls.get())
         assertFalse(state.lastKnownConnected)
@@ -550,7 +564,7 @@ class MessagingAtomicidade0594Test {
 
         seedWindow()
         spy.resetCounters()
-        thread { state.clearBlindWindow() }.join()
+        runOnBackgroundThread { state.clearBlindWindow() }
         assertEquals(0, spy.applyCalls.get())
         assertEquals(1, spy.commitCalls.get())
         assertEquals(clock, state.lastAliveAt)
@@ -662,7 +676,7 @@ class MessagingAtomicidade0594Test {
 
         throttle.record(id, clock)
         spy.resetCounters()
-        thread { throttle.forget(id) }.join()
+        runOnBackgroundThread { throttle.forget(id) }
         assertEquals(0, spy.applyCalls.get())
         assertEquals(1, spy.commitCalls.get())
         assertTrue(throttle.allows(id, clock + 1_000L))
@@ -675,7 +689,7 @@ class MessagingAtomicidade0594Test {
 
         throttle.record(id, clock)
         spy.resetCounters()
-        thread { throttle.clear() }.join()
+        runOnBackgroundThread { throttle.clear() }
         assertEquals(0, spy.applyCalls.get())
         assertEquals(1, spy.commitCalls.get())
 
@@ -738,18 +752,26 @@ class MessagingAtomicidade0594Test {
             var pendingDisconnect: Runnable? = null
             WhatsAppNotificationService.background = { pendingDisconnect = it }
             service1.onListenerDisconnected()
-            assertFalse(MessagingSettings(context).listenerConnected)
-            assertFalse(RobotWatchState(context).lastKnownConnected)
+            assertFalse("listenerConnected zera na hora em memória", MessagingSettings(context).listenerConnected)
+            assertTrue("sem escrita dupla na Main: persistência fica para o background", RobotWatchState(context).lastKnownConnected)
 
             WhatsAppNotificationService.background = { it.run() }
             service2.onListenerConnected()
             assertTrue(MessagingSettings(context).listenerConnected)
             assertTrue(RobotWatchState(context).lastKnownConnected)
 
-            thread { requireNotNull(pendingDisconnect).run() }.join()
+            runOnBackgroundThread { requireNotNull(pendingDisconnect).run() }
             assertTrue("reconexão mais nova deve sobreviver", MessagingSettings(context).listenerConnected)
             assertTrue("lastKnownConnected deve continuar true", RobotWatchState(context).lastKnownConnected)
             assertTrue(WhatsAppNotificationService.isLiveListenerConnected())
+
+            var finalDisconnect: Runnable? = null
+            WhatsAppNotificationService.background = { finalDisconnect = it }
+            service2.onListenerDisconnected()
+            assertFalse(MessagingSettings(context).listenerConnected)
+            assertTrue(RobotWatchState(context).lastKnownConnected)
+            runOnBackgroundThread { requireNotNull(finalDisconnect).run() }
+            assertFalse("background sem nova conexão persiste lastKnownConnected = false", RobotWatchState(context).lastKnownConnected)
         } finally {
             controller1.destroy()
             controller2.destroy()
