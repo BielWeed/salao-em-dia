@@ -63,6 +63,8 @@ jobs:
           ./scripts/memoria-ci.sh &
           MEM_PID=$!
           trap 'kill "$MEM_PID" 2>/dev/null || true' EXIT
+          ./gradlew --console=plain -Dkotlin.daemon.jvmargs="-Xmx4g" :android-app:compileDebugUnitTestKotlin
+          ./gradlew --stop
           TEST_SOMENTE=android ./scripts/test.sh
       - name: Upload test reports
         if: always()
@@ -117,6 +119,8 @@ jobs:
           ./scripts/memoria-ci.sh &
           MEM_PID=$!
           trap 'kill "$MEM_PID" 2>/dev/null || true' EXIT
+          ./gradlew --console=plain -Dkotlin.daemon.jvmargs="-Xmx4g" :android-app:compileDebugUnitTestKotlin
+          ./gradlew --stop
           TEST_SOMENTE=android ./scripts/test.sh
       - name: Upload test reports
         if: always()
@@ -260,7 +264,7 @@ jobs:
         # So os testes escritos para as duas distribuicoes: os do atualizador e do religar por WRITE_SECURE_SETTINGS
         # descrevem o APK de venda (na Play eles nao existem) e rodam nos jobs android-tests (fatias) e android-tests-nativos.
         run: |
-          ./gradlew --console=plain --continue -Pdistribuicao=play \
+          ./gradlew --console=plain --continue -Dkotlin.daemon.jvmargs="-Xmx4g" -Pdistribuicao=play \
             :android-app:testDebugUnitTest \
               --tests 'com.barberflow.app.DistributionFlagsTest' \
               --tests 'com.barberflow.app.messaging.ManifestContractTest' \
