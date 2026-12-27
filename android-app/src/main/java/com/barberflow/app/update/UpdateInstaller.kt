@@ -176,6 +176,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirmIntent = extractConfirmationIntent(intent)
                 if (confirmIntent == null) {
+                    UpdateInstaller.abandonSession(context, sessionId)
                     UpdateInstaller.dispatchInstallEvent(
                         InstallCallbackEvent.Failed(sessionId, UpdateFailureReason.INSTALL_FAILED),
                     )
@@ -209,6 +210,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                         ),
                     )
                 } catch (_: ActivityNotFoundException) {
+                    UpdateInstaller.abandonSession(context, sessionId)
                     UpdateInstaller.dispatchInstallEvent(
                         InstallCallbackEvent.Failed(sessionId, UpdateFailureReason.INSTALL_FAILED),
                     )
@@ -414,6 +416,28 @@ object UpdateInstaller {
         expectedVersionCode: Int,
         previousSessionId: Int = -1,
         onSessionCreated: (Int) -> Unit = {},
+    ): Int = installWithCommitGate(
+        context = context,
+        apkFile = apkFile,
+        expectedVersionCode = expectedVersionCode,
+        previousSessionId = previousSessionId,
+    ) { sessionId ->
+        onSessionCreated(sessionId)
+        true
+    }
+
+    /**
+     * Variante interna de [install] que revalida e registra a sessão atomicamente via [onBeforeCommit]
+     * imediatamente antes de `session.commit(...)`. Se [onBeforeCommit] devolver `false`, o commit não
+     * é chamado e a sessão staged é abandonada no `finally`.
+     */
+    @Throws(IOException::class)
+    internal fun installWithCommitGate(
+        context: Context,
+        apkFile: File,
+        expectedVersionCode: Int,
+        previousSessionId: Int = -1,
+        onBeforeCommit: (Int) -> Boolean,
     ): Int {
         if (!apkFile.isFile || apkFile.length() <= 0L) {
             throw IOException("APK file missing or empty")
@@ -446,7 +470,9 @@ object UpdateInstaller {
                     }
                 }
                 val pendingIntent = createCommitPendingIntent(appContext, sessionId, expectedVersionCode)
-                onSessionCreated(sessionId)
+                if (!onBeforeCommit(sessionId)) {
+                    return -1
+                }
                 session.commit(pendingIntent.intentSender)
                 committed = true
             }
