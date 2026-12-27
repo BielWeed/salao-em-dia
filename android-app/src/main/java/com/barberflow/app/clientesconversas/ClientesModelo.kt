@@ -295,7 +295,7 @@ internal fun prepararClientesBase(
     }
 
     val atendendoAgora = bindings.count { b ->
-        !b.blocked && b.lastSeenAt > 0L && now - b.lastSeenAt <= JANELA_ATENDENDO_MS &&
+        !b.blocked && b.lastSeenAt > 0L && now >= b.lastSeenAt && now - b.lastSeenAt <= JANELA_ATENDENDO_MS &&
             estadoDaConversaPorId.getValue(b.conversationId) == ConversaEstado.RoboResponde
     }
 
@@ -601,6 +601,7 @@ private fun dataDaConversa(epochMs: Long, now: Long, zone: ZoneId): String? {
 internal fun quandoEscreveu(epochMs: Long, now: Long, zone: ZoneId): String {
     // Conversa de verdade sempre tem hora; sem ela (dado antigo), não inventa um horário.
     if (epochMs <= 0L) return "antes"
+    if (now <= epochMs) return "agora"
     val diff = now - epochMs
     // Relógio adiantado (mensagem "do futuro") conta como agora.
     if (diff < MINUTO_MS) return "agora"

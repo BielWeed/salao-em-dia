@@ -120,10 +120,13 @@ internal fun estadoDaConversa(
     }
 }
 
+private fun saturatingResumeAt(base: Long): Long =
+    if (base > Long.MAX_VALUE - PAUSE_AUTO_RESUME_MS) Long.MAX_VALUE else base + PAUSE_AUTO_RESUME_MS
+
 /** A hora em que a pausa vence, no mesmo critério do [pauseExpired]; nulo quando a pausa não vence sozinha. */
 internal fun voltaEmDaPausa(binding: MessagingBindingEntity, session: ConversationSessionEntity?): Long? =
     if (binding.pausedAt > 0 && ((binding.paused && !isUnansweredHumanLimitPause(binding, session)) || isLoopBreakerHumanWait(binding, session))) {
-        binding.pausedAt + PAUSE_AUTO_RESUME_MS
+        saturatingResumeAt(binding.pausedAt)
     } else {
         null
     }
@@ -148,7 +151,7 @@ private fun estadoComRoboLigado(
                 val pelaPausa = voltaEmDaPausa(binding, session)
                 val semResposta = pedidoVoltaSozinho && !binding.paused &&
                     !isUnansweredHumanLimitPause(binding, session) && session.updatedAt > 0
-                val peloPedido = if (semResposta) session.updatedAt + PAUSE_AUTO_RESUME_MS else null
+                val peloPedido = if (semResposta) saturatingResumeAt(session.updatedAt) else null
                 ConversaEstado.PediuBarbeiro(pelaPausa ?: peloPedido)
             }
             binding.invalidStreak >= OperationalMessageProcessor.LOOP_BREAKER_LIMIT ->

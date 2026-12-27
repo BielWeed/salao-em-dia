@@ -216,7 +216,8 @@ class OutboxDispatcher(
                         if (noticeUnclaimed && survived.size < partners.size) survived else null
                     } else if (retryUnavailable && !quotaBlocked && result is SendResult.Unavailable && attemptsBefore < 2) {
                         val delay = if (attemptsBefore == 0) 1_000L else 5_000L
-                        val next = Math.addExact(now(), delay)
+                        val baseNow = now().coerceAtLeast(0L)
+                        val next = if (baseNow > Long.MAX_VALUE - delay) Long.MAX_VALUE else baseNow + delay
                         // Nada foi entregue: o aviso volta com o próprio texto, e a próxima tentativa monta o texto de novo.
                         if (bodyOverwritten) dao.setClaimedOutboxBody(id, message.body)
                         dao.retryOutbox(id, next)

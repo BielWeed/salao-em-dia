@@ -274,6 +274,7 @@ private fun freeGapEpochRangesFromWindows(
 ): List<Pair<Long, Long>> {
     val dayStart = mergedWindows.first().first
     val dayEnd = mergedWindows.last().second
+    if (nowEpochMs >= nextDayStartEpochMs) return emptyList()
     val remainderMs = Math.floorMod(nowEpochMs, 60_000L)
     val cutoffMs = nowEpochMs + (60_000L - remainderMs)
     if (cutoffMs >= nextDayStartEpochMs) return emptyList()

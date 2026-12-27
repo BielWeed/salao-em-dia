@@ -339,9 +339,10 @@ internal class BlindWindowNotice(
     }
 
     private fun isExpiredReference(referenceAt: Long, currentTime: Long): Boolean =
-        referenceAt <= 0L ||
-            currentTime - referenceAt > PENDING_MAX_AGE_MS ||
-            referenceAt - currentTime > FUTURE_GENERATION_TOLERANCE_MS
+        currentTime <= 0L ||
+            referenceAt <= 0L ||
+            (currentTime > referenceAt && currentTime - referenceAt > PENDING_MAX_AGE_MS) ||
+            (referenceAt > currentTime && referenceAt - currentTime > FUTURE_GENERATION_TOLERANCE_MS)
 
     private fun persistExpiredClear() {
         val editor = preferences.edit()
