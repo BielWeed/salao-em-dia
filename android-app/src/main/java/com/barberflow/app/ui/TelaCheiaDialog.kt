@@ -105,4 +105,7 @@ internal fun Window.prepararTelaCheia(iconesEscurosNaBarraDeStatus: Boolean) {
     val controle = WindowCompat.getInsetsController(this, decorView)
     controle.isAppearanceLightStatusBars = iconesEscurosNaBarraDeStatus
     controle.isAppearanceLightNavigationBars = true
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        isNavigationBarContrastEnforced = false
+    }
 }

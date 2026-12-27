@@ -44,6 +44,7 @@ internal fun AoLadoOuEmbaixo(
             val larguraUsada = (meioMedido.width + (lado?.let { it.width + vaoPx } ?: 0))
                 .coerceIn(limites.minWidth, limites.maxWidth)
             val altura = maxOf(meioMedido.height, lado?.height ?: 0)
+                .coerceIn(limites.minHeight, limites.maxHeight)
             layout(larguraUsada, altura) {
                 meioMedido.placeRelative(0, alinhamento.align(meioMedido.height, altura))
                 lado?.placeRelative(larguraUsada - lado.width, alinhamento.align(lado.height, altura))
@@ -57,6 +58,7 @@ internal fun AoLadoOuEmbaixo(
                 if (lado == null || sempreAoLado || maxOf(meio.minIntrinsicWidth(Constraints.Infinity), larguraMinima) <= sobra) {
                     val corpo = meio.measure(solto.copy(minWidth = sobra, maxWidth = sobra))
                     val altura = maxOf(corpo.height, lado?.height ?: 0)
+                        .coerceIn(limites.minHeight, limites.maxHeight)
                     layout(largura, altura) {
                         corpo.placeRelative(0, alinhamento.align(corpo.height, altura))
                         lado?.placeRelative(largura - lado.width, alinhamento.align(lado.height, altura))
@@ -77,6 +79,7 @@ internal fun AoLadoOuEmbaixo(
                     val sobraReal = (largura - lado.width - vaoPx).coerceAtLeast(0)
                     val corpo = meio.measure(solto.copy(minWidth = sobraReal, maxWidth = sobraReal))
                     val altura = maxOf(corpo.height, lado.height)
+                        .coerceIn(limites.minHeight, limites.maxHeight)
                     layout(largura, altura) {
                         corpo.placeRelative(0, alinhamento.align(corpo.height, altura))
                         lado.placeRelative(largura - lado.width, alinhamento.align(lado.height, altura))
@@ -86,9 +89,10 @@ internal fun AoLadoOuEmbaixo(
                     val lado = lateralNode.measure(solto.copy(maxWidth = maxLateralEmbaixo))
                     val corpo = meio.measure(solto.copy(minWidth = largura, maxWidth = largura))
                     val espaco = vaoEmbaixo.roundToPx()
+                    val recuoX = recuoPx.coerceIn(0, largura)
                     layout(largura, corpo.height + espaco + lado.height) {
                         corpo.placeRelative(0, 0)
-                        lado.placeRelative(recuoEmbaixo.roundToPx(), corpo.height + espaco)
+                        lado.placeRelative(recuoX, corpo.height + espaco)
                     }
                 }
             }
