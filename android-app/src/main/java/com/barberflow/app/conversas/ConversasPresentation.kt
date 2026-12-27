@@ -242,13 +242,15 @@ internal fun robotHeaderStatus(
 }
 
 private val INVISIBLE_AND_BIDI_CHARS =
-    Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2066-\\u2069\\uFEFF\\p{Cc}]+")
+    Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2066-\\u2069\\uFEFF\\u0000-\\u0008\\u000E-\\u001F\\u007F-\\u0084\\u0086-\\u009F]+")
+
+private val CONTROL_WHITESPACE = Regex("[\\t\\n\\u000B\\u000C\\r\\u0085]+")
 
 private fun isTrimmedSpace(c: Char): Boolean =
     c.isWhitespace() || Character.isSpaceChar(c) || c <= '\u0020'
 
 private fun sanitizeDisplayName(value: String): String =
-    INVISIBLE_AND_BIDI_CHARS.replace(value, "").trim(::isTrimmedSpace)
+    CONTROL_WHITESPACE.replace(INVISIBLE_AND_BIDI_CHARS.replace(value, ""), " ").trim(::isTrimmedSpace)
 
 private fun readableDisplayNameOrNull(value: String): String? {
     val sanitized = sanitizeDisplayName(value)

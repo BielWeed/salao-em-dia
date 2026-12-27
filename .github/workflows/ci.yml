@@ -213,6 +213,7 @@ jobs:
           trap 'kill "$MEM_PID" 2>/dev/null || true' EXIT
           TEST_SOMENTE=outros ./scripts/test.sh
           ./scripts/lint.sh
+          ./gradlew --console=plain :android-app:lintVitalRelease
           ./scripts/build.sh
       - name: Upload reports and APK
         if: always()
@@ -267,7 +268,7 @@ jobs:
               --tests 'com.barberflow.app.activation.*' \
               --tests 'com.barberflow.app.update.UpdateRuntimeTest.when SELF_UPDATE_ENABLED is false*' \
               --tests 'com.barberflow.app.ui.BateriaScreenTest' \
-            :android-app:lintDebug :android-app:assembleDebug
+            :android-app:lintDebug :android-app:lintVitalRelease :android-app:assembleDebug
       - name: Play merged manifest has no forbidden permission or component
         run: |
           m=$(find android-app/build/intermediates -path '*debug*' -name AndroidManifest.xml -path '*merged_manifest*' | head -1)
