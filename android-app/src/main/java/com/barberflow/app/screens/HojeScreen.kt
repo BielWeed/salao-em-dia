@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -595,6 +596,14 @@ private fun RobotStatusBanner(
         }
 
         RobotBannerKind.MISSING_ACTIVATION -> {
+            val talkBackBanner = remember(model.text, model.actionLabel) {
+                val spokenText = textoParaTalkBackComDatas(model.text)
+                if (spokenText != model.text) {
+                    listOfNotNull(spokenText, model.actionLabel?.takeIf { it.isNotBlank() }).joinToString(", ")
+                } else {
+                    null
+                }
+            }
             Surface(
                 onClick = {
                     val code = status?.deviceCode
@@ -605,7 +614,14 @@ private fun RobotStatusBanner(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp),
+                    .heightIn(min = 48.dp)
+                    .let { base ->
+                        if (talkBackBanner != null) {
+                            base.semantics { contentDescription = talkBackBanner }
+                        } else {
+                            base
+                        }
+                    },
             ) {
                 Box(
                     modifier = Modifier
@@ -952,8 +968,9 @@ private fun SummaryDarkCard(
     appointmentsLoaded: Boolean = true,
     servicesLoaded: Boolean = true,
 ) {
+    val revenueLoaded = appointmentsLoaded && servicesLoaded
     val appointmentsText = if (appointmentsLoaded) totalAppointments.toString() else "—"
-    val revenueText = if (appointmentsLoaded && servicesLoaded) expectedRevenueLabel else "—"
+    val revenueText = if (revenueLoaded) expectedRevenueLabel else "—"
     val progressLabel = if (appointmentsLoaded) progress.label else "Carregando…"
     val progressFraction = if (appointmentsLoaded) progress.fraction else 0f
     val revenueStyle = if (revenueText.length >= 10) {
@@ -1053,7 +1070,9 @@ private fun SummaryDarkCard(
                         Column(
                             Modifier
                                 .weight(0.95f)
-                                .semantics(mergeDescendants = true) {},
+                                .semantics(mergeDescendants = true) {
+                                    if (!appointmentsLoaded) contentDescription = "$appointmentsLabel, Carregando"
+                                },
                         ) {
                             Text(
                                 text = appointmentsLabel,
@@ -1080,7 +1099,9 @@ private fun SummaryDarkCard(
                             modifier = Modifier
                                 .weight(1.15f)
                                 .fillMaxHeight()
-                                .semantics(mergeDescendants = true) {},
+                                .semantics(mergeDescendants = true) {
+                                    if (!revenueLoaded) contentDescription = "$revenueLabel, Carregando"
+                                },
                             verticalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
@@ -1133,7 +1154,9 @@ private fun SummaryDarkCard(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .semantics(mergeDescendants = true) {},
+                                .semantics(mergeDescendants = true) {
+                                    if (!appointmentsLoaded) contentDescription = "$appointmentsLabel, Carregando"
+                                },
                         ) {
                             Text(
                                 text = appointmentsLabel,
@@ -1157,7 +1180,9 @@ private fun SummaryDarkCard(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .semantics(mergeDescendants = true) {},
+                                .semantics(mergeDescendants = true) {
+                                    if (!revenueLoaded) contentDescription = "$revenueLabel, Carregando"
+                                },
                         ) {
                             Text(
                                 text = revenueLabel,
@@ -1537,9 +1562,49 @@ private fun EmptyUpcomingCard(hasAppointmentsToday: Boolean) {
     }
 }
 
+private val TALKBACK_DAY_MONTH_REGEX = Regex("""\b(0?[1-9]|[12]\d|3[01])/(0?[1-9]|1[0-2])\b""")
+
+private val TALKBACK_MONTH_NAMES_PT_BR = arrayOf(
+    "janeiro",
+    "fevereiro",
+    "março",
+    "abril",
+    "maio",
+    "junho",
+    "julho",
+    "agosto",
+    "setembro",
+    "outubro",
+    "novembro",
+    "dezembro",
+)
+
+private fun maxDaysInMonth(month: Int): Int = when (month) {
+    2 -> 29
+    4, 6, 9, 11 -> 30
+    else -> 31
+}
+
+internal fun textoParaTalkBackComDatas(text: String): String =
+    TALKBACK_DAY_MONTH_REGEX.replace(text) { match ->
+        val start = match.range.first
+        val endExclusive = match.range.last + 1
+        if (start > 0 && text[start - 1] == '/') return@replace match.value
+        if (endExclusive < text.length && text[endExclusive] == '/') return@replace match.value
+        if (text.substring(0, start).trimEnd().endsWith("R$")) return@replace match.value
+        val day = match.groupValues[1].toIntOrNull() ?: return@replace match.value
+        val month = match.groupValues[2].toIntOrNull() ?: return@replace match.value
+        if (month !in 1..12 || day !in 1..maxDaysInMonth(month)) return@replace match.value
+        "$day de ${TALKBACK_MONTH_NAMES_PT_BR[month - 1]}"
+    }
+
 @Composable
 private fun TrialBanner(model: TrialBannerModel, onClick: () -> Unit) {
     val highlighted = model.highlighted
+    val talkBackText = remember(model.text, model.actionLabel) {
+        val spokenText = textoParaTalkBackComDatas(model.text)
+        listOfNotNull(spokenText, model.actionLabel.takeIf { it.isNotBlank() }).joinToString(", ")
+    }
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(24.dp),
@@ -1549,7 +1614,10 @@ private fun TrialBanner(model: TrialBannerModel, onClick: () -> Unit) {
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             // Cor sozinha não basta para quem não a enxerga: o leitor de tela também diz que está em destaque.
-            .semantics { if (highlighted) stateDescription = "Em destaque" },
+            .semantics {
+                if (highlighted) stateDescription = "Em destaque"
+                contentDescription = talkBackText
+            },
     ) {
         Row(
             modifier = Modifier

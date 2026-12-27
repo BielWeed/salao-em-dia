@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.barberflow.app.instalacao.GuiaButtonShape
+import com.barberflow.app.screens.textoParaTalkBackComDatas
 import com.barberflow.app.ui.TelaCheiaDialog
 import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import com.barberflow.app.ui.theme.BarberColors
@@ -468,12 +469,38 @@ internal fun ExemploConversaDialog(
     }
 }
 
+private val EXEMPLO_WEEKDAY_ABBR_REGEX = Regex(
+    """\b(seg|ter|qua|qui|sex|s[aá]b|dom)\.\s+(?=(?:0?[1-9]|[12]\d|3[01])/(?:0?[1-9]|1[0-2])\b)""",
+    RegexOption.IGNORE_CASE,
+)
+
+private fun fullWeekdayPtBr(abbr: String): String? = when (abbr.lowercase()) {
+    "seg" -> "segunda-feira"
+    "ter" -> "terça-feira"
+    "qua" -> "quarta-feira"
+    "qui" -> "quinta-feira"
+    "sex" -> "sexta-feira"
+    "sáb", "sab" -> "sábado"
+    "dom" -> "domingo"
+    else -> null
+}
+
+internal fun textoParaTalkBackExemploConversa(text: String): String {
+    val withWeekdays = EXEMPLO_WEEKDAY_ABBR_REGEX.replace(text) { match ->
+        val full = fullWeekdayPtBr(match.groupValues[1]) ?: return@replace match.value
+        "$full, "
+    }
+    return textoParaTalkBackComDatas(withWeekdays)
+}
+
 @Composable
 private fun WhatsAppConversationBubble(balao: BalaoExemplo) {
     val formatted = remember(balao.texto) { parseWhatsAppMarkdown(balao.texto) }
     val isBot = balao.doRobo
     val autor = if (isBot) "Robô" else "Cliente"
-    val bubbleDescription = "$autor: ${formatted.text}, ${balao.hora}"
+    val bubbleDescription = remember(autor, formatted.text, balao.hora) {
+        "$autor: ${textoParaTalkBackExemploConversa(formatted.text)}, ${balao.hora}"
+    }
 
     Box(
         modifier = Modifier

@@ -32,6 +32,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -152,25 +153,37 @@ internal fun RoboGeralCard(
     onConfirmando: (Boolean) -> Unit = {},
 ) {
     var confirmando by rememberSaveable { mutableStateOf(false) }
+    val podeDesligarAgora = when (estado) {
+        is RoboGeralEstado.Ligado -> true
+        is RoboGeralEstado.FaltaPasso -> estado.podeDesligar
+        RoboGeralEstado.Desligado, RoboGeralEstado.Conferindo -> false
+    }
+    LaunchedEffect(estado, busy) {
+        if (confirmando && (busy || !podeDesligarAgora)) {
+            confirmando = false
+        }
+    }
     SideEffect { onConfirmando(confirmando) }
     when (estado) {
         is RoboGeralEstado.FaltaPasso -> CartaoFaltaPasso(
             estado = estado,
             busy = busy,
             onResolver = onResolver,
-            onDesligar = { confirmando = true },
+            onDesligar = { if (!busy && estado.podeDesligar) confirmando = true },
             modifier = modifier,
         )
         else -> CartaoDaChave(
             estado = estado,
             busy = busy,
-            onMudar = { ligar -> if (ligar) onLigar() else confirmando = true },
+            onMudar = { ligar -> if (ligar) onLigar() else if (!busy) confirmando = true },
             modifier = modifier,
         )
     }
     if (confirmando) {
         ConfirmarDesligarDialogo(
+            habilitado = !busy && podeDesligarAgora,
             onConfirmar = {
+                if (busy || !podeDesligarAgora) return@ConfirmarDesligarDialogo
                 confirmando = false
                 onDesligar()
             },
@@ -403,7 +416,11 @@ private val LINHA_MOTIVO = 20.sp
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ConfirmarDesligarDialogo(onConfirmar: () -> Unit, onCancelar: () -> Unit) {
+private fun ConfirmarDesligarDialogo(
+    habilitado: Boolean,
+    onConfirmar: () -> Unit,
+    onCancelar: () -> Unit,
+) {
     val cores = MaterialTheme.colorScheme
     val medidor = rememberTextMeasurer()
     val estiloBotao = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium)
@@ -442,7 +459,13 @@ private fun ConfirmarDesligarDialogo(onConfirmar: () -> Unit, onCancelar: () -> 
                         BotaoPilula(ClientesTextos.CANCELAR, preenchido = false, onClick = onCancelar, modifier = m)
                     }
                     val confirmar: @Composable (Modifier) -> Unit = { m ->
-                        BotaoPilula(ClientesTextos.DESLIGAR_CONFIRMAR, preenchido = true, onClick = onConfirmar, modifier = m)
+                        BotaoPilula(
+                            ClientesTextos.DESLIGAR_CONFIRMAR,
+                            preenchido = true,
+                            habilitado = habilitado,
+                            onClick = onConfirmar,
+                            modifier = m,
+                        )
                     }
                     if (empilha) {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -462,10 +485,17 @@ private fun ConfirmarDesligarDialogo(onConfirmar: () -> Unit, onCancelar: () -> 
 }
 
 @Composable
-private fun BotaoPilula(rotulo: String, preenchido: Boolean, onClick: () -> Unit, modifier: Modifier) {
+private fun BotaoPilula(
+    rotulo: String,
+    preenchido: Boolean,
+    habilitado: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
     val cores = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
+        enabled = habilitado,
         modifier = modifier.heightIn(min = 48.dp).semantics { role = Role.Button },
         shape = RoundedCornerShape(24.dp),
         color = if (preenchido) cores.primary else cores.surface,
