@@ -20,6 +20,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -34,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -119,6 +121,9 @@ internal fun QualNumeroSheet(
     }
 }
 
+internal fun qualNumeroRadioBorderColor(cores: ColorScheme, selecionada: Boolean): Color =
+    if (selecionada) BarberColors.ChipSelected else cores.outline
+
 @Composable
 private fun OpcaoDeNumero(numero: NumeroContato, selecionada: Boolean, onClick: () -> Unit) {
     val cores = MaterialTheme.colorScheme
@@ -138,7 +143,7 @@ private fun OpcaoDeNumero(numero: NumeroContato, selecionada: Boolean, onClick: 
                     .size(20.dp)
                     .clip(CircleShape)
                     .background(cores.surface, CircleShape)
-                    .border(2.dp, if (selecionada) tinta else BarberColors.DarkCardLabel, CircleShape),
+                    .border(2.dp, qualNumeroRadioBorderColor(cores, selecionada), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 if (selecionada) Box(Modifier.size(10.dp).clip(CircleShape).background(tinta))

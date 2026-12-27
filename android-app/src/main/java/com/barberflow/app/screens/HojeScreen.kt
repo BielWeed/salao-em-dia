@@ -1172,23 +1172,36 @@ private fun UpcomingSectionHeader(onOpenAgenda: () -> Unit) {
     }
 }
 
+internal const val UPCOMING_CARD_DISABLED_TEXT_ALPHA = 0.75f
+private const val UPCOMING_CARD_DISABLED_BORDER_ALPHA = 0.45f
+
 @Composable
 private fun UpcomingAppointmentCard(
     item: UpcomingAppointmentCardModel,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val borderColor = if (item.isNext) {
-        MaterialTheme.colorScheme.primary
+    val containerColor = if (enabled) {
+        MaterialTheme.colorScheme.surface
     } else {
-        MaterialTheme.colorScheme.outlineVariant
+        MaterialTheme.colorScheme.surfaceVariant
+    }
+    val borderColor = when {
+        item.isNext && enabled -> MaterialTheme.colorScheme.primary
+        item.isNext -> MaterialTheme.colorScheme.primary.copy(alpha = UPCOMING_CARD_DISABLED_BORDER_ALPHA)
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    val primaryTextColor = if (enabled) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = UPCOMING_CARD_DISABLED_TEXT_ALPHA)
     }
     val fontScale = LocalDensity.current.fontScale
     Surface(
         onClick = onClick,
         enabled = enabled,
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface,
+        color = containerColor,
         border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
@@ -1226,7 +1239,7 @@ private fun UpcomingAppointmentCard(
                             Text(
                                 text = item.timeLabel,
                                 style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = primaryTextColor,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -1257,7 +1270,7 @@ private fun UpcomingAppointmentCard(
                         Text(
                             text = item.clientName,
                             style = clientStyle,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = primaryTextColor,
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
@@ -1273,7 +1286,7 @@ private fun UpcomingAppointmentCard(
                             Text(
                                 text = item.priceLabel,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = primaryTextColor,
                             )
                         }
                     }
@@ -1287,7 +1300,7 @@ private fun UpcomingAppointmentCard(
                         Text(
                             text = item.timeLabel,
                             style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = primaryTextColor,
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -1316,7 +1329,7 @@ private fun UpcomingAppointmentCard(
                         Text(
                             text = item.clientName,
                             style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = primaryTextColor,
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
@@ -1336,7 +1349,7 @@ private fun UpcomingAppointmentCard(
                         Text(
                             text = item.priceLabel,
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = primaryTextColor,
                             textAlign = TextAlign.End,
                             modifier = Modifier.widthIn(max = trailingMaxWidth),
                         )

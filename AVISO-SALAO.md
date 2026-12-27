@@ -11,8 +11,11 @@ O Barber Flow original continua intacto na pasta dele. Nada feito aqui deve volt
 
 - **Identidade própria:** `applicationId = "com.salaoemdia.app"` (os pacotes Kotlin internos e o
   `namespace` continuam `com.barberflow.app`, invisíveis ao usuário), nome do app **"Salão em Dia"**,
-  serviço **"Salão em Dia — mensagens"**, ícone vetorial `@drawable/ic_salao_em_dia` e
-  `User-Agent: SalaoEmDia` — não briga mais com o Barber Flow no mesmo celular.
+  serviço **"Salão em Dia — mensagens"**, ícone adaptativo `@mipmap/ic_launcher` /
+  `@mipmap/ic_launcher_round` (camadas `@drawable/ic_launcher_background`,
+  `@drawable/ic_launcher_foreground` e `@drawable/ic_launcher_monochrome`, preservando o vetor
+  legado `@drawable/ic_salao_em_dia`) e `User-Agent: SalaoEmDia` — não briga mais com o Barber Flow
+  no mesmo celular.
 - **Paleta de cores de salão:** tema claro vinho/nude/berinjela (`#A23B5F`, `#FAF6F4`, `#2A1E26` e
   apoios) aplicado em `BarberTheme.kt`, `styles.xml` e cores fixas de telas/componentes (sem alterar
   as cores que imitam o WhatsApp no exemplo de conversa).

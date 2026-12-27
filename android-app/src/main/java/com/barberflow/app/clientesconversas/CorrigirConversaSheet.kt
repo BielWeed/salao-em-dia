@@ -167,12 +167,11 @@ internal fun EscolherClienteConteudo(
         val alturaDisponivel = maxHeight
         val escala = LocalDensity.current.fontScale
         val alturaFinita = alturaDisponivel != Dp.Infinity
-        // Em tela baixa com letra grande (ou com erro aberto), o topo, o erro e os botões podem passar da altura da folha;
-        // aí a folha inteira rola e a lista usa teto finito (sem weight) para não violar as restrições infinitas do Compose.
+        // Em paisagem (< 420dp) ou tela baixa (< 600dp) com erro aberto ou letra grande (>= 1.3x), o topo, a lista, o erro e
+        // os botões podem passar da altura da folha; aí a folha inteira rola e a lista usa teto finito (sem weight).
         val rolarFolhaToda = alturaFinita && (
-            alturaDisponivel < 260.dp ||
-                (alturaDisponivel < 420.dp && (escala >= 1.5f || (!erro.isNullOrBlank() && escala >= 1.2f))) ||
-                (alturaDisponivel < 600.dp && !erro.isNullOrBlank() && escala >= 1.5f)
+            alturaDisponivel < 420.dp ||
+                (alturaDisponivel < 600.dp && (!erro.isNullOrBlank() || escala >= 1.3f))
             )
         val colunaModifier = Modifier
             .fillMaxWidth()

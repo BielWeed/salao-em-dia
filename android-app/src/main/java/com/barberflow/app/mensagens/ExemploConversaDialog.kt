@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -464,6 +465,8 @@ internal fun ExemploConversaDialog(
 private fun WhatsAppConversationBubble(balao: BalaoExemplo) {
     val formatted = remember(balao.texto) { parseWhatsAppMarkdown(balao.texto) }
     val isBot = balao.doRobo
+    val autor = if (isBot) "Robô" else "Cliente"
+    val bubbleDescription = "$autor: ${formatted.text}, ${balao.hora}"
 
     Box(
         modifier = Modifier
@@ -475,7 +478,11 @@ private fun WhatsAppConversationBubble(balao: BalaoExemplo) {
         contentAlignment = if (isBot) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
         Surface(
-            modifier = Modifier.widthIn(min = 76.dp),
+            modifier = Modifier
+                .widthIn(min = 76.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = bubbleDescription
+                },
             shape = if (isBot) BotBubbleShape else ClientBubbleShape,
             color = if (isBot) WhatsAppBotBubbleColor else WhatsAppClientBubbleColor,
             border = BorderStroke(
@@ -513,6 +520,7 @@ private fun WhatsAppConversationBubble(balao: BalaoExemplo) {
                     if (isBot) {
                         Text(
                             text = "✓✓",
+                            modifier = Modifier.clearAndSetSemantics {},
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 11.sp,
                                 lineHeight = 13.sp,
