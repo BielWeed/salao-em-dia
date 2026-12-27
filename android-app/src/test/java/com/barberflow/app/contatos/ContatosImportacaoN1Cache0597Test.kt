@@ -409,9 +409,6 @@ class ContatosImportacaoN1Cache0597Test {
         val renata = contato(500L, "k-renata", "Renata Real", num("(34) 99806-0001"), num("(34) 99806-0002"))
 
         runBlocking {
-            for (i in 1..5) {
-                dao.saveMessagingBinding(marcador(preBlockId("k-renov-$i"), "Renov $i"))
-            }
             for (i in 1..3) {
                 dao.saveClient(cliente("c-prov-$i", "Prov $i", "", source = "whatsapp", confirmado = false))
                 dao.saveMessagingBinding(conversa("wa:" + "a$i".repeat(32), "Prov $i", clientId = "c-prov-$i"))
@@ -427,6 +424,13 @@ class ContatosImportacaoN1Cache0597Test {
         val marcas = (contatosBloq + contatosRenov + renata).map { it to MarcaContato(TipoEscolha.BLOQUEAR) } +
             (contatosCli + contatosProv).map { it to MarcaContato(TipoEscolha.CLIENTE, 0) }
         val escolhas = daTela(todos, *marcas.toTypedArray())
+        assertEquals(24, escolhas.escolhas.size)
+        // Marcadores nascem entre a lista e o Salvar para os 5 entrarem em escolhas e passarem por renovarMarcadores.
+        runBlocking {
+            for (i in 1..5) {
+                dao.saveMessagingBinding(marcador(preBlockId("k-renov-$i"), "Renov $i"))
+            }
+        }
 
         queries.clear()
         val recibo = gravar(escolhas, todos)
@@ -436,8 +440,16 @@ class ContatosImportacaoN1Cache0597Test {
         assertEquals(3, recibo.telefonesCompletados)
         assertEquals(11, recibo.bloqueados)
         assertEquals(5, recibo.pulados)
-        assertTrue(recibo.linhas.filterIsInstance<LinhaImportacao.Pulado>().all { it.motivo == MotivoPulo.TEM_MARCADOR })
-        assertNotNull(runBlocking { dao.inboundEventAt(juntoEventKey(preBlockId("k-renata"), chatRenata)) })
+        assertEquals(
+            List(5) { MotivoPulo.TEM_MARCADOR },
+            recibo.linhas.filterIsInstance<LinhaImportacao.Pulado>().map { it.motivo },
+        )
+        runBlocking {
+            for (i in 1..5) {
+                assertEquals(agora, dao.inboundEventAt(marcadoEventKey(preBlockId("k-renov-$i"))))
+            }
+            assertNotNull(dao.inboundEventAt(juntoEventKey(preBlockId("k-renata"), chatRenata)))
+        }
 
         assertEquals(1, contar(sqls, ::ehScanClients))
         assertEquals(0, contar(sqls, ::ehClientPorId))
