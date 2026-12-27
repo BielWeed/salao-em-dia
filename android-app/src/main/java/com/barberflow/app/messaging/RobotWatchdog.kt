@@ -689,19 +689,56 @@ internal object RobotWatchdog {
                         // Não usa shouldStartKeepAlive: no modo Play e na pausa horária o robô ainda precisa avisar.
                         val shouldAlert = robotShouldRunForPause(settings) && RobotAlerts.canPost(app)
                         val view = if (shouldAlert) licenseRound(app) else null
-                        if (!shouldAlert || readRobotLicenseStatus(app) == RobotLicenseRead.INVALID) {
+                        var postRoundStatus = if (shouldAlert) readRobotLicenseStatus(app) else RobotLicenseRead.INVALID
+                        if (postRoundStatus == RobotLicenseRead.INVALID) {
                             if (shouldAlert) {
                                 raiseLicenseAlert(app, settings, view) {
                                     readRobotLicenseStatus(app) == RobotLicenseRead.INVALID
                                 }
+                                postRoundStatus = readRobotLicenseStatus(app)
                             }
-                            if (!shouldAlert || readRobotLicenseStatus(app) == RobotLicenseRead.INVALID) {
+                            if (postRoundStatus == RobotLicenseRead.INVALID) {
                                 cancel(app)
                                 state.setKeepAliveLicenseState(
                                     stoppedForLicense = true,
                                     stoppedForUnconfirmedClock = false,
                                     startRefused = false,
                                 )
+                            }
+                        }
+                        if (postRoundStatus != RobotLicenseRead.INVALID) {
+                            if (!settings.operationalEnabled) {
+                                cancel(app)
+                                KeepAlive.stop(app)
+                                state.clearKeepAliveFlags(clearPermanentFailure = false)
+                                RobotAlerts(app).clear()
+                                BatteryReminder.cancel(app)
+                                return
+                            }
+                            val canStartKeepAlive = shouldStartKeepAlive(settings)
+                            when (postRoundStatus) {
+                                RobotLicenseRead.VALID -> {
+                                    RobotAlerts(app).clearActivationAlert()
+                                    val willStart = canStartKeepAlive && !state.keepAlivePermanentFailure
+                                    // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca, não a apaga.
+                                    state.setKeepAliveLicenseState(
+                                        stoppedForLicense = false,
+                                        stoppedForUnconfirmedClock = false,
+                                        startRefused = if (!willStart) false else null,
+                                    )
+                                    if (willStart) {
+                                        KeepAlive.start(app)
+                                    }
+                                }
+                                RobotLicenseRead.UNREADABLE -> {
+                                    val snapshot = state.keepAliveSnapshot()
+                                    if (snapshot.stoppedForLicense || !canStartKeepAlive || snapshot.permanentFailure) {
+                                        state.keepAliveStartRefused = false
+                                    } else {
+                                        KeepAlive.start(app)
+                                    }
+                                }
+                                RobotLicenseRead.INVALID -> Unit
                             }
                         }
                     }
