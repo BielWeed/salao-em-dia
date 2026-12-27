@@ -260,7 +260,8 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     items(items = view.upcoming, key = { it.appointmentId }) { appointment ->
                         UpcomingAppointmentCard(
                             item = appointment,
-                            onClick = { host.onOpenAppointment(appointment.appointmentId) },
+                            enabled = !host.busy,
+                            onClick = { if (!host.busy) host.onOpenAppointment(appointment.appointmentId) },
                         )
                     }
                 }
@@ -1172,7 +1173,11 @@ private fun UpcomingSectionHeader(onOpenAgenda: () -> Unit) {
 }
 
 @Composable
-private fun UpcomingAppointmentCard(item: UpcomingAppointmentCardModel, onClick: () -> Unit) {
+private fun UpcomingAppointmentCard(
+    item: UpcomingAppointmentCardModel,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     val borderColor = if (item.isNext) {
         MaterialTheme.colorScheme.primary
     } else {
@@ -1181,6 +1186,7 @@ private fun UpcomingAppointmentCard(item: UpcomingAppointmentCardModel, onClick:
     val fontScale = LocalDensity.current.fontScale
     Surface(
         onClick = onClick,
+        enabled = enabled,
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, borderColor),
