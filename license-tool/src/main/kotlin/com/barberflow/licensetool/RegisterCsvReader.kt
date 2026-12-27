@@ -50,6 +50,7 @@ internal object RegisterCsvReader {
         object None : DelimiterDetection()
         object Conflict : DelimiterDetection()
         object InvalidEncoding : DelimiterDetection()
+        object LineTooLong : DelimiterDetection()
     }
 
     private enum class Mode { DETECTING, HEADER, HEADERLESS }
@@ -274,6 +275,7 @@ internal object RegisterCsvReader {
             }
             return when {
                 conflict -> DelimiterDetection.Conflict
+                exceededLineLimit -> DelimiterDetection.LineTooLong
                 declaredDelimiter != null -> DelimiterDetection.Found(declaredDelimiter!!)
                 detectedDelimiter != null -> DelimiterDetection.Found(detectedDelimiter!!)
                 else -> DelimiterDetection.None

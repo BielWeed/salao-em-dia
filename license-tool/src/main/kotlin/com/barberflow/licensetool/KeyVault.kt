@@ -335,6 +335,9 @@ class KeyVault internal constructor(
                             RegisterCsvReader.DelimiterDetection.InvalidEncoding -> throw IllegalStateException(
                                 "O arquivo $REGISTER_FILE em ${encoding.charset.name()} contém caracteres inválidos. Nada foi gravado.",
                             )
+                            RegisterCsvReader.DelimiterDetection.LineTooLong -> throw IllegalStateException(
+                                "O arquivo $REGISTER_FILE possui uma linha inicial acima do limite suportado. Nada foi gravado.",
+                            )
                         }
                     }
 

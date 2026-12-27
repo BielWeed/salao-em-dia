@@ -21,8 +21,10 @@ private const val REGISTER_FAILED_MESSAGE =
 
 private const val TEST_ONLY_GERAR_MESSAGE = "A opção --teste só se aplica ao comando gerar."
 private const val TRIAL_DAYS_RANGE_MESSAGE = "Informe um número inteiro de 1 a 30 dias."
+private const val TRIAL_CHECK_FAILED_PREFIX =
+    "Não consegui conferir no registro.csv se este aparelho já fez teste antes."
 private const val TRIAL_CHECK_FAILED_MESSAGE =
-    "Não consegui conferir no registro.csv se este aparelho já fez teste antes. O código será gerado mesmo assim."
+    "$TRIAL_CHECK_FAILED_PREFIX O código foi gerado mesmo assim."
 
 private const val PAID_ONLY_GERAR_MESSAGE = "As opções --meses, --do-zero e --consultar só se aplicam ao comando gerar."
 private const val PAID_MONTHS_MESSAGE = "Informe 1 (mensal), 3 (trimestral) ou 6 (semestral)."
@@ -574,6 +576,7 @@ private fun handleGenerate(
     var expiresAt: Instant? = null
     val recordType: String
     var repeatedTrial: TrialHistory.Found? = null
+    var unknownTrialHistory = false
     if (paidMonths != null) {
         // Renovação SOMA a partir do plano pago ainda válido do aparelho; `--do-zero` conta de hoje. O que já
         // venceu é descartado dentro de paidExpiresAt, e a sobra de TESTE nunca entra (o leitor só olha "monthly").
@@ -590,11 +593,12 @@ private fun handleGenerate(
         recordType = KeyVault.TYPE_PERMANENT
     } else {
         // A conferência vem ANTES de gravar a linha nova, senão o teste de agora se acusaria a si mesmo.
-        // Só avisa, nunca bloqueia: o dono decide. O aviso de teste repetido só sai depois que record()
-        // concluir com sucesso, para não afirmar que o código foi gerado se a gravação falhar.
+        // Só avisa, nunca bloqueia: o dono decide. A frase de que o código foi gerado só sai depois que
+        // record() concluir com sucesso, para não contradizer uma falha na gravação; se record() falhar,
+        // sai apenas o prefixo factual junto do erro real.
         when (val history = vault.previousTrials(deviceId)) {
             TrialHistory.None -> Unit
-            TrialHistory.Unknown -> err.println(TRIAL_CHECK_FAILED_MESSAGE)
+            TrialHistory.Unknown -> unknownTrialHistory = true
             is TrialHistory.Found -> repeatedTrial = history
         }
         val trial = issuer.issueTrial(deviceId, trialDays)
@@ -617,14 +621,22 @@ private fun handleGenerate(
             emitidoEm = issuedAt,
         )
     } catch (_: FileSystemException) {
+        if (unknownTrialHistory) err.println(TRIAL_CHECK_FAILED_PREFIX)
         err.println(REGISTER_LOCKED_MESSAGE)
         return 1
     } catch (_: IOException) {
+        if (unknownTrialHistory) err.println(TRIAL_CHECK_FAILED_PREFIX)
         err.println(REGISTER_FAILED_MESSAGE)
         return 1
+    } catch (e: Exception) {
+        if (unknownTrialHistory) err.println(TRIAL_CHECK_FAILED_PREFIX)
+        throw e
     }
 
     // stderr, não stdout: o .bat copia o stdout inteiro para a área de transferência.
+    if (unknownTrialHistory) {
+        err.println(TRIAL_CHECK_FAILED_MESSAGE)
+    }
     repeatedTrial?.let { history ->
         val last = BR_DATE.format(history.latestIssuedAt.atZone(ActivationIssuer.BUSINESS_ZONE))
         err.println(
