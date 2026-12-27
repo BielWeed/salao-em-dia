@@ -30,7 +30,7 @@ class WhatsAppSanitizacao0595Test {
         assertEquals("Corte\u00A0\u00A0VIP", sanitizeMenuInline("Corte\u00A0\u00A0VIP"))
         assertEquals("Família $family", sanitizeMenuInline("\u202EFamília\u202C $family\u200B"))
         assertEquals("", sanitizeMenuInline("${allRemovedMarks}*_~`\r\n\t\u0085\u2028\u2029   "))
-        assertEquals("\u00A0", sanitizeMenuInline("\u00A0"))
+        assertEquals("", sanitizeMenuInline("\u00A0"))
     }
 
     @Test
@@ -69,7 +69,7 @@ class WhatsAppSanitizacao0595Test {
             sanitizeInlineTemplateValue("\u00AD\u061C\u2060\u2063\u202E*Ana*\u0085\u2028\u2029_Silva_ ~`$family`~"),
         )
         assertEquals("Ana\u00A0\u00A0Silva", sanitizeInlineTemplateValue("Ana\u00A0\u00A0Silva"))
-        assertEquals("\u00A0", sanitizeInlineTemplateValue("\u00A0", "Fallback"))
+        assertEquals("Fallback", sanitizeInlineTemplateValue("\u00A0", "Fallback"))
         assertEquals("Serviço", sanitizeInlineTemplateValue("\u202E\u00AD\u061C\u2060\u2063*_~`\u0085\u2028\u2029", "*Serviço*"))
         assertEquals("*Corte VIP*", whatsappBold("\u202E_~`Corte *VIP*`~_\u202C", "Serviço"))
         assertEquals("*Família $family*", whatsappBold("Família $family", "Serviço"))
