@@ -5,7 +5,8 @@ O histórico anterior continua no git (`git log -- PROXIMO-PASSO.md`).
 
 ## Como o produto funciona agora (ativação offline, sem servidor)
 
-- O salão compra **uma vez**. Não existe login, mensalidade nem servidor.
+- Não existe login nem servidor. O salão ativa o aparelho com um código (licença definitiva de
+  compra única ou plano pago de 1, 3 ou 6 meses, além do teste grátis).
 - O app abre direto na agenda. O **robô do WhatsApp** só liga depois que o app é **ativado**.
 - Ativar = o salão manda o **código do aparelho** para você, e você devolve um **código de
   ativação**. Esse código só funciona **naquele celular** — o código de venda permanente vale para

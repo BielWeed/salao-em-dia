@@ -65,7 +65,13 @@ switch ($Task) {
   'build' { Invoke-Gradle @(':android-app:assembleDebug') }
   'test' { Invoke-Gradle @(':licensing-core:test',':license-tool:test','testDebugUnitTest'); Invoke-ContractsTests }
   'lint' { Invoke-Gradle @('lintDebug') }
-  'apk' { Invoke-Gradle @(':android-app:assembleDebug'); Get-ChildItem -LiteralPath $Android -Recurse -Filter '*.apk' | Select-Object -Expand FullName }
+  'apk' {
+    Invoke-Gradle @(':android-app:assembleDebug')
+    $debugApkDir = Join-Path $Android 'build\outputs\apk\debug'
+    if (Test-Path -LiteralPath $debugApkDir) {
+      Get-ChildItem -LiteralPath $debugApkDir -Filter '*.apk' -File | Select-Object -Expand FullName
+    }
+  }
   'install' { Invoke-Gradle @(':android-app:installDebug') }
   'check' { Invoke-Gradle @(':licensing-core:test',':license-tool:test','testDebugUnitTest','lintDebug',':android-app:assembleDebug'); Invoke-ContractsTests }
   'clean' {

@@ -250,12 +250,12 @@ class TrialLicenseTest {
     }
 
     @Test
-    fun cli_gerarDiasWithoutTesteStaysRefusedWithTheOldMessage() {
+    fun cli_gerarDiasWithoutTesteRequiresTesteMessage() {
         val dir = newVault("cofre-dias-sem-teste")
         val run = cli(dir, "gerar", "--dias", "3", DeviceCode.format(deviceA))
         assertEquals(1, run.code)
         assertEquals("", run.out)
-        assertEquals("Opções de manifesto não se aplicam ao comando gerar.", run.err.trim())
+        assertEquals("A opção --dias no comando gerar só pode ser usada junto com --teste.", run.err.trim())
         assertFalse(File(dir, KeyVault.REGISTER_FILE).exists())
     }
 
