@@ -93,13 +93,17 @@ internal fun isValidClientPhone(raw: String): Boolean {
     return mainDigits.length in MIN_PHONE_DIGITS..MAX_PHONE_DIGITS
 }
 
-/** Texto de erro do campo Telefone: com +55 ou 0055 sem DDD, diz o que falta em vez de falar em quantidade de dígitos. */
+/** Texto de erro do campo Telefone: com +55 ou 0055, distingue falta de DDD e excesso de dígitos do erro geral. */
 internal fun clientPhoneErrorText(raw: String): String {
     val trimmed = raw.trim()
     val main = trimForComparison(trimmed)
     val mainDigits = digitsOnly(main)
     val semErroDeTexto = trimmed.length <= MAX_PHONE_LENGTH && trimmed.none { it.isLetter() }
     return when {
+        semErroDeTexto && startsWithExplicitBrazilDdi(main, mainDigits) && hasExplicitBrazilDdiExcessDigits(mainDigits.drop(2)) ->
+            "Com +55, há dígitos a mais: por exemplo +55 34 99999-9999."
+        semErroDeTexto && startsWithDoubleZeroBrazilDdi(main, mainDigits) && hasExplicitBrazilDdiExcessDigits(mainDigits.drop(4)) ->
+            "Com 0055, há dígitos a mais: por exemplo 0055 34 99999-9999."
         semErroDeTexto && startsWithExplicitBrazilDdi(main, mainDigits) && !hasValidExplicitBrazilDdiDigits(mainDigits) ->
             "Com +55, coloque o DDD: por exemplo +55 34 99999-9999."
         semErroDeTexto && startsWithDoubleZeroBrazilDdi(main, mainDigits) && !hasValidDoubleZeroBrazilDdiDigits(mainDigits) ->
@@ -175,6 +179,13 @@ private fun hasValidExplicitBrazilDdiDigits(digits: String): Boolean = when {
     digits.length in 12..13 && isBrazilianDdd(digits, startIndex = 2) -> true
     digits.length in 13..14 && digits.startsWith("550") && isBrazilianDdd(digits, startIndex = 3) -> true
     else -> false
+}
+
+private fun hasExplicitBrazilDdiExcessDigits(digitsAfter55: String): Boolean = when {
+    digitsAfter55.startsWith("0") ->
+        digitsAfter55.length > 12 && isBrazilianDdd(digitsAfter55, startIndex = 1)
+    else ->
+        digitsAfter55.length > 11 && isBrazilianDdd(digitsAfter55, startIndex = 0)
 }
 
 private fun stripComparisonBrazilDdi(

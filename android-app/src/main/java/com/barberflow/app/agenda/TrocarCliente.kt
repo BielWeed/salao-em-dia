@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,7 +38,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +76,7 @@ import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.flow.first
 
 internal const val CHANGE_CLIENT_SEARCH_THRESHOLD = 8
 
@@ -184,8 +188,32 @@ internal fun TrocarClienteStep(
     val hasOtherClient = remember(clients, currentClientId) { clients.any { it.id != currentClientId } }
     val cardBackgroundColor = MaterialTheme.colorScheme.surface
     val cardBorderColor = MaterialTheme.colorScheme.outlineVariant
+    val listState = rememberLazyListState()
+    val errorItemIndex = if (showSearch) 5 else 4
+    LaunchedEffect(errorMessage, errorItemIndex) {
+        if (errorMessage.isNullOrBlank()) return@LaunchedEffect
+        if (listState.firstVisibleItemIndex > errorItemIndex) {
+            listState.scrollToItem(errorItemIndex)
+            return@LaunchedEffect
+        }
+        val info = snapshotFlow { listState.layoutInfo }.first { layout ->
+            if (layout.visibleItemsInfo.isEmpty()) return@first false
+            val lastIndex = layout.visibleItemsInfo.last().index
+            if (lastIndex < errorItemIndex) return@first true
+            layout.visibleItemsInfo.any { it.key == "error" } ||
+                layout.visibleItemsInfo.firstOrNull { it.index == errorItemIndex } == null
+        }
+        val errorItem = info.visibleItemsInfo.firstOrNull { it.key == "error" }
+        val fullyVisible = errorItem != null &&
+            errorItem.offset >= info.viewportStartOffset &&
+            errorItem.offset + errorItem.size <= info.viewportEndOffset
+        if (!fullyVisible) {
+            listState.scrollToItem(errorItemIndex)
+        }
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxWidth()
             .ladosLivres()
