@@ -1,5 +1,8 @@
 package com.barberflow.app.messaging
 
+import android.Manifest
+import android.app.Application
+import android.app.NotificationManager
 import android.content.Context
 import android.util.Log
 import androidx.test.core.app.ApplicationProvider
@@ -28,6 +31,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 
@@ -62,6 +66,7 @@ class DispatcherLgpd0596Test {
         blindPrefs.edit().clear().commit()
         updatePrefs.edit().clear().commit()
         BlindWindowNotice(context).clear()
+        shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         UpdateRuntime.resetForTest()
         UpdateBackgroundCheck.resetForTest()
     }
@@ -71,6 +76,7 @@ class DispatcherLgpd0596Test {
         UpdateRuntime.resetForTest()
         UpdateBackgroundCheck.resetForTest()
         BlindWindowNotice(context).clear()
+        context.getSystemService(NotificationManager::class.java).deleteNotificationChannel(BlindWindowNotice.CHANNEL_ID)
         FileDispatcherCacheStore.clear(context)
         safetyPrefs.edit().clear().commit()
         blindPrefs.edit().clear().commit()
@@ -209,6 +215,8 @@ class DispatcherLgpd0596Test {
 
         val store = FileDispatcherCacheStore.forContext(context)
         cacheFile.parentFile?.mkdirs()
+        // Garante chave efêmera criada no sandbox isolado antes de validar falha real de tag GCM (AEADBadTagException).
+        assertTrue(store.write(sampleSnapshot(), store.currentClearEpoch()))
 
         // Ciphertext do MessagingSettings no dispatcher_cache.v1 precisa falhar na tag GCM.
         ShadowLog.clear()
