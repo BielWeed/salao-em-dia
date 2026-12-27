@@ -95,10 +95,7 @@ object KeepAlive {
     internal fun recordForegroundSuccess(context: Context) {
         val app = context.applicationContext
         synchronized(startStopLock) {
-            val watchState = RobotWatchState(app)
-            watchState.clearKeepAliveFailure()
-            watchState.keepAliveStartRefused = false
-            watchState.keepAlivePermanentFailure = false
+            RobotWatchState(app).recordKeepAliveForegroundSuccess()
         }
     }
 
@@ -117,21 +114,21 @@ object KeepAlive {
             if (markRefused) {
                 lastForegroundRefusedSequence = startSequence.get()
             }
-            val watchState = RobotWatchState(app)
-            watchState.recordKeepAliveFailure(reason)
-            if (permanentFailure) {
-                watchState.keepAlivePermanentFailure = true
-                watchState.keepAliveStartRefused = false
-            } else if (markRefused) {
+            val startRefused = if (!permanentFailure && markRefused) {
                 val settings = MessagingSettings(app)
                 // Lê o estado sem `operationalLock` para não aninhar `startStopLock -> operationalLock -> BLIND_LOCK`
                 // nem disparar liberação horária com `.commit()` na thread principal; lê o limite da hora antes de
                 // `pausedAsStored` para não perder uma expiração concorrente.
                 val hourlyPause = settings.pausedOnlyForHourlyLimitAsStored
-                watchState.keepAliveStartRefused =
-                    enabled() && settings.operationalEnabled &&
-                    (!settings.pausedAsStored || hourlyPause)
+                enabled() && settings.operationalEnabled && (!settings.pausedAsStored || hourlyPause)
+            } else {
+                null
             }
+            RobotWatchState(app).recordKeepAliveForegroundRefusal(
+                reason = reason,
+                permanentFailure = permanentFailure,
+                startRefused = startRefused,
+            )
         }
     }
 
@@ -143,9 +140,10 @@ object KeepAlive {
         val app = context.applicationContext
         synchronized(startStopLock) {
             if (!MessagingSettings(app).operationalEnabled) return
-            val watchState = RobotWatchState(app)
-            watchState.keepAliveStoppedForUnconfirmedClock = unconfirmedClock
-            watchState.keepAliveStoppedForLicense = true
+            RobotWatchState(app).setKeepAliveLicenseState(
+                stoppedForLicense = true,
+                stoppedForUnconfirmedClock = unconfirmedClock,
+            )
         }
     }
 
@@ -161,10 +159,7 @@ object KeepAlive {
         var recordedFailureKind: String? = null
         val failure: Exception? = synchronized(startStopLock) {
             if (!enabled()) {
-                RobotWatchState(app).apply {
-                    keepAliveStartRefused = false
-                    keepAlivePermanentFailure = false
-                }
+                RobotWatchState(app).clearKeepAliveRetryFlags()
                 return false
             }
             if (!MessagingSettings(app).operationalEnabled) {
@@ -191,14 +186,13 @@ object KeepAlive {
                 val settings = MessagingSettings(app)
                 val watchState = RobotWatchState(app)
                 val failureKind = error.javaClass.simpleName.ifBlank { "Exception" }
-                if (watchState.recordKeepAliveFailure(failureKind)) {
-                    recordedFailureKind = failureKind
-                }
                 // Lê sem `operationalLock` nem liberação horária com `.commit()` na thread principal; lê o limite da hora
                 // antes de `pausedAsStored` para não perder uma expiração concorrente.
                 val hourlyPause = settings.pausedOnlyForHourlyLimitAsStored
-                watchState.keepAliveStartRefused =
-                    settings.operationalEnabled && (!settings.pausedAsStored || hourlyPause)
+                val startRefused = settings.operationalEnabled && (!settings.pausedAsStored || hourlyPause)
+                if (watchState.recordKeepAliveStartFailure(failureKind, startRefused)) {
+                    recordedFailureKind = failureKind
+                }
                 error
             }
         }
@@ -253,23 +247,26 @@ object KeepAlive {
         synchronized(reconcileLock) {
             if (!enabled()) {
                 synchronized(startStopLock) {
-                    watchState.keepAliveStartRefused = false
-                    watchState.keepAlivePermanentFailure = false
+                    watchState.clearKeepAliveRetryFlags()
                 }
                 if (!settings.operationalEnabled) return
                 when (readRobotLicenseStatus(app)) {
                     RobotLicenseRead.VALID -> {
                         RobotAlerts(app).clearActivationAlert()
                         synchronized(startStopLock) {
-                            watchState.keepAliveStoppedForUnconfirmedClock = false
-                            watchState.keepAliveStoppedForLicense = false
+                            watchState.setKeepAliveLicenseState(
+                                stoppedForLicense = false,
+                                stoppedForUnconfirmedClock = false,
+                            )
                         }
                     }
                     RobotLicenseRead.INVALID -> {
                         val unconfirmedClock = RobotWatchdog.expiredByUnconfirmedClock(app)
                         synchronized(startStopLock) {
-                            watchState.keepAliveStoppedForUnconfirmedClock = unconfirmedClock
-                            watchState.keepAliveStoppedForLicense = true
+                            watchState.setKeepAliveLicenseState(
+                                stoppedForLicense = true,
+                                stoppedForUnconfirmedClock = unconfirmedClock,
+                            )
                         }
                     }
                     RobotLicenseRead.UNREADABLE -> Unit
@@ -278,9 +275,7 @@ object KeepAlive {
             }
             if (!settings.operationalEnabled) {
                 synchronized(startStopLock) {
-                    watchState.keepAliveStartRefused = false
-                    watchState.keepAliveStoppedForUnconfirmedClock = false
-                    watchState.keepAliveStoppedForLicense = false
+                    watchState.clearKeepAliveFlags(clearPermanentFailure = false)
                     stop(app)
                 }
                 return
@@ -297,37 +292,35 @@ object KeepAlive {
             // Fase 2: decisão final e transição sob startStopLock (reentrante para start/stop na mesma thread).
             synchronized(startStopLock) {
                 if (!enabled()) {
-                    watchState.keepAliveStartRefused = false
-                    watchState.keepAlivePermanentFailure = false
+                    watchState.clearKeepAliveRetryFlags()
                     return
                 }
                 if (!settings.operationalEnabled) {
-                    watchState.keepAliveStartRefused = false
-                    watchState.keepAliveStoppedForUnconfirmedClock = false
-                    watchState.keepAliveStoppedForLicense = false
+                    watchState.clearKeepAliveFlags(clearPermanentFailure = false)
                     stop(app)
                     return
                 }
                 val hourlyPause = settings.pausedOnlyForHourlyLimitAsStored
                 val shouldRun = !settings.pausedAsStored || hourlyPause
-                if (!shouldRun) {
-                    watchState.keepAliveStartRefused = false
-                }
+                val snapshot = watchState.keepAliveSnapshot()
                 when (licenseStatus) {
                     RobotLicenseRead.VALID -> {
                         // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca (RoboLigadoService), não a apaga.
-                        watchState.keepAliveStoppedForUnconfirmedClock = false
-                        watchState.keepAliveStoppedForLicense = false
-                        if (shouldRun && !watchState.keepAlivePermanentFailure) {
+                        val willStart = shouldRun && !snapshot.permanentFailure
+                        watchState.setKeepAliveLicenseState(
+                            stoppedForLicense = false,
+                            stoppedForUnconfirmedClock = false,
+                            startRefused = if (!willStart) false else null,
+                        )
+                        if (willStart) {
                             start(app)
-                        } else {
-                            watchState.keepAliveStartRefused = false
-                            if (!shouldRun) stop(app)
+                        } else if (!shouldRun) {
+                            stop(app)
                         }
                     }
                     RobotLicenseRead.UNREADABLE -> {
                         // Erro passageiro de leitura: não limpa keepAliveStoppedForLicense nem religa um serviço parado por licença.
-                        if (watchState.keepAliveStoppedForLicense || !shouldRun || watchState.keepAlivePermanentFailure) {
+                        if (snapshot.stoppedForLicense || !shouldRun || snapshot.permanentFailure) {
                             watchState.keepAliveStartRefused = false
                             if (!shouldRun) stop(app)
                         } else {
@@ -335,9 +328,11 @@ object KeepAlive {
                         }
                     }
                     RobotLicenseRead.INVALID -> {
-                        watchState.keepAliveStartRefused = false
-                        watchState.keepAliveStoppedForUnconfirmedClock = unconfirmedClock
-                        watchState.keepAliveStoppedForLicense = true
+                        watchState.setKeepAliveLicenseState(
+                            stoppedForLicense = true,
+                            stoppedForUnconfirmedClock = unconfirmedClock,
+                            startRefused = false,
+                        )
                         stop(app)
                     }
                 }
@@ -421,12 +416,7 @@ internal fun stopRobotExtras(context: Context) {
     val app = context.applicationContext
     try {
         RobotAlerts(app).clear()
-        RobotWatchState(app).apply {
-            keepAliveStoppedForUnconfirmedClock = false
-            keepAliveStoppedForLicense = false
-            keepAliveStartRefused = false
-            keepAlivePermanentFailure = false
-        }
+        RobotWatchState(app).clearKeepAliveFlags(clearPermanentFailure = true)
     } catch (error: RuntimeException) {
         Log.w("KeepAlive", "não consegui limpar o aviso: ${error.javaClass.simpleName}")
     }

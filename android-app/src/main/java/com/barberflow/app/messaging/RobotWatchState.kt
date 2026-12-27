@@ -1,6 +1,7 @@
 package com.barberflow.app.messaging
 
 import android.content.Context
+import android.os.Looper
 
 /**
  * O que o vigia, o aviso e o contador de "parou sem avisar" precisam lembrar entre execuções (o processo pode morrer
@@ -16,8 +17,21 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
 
     /** O ouvinte estava conectado da última vez que alguém soube dele. Só `onListenerConnected` liga e só `onListenerDisconnected`/`onDestroy` desligam. */
     var lastKnownConnected: Boolean
-        get() = preferences.getBoolean(KEY_LAST_CONNECTED, false)
-        set(value) = preferences.edit().putBoolean(KEY_LAST_CONNECTED, value).apply()
+        get() = synchronized(LAST_CONNECTED_LOCK) { preferences.getBoolean(KEY_LAST_CONNECTED, false) }
+        set(value) {
+            setLastKnownConnected(value, commit = false)
+        }
+
+    /** Grava [lastKnownConnected] sob [LAST_CONNECTED_LOCK], usando `commit()` quando solicitado (fora da Main thread ou em encerramento). */
+    fun setLastKnownConnected(value: Boolean, commit: Boolean): Boolean = synchronized(LAST_CONNECTED_LOCK) {
+        val editor = preferences.edit().putBoolean(KEY_LAST_CONNECTED, value)
+        if (commit) {
+            editor.commit()
+        } else {
+            editor.apply()
+            true
+        }
+    }
 
     /** Quantas execuções seguidas do vigia encontraram o ouvinte desconectado (já com a permissão concedida). */
     var disconnectedStrikes: Int
@@ -61,18 +75,30 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
 
     /** Hora de relógio da próxima execução do vigia, para a abertura do app não empurrar o alarme para a frente toda vez. */
     var nextTickAt: Long
-        get() = preferences.getLong(KEY_NEXT_TICK, 0L)
-        set(value) = preferences.edit().putLong(KEY_NEXT_TICK, value).apply()
+        get() = synchronized(NEXT_TICK_LOCK) { preferences.getLong(KEY_NEXT_TICK, 0L) }
+        set(value) = synchronized(NEXT_TICK_LOCK) {
+            preferences.edit().putLong(KEY_NEXT_TICK, value).apply()
+        }
 
     /**
      * O mesmo instante de [nextTickAt] contado desde que o celular ligou, como o próprio alarme: serve para marcá-lo de novo na
      * mesma hora, sem que um acerto do relógio adiante ou atrase a rodada. Só vale enquanto [nextTickAt] não é zero.
      */
-    val nextTickElapsed: Long get() = preferences.getLong(KEY_NEXT_TICK_ELAPSED, 0L)
+    val nextTickElapsed: Long
+        get() = synchronized(NEXT_TICK_LOCK) { preferences.getLong(KEY_NEXT_TICK_ELAPSED, 0L) }
+
+    /** Leitura coerente de [nextTickAt] e [nextTickElapsed] sob [NEXT_TICK_LOCK]. */
+    fun nextTick(): NextTick = synchronized(NEXT_TICK_LOCK) {
+        NextTick(
+            at = preferences.getLong(KEY_NEXT_TICK, 0L),
+            elapsed = preferences.getLong(KEY_NEXT_TICK_ELAPSED, 0L),
+        )
+    }
 
     /** Grava a próxima execução nas duas contagens de uma vez. */
-    fun recordNextTick(at: Long, elapsed: Long) =
+    fun recordNextTick(at: Long, elapsed: Long) = synchronized(NEXT_TICK_LOCK) {
         preferences.edit().putLong(KEY_NEXT_TICK, at).putLong(KEY_NEXT_TICK_ELAPSED, elapsed).apply()
+    }
 
     /** Quantas vezes o app já pediu a permissão de notificação (o Android para de perguntar depois de dois "não"). */
     var permissionRequests: Int
@@ -81,8 +107,8 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
 
     /** Qual aviso está na tela agora (para tocar uma vez só por parada). `null` = nenhum. */
     var activeAlertKind: String?
-        get() = preferences.getString(KEY_ACTIVE_KIND, null)
-        set(value) {
+        get() = synchronized(ALERT_LOCK) { preferences.getString(KEY_ACTIVE_KIND, null) }
+        set(value) = synchronized(ALERT_LOCK) {
             val editor = preferences.edit()
             if (value == null) editor.remove(KEY_ACTIVE_KIND) else editor.putString(KEY_ACTIVE_KIND, value)
             editor.apply()
@@ -90,13 +116,43 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
 
     /** Para a pausa da hora: a hora de volta que o aviso ativo anunciou (uma pausa nova com outra hora é outro aviso). */
     var activeAlertResumeAt: Long
-        get() = preferences.getLong(KEY_ACTIVE_RESUME_AT, 0L)
-        set(value) = preferences.edit().putLong(KEY_ACTIVE_RESUME_AT, value).apply()
+        get() = synchronized(ALERT_LOCK) { preferences.getLong(KEY_ACTIVE_RESUME_AT, 0L) }
+        set(value) = synchronized(ALERT_LOCK) {
+            preferences.edit().putLong(KEY_ACTIVE_RESUME_AT, value).apply()
+        }
 
     /** Quando foi o último aviso COM som (a guarda de 30 minutos). */
     var lastSoundAt: Long
-        get() = preferences.getLong(KEY_LAST_SOUND_AT, 0L)
-        set(value) = preferences.edit().putLong(KEY_LAST_SOUND_AT, value).apply()
+        get() = synchronized(ALERT_LOCK) { preferences.getLong(KEY_LAST_SOUND_AT, 0L) }
+        set(value) = synchronized(ALERT_LOCK) {
+            preferences.edit().putLong(KEY_LAST_SOUND_AT, value).apply()
+        }
+
+    /** Leitura coerente do aviso ativo e da guarda de som sob [ALERT_LOCK]. */
+    fun activeAlertSnapshot(): ActiveAlertSnapshot = synchronized(ALERT_LOCK) {
+        ActiveAlertSnapshot(
+            kind = preferences.getString(KEY_ACTIVE_KIND, null),
+            resumeAt = preferences.getLong(KEY_ACTIVE_RESUME_AT, 0L),
+            lastSoundAt = preferences.getLong(KEY_LAST_SOUND_AT, 0L),
+        )
+    }
+
+    /** Grava o aviso ativo (e, se [soundAt] não for nulo, a guarda de som) em um único `edit().apply()` sob [ALERT_LOCK]. */
+    fun recordActiveAlert(kind: String, resumeAt: Long, soundAt: Long? = null) = synchronized(ALERT_LOCK) {
+        val editor = preferences.edit()
+            .putString(KEY_ACTIVE_KIND, kind)
+            .putLong(KEY_ACTIVE_RESUME_AT, resumeAt)
+        if (soundAt != null) editor.putLong(KEY_LAST_SOUND_AT, soundAt)
+        editor.apply()
+    }
+
+    /** Limpa o aviso ativo em um único `edit().apply()` sob [ALERT_LOCK], preservando [lastSoundAt]. */
+    fun clearActiveAlert() = synchronized(ALERT_LOCK) {
+        preferences.edit()
+            .remove(KEY_ACTIVE_KIND)
+            .putLong(KEY_ACTIVE_RESUME_AT, 0L)
+            .apply()
+    }
 
     var lastVersionCode: Int
         get() = preferences.getInt(KEY_VERSION_CODE, -1)
@@ -126,55 +182,222 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
 
     /** Por que o Android recusou o modo "robô ligado" da última vez (a próxima abertura do app tenta de novo). */
     val keepAliveFailure: String?
-        get() = preferences.getString(KEY_FGS_FAILURE, null)
+        get() = synchronized(KEEP_ALIVE_LOCK) { preferences.getString(KEY_FGS_FAILURE, null) }
 
-    val keepAliveFailureAt: Long get() = preferences.getLong(KEY_FGS_FAILURE_AT, 0L)
+    val keepAliveFailureAt: Long
+        get() = synchronized(KEEP_ALIVE_LOCK) { preferences.getLong(KEY_FGS_FAILURE_AT, 0L) }
+
+    /** Leitura coerente de todo o estado do modo "robô ligado" sob [KEEP_ALIVE_LOCK]. */
+    fun keepAliveSnapshot(): KeepAliveSnapshot = synchronized(KEEP_ALIVE_LOCK) {
+        KeepAliveSnapshot(
+            failure = preferences.getString(KEY_FGS_FAILURE, null),
+            failureAt = preferences.getLong(KEY_FGS_FAILURE_AT, 0L),
+            stoppedForLicense = preferences.getBoolean(KEY_STOPPED_FOR_LICENSE, false),
+            stoppedForUnconfirmedClock = preferences.getBoolean(KEY_STOPPED_FOR_UNCONFIRMED_CLOCK, false),
+            startRefused = preferences.getBoolean(KEY_START_REFUSED, false),
+            permanentFailure = preferences.getBoolean(KEY_PERMANENT_FAILURE, false),
+        )
+    }
 
     /** Grava o motivo da recusa em uma única escrita; se o mesmo motivo já está gravado, evita escrita repetida. */
-    fun recordKeepAliveFailure(reason: String): Boolean {
+    fun recordKeepAliveFailure(reason: String): Boolean = synchronized(KEEP_ALIVE_LOCK) {
         val truncated = reason.take(MAX_REASON)
-        if (keepAliveFailure == truncated && keepAliveFailureAt > 0L) return false
+        if (preferences.getString(KEY_FGS_FAILURE, null) == truncated &&
+            preferences.getLong(KEY_FGS_FAILURE_AT, 0L) > 0L
+        ) {
+            return@synchronized false
+        }
         preferences.edit()
             .putString(KEY_FGS_FAILURE, truncated)
             .putLong(KEY_FGS_FAILURE_AT, now())
             .apply()
-        return true
+        true
     }
 
-    fun clearKeepAliveFailure() {
-        if (keepAliveFailure == null && keepAliveFailureAt == 0L) return
+    fun clearKeepAliveFailure() = synchronized(KEEP_ALIVE_LOCK) {
+        if (preferences.getString(KEY_FGS_FAILURE, null) == null &&
+            preferences.getLong(KEY_FGS_FAILURE_AT, 0L) == 0L
+        ) {
+            return@synchronized
+        }
         preferences.edit().remove(KEY_FGS_FAILURE).remove(KEY_FGS_FAILURE_AT).apply()
+    }
+
+    /** Sucesso real de `enterForeground()`: limpa diagnóstico anterior, recusa e falha permanente num único editor. */
+    fun recordKeepAliveForegroundSuccess() {
+        synchronized(KEEP_ALIVE_LOCK) {
+            val editor = preferences.edit()
+            var changed = false
+            if (preferences.contains(KEY_FGS_FAILURE)) {
+                editor.remove(KEY_FGS_FAILURE)
+                changed = true
+            }
+            if (preferences.contains(KEY_FGS_FAILURE_AT)) {
+                editor.remove(KEY_FGS_FAILURE_AT)
+                changed = true
+            }
+            if (preferences.getBoolean(KEY_START_REFUSED, false)) {
+                editor.putBoolean(KEY_START_REFUSED, false)
+                changed = true
+            }
+            if (preferences.getBoolean(KEY_PERMANENT_FAILURE, false)) {
+                editor.putBoolean(KEY_PERMANENT_FAILURE, false)
+                changed = true
+            }
+            if (changed) editor.apply()
+        }
+    }
+
+    /** Recusa de `startForeground` em um único editor; em falha permanente sempre limpa [keepAliveStartRefused]. */
+    fun recordKeepAliveForegroundRefusal(
+        reason: String,
+        permanentFailure: Boolean = false,
+        startRefused: Boolean? = null,
+    ) {
+        synchronized(KEEP_ALIVE_LOCK) {
+            val editor = preferences.edit()
+            var changed = false
+            val truncated = reason.take(MAX_REASON)
+            if (preferences.getString(KEY_FGS_FAILURE, null) != truncated ||
+                preferences.getLong(KEY_FGS_FAILURE_AT, 0L) <= 0L
+            ) {
+                editor.putString(KEY_FGS_FAILURE, truncated).putLong(KEY_FGS_FAILURE_AT, now())
+                changed = true
+            }
+            if (permanentFailure) {
+                if (!preferences.getBoolean(KEY_PERMANENT_FAILURE, false)) {
+                    editor.putBoolean(KEY_PERMANENT_FAILURE, true)
+                    changed = true
+                }
+                if (preferences.getBoolean(KEY_START_REFUSED, false)) {
+                    editor.putBoolean(KEY_START_REFUSED, false)
+                    changed = true
+                }
+            } else if (startRefused != null && preferences.getBoolean(KEY_START_REFUSED, false) != startRefused) {
+                editor.putBoolean(KEY_START_REFUSED, startRefused)
+                changed = true
+            }
+            if (changed) editor.apply()
+        }
+    }
+
+    /** Recusa de `startForegroundService` em um único editor; devolve `true` se gravou um motivo novo. */
+    fun recordKeepAliveStartFailure(reason: String, startRefused: Boolean): Boolean = synchronized(KEEP_ALIVE_LOCK) {
+        val editor = preferences.edit()
+        var failureRecorded = false
+        var changed = false
+        val truncated = reason.take(MAX_REASON)
+        if (preferences.getString(KEY_FGS_FAILURE, null) != truncated ||
+            preferences.getLong(KEY_FGS_FAILURE_AT, 0L) <= 0L
+        ) {
+            editor.putString(KEY_FGS_FAILURE, truncated).putLong(KEY_FGS_FAILURE_AT, now())
+            failureRecorded = true
+            changed = true
+        }
+        if (preferences.getBoolean(KEY_START_REFUSED, false) != startRefused) {
+            editor.putBoolean(KEY_START_REFUSED, startRefused)
+            changed = true
+        }
+        if (changed) editor.apply()
+        failureRecorded
+    }
+
+    /** Atualiza atomicamente as marcas de licença do modo "robô ligado" (e opcionalmente [keepAliveStartRefused]). */
+    fun setKeepAliveLicenseState(
+        stoppedForLicense: Boolean,
+        stoppedForUnconfirmedClock: Boolean,
+        startRefused: Boolean? = null,
+    ) {
+        synchronized(KEEP_ALIVE_LOCK) {
+            val editor = preferences.edit()
+            var changed = false
+            if (preferences.getBoolean(KEY_STOPPED_FOR_LICENSE, false) != stoppedForLicense) {
+                editor.putBoolean(KEY_STOPPED_FOR_LICENSE, stoppedForLicense)
+                changed = true
+            }
+            if (preferences.getBoolean(KEY_STOPPED_FOR_UNCONFIRMED_CLOCK, false) != stoppedForUnconfirmedClock) {
+                editor.putBoolean(KEY_STOPPED_FOR_UNCONFIRMED_CLOCK, stoppedForUnconfirmedClock)
+                changed = true
+            }
+            if (startRefused != null && preferences.getBoolean(KEY_START_REFUSED, false) != startRefused) {
+                editor.putBoolean(KEY_START_REFUSED, startRefused)
+                changed = true
+            }
+            if (changed) editor.apply()
+        }
+    }
+
+    /** Limpa as marcas do modo "robô ligado" em um único editor (mantendo ou limpando [keepAlivePermanentFailure]). */
+    fun clearKeepAliveFlags(clearPermanentFailure: Boolean = true) {
+        synchronized(KEEP_ALIVE_LOCK) {
+            val editor = preferences.edit()
+            var changed = false
+            if (preferences.getBoolean(KEY_STOPPED_FOR_LICENSE, false)) {
+                editor.putBoolean(KEY_STOPPED_FOR_LICENSE, false)
+                changed = true
+            }
+            if (preferences.getBoolean(KEY_STOPPED_FOR_UNCONFIRMED_CLOCK, false)) {
+                editor.putBoolean(KEY_STOPPED_FOR_UNCONFIRMED_CLOCK, false)
+                changed = true
+            }
+            if (preferences.getBoolean(KEY_START_REFUSED, false)) {
+                editor.putBoolean(KEY_START_REFUSED, false)
+                changed = true
+            }
+            if (clearPermanentFailure && preferences.getBoolean(KEY_PERMANENT_FAILURE, false)) {
+                editor.putBoolean(KEY_PERMANENT_FAILURE, false)
+                changed = true
+            }
+            if (changed) editor.apply()
+        }
+    }
+
+    /** Limpa apenas [keepAliveStartRefused] e [keepAlivePermanentFailure] (quando `KeepAlive` está desativado). */
+    fun clearKeepAliveRetryFlags() {
+        synchronized(KEEP_ALIVE_LOCK) {
+            val editor = preferences.edit()
+            var changed = false
+            if (preferences.getBoolean(KEY_START_REFUSED, false)) {
+                editor.putBoolean(KEY_START_REFUSED, false)
+                changed = true
+            }
+            if (preferences.getBoolean(KEY_PERMANENT_FAILURE, false)) {
+                editor.putBoolean(KEY_PERMANENT_FAILURE, false)
+                changed = true
+            }
+            if (changed) editor.apply()
+        }
     }
 
     /** O modo "robô ligado" parou por falta de licença (só licença: permite rodar o vigia e religá-lo ao corrigir a data, mesmo sem aviso na bandeja). */
     var keepAliveStoppedForLicense: Boolean
-        get() = preferences.getBoolean(KEY_STOPPED_FOR_LICENSE, false)
-        set(value) {
-            if (keepAliveStoppedForLicense == value) return
+        get() = synchronized(KEEP_ALIVE_LOCK) { preferences.getBoolean(KEY_STOPPED_FOR_LICENSE, false) }
+        set(value) = synchronized(KEEP_ALIVE_LOCK) {
+            if (preferences.getBoolean(KEY_STOPPED_FOR_LICENSE, false) == value) return@synchronized
             preferences.edit().putBoolean(KEY_STOPPED_FOR_LICENSE, value).apply()
         }
 
     /** O vencimento que ligou [keepAliveStoppedForLicense] veio só de data do celular ainda não confirmada (o vigia segue armado sem ler a ativação sob `alarmLock`). */
     var keepAliveStoppedForUnconfirmedClock: Boolean
-        get() = preferences.getBoolean(KEY_STOPPED_FOR_UNCONFIRMED_CLOCK, false)
-        set(value) {
-            if (keepAliveStoppedForUnconfirmedClock == value) return
+        get() = synchronized(KEEP_ALIVE_LOCK) { preferences.getBoolean(KEY_STOPPED_FOR_UNCONFIRMED_CLOCK, false) }
+        set(value) = synchronized(KEEP_ALIVE_LOCK) {
+            if (preferences.getBoolean(KEY_STOPPED_FOR_UNCONFIRMED_CLOCK, false) == value) return@synchronized
             preferences.edit().putBoolean(KEY_STOPPED_FOR_UNCONFIRMED_CLOCK, value).apply()
         }
 
     /** O Android recusou ligar o modo "robô ligado" (ex.: segundo plano no reinício): o vigia e a mudança de hora tentam de novo até um início ser aceito. */
     var keepAliveStartRefused: Boolean
-        get() = preferences.getBoolean(KEY_START_REFUSED, false)
-        set(value) {
-            if (keepAliveStartRefused == value) return
+        get() = synchronized(KEEP_ALIVE_LOCK) { preferences.getBoolean(KEY_START_REFUSED, false) }
+        set(value) = synchronized(KEEP_ALIVE_LOCK) {
+            if (preferences.getBoolean(KEY_START_REFUSED, false) == value) return@synchronized
             preferences.edit().putBoolean(KEY_START_REFUSED, value).apply()
         }
 
     /** Falha permanente em `startForeground` (`canRetry = false`): o vigia não reinicia em loop até atualização, desativação, limpeza ou sucesso real. */
     var keepAlivePermanentFailure: Boolean
-        get() = preferences.getBoolean(KEY_PERMANENT_FAILURE, false)
-        set(value) {
-            if (keepAlivePermanentFailure == value) return
+        get() = synchronized(KEEP_ALIVE_LOCK) { preferences.getBoolean(KEY_PERMANENT_FAILURE, false) }
+        set(value) = synchronized(KEEP_ALIVE_LOCK) {
+            if (preferences.getBoolean(KEY_PERMANENT_FAILURE, false) == value) return@synchronized
             preferences.edit().putBoolean(KEY_PERMANENT_FAILURE, value).apply()
         }
 
@@ -378,9 +601,12 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         get() = preferences.getLong(KEY_BLIND_MERGE_BARRIER_AT, 0L)
 
     /** Limpa a janela de cegueira (e a barreira de junção) sem apagar `lastAliveAt` nem o histórico de paradas. */
-    fun clearBlindWindow() = synchronized(BLIND_LOCK) {
-        preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L)
-            .putLong(KEY_BLIND_MERGE_BARRIER_AT, 0L).apply()
+    fun clearBlindWindow() {
+        synchronized(BLIND_LOCK) {
+            val editor = preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L)
+                .putLong(KEY_BLIND_MERGE_BARRIER_AT, 0L)
+            if (Looper.myLooper() == Looper.getMainLooper()) editor.apply() else editor.commit()
+        }
     }
 
     /**
@@ -415,6 +641,10 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         val BLIND_LOCK = Any()
         val CUTOFF_LOCK = Any()
         val STRIKES_LOCK = Any()
+        val KEEP_ALIVE_LOCK = Any()
+        val NEXT_TICK_LOCK = Any()
+        val ALERT_LOCK = Any()
+        val LAST_CONNECTED_LOCK = Any()
         const val FILE = "robot_watch"
         const val OWN_SPEECH_CUTOFF_MAX_AGE_MS = OperationalEventAge.OWN_OBSERVABLE_MS + OperationalEventAge.BLIND_ANSWER_LIMIT_MS
         const val MAX_REASON = 300
@@ -450,6 +680,29 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         const val KEY_OWN_SPEECH_CUTOFF_AT = "outbox_cleared_own_cutoff_at"
     }
 }
+
+/** Foto atômica do estado do modo "robô ligado" em `robot_watch`. */
+internal data class KeepAliveSnapshot(
+    val failure: String?,
+    val failureAt: Long,
+    val stoppedForLicense: Boolean,
+    val stoppedForUnconfirmedClock: Boolean,
+    val startRefused: Boolean,
+    val permanentFailure: Boolean,
+)
+
+/** Foto atômica do próximo alarme do vigia (parede + monotônico) em `robot_watch`. */
+internal data class NextTick(
+    val at: Long,
+    val elapsed: Long,
+)
+
+/** Foto atômica do aviso ativo e da guarda de som em `robot_watch`. */
+internal data class ActiveAlertSnapshot(
+    val kind: String?,
+    val resumeAt: Long,
+    val lastSoundAt: Long,
+)
 
 /** O que a reconexão do ouvinte gravou: se abriu uma janela de cegueira e o horário (`lastAliveAt`) que ela usou. */
 internal data class ListenerHeartbeat(val opened: Boolean, val at: Long)

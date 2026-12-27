@@ -2,6 +2,7 @@ package com.barberflow.app.messaging
 
 import android.content.Context
 import android.os.Build
+import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
@@ -272,8 +273,14 @@ class MessagingSettings internal constructor(
             check(editor.commit())
         }
     val listenerConnected: Boolean get() = connected
-    val lastDiagnostic: String get() = preferences.getString("diagnostic", "Nenhum evento") ?: "Nenhum evento"
-    val lastDiagnosticAt: Long get() = preferences.getLong("diagnostic_at", 0)
+    val lastDiagnostic: String
+        get() = synchronized(operationalLock) {
+            preferences.getString("diagnostic", "Nenhum evento") ?: "Nenhum evento"
+        }
+    val lastDiagnosticAt: Long
+        get() = synchronized(operationalLock) {
+            preferences.getLong("diagnostic_at", 0)
+        }
     val dismissedConfirmationWarnings: List<DismissedConfirmationWarning>
         get() = synchronized(operationalLock) { readDismissedConfirmationWarnings() }
     val lastNotificationObservation: String get() = preferences.getString("notification_observation", "Nenhuma notificação individual observada nesta versão.") ?: ""
@@ -287,7 +294,10 @@ class MessagingSettings internal constructor(
     internal fun setListenerConnected(value: Boolean) {
         connected = value
         // A marca "estava conectado" sobrevive a processo morto: e o que o contador "parou sem avisar" le na proxima abertura.
-        RobotWatchState(appContext).lastKnownConnected = value
+        RobotWatchState(appContext).setLastKnownConnected(
+            value,
+            commit = Looper.myLooper() != Looper.getMainLooper(),
+        )
     }
 
     internal fun activeOwnSpeechCutoff(at: Long): Long =
@@ -344,8 +354,10 @@ class MessagingSettings internal constructor(
      * disk (it hung the whole test JVM on CI twice on 16/12/2026). Safety state (claims, pause) still commits.
      */
     internal fun diagnostic(value: String) {
-        if (isPausedForGlobalHourlyLimit() || isPausedForFailures()) return
-        preferences.edit().putString("diagnostic", value).putLong("diagnostic_at", now()).apply()
+        synchronized(operationalLock) {
+            if (isPausedForGlobalHourlyLimit() || isPausedForFailures()) return@synchronized
+            preferences.edit().putString("diagnostic", value).putLong("diagnostic_at", now()).apply()
+        }
     }
 
     internal fun recordDismissedConfirmationWarning(
@@ -450,16 +462,18 @@ class MessagingSettings internal constructor(
     }
 
     internal fun recordResult(result: SendResult) {
-        val failures = if (result == SendResult.Sent) 0 else preferences.getInt("failures", 0) + 1
-        val editor = preferences.edit().putInt("failures", failures)
-        if (failures >= 3) editor.putBoolean("paused", true).remove(KEY_MAINTENANCE_PAUSE)
-        check(editor.commit())
-        diagnostic(when {
-            failures >= 3 -> "Pausado após três falhas; confira permissões e notificações."
-            result == SendResult.Sent -> "Resposta de teste entregue à ação Android; recebimento não confirmado."
-            result is SendResult.Unavailable -> "Evento sem ação de resposta disponível."
-            else -> "Falha ao acionar resposta; não será repetida automaticamente."
-        })
+        synchronized(operationalLock) {
+            val failures = if (result == SendResult.Sent) 0 else preferences.getInt("failures", 0) + 1
+            val editor = preferences.edit().putInt("failures", failures)
+            if (failures >= 3) editor.putBoolean("paused", true).remove(KEY_MAINTENANCE_PAUSE)
+            check(editor.commit())
+            diagnostic(when {
+                failures >= 3 -> "Pausado após três falhas; confira permissões e notificações."
+                result == SendResult.Sent -> "Resposta de teste entregue à ação Android; recebimento não confirmado."
+                result is SendResult.Unavailable -> "Evento sem ação de resposta disponível."
+                else -> "Falha ao acionar resposta; não será repetida automaticamente."
+            })
+        }
     }
 
     fun clearLocalData() = synchronized(operationalLock) { check(preferences.edit().clear().commit()) }

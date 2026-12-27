@@ -119,11 +119,13 @@ internal object RobotWatchdog {
             synchronized(alarmLock) {
                 if (!MessagingSettings(app).operationalEnabled) return
                 val state = RobotWatchState(app)
-                if (state.keepAliveStoppedForLicense && !state.keepAliveStoppedForUnconfirmedClock) return
+                val keepAlive = state.keepAliveSnapshot()
+                if (keepAlive.stoppedForLicense && !keepAlive.stoppedForUnconfirmedClock) return
                 val now = clock()
                 val elapsedNow = elapsedClock()
-                val next = state.nextTickAt
-                val planned = state.nextTickElapsed
+                val nextTick = state.nextTick()
+                val next = nextTick.at
+                val planned = nextTick.elapsed
                 // Carimbo zerado (alarme já disparou ou nunca foi gravado), atrasado há muito (alarme perdido) OU marcado
                 // para muito longe no futuro (relógio andou para trás): esperar o relógio alcançar deixaria o robô sem vigia.
                 // Sem a contagem desde que o celular ligou, ou com a de antes de ele reiniciar, também.
@@ -159,6 +161,19 @@ internal object RobotWatchdog {
         }
     }
 
+    /** Lê e zera atomicamente os carimbos do próximo alarme sob [alarmLock], evitando apagar um `arm()` concorrente. */
+    internal fun consumePendingTick(context: Context): Pair<Long, Long> {
+        val app = context.applicationContext ?: context
+        return synchronized(alarmLock) {
+            val state = RobotWatchState(app)
+            val tick = state.nextTick()
+            if (tick.at != 0L || tick.elapsed != 0L) {
+                state.recordNextTick(at = 0L, elapsed = 0L)
+            }
+            tick.at to tick.elapsed
+        }
+    }
+
     /**
      * Uma rodada do vigia. Roda FORA da thread principal. Nunca lança.
      * [countsAsRound] = false: chamada fora do alarme, que não prova 10 minutos de queda e por isso não conta nem avisa.
@@ -178,11 +193,13 @@ internal object RobotWatchdog {
         try {
             val currentTime = clock()
             val watchState = RobotWatchState(app, now = clock)
-            // O recebedor do alarme já zerou os carimbos e passa os valores lidos antes; chamada direta lê aqui.
-            val expectedAt = expectedTickAt ?: watchState.nextTickAt
-            val expectedElapsed = expectedTickElapsed ?: if (expectedTickAt == null) watchState.nextTickElapsed else 0L
-            // O alarme que disparou esta rodada já foi consumido: zera os carimbos para ensureArmed saber que não há outro.
-            watchState.recordNextTick(at = 0L, elapsed = 0L)
+            // O recebedor do alarme já consumiu os carimbos sob alarmLock e os passa aqui; chamada direta consome agora.
+            val (expectedAt, expectedElapsed) = if (expectedTickAt == null) {
+                val (consumedAt, consumedElapsed) = consumePendingTick(app)
+                consumedAt to (expectedTickElapsed ?: consumedElapsed)
+            } else {
+                expectedTickAt to (expectedTickElapsed ?: 0L)
+            }
             // Sinal de vida: só se a instância viva do serviço NESTE processo está conectada (marca em memória, nunca disco).
             // Continua gravando mesmo com o robô desligado ou pausado.
             val listenerUp = WhatsAppNotificationService.isLiveListenerConnected()
@@ -206,9 +223,7 @@ internal object RobotWatchdog {
             if (!settings.operationalEnabled) {
                 cancel(app)
                 KeepAlive.stop(app)
-                watchState.keepAliveStoppedForUnconfirmedClock = false
-                watchState.keepAliveStoppedForLicense = false
-                watchState.keepAliveStartRefused = false
+                watchState.clearKeepAliveFlags(clearPermanentFailure = false)
                 // Robô desligado de vez (ou dados apagados): um aviso de parada que sobrou na bandeja perdeu o sentido.
                 RobotAlerts(app).clear()
                 BatteryReminder.cancel(app)
@@ -247,9 +262,11 @@ internal object RobotWatchdog {
                         // tira o aviso e volta a vigiar sem ninguém abrir o app.
                         val unconfirmedClock = expiredByUnconfirmedClock(app)
                         if (!unconfirmedClock) cancel(app)
-                        watchState.keepAliveStoppedForUnconfirmedClock = unconfirmedClock
-                        watchState.keepAliveStoppedForLicense = true
-                        watchState.keepAliveStartRefused = false
+                        watchState.setKeepAliveLicenseState(
+                            stoppedForLicense = true,
+                            stoppedForUnconfirmedClock = unconfirmedClock,
+                            startRefused = false,
+                        )
                         KeepAlive.stop(app)
                         // Sem licença o robô não roda: o lembrete de bateria ("para o robô não parar") perdeu o sentido.
                         BatteryReminder.cancel(app)
@@ -265,35 +282,40 @@ internal object RobotWatchdog {
             if (licensed) {
                 // Licença confirmada válida (não erro transitório de leitura): limpa eventual aviso de licença vencida
                 // mesmo com ouvinte caído ou na pausa da hora, e religa o modo "robô ligado" se o dono não pausou.
-                val stoppedForLicense = watchState.keepAliveStoppedForLicense ||
-                    watchState.keepAliveStoppedForUnconfirmedClock ||
-                    RobotAlerts.isActivationKind(watchState.activeAlertKind)
+                val snapshot = watchState.keepAliveSnapshot()
+                val stoppedForLicense = snapshot.stoppedForLicense ||
+                    snapshot.stoppedForUnconfirmedClock ||
+                    RobotAlerts.isActivationKind(watchState.activeAlertSnapshot().kind)
                 RobotAlerts(app).clearActivationAlert()
-                watchState.keepAliveStoppedForUnconfirmedClock = false
                 if (stoppedForLicense) {
+                    val willStart = shouldStartKeepAlive && !snapshot.permanentFailure
                     // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca, não a apaga.
-                    watchState.keepAliveStoppedForLicense = false
-                    if (shouldStartKeepAlive && !watchState.keepAlivePermanentFailure) {
+                    watchState.setKeepAliveLicenseState(
+                        stoppedForLicense = false,
+                        stoppedForUnconfirmedClock = false,
+                        startRefused = if (!willStart) false else null,
+                    )
+                    if (willStart) {
                         triedKeepAlive = true
                         // Recusado pelo Android: KeepAlive.start já transfere para keepAliveStartRefused.
                         KeepAlive.start(app)
-                    } else {
-                        watchState.keepAliveStartRefused = false
                     }
                 }
             }
             if (!KeepAlive.enabled()) {
-                watchState.keepAliveStartRefused = false
-                watchState.keepAlivePermanentFailure = false
+                watchState.clearKeepAliveRetryFlags()
             } else if (!shouldStartKeepAlive) {
                 watchState.keepAliveStartRefused = false
-            } else if (!triedKeepAlive &&
-                !watchState.keepAliveStoppedForLicense &&
-                !RobotAlerts.isActivationKind(watchState.activeAlertKind) &&
-                !watchState.keepAlivePermanentFailure &&
-                (watchState.keepAliveStartRefused || (licensed && !KeepAlive.isRunning() && !KeepAlive.isStartPending()))
-            ) {
-                KeepAlive.start(app)
+            } else {
+                val latest = watchState.keepAliveSnapshot()
+                if (!triedKeepAlive &&
+                    !latest.stoppedForLicense &&
+                    !RobotAlerts.isActivationKind(watchState.activeAlertSnapshot().kind) &&
+                    !latest.permanentFailure &&
+                    (latest.startRefused || (licensed && !KeepAlive.isRunning() && !KeepAlive.isStartPending()))
+                ) {
+                    KeepAlive.start(app)
+                }
             }
             robotActive = true
             runRobotChecks(app, licensed, countsAsRound)
@@ -440,10 +462,11 @@ internal object RobotWatchdog {
             // `raise` não reposta o mesmo `hourlyResumeAt` (inclusive se a dona dispensou) nem sobrescreve aviso maior.
             val hourlyResumeAt = settings.hourlyLimitResumeAt()
             if (hourlyResumeAt != null) {
+                val alertSnapshot = state.activeAlertSnapshot()
                 val preZone = if (
                     RobotAlerts.canPost(app) && (
-                        state.activeAlertKind == null ||
-                            (state.activeAlertKind == RobotAlertKind.PAUSA_HORA.name && state.activeAlertResumeAt != hourlyResumeAt)
+                        alertSnapshot.kind == null ||
+                            (alertSnapshot.kind == RobotAlertKind.PAUSA_HORA.name && alertSnapshot.resumeAt != hourlyResumeAt)
                         )
                 ) {
                     alertZone(app)
@@ -505,13 +528,15 @@ internal object RobotWatchdog {
         val app = context.applicationContext
         try {
             val state = RobotWatchState(app)
-            if (state.keepAliveStoppedForLicense || RobotAlerts.isActivationKind(state.activeAlertKind)) {
+            val keepAlive = state.keepAliveSnapshot()
+            val activeAlert = state.activeAlertSnapshot()
+            if (keepAlive.stoppedForLicense || RobotAlerts.isActivationKind(activeAlert.kind)) {
                 run(app, countsAsRound = false, goAsyncStartedElapsed = goAsyncStartedElapsed)
                 return
             }
             val settings = MessagingSettings(app)
             val wasHourlyPauseStored = settings.operationalEnabled && settings.pausedOnlyForHourlyLimitAsStored
-            val hadHourlyAlert = state.activeAlertKind == RobotAlertKind.PAUSA_HORA.name
+            val hadHourlyAlert = activeAlert.kind == RobotAlertKind.PAUSA_HORA.name
             val hourlyPauseReleased = if (wasHourlyPauseStored) !settings.paused else false
             if (hourlyPauseReleased) {
                 run(app, countsAsRound = false, goAsyncStartedElapsed = goAsyncStartedElapsed)
@@ -525,7 +550,7 @@ internal object RobotWatchdog {
                     RobotAlerts(app).clearIfRunning(settings)
                 }
             }
-            if (state.keepAliveStartRefused) {
+            if (keepAlive.startRefused) {
                 if (!settings.operationalEnabled || !shouldStartKeepAlive(settings)) {
                     state.keepAliveStartRefused = false
                     return
@@ -603,11 +628,11 @@ internal object RobotWatchdog {
                 state.disconnectedStrikes = 0
                 false
             }
-            // Limpa carimbos de tick anteriores ao boot/atualização antes de rearmar, para nenhum elapsed pré-reboot sobreviver.
+            // Limpa carimbos de tick anteriores ao boot/atualização e rearma sob alarmLock, sem janela para ensureArmed.
             synchronized(alarmLock) {
                 state.recordNextTick(at = 0L, elapsed = 0L)
+                arm(app)
             }
-            arm(app)
             if (!KeepAlive.enabled()) {
                 state.keepAlivePermanentFailure = false
             }
@@ -615,21 +640,24 @@ internal object RobotWatchdog {
             // No reinício com data errada o serviço morreria logo em seguida; marcar aqui garante que onClockChanged o religue.
             when (readRobotLicenseStatus(app)) {
                 RobotLicenseRead.VALID -> {
+                    val willStart = shouldStartKeepAlive && !state.keepAlivePermanentFailure
                     // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca, não a apaga.
-                    state.keepAliveStoppedForUnconfirmedClock = false
-                    state.keepAliveStoppedForLicense = false
-                    if (shouldStartKeepAlive && !state.keepAlivePermanentFailure) {
+                    state.setKeepAliveLicenseState(
+                        stoppedForLicense = false,
+                        stoppedForUnconfirmedClock = false,
+                        startRefused = if (!willStart) false else null,
+                    )
+                    if (willStart) {
                         // Mesma regra de run(): só sobe sem pausa da dona (ou na pausa da hora, que volta sozinha).
                         // Se recusado pelo Android, KeepAlive.start liga keepAliveStartRefused para o vigia e a mudança de hora tentarem de novo.
                         KeepAlive.start(app)
-                    } else {
-                        state.keepAliveStartRefused = false
                     }
                 }
                 RobotLicenseRead.UNREADABLE -> {
                     // Erro passageiro de leitura no boot: nunca apaga keepAliveStoppedForLicense nem religa um serviço
                     // parado por licença, para que a mudança de hora e a próxima rodada ainda saibam recuperá-lo.
-                    if (state.keepAliveStoppedForLicense || !shouldStartKeepAlive || state.keepAlivePermanentFailure) {
+                    val snapshot = state.keepAliveSnapshot()
+                    if (snapshot.stoppedForLicense || !shouldStartKeepAlive || snapshot.permanentFailure) {
                         state.keepAliveStartRefused = false
                     } else {
                         KeepAlive.start(app)
@@ -638,9 +666,11 @@ internal object RobotWatchdog {
                 RobotLicenseRead.INVALID -> {
                     val unconfirmedClock = expiredByUnconfirmedClock(app)
                     if (!unconfirmedClock) cancel(app)
-                    state.keepAliveStoppedForUnconfirmedClock = unconfirmedClock
-                    state.keepAliveStoppedForLicense = true
-                    state.keepAliveStartRefused = false
+                    state.setKeepAliveLicenseState(
+                        stoppedForLicense = true,
+                        stoppedForUnconfirmedClock = unconfirmedClock,
+                        startRefused = false,
+                    )
                 }
             }
             if (disconnectedWithAccess) {
@@ -672,12 +702,13 @@ class RobotWatchdogReceiver : BroadcastReceiver() {
         var pending: PendingResult? = null
         val finished = AtomicBoolean(false)
         try {
-            // Hora prevista deste alarme (monotônica e de parede), lida antes de zerar abaixo: o diário mede quanto o Android atrasou o vigia.
+            // Hora prevista deste alarme (monotônica e de parede), consumida atomicamente sob alarmLock antes da fila de
+            // fundo: ensureArmed sabe que não há mais alarme armado e nenhum arm() concorrente é apagado.
             val (expectedAt, expectedElapsed) = if (isTick) {
                 try {
-                    val state = RobotWatchState(context)
-                    state.nextTickAt to state.nextTickElapsed
-                } catch (_: Exception) {
+                    RobotWatchdog.consumePendingTick(context)
+                } catch (error: Exception) {
+                    Log.w("RobotWatchdog", "não consegui zerar carimbo do próximo vigia: ${error.javaClass.simpleName}")
                     0L to 0L
                 }
             } else {
@@ -698,15 +729,6 @@ class RobotWatchdogReceiver : BroadcastReceiver() {
                     RobotWatchdog.onClockChanged(context, goAsyncStartedElapsed = goAsyncStartedElapsed)
                 }
                 else -> return
-            }
-            if (isTick) {
-                // O alarme acabou de disparar: zera os carimbos já aqui, antes da fila de fundo, para ensureArmed
-                // saber que não há mais alarme armado mesmo se o executor estiver travado.
-                try {
-                    RobotWatchState(context).recordNextTick(at = 0L, elapsed = 0L)
-                } catch (error: Exception) {
-                    Log.w("RobotWatchdog", "não consegui zerar carimbo do próximo vigia: ${error.javaClass.simpleName}")
-                }
             }
             // goAsync mantém o receptor vivo enquanto a thread de fundo termina; fora de uma entrega real do Android
             // (chamada direta nos testes) ele devolve null.

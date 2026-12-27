@@ -59,7 +59,7 @@ internal class RobotAlerts(
     fun canPost(): Boolean = canPost(context)
 
     /** Há um aviso que já foi entregue e ainda não foi desfeito (pela volta do robô ou pela dona)? */
-    fun hasActiveAlert(): Boolean = state.activeAlertKind != null
+    fun hasActiveAlert(): Boolean = state.activeAlertSnapshot().kind != null
 
     /**
      * Posta o aviso. Devolve `true` só se saiu de verdade; `false` se já havia o mesmo aviso, se o robô nunca foi
@@ -84,20 +84,21 @@ internal class RobotAlerts(
             if (!canPost()) return@synchronized false
             val current = now()
             if (kind == RobotAlertKind.PAUSA_HORA && resumeAt!! <= current) return@synchronized false
-            val alreadyShown = state.activeAlertKind == kind.name &&
-                (kind != RobotAlertKind.PAUSA_HORA || state.activeAlertResumeAt == resumeAt)
+            val snapshot = state.activeAlertSnapshot()
+            val alreadyShown = snapshot.kind == kind.name &&
+                (kind != RobotAlertKind.PAUSA_HORA || snapshot.resumeAt == resumeAt)
             if (alreadyShown) return@synchronized false
 
             // PAUSA_HORA é um aviso silencioso de pausa temporária: nunca substitui um aviso ativo de parada, queda,
             // permissão ou licença (ex.: o vigia não pode derrubar DESCONECTADO, PERMISSAO, FALHAS ou ATIVACAO).
-            if (kind == RobotAlertKind.PAUSA_HORA && state.activeAlertKind != null && state.activeAlertKind != kind.name) {
+            if (kind == RobotAlertKind.PAUSA_HORA && snapshot.kind != null && snapshot.kind != kind.name) {
                 return@synchronized false
             }
 
             if (stillValid != null && !stillValid()) return@synchronized false
 
             val wantsSound = kind != RobotAlertKind.PAUSA_HORA
-            val lastSound = state.lastSoundAt
+            val lastSound = snapshot.lastSoundAt
             // Relógio que voltou (ajuste manual, rede): "tocou no futuro" não é "tocou há pouco". Sem isto, tudo ficava mudo.
             val guarded = lastSound != 0L && current >= lastSound && current - lastSound < SOUND_GUARD_MS
             val withSound = wantsSound && !guarded
@@ -117,9 +118,11 @@ internal class RobotAlerts(
             val notification = build(kind, resumeAt, current, channel, zoneOverride)
             deliver(notification)
             // Só marca depois de entregar: uma falha do sistema não deixa estado preso nem gasta a guarda de som.
-            state.activeAlertKind = kind.name
-            state.activeAlertResumeAt = resumeAt ?: 0L
-            if (rings) state.lastSoundAt = current
+            state.recordActiveAlert(
+                kind = kind.name,
+                resumeAt = resumeAt ?: 0L,
+                soundAt = if (rings) current else null,
+            )
             true
         } catch (error: Exception) {
             Log.w(TAG, "aviso do robô não saiu: ${error.javaClass.simpleName}")
@@ -133,8 +136,7 @@ internal class RobotAlerts(
      * som de 30 min. Sem isto, o vigia achava que a dona já sabia e nunca mais avisava daquela parada.
      */
     fun forgetAfterReboot() = synchronized(LOCK) {
-        state.activeAlertKind = null
-        state.activeAlertResumeAt = 0L
+        state.clearActiveAlert()
         bootAlertCleared = true
     }
 
@@ -146,8 +148,7 @@ internal class RobotAlerts(
         if (bootAlertCleared) return@synchronized
         bootAlertCleared = true
         if (hasLiveTrayAlert()) return@synchronized
-        state.activeAlertKind = null
-        state.activeAlertResumeAt = 0L
+        state.clearActiveAlert()
     }
 
     private fun hasLiveTrayAlert(): Boolean = try {
@@ -172,8 +173,7 @@ internal class RobotAlerts(
         } catch (error: Exception) {
             Log.w(TAG, "não consegui limpar o aviso: ${error.javaClass.simpleName}")
         }
-        state.activeAlertKind = null
-        state.activeAlertResumeAt = 0L
+        state.clearActiveAlert()
     }
 
     /** Tira só o aviso de ativação, ou de teste vencido (quando o aparelho acabou de ser ativado). */
@@ -195,18 +195,19 @@ internal class RobotAlerts(
         // cancelamento não pode ser apagado por uma leitura velha (a tela de Hoje lê a cada 1,5 s).
         // Quando `storedOnly = true` (thread principal), lê sem `operationalLock` nem liberação horária com `.commit()`,
         // e lê o limite da hora antes de `pausedAsStored` para não perder uma expiração concorrente.
+        val activeKind = state.activeAlertSnapshot().kind
         val runningOrHourlyDown = if (storedOnly) {
-            val hourlyPause = isDownAlert(state.activeAlertKind) && settings.pausedOnlyForHourlyLimitAsStored
+            val hourlyPause = isDownAlert(activeKind) && settings.pausedOnlyForHourlyLimitAsStored
             !settings.pausedAsStored || hourlyPause
         } else {
             settings.underOperationalLock {
-                !settings.paused || (isDownAlert(state.activeAlertKind) && settings.pausedOnlyForHourlyLimit())
+                !settings.paused || (isDownAlert(activeKind) && settings.pausedOnlyForHourlyLimit())
             }
         }
         if (settings.operationalEnabled &&
             runningOrHourlyDown &&
             settings.listenerConnected &&
-            (licensed || !isActivationKind(state.activeAlertKind))
+            (licensed || !isActivationKind(activeKind))
         ) {
             clearLocked()
         }

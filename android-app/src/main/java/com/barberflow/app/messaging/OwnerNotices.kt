@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.net.Uri
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.barberflow.app.MainActivity
@@ -421,13 +422,13 @@ internal class BookingAlerts(
 internal class BarberRequestThrottle(context: Context) {
     private val preferences = (context.applicationContext ?: context).getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
-    fun allows(conversationId: String, at: Long): Boolean {
+    fun allows(conversationId: String, at: Long): Boolean = synchronized(THROTTLE_LOCK) {
         val last = preferences.getLong(KEY_PREFIX + conversationId, Long.MIN_VALUE)
         // Relógio recuado ou marca inválida/negativa: o aviso ao dono vale mais que o limite, deixa passar.
-        return last < 0L || at < last || at - last >= WINDOW_MS
+        last < 0L || at < last || at - last >= WINDOW_MS
     }
 
-    fun record(conversationId: String, at: Long) {
+    fun record(conversationId: String, at: Long) = synchronized(THROTTLE_LOCK) {
         val editor = preferences.edit()
         for ((key, value) in preferences.all) {
             if (key.startsWith(KEY_PREFIX) && value is Long && (value < 0L || at < value || at - value >= WINDOW_MS)) {
@@ -439,15 +440,22 @@ internal class BarberRequestThrottle(context: Context) {
 
     /** O dono devolveu a conversa: o próximo pedido dela volta a tocar. */
     fun forget(conversationId: String) {
-        preferences.edit().remove(KEY_PREFIX + conversationId).apply()
+        synchronized(THROTTLE_LOCK) {
+            val editor = preferences.edit().remove(KEY_PREFIX + conversationId)
+            if (Looper.myLooper() == Looper.getMainLooper()) editor.apply() else editor.commit()
+        }
     }
 
     fun clear() {
-        preferences.edit().clear().apply()
+        synchronized(THROTTLE_LOCK) {
+            val editor = preferences.edit().clear()
+            if (Looper.myLooper() == Looper.getMainLooper()) editor.apply() else editor.commit()
+        }
     }
 
     companion object {
         const val WINDOW_MS = 30 * 60_000L
+        private val THROTTLE_LOCK = Any()
         private const val FILE = "barber_request_throttle"
         private const val KEY_PREFIX = "last_"
     }

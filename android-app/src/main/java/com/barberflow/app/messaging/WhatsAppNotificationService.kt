@@ -1099,6 +1099,20 @@ class WhatsAppNotificationService : NotificationListenerService() {
         true
     }
 
+    private fun persistDisconnectedIfStillDown() {
+        try {
+            synchronized(activeInstanceLock) {
+                val current = activeInstance
+                val live = current != null && !current.serviceDestroyed
+                if (!live && !settings.listenerConnected) {
+                    RobotWatchState(applicationContext).setLastKnownConnected(false, commit = true)
+                }
+            }
+        } catch (error: RuntimeException) {
+            Log.w("BarberFlow", "não consegui persistir desconexão do ouvinte: ${error.javaClass.simpleName}")
+        }
+    }
+
     private fun serial(user: UserHandle): Long = profileSerialProvider?.invoke(user) ?: try {
         getSystemService(UserManager::class.java).getSerialNumberForUser(user)
     } catch (_: RuntimeException) { -1 }
@@ -1692,6 +1706,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 // Outra instância já pode ter conectado enquanto este callback aguardava na fila serial:
                 // não grava desconexão, não sobrescreve diagnostic e não pede rebind com o ouvinte vivo.
                 if (isLiveListenerConnected()) return@Runnable
+                persistDisconnectedIfStillDown()
                 recordAliveSignal(force = true)
                 RobotDiary(applicationContext, now = { clock() }).recordDisconnected()
                 settings.diagnostic(LISTENER_DISCONNECTED_DIAGNOSTIC)
@@ -1751,10 +1766,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
             // Lê sem `operationalLock` nem liberação horária com `.commit()` na thread principal; lê o limite da hora
             // antes de `pausedAsStored` para não perder uma expiração concorrente.
             val hourlyPause = settings.pausedOnlyForHourlyLimitAsStored
+            val keepAlive = watchState.keepAliveSnapshot()
             if (settings.operationalEnabled &&
                 (!settings.pausedAsStored || hourlyPause) &&
-                !watchState.keepAliveStoppedForLicense &&
-                !watchState.keepAlivePermanentFailure
+                !keepAlive.stoppedForLicense &&
+                !keepAlive.permanentFailure
             ) {
                 KeepAlive.start(applicationContext)
             }
@@ -1874,7 +1890,9 @@ class WhatsAppNotificationService : NotificationListenerService() {
         observationUpdates.close()
         dispatcher?.close()
         scope.cancel()
-        clearListenerConnectedIfCurrent()
+        if (clearListenerConnectedIfCurrent()) {
+            persistDisconnectedIfStillDown()
+        }
         super.onDestroy()
     }
 
