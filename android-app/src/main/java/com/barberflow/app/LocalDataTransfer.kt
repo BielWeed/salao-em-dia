@@ -617,7 +617,16 @@ class LocalDataTransfer(
             try {
                 reader.mark(1)
                 val firstChar = reader.read()
-                if (firstChar != -1 && firstChar != '\uFEFF'.code) {
+                if (firstChar == '\uFEFF'.code) {
+                    reader.mark(1)
+                    val secondChar = reader.read()
+                    if (secondChar == '\uFEFF'.code) {
+                        throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW)
+                    }
+                    if (secondChar != -1) {
+                        reader.reset()
+                    }
+                } else if (firstChar != -1) {
                     reader.reset()
                 }
             } catch (e: BackupValidationException) {

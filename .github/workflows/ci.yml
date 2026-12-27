@@ -267,7 +267,9 @@ jobs:
               --tests 'com.barberflow.app.activation.*' \
               --tests 'com.barberflow.app.update.UpdateRuntimeTest.when SELF_UPDATE_ENABLED is false*' \
               --tests 'com.barberflow.app.ui.BateriaScreenTest' \
-            :android-app:lintDebug :android-app:lintVitalRelease :android-app:assembleDebug
+            :android-app:lintDebug :android-app:assembleDebug
+          ./gradlew --console=plain -Pdistribuicao=play --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+            :android-app:lintVitalRelease
       - name: Play merged manifest has no forbidden permission or component
         run: |
           m=$(find android-app/build/intermediates -path '*/merged_manifest/debug/*/AndroidManifest.xml' | head -1)
