@@ -132,6 +132,9 @@ class ConversationBindings(
         val vistoEm = if (relogioAtras) current.lastSeenAt else now
         dao.pruneUnknownBindings(now - 7 * 86_400_000L)
         dao.pruneOldInboundEvents(now - 30L * 86_400_000L)
+        dao.pruneOldTerminalOutbox(1_000)
+        dao.pruneOldNonHumanSessions(now - 30L * 86_400_000L)
+        dao.pruneOldAuditEvents(now - 90L * 86_400_000L, 1_000)
         // Conversa que o app ainda não conhece (ou a que só a fala do dono criou, mesmo após Devolver ao robô): reconhece quem o dono já
         // trouxe ou bloqueou pelo nome. Antes da cota, porque quem nasce ligado ou bloqueado não é um desconhecido e não ocupa vaga.
         if ((current == null || ehConversaReconhecivel(db, current)) &&

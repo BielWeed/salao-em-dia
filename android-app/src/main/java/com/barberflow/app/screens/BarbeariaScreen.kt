@@ -94,7 +94,6 @@ import com.barberflow.app.barbearia.DUPLICATE_PROFESSIONAL_NAME_MESSAGE
 import com.barberflow.app.barbearia.DUPLICATE_SERVICE_NAME_MESSAGE
 import com.barberflow.app.barbearia.ServiceSuggestion
 import com.barberflow.app.barbearia.countFutureConfirmedAppointmentsForProfessional
-import com.barberflow.app.barbearia.countFutureConfirmedAppointmentsForService
 import com.barberflow.app.barbearia.countFutureFrozenPriceAppointmentsForService
 import com.barberflow.app.barbearia.deactivateWithFutureAppointmentsMessage
 import com.barberflow.app.barbearia.formatDuration
@@ -286,10 +285,9 @@ private suspend fun setServiceActiveCheckingConflicts(
         val dao = db.dao()
         val latest = dao.service(serviceId) ?: throw FeedbackNotice(SERVICE_DELETED_ERROR_MESSAGE)
         if (!active && !force && latest.active) {
-            val futureCount = countFutureConfirmedAppointmentsForService(
+            val futureCount = dao.futureConfirmedAppointmentCountForService(
                 serviceId = serviceId,
-                appointments = dao.futureConfirmedAppointments(nowEpochMs),
-                nowEpochMs = nowEpochMs,
+                now = nowEpochMs,
             )
             if (futureCount > 0) {
                 return@withTransaction ActiveUpdateResult.NeedsConfirmation(futureCount)

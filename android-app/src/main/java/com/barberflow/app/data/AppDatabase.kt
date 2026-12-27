@@ -265,6 +265,7 @@ data class ConversationSessionEntity(
     @Query("SELECT * FROM messaging_bindings ORDER BY lastSeenAt DESC,conversationId") fun messagingBindings(): Flow<List<MessagingBindingEntity>>
     @Query("SELECT * FROM messaging_bindings ORDER BY lastSeenAt DESC,conversationId") suspend fun allMessagingBindings(): List<MessagingBindingEntity>
     @Upsert suspend fun saveMessagingBinding(value: MessagingBindingEntity)
+    @Upsert suspend fun saveMessagingBindings(values: List<MessagingBindingEntity>)
     @Query("DELETE FROM conversation_sessions WHERE conversationId=:id") suspend fun deleteConversation(id: String)
     @Query("DELETE FROM messaging_bindings WHERE clientId IS NULL AND blocked = 0 AND paused = 0 AND lastSeenAt<:before") suspend fun pruneUnknownBindings(before: Long)
     @Query("SELECT COUNT(*) FROM messaging_bindings WHERE clientId IS NULL AND blocked = 0 AND paused = 0") suspend fun unknownBindingCount(): Int
@@ -275,6 +276,7 @@ data class ConversationSessionEntity(
     @Query("SELECT * FROM appointments WHERE professionalId=:professionalId AND status='CONFIRMED' AND endsAtEpochMs > :now ORDER BY startsAtEpochMs,id")
     suspend fun futureConfirmedAppointmentsForProfessional(professionalId: String, now: Long): List<AppointmentEntity>
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertAppointment(value: AppointmentEntity)
+    @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertAppointments(values: List<AppointmentEntity>)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertEvent(value: InboundEventEntity): Long
     @Query("SELECT COUNT(*) FROM inbound_events WHERE eventKey=:eventKey") suspend fun inboundEventCount(eventKey: String): Int
     @Query("SELECT receivedAt FROM inbound_events WHERE eventKey=:eventKey") suspend fun inboundEventAt(eventKey: String): Long?
@@ -296,6 +298,28 @@ data class ConversationSessionEntity(
             "AND NOT (eventKey >= 'dano_recuperado:' AND eventKey < 'dano_recuperado;')",
     )
     suspend fun pruneOldInboundEvents(before: Long): Int
+    /** Remove envios terminais antigos mantendo os [keepRecent] mais recentes, `FAILED` reconhecidos (`nextAttemptAt = -1`) e conversas em `HUMAN`. */
+    @Query(
+        "DELETE FROM outbox " +
+            "WHERE :keepRecent >= 0 " +
+            "AND state IN ('SENT', 'CANCELLED', 'FAILED') " +
+            "AND NOT (state = 'FAILED' AND nextAttemptAt = -1) " +
+            "AND rowid <= (SELECT rowid FROM outbox ORDER BY rowid DESC LIMIT 1 OFFSET :keepRecent) " +
+            "AND NOT EXISTS (SELECT 1 FROM conversation_sessions s WHERE s.conversationId = outbox.conversationId AND s.step = 'HUMAN')",
+    )
+    suspend fun pruneOldTerminalOutbox(keepRecent: Int = 1_000): Int
+    /** Remove sessões não-`HUMAN` não pausadas mais antigas que [before]. */
+    @Query("DELETE FROM conversation_sessions WHERE step != 'HUMAN' AND paused = 0 AND updatedAt < :before")
+    suspend fun pruneOldNonHumanSessions(before: Long): Int
+    /** Remove eventos de auditoria mais antigos que [before], mantendo pelo menos os [keepLatest] mais recentes. */
+    @Query(
+        "DELETE FROM local_audit_events " +
+            "WHERE :keepLatest >= 0 " +
+            "AND occurredAt < :before " +
+            "AND id NOT IN (SELECT id FROM local_audit_events ORDER BY occurredAt DESC, id ASC LIMIT :keepLatest)",
+    )
+    suspend fun pruneOldAuditEvents(before: Long, keepLatest: Int = 1_000): Int
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertEvents(values: List<InboundEventEntity>)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun enqueue(value: OutboxEntity): Long
     @Query("SELECT * FROM bot_settings WHERE singleton=1") fun settings(): Flow<BotSettingsEntity?>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun saveSettings(value: BotSettingsEntity)
@@ -317,6 +341,8 @@ data class ConversationSessionEntity(
     suspend fun confirmedAppointmentsOverlapping(start: Long, end: Long): List<AppointmentEntity>
     @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND endsAtEpochMs > :now ORDER BY startsAtEpochMs,id")
     suspend fun futureConfirmedAppointments(now: Long): List<AppointmentEntity>
+    @Query("SELECT COUNT(*) FROM appointments WHERE serviceId=:serviceId AND status='CONFIRMED' AND startsAtEpochMs > :now")
+    suspend fun futureConfirmedAppointmentCountForService(serviceId: String, now: Long): Int
     @Query("SELECT * FROM appointments WHERE id=:id") suspend fun appointment(id: String): AppointmentEntity?
     @Query("SELECT * FROM appointments WHERE clientId=:clientId AND status='CONFIRMED' AND startsAtEpochMs>=:now ORDER BY startsAtEpochMs,id") suspend fun upcoming(clientId: String, now: Long): List<AppointmentEntity>
     @Query("SELECT COUNT(*) FROM appointments WHERE id != :exceptId AND professionalId=:professionalId AND status='CONFIRMED' AND startsAtEpochMs<:end AND endsAtEpochMs>:start") suspend fun conflicting(professionalId: String, start: Long, end: Long, exceptId: String): Int
@@ -350,10 +376,15 @@ data class ConversationSessionEntity(
     @Query("SELECT * FROM working_hours WHERE professionalId=:id AND dayOfWeek=:day") suspend fun workingHoursFor(id: String, day: Int): List<WorkingHoursEntity>
     @Query("SELECT COUNT(*) FROM time_blocks WHERE professionalId=:id AND startsAtEpochMs<:end AND endsAtEpochMs>:start") suspend fun blocked(id: String, start: Long, end: Long): Int
     @Upsert suspend fun saveService(value: ServiceEntity)
+    @Upsert suspend fun saveServices(values: List<ServiceEntity>)
     @Upsert suspend fun saveProfessional(value: ProfessionalEntity)
+    @Upsert suspend fun saveProfessionals(values: List<ProfessionalEntity>)
     @Upsert suspend fun saveClient(value: ClientEntity)
+    @Upsert suspend fun saveClients(values: List<ClientEntity>)
     @Upsert suspend fun saveWorkingHours(value: WorkingHoursEntity)
+    @Upsert suspend fun saveWorkingHoursList(values: List<WorkingHoursEntity>)
     @Upsert suspend fun saveTimeBlock(value: TimeBlockEntity)
+    @Upsert suspend fun saveTimeBlocks(values: List<TimeBlockEntity>)
     @Query("DELETE FROM working_hours WHERE id=:id") suspend fun deleteWorkingHours(id: String)
     @Query("DELETE FROM time_blocks WHERE id=:id") suspend fun deleteTimeBlock(id: String)
     @Query("SELECT * FROM booking_operations WHERE id=:id") suspend fun bookingOperation(id: String): BookingOperationEntity?
@@ -362,6 +393,7 @@ data class ConversationSessionEntity(
     @Query("SELECT * FROM conversation_sessions ORDER BY updatedAt DESC,conversationId") fun conversations(): Flow<List<ConversationSessionEntity>>
     @Query("SELECT * FROM conversation_sessions ORDER BY updatedAt DESC,conversationId") suspend fun allConversations(): List<ConversationSessionEntity>
     @Upsert suspend fun saveConversation(value: ConversationSessionEntity)
+    @Upsert suspend fun saveConversations(values: List<ConversationSessionEntity>)
     @Query("SELECT * FROM outbox ORDER BY rowid") suspend fun outboxMessages(): List<OutboxEntity>
     @Query("SELECT * FROM outbox WHERE conversationId=:id ORDER BY rowid DESC LIMIT MIN(MAX(:limit,0),100)") suspend fun outboxForConversation(id: String, limit: Int): List<OutboxEntity>
     @Query("SELECT * FROM outbox WHERE conversationId=:id AND state='PENDING' ORDER BY rowid LIMIT 100") suspend fun pendingOutboxForConversation(id: String): List<OutboxEntity>
