@@ -1520,6 +1520,7 @@ class ReconhecerNaPrimeiraMensagemTest {
         assertNull(processor(clock + 500L).process(batch(chat, "Maria", "e-maria-1b", "Oi de novo", time = clock + 500L)))
         assertFalse("segunda mensagem também não bloqueia", bindings.get(chat)!!.blocked)
         assertNotNull("marcador segue guardado para a outra Maria", bindings.get(mOutra))
+        assertEquals("após invalidar marcador com outra:, passo 2 volta a consultar agenda", 2, fonte.chamadas)
 
         // Depois de não bloquear, a outra Maria escreve em conversa nova e nasce bloqueada consumindo o marcador.
         assertNull(processor(clock + 1_000L).process(batch(chat2, "Maria", "e-maria-2", "Oi", time = clock + 1_000L)))
@@ -1530,7 +1531,7 @@ class ReconhecerNaPrimeiraMensagemTest {
         assertFalse(isContactPreBlock(outra))
         assertNull("marcador gasto pela outra Maria", bindings.get(mOutra))
         assertTrue("robô calado para a outra Maria", fake.sent.isEmpty())
-        assertEquals("conversa nova com marcador não lê a agenda", 1, fonte.chamadas)
+        assertEquals("conversa nova com marcador não lê a agenda", 2, fonte.chamadas)
 
         // Também quando a 1ª resposta chega após a pausa de 1 hora expirar: não bloqueia, responde e cria cadastro próprio.
         val chat3 = "wa:" + "c".repeat(64)
@@ -1550,7 +1551,7 @@ class ReconhecerNaPrimeiraMensagemTest {
         assertEquals("ASK_NAME", db.dao().conversation(chat3)?.step)
         assertNotNull("marcador da outra Maria segue intacto", bindings.get(mOutra2))
         assertEquals(1, fake.sent.size)
-        assertEquals(2, fonte.chamadas)
+        assertEquals(3, fonte.chamadas)
     }
 
     @Test fun `when every marker is proved another person, the proof is remembered and step two still links if agenda uniquely confirms`() = runBlocking {
