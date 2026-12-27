@@ -207,7 +207,6 @@ internal object RobotWatchdog {
                 watchState.keepAliveStartRefused = false
                 // Robô desligado de vez (ou dados apagados): um aviso de parada que sobrou na bandeja perdeu o sentido.
                 RobotAlerts(app).clear()
-                BlindWindowNotice(app).clear()
                 BatteryReminder.cancel(app)
                 return
             }

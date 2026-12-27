@@ -659,7 +659,7 @@ class MessagingSettings internal constructor(
                 val watch = RobotWatchState(appContext, now = now)
                 if (watch.lastAliveAt > 0L) watch.recordAlive(now(), force = true)
             } catch (error: RuntimeException) {
-                Log.w(TAG, "não consegui renovar sinal de vida após manutenção: ${error.javaClass.simpleName}")
+                Log.w(TAG, "não consegui renovar sinal de vida após manutenção: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
             }
         }
     }
