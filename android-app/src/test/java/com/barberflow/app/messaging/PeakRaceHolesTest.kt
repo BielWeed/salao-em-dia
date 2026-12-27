@@ -636,8 +636,14 @@ class PeakRaceHolesTest {
             val key = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbn.notification)).events.single().eventKey
             service.activeNotificationsProvider = { arrayOf(sbn) }
 
-            service.onNotificationPosted(sbn)
-            Thread.sleep(800)
+            val attemptDone = CompletableDeferred<Unit>()
+            service.beforeTakeAlertSignalForTest = { attemptDone.complete(Unit) }
+            try {
+                service.onNotificationPosted(sbn)
+                runBlocking { withTimeout(10_000L) { attemptDone.await() } }
+            } finally {
+                service.beforeTakeAlertSignalForTest = null
+            }
             assertFalse("com o ouvinte desligado o banco não é tocado", hasInboundEvent(memoryDb, key))
 
             service.onListenerConnected()

@@ -3,6 +3,7 @@ package com.barberflow.app.ui
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
@@ -190,13 +191,28 @@ class RoboGeralCardTest : ClientesHarness() {
         assertNotNull(nodeWithDescriptionOrNull("Robô para todos"))
     }
 
+    private fun assertTextoSemCorte(no: SemanticsNode, layout: TextLayoutResult, texto: String) {
+        assertTrue("'$texto' sem linhas medidas", layout.lineCount > 0)
+        val lastLine = layout.lineCount - 1
+        val maiorLinha = (0..lastLine).maxOf { layout.getLineRight(it) - layout.getLineLeft(it) }
+        // didOverflowWidth é falso positivo em Text(String) no Compose 1.7.6 (vide BotoesInteirosTest:336).
+        assertFalse("nenhuma linha é cortada na altura", layout.didOverflowHeight)
+        assertFalse("nenhuma linha tem reticências", (0..lastLine).any { layout.isLineEllipsized(it) })
+        assertEquals("todo o texto cabe até a última linha", texto.length, layout.getLineEnd(lastLine))
+        assertTrue(
+            "nenhuma linha ultrapassa a largura desenhada ($maiorLinha > ${minOf(layout.size.width, no.size.width) + 1f})",
+            maiorLinha <= minOf(layout.size.width, no.size.width) + 1f,
+        )
+    }
+
     @Test
     fun `font 2x wraps to three lines and keeps 48dp touch`() {
         cartaEm(2f, RoboGeralEstado.Ligado(atendendoAgora = 5))
         val frase = "Robô ligado · atendendo 5 agora"
+        val no = nodeWithText(frase)
         val layout = layoutDo(frase)
         assertEquals("a frase quebra em 3 linhas com a letra em 2x", 3, layout.lineCount)
-        assertFalse("nenhuma linha é cortada", layout.didOverflowHeight || layout.didOverflowWidth)
+        assertTextoSemCorte(no, layout, frase)
         capturar("t5a-12b-fonte-2x")
         val chave = chave()
         assertTrue("a chave precisa de 48dp; veio ${chave.heightDp()} x ${chave.widthDp()}", chave.heightDp() >= 48f && chave.widthDp() >= 48f)
@@ -221,10 +237,10 @@ class RoboGeralCardTest : ClientesHarness() {
     @Test
     fun `missing step at 2x stacks resolver under the reason and cuts no word`() {
         cartaEm(2f, RoboGeralEstado.FaltaPasso(motivoReal, Destination.RoboGuia, podeDesligar = true))
+        val motivo = nodeWithText(motivoReal)
         val layout = layoutDo(motivoReal)
         assertEquals("nenhuma palavra do motivo é partida no meio", emptyList<String>(), palavrasCortadas(layout, motivoReal))
-        assertFalse("nenhuma linha é cortada", layout.didOverflowHeight || layout.didOverflowWidth)
-        val motivo = nodeWithText(motivoReal)
+        assertTextoSemCorte(motivo, layout, motivoReal)
         val resolver = clickableWithText("Resolver")
         assertTrue(
             "em 2x o Resolver fica embaixo do motivo: motivo termina em ${motivo.boundsInRoot.bottom}, botão começa em ${resolver.boundsInRoot.top}",

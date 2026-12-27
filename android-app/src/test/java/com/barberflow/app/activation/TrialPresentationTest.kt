@@ -15,13 +15,19 @@ import org.junit.Test
 /** Faixa, status e lembrete do teste grátis: a data no FUSO DO NEGÓCIO, em português, sem depender do idioma do celular. */
 class TrialPresentationTest {
     private val saoPaulo = ZoneId.of("America/Sao_Paulo")
-    private val previousLocale = Locale.getDefault()
+    private var previousLocale: Locale? = null
 
     /** O gerador do dono emite o fim do 7º dia às 23:59:59 de São Paulo = 02:59:59 UTC do dia seguinte. */
     private val endsAt = Instant.parse("2026-12-27T02:59:59Z")
 
-    @Before fun foreignLocale() { Locale.setDefault(Locale.US) }
-    @After fun restoreLocale() { Locale.setDefault(previousLocale) }
+    @Before fun foreignLocale() {
+        previousLocale = Locale.getDefault()
+        Locale.setDefault(Locale.US)
+    }
+
+    @After fun restoreLocale() {
+        previousLocale?.let { Locale.setDefault(it) }
+    }
 
     @Test fun `the date is the day in the business zone, not the UTC day`() {
         assertEquals("sábado, 26/12", formatTrialEndDay(endsAt, saoPaulo))

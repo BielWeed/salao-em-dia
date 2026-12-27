@@ -219,7 +219,10 @@ class OwnerSpeechRecordFailureTest {
             service.activeNotificationsProvider = { arrayOf(sbn) }
 
             service.onNotificationPosted(sbn)
-            Thread.sleep(1_500)
+            waitUntil("a gravacao falhar e o aviso brando ir ao log") {
+                ShadowLog.getLogsForTag("BarberFlow").any { it.msg.orEmpty().contains("Fala do dono não gravada com o ouvinte caído") } ||
+                    service.operationalDispatcherFatalHandled
+            }
             assertFalse("a tentativa comecou com o ouvinte caido: a falha e so um aviso no log", service.operationalDispatcherFatalHandled)
             assertFalse(settings.paused)
         } finally {
