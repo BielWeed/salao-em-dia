@@ -703,4 +703,33 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         mostra("2 conversas neste cliente")
         naoMostra("Corrigir conversa", "É outro cliente", "Não foi possível trocar o cliente.")
     }
+
+    @Test
+    fun `escolher cliente with empty candidates shows clear empty notice without clipping`() {
+        val thiago = conversa("t1", "Thiago", null, paused = true, pausedAt = at("08:40"), lastSeenAt = at("08:40"))
+        semear(emptyList(), listOf(thiago))
+        abrir("Thiago")
+
+        mostra("É um cliente que já tenho")
+        clicar("É um cliente que já tenho")
+
+        val aviso = "Não há outros clientes cadastrados para ligar esta conversa."
+        mostra("É um cliente que já tenho", aviso, "Confirmar", "Voltar")
+        assertTrue("Confirmar fica desligado sem candidatos", desligado("Confirmar"))
+
+        val janela = roots().last().boundsInRoot
+        val avisoNo = nodeWithText(aviso)
+        assertTrue(
+            "aviso vazio visível sem corte na janela ($janela); bounds=${avisoNo.boundsInRoot}",
+            avisoNo.boundsInRoot.height > 0f &&
+                avisoNo.boundsInRoot.top >= janela.top - 0.5f &&
+                avisoNo.boundsInRoot.bottom <= janela.bottom + 0.5f &&
+                avisoNo.boundsInRoot.left >= janela.left - 0.5f &&
+                avisoNo.boundsInRoot.right <= janela.right + 0.5f,
+        )
+
+        clicar("Voltar")
+        mostra("Devolver ao robô", "É um cliente que já tenho")
+        naoMostra(aviso)
+    }
 }

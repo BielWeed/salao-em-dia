@@ -269,6 +269,26 @@ class RoboGeralCardTest : ClientesHarness() {
         capturar("t5a-01c-fonte-1-3x")
     }
 
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `missing step at 320dp 2x stacks resolver under the reason and cuts no word`() {
+        cartaEm(2f, RoboGeralEstado.FaltaPasso(motivoReal, Destination.RoboGuia, podeDesligar = true))
+        val motivo = nodeWithText(motivoReal)
+        val layout = layoutDo(motivoReal)
+        assertEquals("nenhuma palavra do motivo é partida no meio", emptyList<String>(), palavrasCortadas(layout, motivoReal))
+        assertTextoSemCorte(motivo, layout, motivoReal)
+        val resolver = clickableWithText("Resolver")
+        assertTrue(
+            "em 320dp 2x o Resolver fica embaixo do motivo: motivo termina em ${motivo.boundsInRoot.bottom}, botão começa em ${resolver.boundsInRoot.top}",
+            resolver.boundsInRoot.top >= motivo.boundsInRoot.bottom - 1f,
+        )
+        assertTrue(
+            "o Resolver recuado embaixo respeita a largura do cartão: right=${resolver.boundsInRoot.right}, limite=${(320f - 24f) * density}",
+            resolver.boundsInRoot.right <= (320f - 24f) * density + 1f,
+        )
+        assertTrue("o Resolver tem 48dp; veio ${resolver.heightDp()} x ${resolver.widthDp()}", resolver.heightDp() >= 48f && resolver.widthDp() >= 48f)
+    }
+
     // ---- O estado sai da MESMA regra da Instalação (RobotStatus), sem inventar motivo.
     private fun robo(
         licensed: Boolean = true,

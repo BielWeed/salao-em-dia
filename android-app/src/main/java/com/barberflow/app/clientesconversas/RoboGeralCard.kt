@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,12 +52,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.barberflow.app.conversas.RobotHeaderTone
 import com.barberflow.app.conversas.robotHeaderStatus
 import com.barberflow.app.instalacao.evaluateRobotSwitch
 import com.barberflow.app.messaging.RobotStatus
+import com.barberflow.app.ui.AoLadoOuEmbaixo
+import com.barberflow.app.ui.estiloSemPartirPalavra
+import com.barberflow.app.ui.maiorPalavraPx
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.theme.BarberColors
@@ -129,9 +134,6 @@ private fun destinoDoMotivo(robot: RobotStatus): Destination =
 
 private val CARTAO_CHAVE = RoundedCornerShape(28.dp)
 private val CARTAO_ATENCAO = RoundedCornerShape(20.dp)
-
-/** Desta escala de letra para cima (2x é a maior do Android) o Resolver desce para baixo do motivo. É o mesmo limiar de `ClienteLinha`. */
-private const val ESCALA_RESOLVER_EMBAIXO = 1.6f
 
 /**
  * O robô geral no topo de Clientes. Burro de propósito: recebe o estado pronto e devolve o toque. Desligar SEMPRE pergunta
@@ -279,9 +281,6 @@ private fun CartaoFaltaPasso(
     modifier: Modifier,
 ) {
     val cores = MaterialTheme.colorScheme
-    val alturaDaLinha = with(LocalDensity.current) { LINHA_MOTIVO.toDp() }
-    // Letra muito grande: o botão desce para baixo do motivo, senão o texto fica só com a sobra da linha e parte "notificações".
-    val empilha = LocalDensity.current.fontScale >= ESCALA_RESOLVER_EMBAIXO
     val destino = estado.resolver
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -289,29 +288,56 @@ private fun CartaoFaltaPasso(
         color = BarberColors.WaitingCard,
     ) {
         Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Box(
-                    Modifier
-                        .padding(top = 4.dp + (alturaDaLinha / 2 - 4.dp).coerceAtLeast(0.dp))
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(BarberColors.WaitingDot),
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val densidade = LocalDensity.current
+                val medidor = rememberTextMeasurer()
+                val folgaPontoPx = with(densidade) { 16.dp.roundToPx() }
+                val larguraTextoPx = (constraints.maxWidth - folgaPontoPx).coerceAtLeast(0)
+                val estiloBase = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = LINHA_MOTIVO,
                 )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = estado.motivo,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = LINHA_MOTIVO),
-                    color = cores.onSurface,
-                    modifier = Modifier.weight(1f).padding(vertical = 4.dp),
-                )
-                if (destino != null && !empilha) {
-                    Spacer(Modifier.width(12.dp))
-                    BotaoResolver(destino, busy, onResolver)
+                val estiloMotivo = remember(estado.motivo, estiloBase, larguraTextoPx, densidade, medidor) {
+                    estiloSemPartirPalavra(estado.motivo, estiloBase, larguraTextoPx, medidor)
                 }
-            }
-            if (destino != null && empilha) {
-                // Alinhado com o texto do motivo (ponto de 8 dp + vão de 8 dp).
-                Box(Modifier.padding(start = 16.dp)) { BotaoResolver(destino, busy, onResolver) }
+                val larguraMinima = remember(estado.motivo, estiloMotivo, folgaPontoPx, medidor) {
+                    folgaPontoPx + maiorPalavraPx(estado.motivo, estiloMotivo, medidor)
+                }
+                val alturaDaLinha = with(densidade) {
+                    (if (estiloMotivo.lineHeight.isSpecified) estiloMotivo.lineHeight else LINHA_MOTIVO).toDp()
+                }
+                AoLadoOuEmbaixo(
+                    principal = {
+                        Row(verticalAlignment = Alignment.Top) {
+                            Box(
+                                Modifier
+                                    .padding(top = 4.dp + (alturaDaLinha / 2 - 4.dp).coerceAtLeast(0.dp))
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(BarberColors.WaitingDot),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = estado.motivo,
+                                style = estiloMotivo,
+                                color = cores.onSurface,
+                                modifier = Modifier.weight(1f).padding(vertical = 4.dp),
+                            )
+                        }
+                    },
+                    lateral = {
+                        if (destino != null) {
+                            BotaoResolver(destino, busy, onResolver)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    larguraMinima = larguraMinima,
+                    vaoEmbaixo = 4.dp,
+                    vao = 12.dp,
+                    recuoEmbaixo = 16.dp,
+                    alinhamento = Alignment.Top,
+                )
             }
             if (estado.podeDesligar) {
                 Row(

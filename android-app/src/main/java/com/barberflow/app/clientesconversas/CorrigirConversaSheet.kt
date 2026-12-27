@@ -152,6 +152,8 @@ private fun OpcaoCorrigir(icone: ImageVector, titulo: String, sub: String, habil
  * A lista de clientes cadastrados para escolher (a que o painel antigo abria em outra janela, agora na mesma folha). Uma
  * lista que ROLA (nada de cortar a 40ª pessoa: um salão tem centenas) e Confirmar só liga com alguém escolhido.
  */
+private const val SEM_OUTRO_CLIENTE = "Não há outros clientes cadastrados para ligar esta conversa."
+
 @Composable
 internal fun EscolherClienteConteudo(
     titulo: String,
@@ -207,7 +209,20 @@ internal fun EscolherClienteConteudo(
             val alturaCabecalho = 4.dp + maxOf(48.dp, alturaTitulo)
             val alturaRodape = 12.dp + 56.dp + 48.dp + 24.dp
             val alturaFixa = alturaCabecalho + 16.dp + alturaInstrucao + alturaErro + alturaRodape
-            val alturaMinimaLista = if (candidatos.isEmpty()) 0.dp else 44.dp
+            val alturaMinimaLista = if (candidatos.isEmpty()) {
+                val larguraAvisoPx = with(density) { (maxWidth - 80.dp).coerceAtLeast(0.dp).roundToPx() }
+                val alturaAviso = with(density) {
+                    textMeasurer.measure(
+                        text = SEM_OUTRO_CLIENTE,
+                        style = MaterialTheme.typography.bodyMedium,
+                        constraints = Constraints(maxWidth = larguraAvisoPx),
+                    ).size.height.toDp()
+                }
+                // 8 dp de respiro vertical externo (4 + 4) + 24 dp internos do cartão (12 + 12).
+                32.dp + alturaAviso
+            } else {
+                44.dp
+            }
             alturaDisponivel < alturaFixa + alturaMinimaLista
         }
         val colunaModifier = Modifier
@@ -222,26 +237,41 @@ internal fun EscolherClienteConteudo(
                 color = cores.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
             )
-            val listaModifier = if (alturaFinita && !rolarFolhaToda) {
-                Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 320.dp)
+            if (candidatos.isEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = cores.surfaceVariant,
+                ) {
+                    Text(
+                        text = SEM_OUTRO_CLIENTE,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cores.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
             } else {
-                Modifier.fillMaxWidth().heightIn(max = if (rolarFolhaToda) 220.dp else 320.dp)
-            }
-            LazyColumn(modifier = listaModifier) {
-                items(candidatos, key = { it.id }) { cliente ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .selectable(selected = escolhido == cliente.id, enabled = !ocupado, role = Role.RadioButton) { onEscolher(cliente.id) },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = escolhido == cliente.id, onClick = null, enabled = !ocupado)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(text = cliente.name, style = MaterialTheme.typography.bodyLarge, color = cores.onSurface)
-                            if (cliente.phone.isNotBlank()) {
-                                Text(text = formatPhone(cliente.phone), style = MaterialTheme.typography.bodySmall, color = cores.onSurfaceVariant)
+                val listaModifier = if (alturaFinita && !rolarFolhaToda) {
+                    Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 320.dp)
+                } else {
+                    Modifier.fillMaxWidth().heightIn(max = if (rolarFolhaToda) 220.dp else 320.dp)
+                }
+                LazyColumn(modifier = listaModifier) {
+                    items(candidatos, key = { it.id }) { cliente ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .selectable(selected = escolhido == cliente.id, enabled = !ocupado, role = Role.RadioButton) { onEscolher(cliente.id) },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = escolhido == cliente.id, onClick = null, enabled = !ocupado)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(text = cliente.name, style = MaterialTheme.typography.bodyLarge, color = cores.onSurface)
+                                if (cliente.phone.isNotBlank()) {
+                                    Text(text = formatPhone(cliente.phone), style = MaterialTheme.typography.bodySmall, color = cores.onSurfaceVariant)
+                                }
                             }
                         }
                     }
