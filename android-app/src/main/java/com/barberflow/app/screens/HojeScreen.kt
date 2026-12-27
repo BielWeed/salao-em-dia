@@ -76,6 +76,8 @@ import com.barberflow.app.OnboardingProgress
 import com.barberflow.app.robotLinkGapMessage
 import com.barberflow.app.activation.shareDeviceCode
 import com.barberflow.app.activation.trialBannerText
+import com.barberflow.app.clientesconversas.ClientesTextos
+import com.barberflow.app.conversas.robotHeaderStatus
 import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import com.barberflow.app.messaging.BarberRequestAlerts
 import com.barberflow.app.messaging.RobotAlertsState
@@ -313,7 +315,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     }
 }
 
-internal enum class RobotBannerKind { CHECKING, UNSUPPORTED_ANDROID, ACTIVE, MISSING_BOOKING_SETUP, MISSING_ACTIVATION, MISSING_WHATSAPP_BUSINESS, OFF }
+internal enum class RobotBannerKind { CHECKING, UNSUPPORTED_ANDROID, ACTIVE, MISSING_BOOKING_SETUP, MISSING_ACTIVATION, MISSING_ROBOT_SETUP, MISSING_WHATSAPP_BUSINESS, OFF }
 
 internal data class RobotBannerModel(
     val kind: RobotBannerKind,
@@ -421,17 +423,34 @@ internal fun buildRobotBannerModel(
             actionLabel = "Ativar",
         )
     }
-    val missingOnlyWhatsAppBusiness = !status.whatsappBusinessInstalled &&
-        !status.paused &&
-        status.operationalConsent &&
-        status.notificationPermission &&
-        status.listenerConnected &&
-        status.licensed
-    if (missingOnlyWhatsAppBusiness) {
+    val header = robotHeaderStatus(
+        consent = status.operationalConsent,
+        permission = status.notificationPermission,
+        licensed = status.licensed,
+        paused = status.paused,
+        serviceBound = status.listenerConnected,
+        whatsappBusinessInstalled = status.whatsappBusinessInstalled,
+        androidSupported = status.androidSupported,
+    )
+    if (!status.operationalConsent || !status.notificationPermission) {
+        return RobotBannerModel(
+            kind = RobotBannerKind.MISSING_ROBOT_SETUP,
+            text = header.statusText,
+            actionLabel = ClientesTextos.BOTAO_RESOLVER,
+        )
+    }
+    if (!status.whatsappBusinessInstalled) {
         return RobotBannerModel(
             kind = RobotBannerKind.MISSING_WHATSAPP_BUSINESS,
             text = "Instale o WhatsApp Business para o robô responder",
             actionLabel = "Instalar",
+        )
+    }
+    if (!status.paused && !status.listenerConnected) {
+        return RobotBannerModel(
+            kind = RobotBannerKind.MISSING_ROBOT_SETUP,
+            text = header.statusText,
+            actionLabel = ClientesTextos.BOTAO_RESOLVER,
         )
     }
     return RobotBannerModel(
@@ -705,6 +724,7 @@ private fun RobotStatusBanner(
             }
         }
 
+        RobotBannerKind.MISSING_ROBOT_SETUP,
         RobotBannerKind.MISSING_WHATSAPP_BUSINESS -> {
             Surface(
                 onClick = onOpenRoboGuia,

@@ -514,6 +514,27 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
                 assertEquals(ActivationResult.ACTIVATED, activationController.activate(keys.issuer().issue(deviceId)))
             }
             ActivationRuntime.setForTest(activationController)
+            settings.operationalEnabled = false
+            settings.setListenerConnected(false)
+            settings.paused = true
+
+            // recém-ativado e sem os passos do robô, o banner aponta para o passo a passo (Resolver -> RoboGuia)
+            val semPassos = relaunch(AppNavigationState())
+            semPassos.shows("Termine o passo a passo “Ligar o robô”.", "Resolver")
+            semPassos.doesNotShow("Robô respondendo no WhatsApp", "Robô desligado no WhatsApp", "Ligar")
+            semPassos.click("Resolver")
+            semPassos.shows("Ligar o robô do WhatsApp", "Passo 1 de 3", "Aceitar o termo do robô")
+            semPassos.doesNotShow(*barLabels.toTypedArray())
+
+            // com todos os pré-requisitos prontos e robô pausado, o banner aponta para Clientes (lista Todos)
+            Settings.Secure.putString(
+                context.contentResolver,
+                "enabled_notification_listeners",
+                "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+            )
+            installFakeWhatsAppBusiness(context)
+            settings.operationalEnabled = true
+            settings.setListenerConnected(true)
             settings.paused = true
 
             val licensedOff = relaunch(AppNavigationState())
@@ -536,6 +557,8 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
             comCliente.doesNotShow("Ninguém esperando você", "O robô está cuidando de todas as conversas.")
         } finally {
             ActivationRuntime.resetForTest()
+            settings.setListenerConnected(false)
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", null)
             settings.clearLocalData()
             keysDir?.deleteRecursively()
         }

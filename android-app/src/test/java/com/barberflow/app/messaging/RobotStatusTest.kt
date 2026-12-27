@@ -5,6 +5,8 @@ import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.activation.TRIAL_EXPIRED_MESSAGE
+import com.barberflow.app.clientesconversas.ClientesTextos
+import com.barberflow.app.conversas.robotHeaderStatus
 import com.barberflow.app.instalacao.ALERTS_OFF_TEXT
 import com.barberflow.app.instalacao.blockedAlertsText
 import com.barberflow.app.screens.CONVERSATIONS_UNCHECKED_TEXT
@@ -451,5 +453,72 @@ class RobotStatusTest {
             RobotBannerKind.UNSUPPORTED_ANDROID,
             buildRobotBannerModel(ok.copy(androidSupported = false), bookingGapMessage = gap).kind,
         )
+    }
+
+    @Test fun `Hoje robot banner points to robot setup guide using robotHeaderStatus text when licensed setup is incomplete`() {
+        val gap = "Sem nenhum serviço ativo, o robô não consegue marcar horário."
+        val cases = listOf(
+            ok.copy(operationalConsent = false, notificationPermission = false, paused = true, listenerConnected = false, whatsappBusinessInstalled = false),
+            ok.copy(operationalConsent = false, notificationPermission = false, paused = false, listenerConnected = true, whatsappBusinessInstalled = true),
+            ok.copy(operationalConsent = true, notificationPermission = false, paused = true, listenerConnected = false, whatsappBusinessInstalled = false),
+            ok.copy(operationalConsent = true, notificationPermission = false, paused = false, listenerConnected = true, whatsappBusinessInstalled = true),
+            ok.copy(operationalConsent = false, notificationPermission = true, paused = true, listenerConnected = false, whatsappBusinessInstalled = false),
+            ok.copy(operationalConsent = false, notificationPermission = true, paused = false, listenerConnected = true, whatsappBusinessInstalled = true),
+            ok.copy(operationalConsent = true, notificationPermission = true, whatsappBusinessInstalled = true, paused = false, listenerConnected = false),
+        )
+        for (candidate in cases) {
+            val expectedText = robotHeaderStatus(
+                consent = candidate.operationalConsent,
+                permission = candidate.notificationPermission,
+                licensed = candidate.licensed,
+                paused = candidate.paused,
+                serviceBound = candidate.listenerConnected,
+                whatsappBusinessInstalled = candidate.whatsappBusinessInstalled,
+                androidSupported = candidate.androidSupported,
+            ).statusText
+            val banner = buildRobotBannerModel(candidate, bookingGapMessage = gap)
+            assertEquals(RobotBannerKind.MISSING_ROBOT_SETUP, banner.kind)
+            assertEquals(expectedText, banner.text)
+            assertEquals(ClientesTextos.BOTAO_RESOLVER, banner.actionLabel)
+            assertNull(banner.alertsOffText)
+            assertNull(banner.alertsActionLabel)
+        }
+
+        // Controle: pausado de propósito com todos os pré-requisitos prontos continua em OFF, mesmo sem listener conectado.
+        val pausedDisconnected = buildRobotBannerModel(ok.copy(paused = true, listenerConnected = false), bookingGapMessage = gap)
+        assertEquals(RobotBannerKind.OFF, pausedDisconnected.kind)
+        assertEquals("Robô desligado no WhatsApp", pausedDisconnected.text)
+        assertEquals("Ligar", pausedDisconnected.actionLabel)
+
+        // Precedência: sem licença ou Android sem suporte vencem os passos pendentes.
+        assertEquals(
+            RobotBannerKind.MISSING_ACTIVATION,
+            buildRobotBannerModel(ok.copy(licensed = false, operationalConsent = false, notificationPermission = false)).kind,
+        )
+        assertEquals(
+            RobotBannerKind.UNSUPPORTED_ANDROID,
+            buildRobotBannerModel(ok.copy(androidSupported = false, operationalConsent = false, notificationPermission = false)).kind,
+        )
+    }
+
+    @Test fun `Hoje robot banner asks to install WhatsApp Business regardless of paused or listener state once consent and permission are met`() {
+        val gap = "Sem nenhum serviço ativo, o robô não consegue marcar horário."
+        for (paused in listOf(false, true)) {
+            for (connected in listOf(false, true)) {
+                val candidate = ok.copy(
+                    whatsappBusinessInstalled = false,
+                    paused = paused,
+                    listenerConnected = connected,
+                )
+                val banner = buildRobotBannerModel(candidate, bookingGapMessage = gap)
+                assertEquals(
+                    "paused=$paused connected=$connected deve pedir WhatsApp Business",
+                    RobotBannerKind.MISSING_WHATSAPP_BUSINESS,
+                    banner.kind,
+                )
+                assertEquals("Instale o WhatsApp Business para o robô responder", banner.text)
+                assertEquals("Instalar", banner.actionLabel)
+            }
+        }
     }
 }
