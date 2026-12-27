@@ -646,18 +646,20 @@ class AccessibilityDefectsTest : ShellHarness() {
             novo.click("Confirmar agendamento")
             novo.assertLiveRegion(PAST_SLOT_ERROR_MESSAGE, LiveRegionMode.Assertive)
 
-            // 4) OnboardingPanel: "Ver como o robô responde ›" sem "›" na contentDescription e mesclado como botão
+            // 4) OnboardingPanel: "Ver como o robô responde" sem "›" e sem texto duplicado na semântica mesclada
             val ajuda = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.AJUDA)))
-            ajuda.shows("Ver como o robô responde ›")
+            ajuda.shows("Vamos preparar seu salão")
             val robotLink = roots(ajuda).first().walk().firstOrNull { node ->
                 node.config.contains(SemanticsActions.OnClick) &&
-                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Ver como o robô responde ›" }
+                    node.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Ver como o robô responde")
             }
-            assertNotNull("esperava botão 'Ver como o robô responde ›' no OnboardingPanel", robotLink)
+            assertNotNull("esperava botão 'Ver como o robô responde' no OnboardingPanel", robotLink)
             assertEquals(Role.Button, robotLink!!.config.getOrNull(SemanticsProperties.Role))
-            assertEquals(
-                listOf("Ver como o robô responde"),
-                robotLink.config.getOrNull(SemanticsProperties.ContentDescription),
+            assertTrue(
+                "texto interno de 'Ver como o robô responde' não deve duplicar contentDescription; textos=${
+                    robotLink.config.getOrNull(SemanticsProperties.Text)
+                }",
+                robotLink.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
             )
             assertTrue("botão 'Ver como o robô responde ›' deve mesclar descendentes", robotLink.children.isEmpty())
 
@@ -692,7 +694,7 @@ class AccessibilityDefectsTest : ShellHarness() {
             db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
         }
         val ajuda = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.AJUDA)))
-        ajuda.shows("1 de 5 pronto", "Cadastrar equipe", "Serviços", "Ativar o aparelho")
+        ajuda.shows("1 de 5 pronto", "Cadastrar equipe")
 
         val doneRow = roots(ajuda).first().walk().firstOrNull { node ->
             node.config.getOrNull(SemanticsProperties.Role) == Role.Button &&
@@ -701,8 +703,7 @@ class AccessibilityDefectsTest : ShellHarness() {
         assertNotNull("esperava cartão compacto FEITO clicável para Serviços", doneRow)
         assertTrue("cartão compacto FEITO deve mesclar descendentes", doneRow!!.children.isEmpty())
         val doneTexts = doneRow.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-        assertTrue("título 'Serviços' deve seguir disponível no nó mesclado; textos=$doneTexts", "Serviços" in doneTexts)
-        assertFalse("rótulo redundante 'Feito' não deve repetir no nó mesclado; textos=$doneTexts", "Feito" in doneTexts)
+        assertTrue("título 'Serviços' e rótulo 'Feito' não devem duplicar contentDescription no nó mesclado; textos=$doneTexts", doneTexts.isEmpty())
 
         val futureRow = roots(ajuda).first().walk().firstOrNull { node ->
             node.config.getOrNull(SemanticsProperties.Role) == Role.Button &&
@@ -711,8 +712,7 @@ class AccessibilityDefectsTest : ShellHarness() {
         assertNotNull("esperava cartão compacto FUTURO clicável para Ativar o aparelho", futureRow)
         assertTrue("cartão compacto FUTURO deve mesclar descendentes", futureRow!!.children.isEmpty())
         val futureTexts = futureRow.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-        assertTrue("título 'Ativar o aparelho' deve seguir disponível no nó mesclado; textos=$futureTexts", "Ativar o aparelho" in futureTexts)
-        assertFalse("número decorativo '4' não deve aparecer no nó mesclado; textos=$futureTexts", "4" in futureTexts)
+        assertTrue("título 'Ativar o aparelho' e número '4' não devem duplicar contentDescription no nó mesclado; textos=$futureTexts", futureTexts.isEmpty())
     }
 
     @Test

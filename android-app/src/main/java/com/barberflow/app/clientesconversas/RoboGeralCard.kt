@@ -205,7 +205,7 @@ private fun CartaoDaChave(
         else -> { // Conferindo: chave apagada, texto cinza
             texto = ClientesTextos.ROBO_CONFERINDO
             fundo = cores.surface; borda = BorderStroke(1.dp, cores.outlineVariant)
-            ponto = BarberColors.DarkCardLabel; corTexto = cores.onSurfaceVariant; ligada = false
+            ponto = cores.outline; corTexto = cores.onSurfaceVariant; ligada = false
             habilitada = false
         }
     }
@@ -259,7 +259,7 @@ private fun CartaoDaChave(
                         disabledCheckedThumbColor = cores.onPrimary,
                         disabledCheckedTrackColor = cores.primary.copy(alpha = 0.5f),
                         disabledCheckedBorderColor = cores.primary.copy(alpha = 0.5f),
-                        disabledUncheckedThumbColor = BarberColors.DarkCardLabel,
+                        disabledUncheckedThumbColor = cores.outline,
                         disabledUncheckedTrackColor = cores.surfaceVariant,
                         disabledUncheckedBorderColor = cores.surfaceVariant,
                     ),

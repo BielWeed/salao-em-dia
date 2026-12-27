@@ -31,7 +31,7 @@ object BarberColors {
     /** "Esperando atendimento": fundo do cartão (âmbar claro, do desenho aprovado 18/12). */
     val WaitingCard = Color(0xFFFFF4E5)
     /** "Esperando atendimento": borda do cartão. */
-    val WaitingBorder = Color(0xFFE8A23A)
+    val WaitingBorder = Color(0xFFBD770D)
     /** "Esperando atendimento": título (marrom do tema). */
     val WaitingTitle = Color(0xFF7A3416)
     /** "Esperando atendimento": texto de ajuda sobre o fundo âmbar (contraste ~8:1). */

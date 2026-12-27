@@ -5,7 +5,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -26,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -51,6 +51,7 @@ import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.messaging.isAndroidSupportedForRobot
 import com.barberflow.app.messaging.isWhatsAppBusinessInstalled
 import com.barberflow.app.messaging.robotSdkIntProvider
+import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
@@ -164,30 +165,32 @@ fun OnboardingPanel(
 
         val errorText = onboardingErrorMessage(catalogError = catalogError, statusError = statusError)
         if (errorText != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = errorText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier
-                        .weight(1f)
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                )
-                TextButton(
-                    onClick = { refresh++ },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
+            AoLadoOuEmbaixo(
+                principal = {
                     Text(
-                        text = "Tentar de novo",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
+                        text = errorText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
-                }
-            }
+                },
+                lateral = {
+                    TextButton(
+                        onClick = { refresh++ },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            text = "Tentar de novo",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                vao = 8.dp,
+                vaoEmbaixo = 4.dp,
+                recuoEmbaixo = (-12).dp,
+            )
         }
 
         Column(
@@ -251,6 +254,7 @@ fun OnboardingPanel(
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                     textAlign = TextAlign.Center,
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
             }
         }

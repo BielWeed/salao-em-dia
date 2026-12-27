@@ -89,6 +89,19 @@ class ScreenDefectsTest : ShellHarness() {
         return value
     }
 
+    private fun ShellTestActivity.awaitContentDescription(description: String) {
+        fun present() = roots(this).asReversed().flatMap { it.walk().toList() }.any { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                .any { desc -> desc == description || desc.startsWith("$description, ") }
+        }
+        var tries = 0
+        while (!present() && tries++ < 200) {
+            Thread.sleep(25)
+            settle()
+        }
+        assertTrue("esperava descrição '$description' na tela; textos: ${texts(this)}", present())
+    }
+
     private fun ShellTestActivity.clickByContentDescription(description: String) {
         val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
             node.config.contains(SemanticsActions.OnClick) &&
@@ -646,8 +659,9 @@ class ScreenDefectsTest : ShellHarness() {
         activity.click("Hoje")
         activity.click("Instalação")
         activity.click("Ajuda")
-        activity.shows("Vamos preparar seu salão", "Serviços")
-        activity.click("Serviços")
+        activity.shows("Vamos preparar seu salão")
+        activity.awaitContentDescription("Serviços, feito")
+        activity.clickByContentDescription("Serviços, feito")
 
         activity.shows("Salão", "Serviço 1")
         activity.doesNotShow("Salvar nome", "Aceita novas reservas")
@@ -659,7 +673,8 @@ class ScreenDefectsTest : ShellHarness() {
     @Test
     fun `navigating between Instalacao items starts the next item at the top`() {
         val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.AJUDA)))
-        activity.shows("Vamos preparar seu salão", "Ligar o robô no WhatsApp")
+        activity.shows("Vamos preparar seu salão")
+        activity.awaitContentDescription("Ligar o robô no WhatsApp, pendente")
 
         activity.scrollVerticallyBy(600f)
         val scrollInAjuda = activity.awaitVerticalScroll { it > 0f }
@@ -669,7 +684,7 @@ class ScreenDefectsTest : ShellHarness() {
         )
 
         // O passo 5 agora abre Clientes (D10); o passo 4 abre outro item da Instalação, que é o que este teste mede.
-        activity.click("Ativar o aparelho")
+        activity.clickByContentDescription("Ativar o aparelho, pendente")
         activity.shows("Ativação", "Código deste aparelho")
         assertEquals(
             "novo item da Instalação deve abrir no topo sem herdar rolagem do item anterior",

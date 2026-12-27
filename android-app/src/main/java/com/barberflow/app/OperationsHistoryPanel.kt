@@ -917,7 +917,7 @@ private fun ReminderItemCard(
                         enabled = enabled,
                         modifier = buttonModifier.heightIn(min = 48.dp),
                         shape = ActionButtonShape,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         ),

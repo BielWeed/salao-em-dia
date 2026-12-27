@@ -95,14 +95,20 @@ class ShellScreensTest : ShellHarness() {
             "5 passos. Leva uns 10 minutos.",
             "0 de 5 prontos",
             "Serviços",
-            "Equipe e horários",
-            "Primeiro cliente",
-            "Ativar o aparelho",
-            "Ligar o robô no WhatsApp",
-            "Ver como o robô responde ›",
             "Ir para a agenda",
             "Dá para rever isto em Instalação › Ajuda.",
         )
+        val descriptions = roots(activity).flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+        for (expected in listOf(
+            "Equipe e horários, pendente",
+            "Primeiro cliente, pendente",
+            "Ativar o aparelho, pendente",
+            "Ligar o robô no WhatsApp, pendente",
+            "Ver como o robô responde",
+        )) {
+            assertTrue("esperava descrição '$expected' na tela; tem: $descriptions", expected in descriptions)
+        }
         activity.doesNotShow(
             "4. Experimente sem WhatsApp",
             "Opcional: dados de exemplo e prévia",

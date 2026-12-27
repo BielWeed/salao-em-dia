@@ -2,6 +2,7 @@ package com.barberflow.app.ui
 
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
@@ -87,8 +88,13 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
             "5 passos. Leva uns 10 minutos.",
             "Serviços",
             "Cadastrar serviço",
-            "Ver como o robô responde ›",
             "Ir para a agenda",
+        )
+        val descriptions = roots(activity).flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+        assertTrue(
+            "esperava botão com descrição 'Ver como o robô responde'; tem: $descriptions",
+            "Ver como o robô responde" in descriptions,
         )
         activity.doesNotShow("4. Experimente sem WhatsApp", "Ver dados de demonstração")
         val allTexts = texts(activity)

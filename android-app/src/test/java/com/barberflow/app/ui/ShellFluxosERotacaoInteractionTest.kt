@@ -507,8 +507,6 @@ class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
             "0 de 5 prontos",
             "Serviços",
             "Cadastrar serviço",
-            "Ativar o aparelho",
-            "Ver como o robô responde ›",
             "Ir para a agenda",
             *barLabels.toTypedArray(),
         )
@@ -532,12 +530,21 @@ class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
             "a orientação inicial não deve citar Experimente sem WhatsApp; tem: ${texts(activity)}",
             texts(activity).none { it.contains("Experimente sem WhatsApp", ignoreCase = true) },
         )
+        val descriptions = roots(activity).flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+        assertTrue(
+            "esperava descrição 'Ver como o robô responde'; tem: $descriptions",
+            "Ver como o robô responde" in descriptions,
+        )
         val activationRow = roots(activity).flatMap { it.walk().toList() }.firstOrNull { node ->
             node.config.getOrNull(SemanticsProperties.Role) == androidx.compose.ui.semantics.Role.Button &&
                 node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Ativar o aparelho, pendente")
         }
         assertNotNull("linha compacta deve expor Role.Button e rótulo acessível", activationRow)
-        activity.click("Ativar o aparelho")
+        check(activationRow!!.config[SemanticsActions.OnClick].action!!.invoke()) {
+            "o botão 'Ativar o aparelho, pendente' recusou o toque"
+        }
+        settle()
         activity.shows("Ativação")
         activity.doesNotShow("Vamos preparar seu salão")
         // do item aberto pela orientação o voltar passa pela Instalação e volta à aba de origem
@@ -548,18 +555,32 @@ class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
     }
 
     @Test fun `orientation buttons for services team clients and agenda land on the right tab`() {
-        for ((button, marker) in listOf(
-            "Cadastrar serviço" to "Serviços",
-            "Equipe e horários" to "Equipe",
-            "Primeiro cliente" to "Nenhum cliente ainda",
-            "Ver como o robô responde ›" to "Jeito de falar",
-            "Ligar o robô no WhatsApp" to "Nenhum cliente ainda",
+        for ((button, byDescription, marker) in listOf(
+            Triple("Cadastrar serviço", false, "Serviços"),
+            Triple("Equipe e horários, pendente", true, "Equipe"),
+            Triple("Primeiro cliente, pendente", true, "Nenhum cliente ainda"),
+            Triple("Ver como o robô responde", true, "Jeito de falar"),
+            Triple("Ligar o robô no WhatsApp, pendente", true, "Nenhum cliente ainda"),
         )) {
             finishOnboarding(false)
             controller?.let { runCatching { it.pause().stop().destroy() } }
             val activity = launch(null)
-            activity.shows("Vamos preparar seu salão", button)
-            activity.click(button)
+            activity.shows("Vamos preparar seu salão")
+            if (byDescription) {
+                fun findByDescription() = roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+                    node.config.contains(SemanticsActions.OnClick) &&
+                        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains(button)
+                }
+                var found = findByDescription()
+                var tries = 0
+                while (found == null && tries++ < 200) { Thread.sleep(25); settle(); found = findByDescription() }
+                val node = found ?: error("nenhum botão com descrição '$button' na tela; tem: ${texts(activity)}")
+                check(node.config[SemanticsActions.OnClick].action!!.invoke()) { "o botão '$button' recusou o toque" }
+                settle()
+            } else {
+                activity.shows(button)
+                activity.click(button)
+            }
             activity.shows(marker)
             activity.doesNotShow("Vamos preparar seu salão")
         }

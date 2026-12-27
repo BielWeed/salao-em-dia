@@ -211,6 +211,7 @@ internal fun InstalacaoSummaryCard(
     summary: InstallSummary,
     onAction: (Destination) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val containerColor = when (summary.status) {
         InstallStatus.OK -> MaterialTheme.colorScheme.tertiaryContainer
@@ -260,7 +261,7 @@ internal fun InstalacaoSummaryCard(
                 .heightIn(min = 56.dp)
                 .let { base ->
                     if (actionDestination != null) {
-                        base.clickable(role = Role.Button) { onAction(actionDestination) }
+                        base.clickable(enabled = enabled, role = Role.Button) { onAction(actionDestination) }
                     } else {
                         base
                     }
@@ -326,6 +327,7 @@ internal fun ChecklistItemRow(
     item: ChecklistItem,
     onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val circleColor = when (item.state) {
         CheckState.OK -> BarberColors.Ok
@@ -353,7 +355,7 @@ internal fun ChecklistItemRow(
         .fillMaxWidth()
         .heightIn(min = 56.dp)
         .let { base ->
-            if (onClick != null) base.clickable(role = Role.Button, onClick = onClick) else base
+            if (onClick != null) base.clickable(enabled = enabled, role = Role.Button, onClick = onClick) else base
         }
         .semantics { stateDescription = accessibilityState }
         .padding(horizontal = 16.dp, vertical = 12.dp)
@@ -424,6 +426,7 @@ internal fun RobotToggleRow(
     val fixDestination = state.fixDestination
     val toggleEnabled = !busy && state.switchEnabled
     val lockedWithFix = !state.switchEnabled && fixDestination != null
+    val hasSeparateFix = state.switchEnabled && fixDestination != null
     val rowModifier = if (lockedWithFix) {
         Modifier
             .fillMaxWidth()
@@ -476,20 +479,7 @@ internal fun RobotToggleRow(
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
                             color = MaterialTheme.colorScheme.onSurface,
                         )
-                        if (state.switchEnabled && fixDestination != null) {
-                            Box(
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .clickable(enabled = !busy, role = Role.Button) { onFix(fixDestination) },
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                Text(
-                                    text = state.subtitle,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                            }
-                        } else {
+                        if (!hasSeparateFix) {
                             Text(
                                 text = state.subtitle,
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
@@ -529,17 +519,38 @@ internal fun RobotToggleRow(
                             checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                             checkedTrackColor = MaterialTheme.colorScheme.primary,
                             checkedBorderColor = MaterialTheme.colorScheme.primary,
-                            uncheckedThumbColor = MaterialTheme.colorScheme.surface,
-                            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            uncheckedTrackColor = MaterialTheme.colorScheme.surface,
                             uncheckedBorderColor = MaterialTheme.colorScheme.outline,
                         ),
                     )
                 }
             },
-            modifier = rowModifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            modifier = rowModifier.padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = 10.dp,
+                bottom = if (hasSeparateFix) 0.dp else 10.dp,
+            ),
             vao = 12.dp,
             recuoEmbaixo = 36.dp,
         )
+        if (state.switchEnabled && fixDestination != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(enabled = !busy, role = Role.Button) { onFix(fixDestination) }
+                    .padding(start = 52.dp, end = 16.dp, bottom = 4.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = state.subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+        }
         if (state.canForcePause) {
             TextButton(
                 onClick = onForcePause,
@@ -564,12 +575,13 @@ internal fun InstalacaoActionRow(
     modifier: Modifier = Modifier,
     trailingLabel: String? = null,
     trailingColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    enabled: Boolean = true,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

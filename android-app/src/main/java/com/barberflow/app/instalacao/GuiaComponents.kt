@@ -236,6 +236,11 @@ internal fun GuiaStepCard(
                             lineHeight = 20.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = if (onCompactClick != null && compactContentDescription != null) {
+                                Modifier.clearAndSetSemantics {}
+                            } else {
+                                Modifier
+                            },
                         )
                         Text(
                             text = "Feito",
@@ -428,7 +433,11 @@ internal fun GuiaStepCard(
                             lineHeight = 22.sp,
                             fontWeight = FontWeight.Medium,
                             color = GuiaFutureTitleColor,
-                            modifier = Modifier.weight(1f),
+                            modifier = if (onCompactClick != null && compactContentDescription != null) {
+                                Modifier.weight(1f).clearAndSetSemantics {}
+                            } else {
+                                Modifier.weight(1f)
+                            },
                         )
                     }
                 }

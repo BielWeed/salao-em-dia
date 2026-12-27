@@ -184,8 +184,24 @@ class InstalacaoSemConversasTest : ShellHarness() {
         runBlocking { db.dao().saveClient(ClientEntity("c1", "André Souza", "(34) 99811-2020")) }
         finishOnboarding(false)
         val activity = launch(null)
-        activity.shows("Vamos preparar seu salão", "Ligar o robô no WhatsApp")
-        activity.click("Ligar o robô no WhatsApp")
+        activity.shows("Vamos preparar seu salão")
+        fun robotStep() = roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                    .contains("Ligar o robô no WhatsApp, pendente")
+        }
+        var found = robotStep()
+        var tries = 0
+        while (found == null && tries++ < 200) {
+            Thread.sleep(25)
+            settle()
+            found = robotStep()
+        }
+        val stepNode = found ?: error("nenhum botão 'Ligar o robô no WhatsApp, pendente' na tela; tem: ${texts(activity)}")
+        check(stepNode.config[SemanticsActions.OnClick].action!!.invoke()) {
+            "o botão 'Ligar o robô no WhatsApp, pendente' recusou o toque"
+        }
+        settle()
         activity.shows("André Souza", "Novo cliente")
         activity.shows(*barLabels.toTypedArray())
         activity.doesNotShow("Vamos preparar seu salão", "Para o robô funcionar")

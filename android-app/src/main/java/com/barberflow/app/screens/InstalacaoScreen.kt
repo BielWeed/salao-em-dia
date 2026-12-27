@@ -92,6 +92,7 @@ import com.barberflow.app.messaging.ligarRobo
 import com.barberflow.app.messaging.readRobotStatus
 import com.barberflow.app.messaging.rememberRobotStatus
 import com.barberflow.app.ui.FeedbackNotice
+import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.updateScreenAfterSave
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.Destination
@@ -240,10 +241,13 @@ internal fun InstalacaoScreen(
     // A mesma porta de Clientes: messaging/RobotToggle.kt (em Dispatchers.IO, via host.execute).
     // Nunca altera operationalEnabled (aceite no passo a passo ou Conversas) nem bot_settings.paused.
     val toggleRobot: (Boolean) -> Unit = { turnOn ->
+        val appContext = context.applicationContext ?: context
         host.execute {
-            val resultado = if (turnOn) ligarRobo(context) else desligarRobo(context)
+            val resultado = finishDespiteRotation {
+                if (turnOn) ligarRobo(appContext) else desligarRobo(appContext)
+            }
             val refreshed = try {
-                readRobotStatus(context, db)
+                readRobotStatus(appContext, db)
             } catch (_: CancellationException) {
                 // Tela descartada pelo giro: a recriada lê o estado sozinha, mas o aviso segue.
                 null
@@ -263,9 +267,10 @@ internal fun InstalacaoScreen(
         SubHeader("Instalação", { if (!host.busy) onBack() }, backEnabled = !host.busy) {
             OutlinedButton(
                 onClick = { onOpen(InstallItem.AJUDA) },
+                enabled = !host.busy,
                 modifier = Modifier.heightIn(min = 48.dp),
                 shape = CircleShape,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 colors = ButtonDefaults.outlinedButtonColors(
                     containerColor = MaterialTheme.colorScheme.surface,
                     contentColor = MaterialTheme.colorScheme.onSurface,
@@ -294,6 +299,7 @@ internal fun InstalacaoScreen(
                 ) {
                     GuiaPrimaryStepButton(
                         label = rotuloBotao(pendentes),
+                        enabled = !host.busy,
                         onClick = {
                             when (pendentes.first()) {
                                 EtapaInstalacao.ATIVACAO -> onOpen(InstallItem.ATIVACAO)
@@ -314,6 +320,7 @@ internal fun InstalacaoScreen(
                 InstalacaoSummaryCard(
                     summary = summary,
                     onAction = host.navigate,
+                    enabled = !host.busy,
                 )
             }
 
@@ -331,6 +338,7 @@ internal fun InstalacaoScreen(
                     ChecklistItemRow(
                         item = item,
                         onClick = { host.navigate(item.target) },
+                        enabled = !host.busy,
                     )
                 }
                 Spacer(Modifier.height(4.dp))
@@ -353,6 +361,7 @@ internal fun InstalacaoScreen(
                     trailingLabel = pixKeyWarning?.let { "Atenção" },
                     trailingColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     onClick = { onOpen(InstallItem.MENSAGENS) },
+                    enabled = !host.busy,
                 )
                 InstalacaoDivider()
                 InstalacaoActionRow(
@@ -360,10 +369,14 @@ internal fun InstalacaoScreen(
                     title = InstallItem.HISTORICO.label,
                     subtitle = "Lembretes locais e registro da agenda",
                     onClick = { onOpen(InstallItem.HISTORICO) },
+                    enabled = !host.busy,
                 )
             }
 
-            ConversasEmClientesCard(onClick = { host.navigate(Destination.Tab(MainTab.CLIENTES)) })
+            ConversasEmClientesCard(
+                onClick = { host.navigate(Destination.Tab(MainTab.CLIENTES)) },
+                enabled = !host.busy,
+            )
 
             InstalacaoSectionHeader("Este aparelho")
             InstalacaoCard {
@@ -374,6 +387,7 @@ internal fun InstalacaoScreen(
                     trailingLabel = funcionamentoRow.trailingLabel,
                     trailingColor = funcionamentoStatusColor,
                     onClick = { onOpen(InstallItem.FUNCIONAMENTO) },
+                    enabled = !host.busy,
                 )
                 InstalacaoDivider()
                 InstalacaoActionRow(
@@ -381,6 +395,7 @@ internal fun InstalacaoScreen(
                     title = InstallItem.COPIA.label,
                     subtitle = "Exportar, restaurar ou apagar dados locais",
                     onClick = { onOpen(InstallItem.COPIA) },
+                    enabled = !host.busy,
                 )
                 InstalacaoDivider()
                 InstalacaoActionRow(
@@ -388,6 +403,7 @@ internal fun InstalacaoScreen(
                     title = InstallItem.ATUALIZACOES.label,
                     subtitle = "Versão ${BuildConfig.VERSION_NAME} instalada",
                     onClick = { onOpen(InstallItem.ATUALIZACOES) },
+                    enabled = !host.busy,
                 )
             }
 
@@ -398,6 +414,7 @@ internal fun InstalacaoScreen(
                         Toast.makeText(context, PRIVACY_POLICY_FALLBACK_MESSAGE, Toast.LENGTH_SHORT).show()
                     }
                 },
+                enabled = !host.busy,
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .heightIn(min = 48.dp),
@@ -415,13 +432,13 @@ internal fun InstalacaoScreen(
  * O toque abre a aba Clientes sem pedir filtro: quem chega daqui veio olhar a lista toda, não "Com você".
  */
 @Composable
-private fun ConversasEmClientesCard(onClick: () -> Unit) {
+private fun ConversasEmClientesCard(onClick: () -> Unit, enabled: Boolean = true) {
     InstalacaoCard {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
-                .clickable(role = Role.Button, onClick = onClick)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
