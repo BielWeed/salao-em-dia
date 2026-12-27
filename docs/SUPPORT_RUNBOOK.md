@@ -2,7 +2,7 @@
 
 ## Triagem segura
 
-Solicite versão do app/Android/WhatsApp Business, fabricante, horário aproximado e exportação diagnóstica redigida. Nunca peça senha, token, conteúdo integral, backup não criptografado ou chave privada.
+Solicite versão do app/Android/WhatsApp Business, fabricante, horário aproximado e exportação diagnóstica redigida. Nunca peça senha, chave de acesso, conteúdo integral, backup não criptografado ou chave privada.
 
 O operador pode abrir Instalação › Funcionamento › Ferramentas de suporte → Salvar diagnóstico sem dados pessoais. O arquivo contém somente estados e contagens; não contém a versão do WhatsApp nem nomes de fabricantes. Contagem SENT inclui o simulador e não comprova entrega de mensagens reais.
 
