@@ -1325,6 +1325,8 @@ object UpdateRuntime {
             if (awaiting != null && awaitingExpired) {
                 expiredAwaiting = true
                 expireUpdateLocked(appContext, awaiting.update)
+            } else if (!isOperationRunningLocked()) {
+                expireOfferOnScreenIfNeededLocked(appContext, clockMillis())
             }
         }
         if (expiredAwaiting) return null
@@ -1615,6 +1617,9 @@ object UpdateRuntime {
     /** Deve ser chamado com [scopeLock] adquirido e nenhuma outra operação ativa. */
     private fun beginDownloadVerifyAndInstallLocked(appContext: Context, update: VerifiedUpdate) {
         if (!downloadActive.compareAndSet(false, true)) return
+        // Preserva o carimbo do cache antes do download: se o canal retirar a oferta enquanto o arquivo baixa,
+        // clearCachedOfferIfWithdrawn limpa o cache do disco, mas ainda precisamos comparar o carimbo antes de instalar.
+        rememberOfferStamp(update.versionCode, offerIssuedAtLocked(storeFor(appContext), update))
         _state.value = UpdateCheckState.Preparing(update)
         val job = workScope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -1686,6 +1691,30 @@ object UpdateRuntime {
                 val self = coroutineContext[Job]
                 synchronized(scopeLock) {
                     if (activeJob !== self) return@launch
+                    val store = storeFor(appContext)
+                    val stamp = offerIssuedAtLocked(store, update)
+                    val watermark = store?.readMaxManifestIssuedAt() ?: ManifestReading.UNKNOWN_ISSUED_AT
+                    if (stamp > ManifestReading.UNKNOWN_ISSUED_AT && stamp < watermark) {
+                        val otherCached = validCachedOfferLocked(store)
+                            ?.takeIf { candidate ->
+                                if (candidate.versionCode == update.versionCode) return@takeIf false
+                                val candidateStamp = offerIssuedAtLocked(store, candidate)
+                                !(candidateStamp > ManifestReading.UNKNOWN_ISSUED_AT && candidateStamp < watermark)
+                            }
+                        discardWithdrawnOffer(appContext, update)
+                        apkFile.delete()
+                        if (otherCached != null) {
+                            rememberOfferStamp(otherCached.versionCode, offerIssuedAtLocked(store, otherCached))
+                            _availableBannerUpdate.value = otherCached
+                            _state.value = UpdateCheckState.Available(otherCached)
+                        } else {
+                            if (_availableBannerUpdate.value?.versionCode == update.versionCode) {
+                                _availableBannerUpdate.value = null
+                            }
+                            _state.value = UpdateCheckState.UpToDate
+                        }
+                        return@launch
+                    }
                     activeInstallUpdate = update
                 }
                 apkInstaller(
