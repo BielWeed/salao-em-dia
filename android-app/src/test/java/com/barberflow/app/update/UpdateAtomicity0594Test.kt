@@ -235,7 +235,6 @@ class UpdateAtomicity0594Test {
             "markNotificationCleared" to { store.markNotificationCleared() },
             "markNotificationWithdrawn" to { store.markNotificationWithdrawn(3_000L) },
             "admitManifestIssuedAt" to { assertTrue(store.admitManifestIssuedAt(4_000L)) },
-            "clearLastNotifiedVersionCode" to { store.clearLastNotifiedVersionCode() },
         )
 
         for ((label, op) in operations) {
@@ -244,6 +243,26 @@ class UpdateAtomicity0594Test {
             assertEquals("$label deve realizar exatamente 1 gravação", 1, recording.commits.size)
             assertTrue("$label deve usar commit() e nunca apply()", recording.commits[0].viaCommit)
         }
+
+        // clearLastNotifiedVersionCode: apply() na Main thread (evita diskWrites em Application.onCreate)
+        // e commit() em thread de fundo.
+        recording.clearRecords()
+        store.clearLastNotifiedVersionCode()
+        assertEquals(1, recording.commits.size)
+        assertFalse("clearLastNotifiedVersionCode na Main thread deve usar apply()", recording.commits[0].viaCommit)
+
+        store.writeLastNotifiedVersionCode(6, 2_000L)
+        recording.clearRecords()
+        val bgError = AtomicReference<Throwable?>(null)
+        val bgThread = Thread {
+            runCatching { store.clearLastNotifiedVersionCode() }.onFailure { bgError.set(it) }
+        }.apply { isDaemon = true }
+        bgThread.start()
+        bgThread.join(5_000L)
+        assertFalse(bgThread.isAlive)
+        assertNull(bgError.get())
+        assertEquals(1, recording.commits.size)
+        assertTrue("clearLastNotifiedVersionCode em background deve usar commit()", recording.commits[0].viaCommit)
     }
 
     @Test(timeout = 30_000)
@@ -655,6 +674,28 @@ class UpdateAtomicity0594Test {
             InstallCallbackEvent.PendingUserAction(87, Intent("test.confirm.87"), launchedFromReceiver = false),
         )
         assertEquals(listOf(87), abandoned)
+        assertEquals(listOf(true), lockFree)
+        assertEquals(listOf(true), storeCleared)
+
+        // (g1) reconcilePersistedInstallSession com selfUpdateEnabled = false abandona fora de scopeLock
+        resetEnvironment()
+        abandoned.clear(); lockFree.clear(); storeCleared.clear()
+        installScopeLockProbe(abandoned, lockFree, storeCleared)
+        ActiveInstallSessionStore.save(app, 88, v6, nowMs)
+        UpdateRuntime.selfUpdateEnabled = { false }
+        UpdateRuntime.ensureStartupCleanup(app)
+        assertEquals(listOf(88), abandoned)
+        assertEquals(listOf(true), lockFree)
+        assertEquals(listOf(true), storeCleared)
+
+        // (g2) reconcilePersistedInstallSession com sessão já instalada abandona fora de scopeLock
+        resetEnvironment()
+        abandoned.clear(); lockFree.clear(); storeCleared.clear()
+        installScopeLockProbe(abandoned, lockFree, storeCleared)
+        ActiveInstallSessionStore.save(app, 89, v6, nowMs)
+        UpdateRuntime.installedVersionCodeProvider = { 6 }
+        UpdateRuntime.ensureStartupCleanup(app)
+        assertEquals(listOf(89), abandoned)
         assertEquals(listOf(true), lockFree)
         assertEquals(listOf(true), storeCleared)
         assertTrue(apk6.parentFile != null)

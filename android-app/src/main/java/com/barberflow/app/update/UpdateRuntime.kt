@@ -899,13 +899,14 @@ object UpdateRuntime {
      * ainda vivas para evitar sessão órfã e manter a tela coerente.
      */
     private fun reconcilePersistedInstallSession(appContext: Context) {
+        var abandoned: AbandonedSession? = null
         synchronized(scopeLock) {
-            if (activeSessionId != -1) return
-            val persisted = runCatching { ActiveInstallSessionStore.read(appContext) }.getOrNull() ?: return
+            if (activeSessionId != -1) return@synchronized
+            val persisted = runCatching { ActiveInstallSessionStore.read(appContext) }.getOrNull() ?: return@synchronized
             if (!selfUpdateEnabled() || configProvider() == null) {
                 runCatching { ActiveInstallSessionStore.clear(appContext) }
-                sessionAbandoner(appContext, persisted.sessionId)
-                return
+                abandoned = AbandonedSession(target = appContext, previousId = persisted.sessionId, persistedId = -1)
+                return@synchronized
             }
             val store = storeFor(appContext)
             val nowMs = clockMillis()
@@ -917,7 +918,7 @@ object UpdateRuntime {
                 isUpdateExpired(persisted.update, nowMs)
             if (isInstalledOrExpired || isWithdrawn) {
                 runCatching { ActiveInstallSessionStore.clear(appContext) }
-                sessionAbandoner(appContext, persisted.sessionId)
+                abandoned = AbandonedSession(target = appContext, previousId = persisted.sessionId, persistedId = -1)
                 val stillValidInCache = validCachedOfferLocked(store)?.versionCode == persisted.update.versionCode
                 if (!isOperationRunningLocked() &&
                     activeInstallUpdate?.versionCode != persisted.update.versionCode &&
@@ -926,14 +927,14 @@ object UpdateRuntime {
                     deleteCachedApk(appContext, persisted.update.versionCode)
                     offerStamps.remove(persisted.update.versionCode)
                 }
-                return
+                return@synchronized
             }
             val sessionStillExists = runCatching {
                 appContext.packageManager.packageInstaller.getSessionInfo(persisted.sessionId) != null
             }.getOrDefault(true)
             if (!sessionStillExists) {
                 runCatching { ActiveInstallSessionStore.clear(appContext) }
-                return
+                return@synchronized
             }
             activeSessionId = persisted.sessionId
             activeInstallUpdate = persisted.update
@@ -944,6 +945,7 @@ object UpdateRuntime {
                 _state.value = UpdateCheckState.AwaitingConfirmation(persisted.update)
             }
         }
+        abandonSessionsOutsideLock(abandoned)
     }
 
     internal fun publishBackgroundUpdate(

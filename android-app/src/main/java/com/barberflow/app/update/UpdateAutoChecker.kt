@@ -1,6 +1,7 @@
 package com.barberflow.app.update
 
 import android.content.Context
+import android.os.Looper
 import kotlinx.coroutines.CancellationException
 
 /** Persistência simples do instante da última checagem automática e da última atualização válida. */
@@ -259,7 +260,13 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
             if (watermark > ManifestReading.UNKNOWN_ISSUED_AT && !prefs.contains(KEY_MAX_MANIFEST_ISSUED_AT)) {
                 editor.putLong(KEY_MAX_MANIFEST_ISSUED_AT, watermark)
             }
-            editor.commit()
+            // Na thread principal (ex.: Application.onCreate via StoppedWithoutWarning), usa apply()
+            // para evitar escrita síncrona em disco/StrictMode; em background usa commit().
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                editor.apply()
+            } else {
+                editor.commit()
+            }
         }
     }
 

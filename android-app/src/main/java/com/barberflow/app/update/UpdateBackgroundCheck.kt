@@ -508,10 +508,12 @@ private class BackgroundCheckTimestampStore(
     }
 
     fun commitSuccess(successMs: Long) {
-        store.commitBackgroundSuccess(
-            checkMs = pendingCheckMs ?: successMs,
-            successMs = successMs,
-            clearFailure = pendingFailureClear,
-        )
+        runCatching {
+            store.commitBackgroundSuccess(
+                checkMs = pendingCheckMs ?: successMs,
+                successMs = successMs,
+                clearFailure = pendingFailureClear,
+            )
+        }
     }
 }
