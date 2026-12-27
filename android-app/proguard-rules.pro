@@ -16,13 +16,21 @@
 # Nomes de exceções usados em logs (`error.javaClass.simpleName`); `-keepnames` ainda permite podar classes mortas.
 -keepnames class * extends java.lang.Throwable
 
-# ViewModel criado por reflexão (construtor sem argumentos).
--keep class com.barberflow.app.contatos.ContatosFluxo { <init>(); }
+# R8 não encontra RuntimeEnvironment no APK de produção (`Class.forName` em AndroidKeyStoreSecretBox para Robolectric 4.14).
+-dontwarn org.robolectric.RuntimeEnvironment
+
+# ViewModel criado por reflexão (`SavedStateHandle` ou fallback sem argumentos).
+-keep class com.barberflow.app.contatos.ContatosFluxo {
+    <init>();
+    <init>(androidx.lifecycle.SavedStateHandle);
+}
 
 # Enums persistidos/restaurados por nome (`valueOf` / `entries.firstOrNull { it.name == ... }`).
 -keep enum com.barberflow.app.conversation.Step { *; }
 -keep enum com.barberflow.app.conversation.ConversationMode { *; }
 -keep enum com.barberflow.app.contatos.FiltroContatos { *; }
+-keep enum com.barberflow.app.contatos.EtapaContatos { *; }
+-keep enum com.barberflow.app.contatos.ContatosCaminho { *; }
 -keep enum com.barberflow.app.instalacao.TelaAjustePasso2 { *; }
 -keep enum com.barberflow.app.ui.shell.MainTab { *; }
 -keep enum com.barberflow.app.ui.shell.BarbeariaSection { *; }

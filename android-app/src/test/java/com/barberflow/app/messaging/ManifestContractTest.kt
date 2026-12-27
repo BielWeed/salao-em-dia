@@ -451,6 +451,22 @@ class ManifestContractTest {
         assertArtLayer("ic_launcher_monochrome.xml", listOf("#000000", "#000000"))
     }
 
+    @Test fun `proguard rules dontwarn every org robolectric class literal referenced in main sources`() {
+        val pattern = Regex(""""(org\.robolectric(?:\.[A-Za-z0-9_]+)+)"""")
+        val referenced = sources
+            .flatMap { file -> pattern.findAll(file.readText()).map { it.groupValues[1] }.toList() }
+            .toSet()
+        assertTrue(
+            "esperava encontrar ao menos org.robolectric.RuntimeEnvironment em src/main/java",
+            "org.robolectric.RuntimeEnvironment" in referenced,
+        )
+        val proguardRules = File(moduleDir, "proguard-rules.pro").readLines()
+            .map { it.substringBefore('#').trim() }
+            .toSet()
+        val missing = referenced.filterNot { cls -> "-dontwarn $cls" in proguardRules }.sorted()
+        assertEquals("faltam regras -dontwarn em proguard-rules.pro", emptyList<String>(), missing)
+    }
+
     companion object {
         private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
         private const val TOOLS_NS = "http://schemas.android.com/tools"

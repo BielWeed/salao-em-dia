@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -59,7 +60,12 @@ internal enum class EtapaContatos {
  *
  * Tudo aqui roda na thread principal; a gravação e o desfazer vão para o IO por conta do [ContatosImportacao].
  */
-internal class ContatosFluxo : ViewModel() {
+internal class ContatosFluxo(
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
+) : ViewModel() {
+    /** Exigido por [ViewModelProvider.NewInstanceFactory] e pelo fallback sem Activity. */
+    constructor() : this(SavedStateHandle())
+
     var etapa by mutableStateOf(EtapaContatos.FECHADO)
         private set
     var caminho by mutableStateOf(ContatosCaminho.TRAZER)
@@ -128,11 +134,15 @@ internal class ContatosFluxo : ViewModel() {
         marcasDaLista = emptyMap()
         abertura = UUID.randomUUID().toString()
         etapa = if (jaTemPermissao) EtapaContatos.LISTA else EtapaContatos.PERMISSAO
+        persistirEstado()
     }
 
     /** A permissão está dada: a lista abre. */
     fun permissaoLiberada() {
-        if (etapa == EtapaContatos.PERMISSAO) etapa = EtapaContatos.LISTA
+        if (etapa == EtapaContatos.PERMISSAO) {
+            etapa = EtapaContatos.LISTA
+            persistirEstado()
+        }
     }
 
     /** "Agora não", a seta, o voltar, "Ver clientes": volta à lista de Clientes e solta o recibo (o Desfazer acaba aqui). */
@@ -144,6 +154,7 @@ internal class ContatosFluxo : ViewModel() {
         falhouAoSalvar = false
         ultimasEscolhas = null
         marcasDaLista = emptyMap()
+        persistirEstado()
     }
 
     /**
@@ -153,6 +164,26 @@ internal class ContatosFluxo : ViewModel() {
     private val aoTerminarManutencao: () -> Unit = { viewModelScope.launch { encerrarTudo() } }
 
     init {
+        val etapaSalva = (savedStateHandle.get<Any?>(KEY_ETAPA) as? String)
+            ?.let { nome -> EtapaContatos.entries.firstOrNull { it.name == nome } }
+        if (etapaSalva == EtapaContatos.PERMISSAO) {
+            caminho = (savedStateHandle.get<Any?>(KEY_CAMINHO) as? String)
+                ?.let { nome -> ContatosCaminho.entries.firstOrNull { it.name == nome } }
+                ?: ContatosCaminho.TRAZER
+            abertura = (savedStateHandle.get<Any?>(KEY_ABERTURA) as? String)
+                ?.takeIf { it.isNotEmpty() }
+                ?: UUID.randomUUID().toString()
+            etapa = EtapaContatos.PERMISSAO
+            persistirEstado()
+        } else if (
+            savedStateHandle.contains(KEY_ETAPA) ||
+            savedStateHandle.contains(KEY_CAMINHO) ||
+            savedStateHandle.contains(KEY_ABERTURA)
+        ) {
+            // LISTA, RESULTADO ou valor inválido nunca reabrem sem marcasDaLista/recibo em memória.
+            etapa = EtapaContatos.FECHADO
+            persistirEstado()
+        }
         DataMaintenanceLock.addMaintenanceHook(aoTerminarManutencao)
     }
 
@@ -185,6 +216,19 @@ internal class ContatosFluxo : ViewModel() {
         falhouAoSalvar = false
         ultimasEscolhas = null
         marcasDaLista = emptyMap()
+        persistirEstado()
+    }
+
+    private fun persistirEstado() {
+        // Apenas etapa, caminho e abertura vão ao SavedStateHandle; marcasDaLista e recibo ficam só em memória.
+        savedStateHandle[KEY_ETAPA] = etapa.name
+        if (etapa == EtapaContatos.PERMISSAO) {
+            savedStateHandle[KEY_CAMINHO] = caminho.name
+            savedStateHandle[KEY_ABERTURA] = abertura
+        } else {
+            savedStateHandle.remove<Any?>(KEY_CAMINHO)
+            savedStateHandle.remove<Any?>(KEY_ABERTURA)
+        }
     }
 
     fun fecharAvisoDeFalha() {
@@ -210,6 +254,7 @@ internal class ContatosFluxo : ViewModel() {
                             ultimasEscolhas = null
                             marcasDaLista = emptyMap()
                             etapa = EtapaContatos.RESULTADO
+                            persistirEstado()
                         }
                         // Uma gravação ou desfazer anterior ainda segura a trava: preserva ultimasEscolhas e avisa para tentar de novo.
                         ResultadoGravacao.EmAndamento -> {
@@ -220,6 +265,7 @@ internal class ContatosFluxo : ViewModel() {
                         ResultadoGravacao.SemPermissao -> {
                             ultimasEscolhas = null
                             etapa = EtapaContatos.PERMISSAO
+                            persistirEstado()
                         }
                         ResultadoGravacao.Falhou -> falhouAoSalvar = true
                     }
@@ -240,6 +286,12 @@ internal class ContatosFluxo : ViewModel() {
         if (salvando || etapa != EtapaContatos.LISTA) return
         val escolhas = ultimasEscolhas ?: return fecharAvisoDeFalha()
         salvar(escolhas, importacao)
+    }
+
+    companion object {
+        private const val KEY_ETAPA = "contatos_fluxo_etapa"
+        private const val KEY_CAMINHO = "contatos_fluxo_caminho"
+        private const val KEY_ABERTURA = "contatos_fluxo_abertura"
     }
 }
 

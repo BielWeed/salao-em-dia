@@ -10,6 +10,7 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelProvider
 import com.barberflow.app.contatos.ContatoCelular
 import com.barberflow.app.data.DataMaintenanceLock
+import com.barberflow.app.contatos.ContatosCaminho
 import com.barberflow.app.contatos.ContatosFluxo
 import com.barberflow.app.contatos.ContatosFonte
 import com.barberflow.app.contatos.ContatosTextos
@@ -463,5 +464,83 @@ class ClientesContatosFluxoTest : ClientesTelaHarness() {
 
         voltarAoApp()
         assertEquals("com lista lida ON_RESUME não relê", 2, agenda.leituras.get())
+    }
+
+    @Test
+    fun `process death on BLOQUEAR explanation preserves caminho and opens list on ON_RESUME after granting permission`() {
+        semearElenco()
+        abrirTela()
+        clicar("Bloqueados")
+        clicar("Bloquear dos contatos")
+        mostra(ContatosTextos.BLOQUEAR_TITULO, "Continuar")
+        naoMostra(ContatosTextos.TRAZER_TITULO)
+        val aberturaAntes = fluxoDaTela().abertura
+        assertEquals(EtapaContatos.PERMISSAO, fluxoDaTela().etapa)
+        assertEquals(ContatosCaminho.BLOQUEAR, fluxoDaTela().caminho)
+
+        // Simula morte do processo: o ViewModel morre, mas o SavedStateHandle preserva PERMISSAO/caminho/abertura.
+        activity.viewModelStore.clear()
+        recriar()
+        assertEquals(EtapaContatos.PERMISSAO, fluxoDaTela().etapa)
+        assertEquals(ContatosCaminho.BLOQUEAR, fluxoDaTela().caminho)
+        assertEquals(aberturaAntes, fluxoDaTela().abertura)
+        mostra(ContatosTextos.BLOQUEAR_TITULO, "Continuar")
+        naoMostra(ContatosTextos.TRAZER_TITULO, "Contatos do celular")
+        assertEquals("sem permissão nada é lido", 0, agenda.leituras.get())
+
+        darPermissao()
+        voltarAoApp()
+        esperar("a lista abriu automaticamente após conceder a permissão") {
+            texts().contains("Contatos do celular") && texts().contains("Carlos Mendes")
+        }
+        assertEquals(EtapaContatos.LISTA, fluxoDaTela().etapa)
+        assertEquals(ContatosCaminho.BLOQUEAR, fluxoDaTela().caminho)
+        assertEquals(aberturaAntes, fluxoDaTela().abertura)
+        mostra("Contatos do celular", "Carlos Mendes")
+    }
+
+    @Test
+    fun `process death after NEGOU_DE_VEZ preserves caminho and opens list automatically on ON_RESUME`() {
+        semearElenco()
+        abrirTela()
+        clicar("Bloqueados")
+        clicar("Bloquear dos contatos")
+        mostra(ContatosTextos.BLOQUEAR_TITULO, "Continuar")
+
+        // Duas negativas sem sinal (shouldShowRequestPermissionRationale = false) levam a NEGOU_DE_VEZ e gravam pediuAntes.
+        clicar("Continuar")
+        val primeiroPedido = checkNotNull(shadowOf(activity).lastRequestedPermission) { "o Android foi perguntado na 1a vez" }
+        activity.onRequestPermissionsResult(primeiroPedido.requestCode, primeiroPedido.requestedPermissions, intArrayOf(PackageManager.PERMISSION_DENIED))
+        settle()
+        mostra(ContatosTextos.NEGOU_TITULO, ContatosTextos.TENTAR_DE_NOVO)
+
+        clicar(ContatosTextos.TENTAR_DE_NOVO)
+        val segundoPedido = checkNotNull(shadowOf(activity).lastRequestedPermission) { "o Android foi perguntado na 2a vez" }
+        activity.onRequestPermissionsResult(segundoPedido.requestCode, segundoPedido.requestedPermissions, intArrayOf(PackageManager.PERMISSION_DENIED))
+        settle()
+        mostra(ContatosTextos.DE_VEZ_TITULO, ContatosTextos.ABRIR_CONFIGURACOES)
+        val aberturaAntes = fluxoDaTela().abertura
+        assertEquals(EtapaContatos.PERMISSAO, fluxoDaTela().etapa)
+        assertEquals(ContatosCaminho.BLOQUEAR, fluxoDaTela().caminho)
+
+        // Simula morte do processo: o ViewModel morre, mas o SavedStateHandle preserva PERMISSAO/caminho/abertura.
+        activity.viewModelStore.clear()
+        recriar()
+        assertEquals(EtapaContatos.PERMISSAO, fluxoDaTela().etapa)
+        assertEquals(ContatosCaminho.BLOQUEAR, fluxoDaTela().caminho)
+        assertEquals(aberturaAntes, fluxoDaTela().abertura)
+        mostra(ContatosTextos.DE_VEZ_TITULO, ContatosTextos.ABRIR_CONFIGURACOES)
+        naoMostra("Contatos do celular")
+        assertEquals("sem permissão nada é lido", 0, agenda.leituras.get())
+
+        darPermissao()
+        voltarAoApp()
+        esperar("a lista abriu automaticamente após conceder a permissão") {
+            texts().contains("Contatos do celular") && texts().contains("Carlos Mendes")
+        }
+        assertEquals(EtapaContatos.LISTA, fluxoDaTela().etapa)
+        assertEquals(ContatosCaminho.BLOQUEAR, fluxoDaTela().caminho)
+        assertEquals(aberturaAntes, fluxoDaTela().abertura)
+        mostra("Contatos do celular", "Carlos Mendes")
     }
 }
