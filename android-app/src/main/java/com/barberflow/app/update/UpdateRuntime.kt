@@ -835,6 +835,18 @@ object UpdateRuntime {
             if (stamp > ManifestReading.UNKNOWN_ISSUED_AT && stamp < watermark) {
                 discardWithdrawnOffer(appContext, cached)
                 abandoned = clearWithdrawnOnScreenLocked(appContext, cached)
+                val onScreen = offerOnScreen(_state.value)
+                if (abandoned == null && onScreen != null && onScreen.versionCode != cached.versionCode) {
+                    if (isUpdateExpired(onScreen, nowMs)) {
+                        abandoned = expireUpdateLocked(appContext, onScreen)
+                    } else {
+                        val onScreenStamp = offerIssuedAtLocked(store, onScreen)
+                        if (onScreenStamp > ManifestReading.UNKNOWN_ISSUED_AT && onScreenStamp < watermark) {
+                            discardWithdrawnOffer(appContext, onScreen)
+                            abandoned = clearWithdrawnOnScreenLocked(appContext, onScreen)
+                        }
+                    }
+                }
                 withdrawnWatermark = watermark
                 return@synchronized
             }

@@ -812,4 +812,127 @@ class UpdateRuntimeRace0599Test {
             UpdateRuntime.resetForTest()
         }
     }
+
+    @Test(timeout = 30_000)
+    fun `hydrateCachedUpdate with withdrawn cached v7 withdraws different onScreen v6 across states`() {
+        val scenarios = listOf(
+            "AwaitingConfirmation" to { u: VerifiedUpdate ->
+                UpdateRuntime.setAwaitingInstallForTest(u, sessionId = 86)
+            },
+            "NeedsPermission" to { u: VerifiedUpdate ->
+                UpdateRuntime.canInstallChecker = { false }
+                UpdateRuntime.startUpdate(app, u)
+            },
+            "InstallFailedRetryable" to { u: VerifiedUpdate ->
+                UpdateRuntime.setInstallFailedForTest(UpdateFailureReason.DOWNLOAD_NETWORK, u)
+            },
+            "InstallFailedRefetch" to { u: VerifiedUpdate ->
+                UpdateRuntime.setInstallFailedForTest(UpdateFailureReason.INSTALL_FAILED, u)
+            },
+            "AwaitingConfirmationExpired" to { u: VerifiedUpdate ->
+                UpdateRuntime.setAwaitingInstallForTest(u, sessionId = 87)
+                UpdateRuntime.clockMillis = { u.expiresAt }
+            },
+        )
+        try {
+            for ((label, enterState) in scenarios) {
+                resetEnvironment()
+                val (apk6, v6) = writeCachedApk(6)
+                val v7ExpiresAt = if (label == "AwaitingConfirmationExpired") v6.expiresAt + 1_000L else nowMs + 86_400_000L
+                val (apk7, baseV7) = writeCachedApk(7)
+                val v7 = baseV7.copy(expiresAt = v7ExpiresAt)
+                val store = SharedPrefsUpdateCheckStore(app)
+                val abandoned = Collections.synchronizedList(mutableListOf<Int>())
+                UpdateRuntime.sessionAbandoner = { _, id ->
+                    abandoned += id
+                    assertScopeLockIsFree("sessionAbandoner")
+                }
+
+                // Processo quente recebeu v6 (carimbo 1_000L em offerStamps), entrou no estado em tela e depois teve v7 em cache.
+                assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v6, manifestIssuedAt = 1_000L))
+                enterState(v6)
+                store.writePendingPermissionReturn(6, nowMs)
+                store.writeCachedUpdate(v7, manifestIssuedAt = 2_000L)
+                store.writeLastNotifiedVersionCode(7, manifestIssuedAt = 2_000L)
+                assertTrue(store.admitManifestIssuedAt(3_000L))
+
+                UpdateRuntime.ensureStartupCleanup(app)
+
+                assertNull("$label deve limpar cache retirado de v7", store.readCachedUpdate())
+                assertNull("$label deve limpar banner", UpdateRuntime.availableBannerUpdate.value)
+                assertNull("$label deve limpar pendingPermissionReturn", store.readPendingPermissionReturn())
+                assertFalse("$label deve apagar 7.apk retirado", apk7.exists())
+                assertFalse("$label deve apagar 6.apk retirado ou expirado", apk6.exists())
+                assertTrue("$label deve limpar aviso retirado", store.isNotificationCleared())
+                assertEquals(3_000L, store.readLastNotifiedWithdrawnIssuedAt())
+                when (label) {
+                    "InstallFailedRefetch" -> {
+                        assertEquals(
+                            UpdateCheckState.InstallFailed(UpdateFailureReason.INSTALL_FAILED, v6),
+                            UpdateRuntime.state.value,
+                        )
+                    }
+                    "AwaitingConfirmationExpired" -> {
+                        assertEquals(UpdateCheckState.Failed(UpdateErrorKind.EXPIRED), UpdateRuntime.state.value)
+                        assertEquals(listOf(87), abandoned)
+                    }
+                    else -> {
+                        assertEquals("$label deve transicionar para UpToDate", UpdateCheckState.UpToDate, UpdateRuntime.state.value)
+                    }
+                }
+                if (label == "AwaitingConfirmation") {
+                    assertEquals(listOf(86), abandoned)
+                }
+            }
+        } finally {
+            UpdateRuntime.resetForTest()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `hydrateCachedUpdate preserves onScreen v6 when stamp is unknown or cached v7 is valid`() {
+        try {
+            // (a) v7 em cache foi retirado, mas onScreen v6 tem carimbo desconhecido (0L): v7 sai e v6 fica na tela.
+            val (apk6a, v6a) = writeCachedApk(6)
+            val (apk7a, v7a) = writeCachedApk(7)
+            val storeA = SharedPrefsUpdateCheckStore(app)
+            val abandonedA = Collections.synchronizedList(mutableListOf<Int>())
+            UpdateRuntime.sessionAbandoner = { _, id -> abandonedA += id }
+            UpdateRuntime.setAvailableUpdateForTest(v6a)
+            UpdateRuntime.setAwaitingInstallForTest(v6a, sessionId = 88)
+            storeA.writeCachedUpdate(v7a, manifestIssuedAt = 2_000L)
+            storeA.writeLastNotifiedVersionCode(7, manifestIssuedAt = 2_000L)
+            assertTrue(storeA.admitManifestIssuedAt(3_000L))
+
+            UpdateRuntime.ensureStartupCleanup(app)
+
+            assertNull("v7 retirado deve sair do cache", storeA.readCachedUpdate())
+            assertFalse("7.apk retirado deve ser apagado", apk7a.exists())
+            assertTrue("aviso de v7 retirado deve ser limpo", storeA.isNotificationCleared())
+            assertEquals(UpdateCheckState.AwaitingConfirmation(v6a), UpdateRuntime.state.value)
+            assertTrue("sessão de v6 com stamp == 0L não pode ser abandonada", abandonedA.isEmpty())
+            assertTrue("6.apk de v6 com stamp == 0L deve permanecer no disco", apk6a.exists())
+
+            // (b) v7 em cache ainda é válido (stamp == watermark): preserva K4e/K4m e mantém AwaitingConfirmation(v6).
+            resetEnvironment()
+            val (apk6b, v6b) = writeCachedApk(6)
+            val (apk7b, v7b) = writeCachedApk(7)
+            val storeB = SharedPrefsUpdateCheckStore(app)
+            val abandonedB = Collections.synchronizedList(mutableListOf<Int>())
+            UpdateRuntime.sessionAbandoner = { _, id -> abandonedB += id }
+            assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v6b, manifestIssuedAt = 1_000L))
+            UpdateRuntime.setAwaitingInstallForTest(v6b, sessionId = 89)
+            assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v7b, manifestIssuedAt = 3_000L))
+
+            UpdateRuntime.ensureStartupCleanup(app)
+
+            assertEquals(v7b, storeB.readCachedUpdate())
+            assertTrue("7.apk válido deve permanecer no disco", apk7b.exists())
+            assertEquals(UpdateCheckState.AwaitingConfirmation(v6b), UpdateRuntime.state.value)
+            assertTrue("sessão de v6 não pode cair quando v7 em cache é válido (K4e/K4m)", abandonedB.isEmpty())
+            assertTrue("6.apk da sessão ativa deve permanecer no disco", apk6b.exists())
+        } finally {
+            UpdateRuntime.resetForTest()
+        }
+    }
 }
