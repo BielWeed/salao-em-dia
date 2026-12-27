@@ -211,9 +211,9 @@ internal class ContatosFluxo : ViewModel() {
                             marcasDaLista = emptyMap()
                             etapa = EtapaContatos.RESULTADO
                         }
-                        // Já havia uma gravação rodando (outra instância): nada foi feito aqui, e a que roda mostrará o dela.
+                        // Uma gravação ou desfazer anterior ainda segura a trava: preserva ultimasEscolhas e avisa para tentar de novo.
                         ResultadoGravacao.EmAndamento -> {
-                            ultimasEscolhas = null
+                            falhouAoSalvar = true
                         }
                         // A permissão foi tirada no meio: nada foi lido nem gravado. Mantém as marcas para quando ela voltar;
                         // desistir/fechar na tela de permissão chama fechar() e descarta as escolhas.

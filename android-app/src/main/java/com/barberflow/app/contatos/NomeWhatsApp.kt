@@ -47,6 +47,15 @@ internal fun contactDisplayName(raw: String): String {
 internal fun contactNameKey(raw: String): String =
     Normalizer.normalize(contactDisplayName(raw).lowercase(CONTATOS_LOCALE), Normalizer.Form.NFC)
 
+/**
+ * Chave de comparação com o mesmo corte em 120 caracteres aplicado ao que fica gravado em `displayLabel` e
+ * `clients.source`, limpando marcas invisíveis e espaços antes do corte (mesmo critério de `ReconhecerNaPrimeiraMensagem`).
+ */
+internal fun contactNameKey120(raw: String): String {
+    val limpo = contactDisplayName(raw)
+    return contactNameKey(nomeParaOrigem(limpo) ?: limpo)
+}
+
 /** Sinais de máscara de telefone, com os hífens e traços especiais que alguns aparelhos usam para não quebrar o número na linha. */
 private const val SINAIS_DE_TELEFONE = "+-(). \u2010\u2011\u2012\u2013\u2212"
 

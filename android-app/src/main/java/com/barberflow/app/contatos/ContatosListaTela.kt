@@ -164,9 +164,11 @@ internal fun ContatoReconhecido.perguntaNumero(): Boolean = doisNumeros && conta
 internal fun chavesColididas(lista: List<ContatoReconhecido>): Set<String> =
     lista.groupingBy { it.chave }.eachCount().filterValues { it > 1 }.keys
 
-/** Chave única de UI por item: preserva [ContatoReconhecido.chave] quando única e anexa `#contactId` em colisão. */
-internal fun ContatoReconhecido.chaveUi(colididas: Set<String>): String =
-    if (chave in colididas) "$chave#${contato.contactId}" else chave
+/** Chave única de UI por item: escapa `%`/`#` em [ContatoReconhecido.chave] e anexa `#contactId` em colisão. */
+internal fun ContatoReconhecido.chaveUi(colididas: Set<String>): String {
+    val base = chave.replace("%", "%25").replace("#", "%23")
+    return if (chave in colididas) "$base#${contato.contactId}" else base
+}
 
 /**
  * As marcas que ainda valem para a [lista] de agora, na ordem dela. Marca de contato que sumiu, que deixou de aceitar a
@@ -194,6 +196,7 @@ internal class ContatosListaEstado(
     confirmarMarcar: Boolean = false,
     confirmarSair: Boolean = false,
     perguntarChave: String? = null,
+    perguntarIndice: Int? = null,
 ) {
     var filtro by mutableStateOf(filtro)
     var busca by mutableStateOf(busca)
@@ -208,6 +211,7 @@ internal class ContatosListaEstado(
     var confirmarMarcar by mutableStateOf(confirmarMarcar)
     var confirmarSair by mutableStateOf(confirmarSair)
     var perguntarChave by mutableStateOf(perguntarChave)
+    var perguntarIndice by mutableStateOf(perguntarIndice)
 
     fun marcar(chave: String, marca: MarcaContato?) {
         val atuais = marcas
@@ -222,7 +226,14 @@ internal class ContatosListaEstado(
         val Saver: Saver<ContatosListaEstado, Any> = listSaver(
             save = { e ->
                 // As marcas ficam no ContatosFluxo (ViewModel) para não estourar o limite do Bundle com milhares de contatos.
-                listOf<Any>(e.filtro.name, e.busca, e.confirmarMarcar, e.confirmarSair, e.perguntarChave.orEmpty())
+                listOf<Any>(
+                    e.filtro.name,
+                    e.busca,
+                    e.confirmarMarcar,
+                    e.confirmarSair,
+                    e.perguntarChave.orEmpty(),
+                    e.perguntarIndice ?: -1,
+                )
             },
             restore = { l ->
                 runCatching {
@@ -232,6 +243,8 @@ internal class ContatosListaEstado(
                         confirmarMarcar = l[2] as Boolean,
                         confirmarSair = l[3] as Boolean,
                         perguntarChave = (l[4] as String).ifEmpty { null },
+                        // Ignora ArrayList legado gravado na 6ª posição por versões antigas.
+                        perguntarIndice = (l.getOrNull(5) as? Int)?.takeIf { it >= 0 },
                     )
                 }.getOrNull()
             },
@@ -275,7 +288,7 @@ internal fun ContatosListaTela(
         if (lidos != null && bancoCarregado) reconhecerContatos(lidos.contatos, clientes, conversas, lidos.truncado) else emptyList()
     }
     val clientesPorId = remember(clientes) { clientes.associateBy { it.id } }
-    val tamanhoDosGrupos = remember(lista) { lista.groupingBy { contactNameKey(it.contato.nome) }.eachCount() }
+    val tamanhoDosGrupos = remember(lista) { lista.groupingBy { contactNameKey120(it.contato.nome) }.eachCount() }
     val colididas = remember(lista) { chavesColididas(lista) }
     val chavesUnicas = remember(lista, colididas) { lista.mapTo(HashSet()) { it.chaveUi(colididas) }.size == lista.size }
     val marcas = estado.marcas
@@ -319,6 +332,7 @@ internal fun ContatosListaTela(
     fun desistirDaPergunta() {
         estado.confirmarMarcar = false
         estado.perguntarChave = null
+        estado.perguntarIndice = null
     }
 
     fun aoVoltar() {
@@ -339,7 +353,10 @@ internal fun ContatosListaTela(
         val chaveUi = item.chaveUi(colididas)
         when {
             estado.marcas[chaveUi]?.tipo == tipo -> estado.marcar(chaveUi, null)
-            tipo == TipoEscolha.CLIENTE && item.perguntaNumero() -> estado.perguntarChave = chaveUi
+            tipo == TipoEscolha.CLIENTE && item.perguntaNumero() -> {
+                estado.perguntarChave = chaveUi
+                estado.perguntarIndice = null
+            }
             else -> estado.marcar(chaveUi, MarcaContato(tipo))
         }
     }
@@ -487,7 +504,7 @@ internal fun ContatosListaTela(
                             }
                             if (grupoDoCartao != null) {
                                 item(key = "aviso-nome-repetido") {
-                                    val nome = visiveis.first { contactNameKey(it.contato.nome) == grupoDoCartao }.contato.nome
+                                    val nome = visiveis.first { contactNameKey120(it.contato.nome) == grupoDoCartao }.contato.nome
                                     val quantos = tamanhoDosGrupos[grupoDoCartao] ?: 2
                                     CartaoDeAviso(
                                         titulo = ContatosTextos.repetidoTitulo(quantos),
@@ -497,10 +514,10 @@ internal fun ContatosListaTela(
                                 }
                             }
                             itemsIndexed(visiveis, key = if (chavesUnicas) ({ _: Int, item: ContatoReconhecido -> item.chaveUi(colididas) }) else null) { i, item ->
-                                val chaveDoNome = contactNameKey(item.contato.nome)
+                                val chaveDoNome = contactNameKey120(item.contato.nome)
                                 val clienteDoWhatsApp = (item.reconhecimento as? Reconhecimento.JaEClientePeloWhatsApp)
                                     ?.let { clientesPorId[it.clientId]?.name?.trim() }
-                                    ?.takeIf { it.isNotEmpty() && contactNameKey(it) != chaveDoNome }
+                                    ?.takeIf { it.isNotEmpty() && contactNameKey120(it) != chaveDoNome }
                                 val lugar = if (filtro == FiltroContatos.ESCOLHIDOS) rememberLugarDaLinha(i, busca) else null
                                 ContatoLinha(
                                     item = item,
@@ -603,16 +620,25 @@ internal fun ContatosListaTela(
         when {
             alvo != null && alvo.aceita(TipoEscolha.CLIENTE) && alvo.perguntaNumero() -> QualNumeroSheet(
                 contato = alvo.contato,
+                indiceInicial = estado.perguntarIndice?.takeIf { it in alvo.contato.numeros.indices },
+                onIndiceMudou = { estado.perguntarIndice = it },
                 onUsar = { indice ->
                     if (salvando) return@QualNumeroSheet
                     estado.marcar(alvo.chaveUi(colididas), MarcaContato(TipoEscolha.CLIENTE, indice))
                     estado.perguntarChave = null
+                    estado.perguntarIndice = null
                 },
-                onCancelar = { estado.perguntarChave = null },
+                onCancelar = {
+                    estado.perguntarChave = null
+                    estado.perguntarIndice = null
+                },
             )
             else -> {
                 // O contato saiu da leitura, já virou cliente ou ficou com um número só: não há mais o que perguntar.
-                LaunchedEffect(perguntando) { estado.perguntarChave = null }
+                LaunchedEffect(perguntando) {
+                    estado.perguntarChave = null
+                    estado.perguntarIndice = null
+                }
             }
         }
     }
@@ -685,7 +711,7 @@ internal fun ContatosListaDialogo(
  * repetido. Com mais de um nome repetido na busca não há cartão (cada linha continua com a própria dica).
  */
 private fun grupoRepetidoUnico(visiveis: List<ContatoReconhecido>): String? {
-    val grupos = visiveis.filter { it.nomeRepetido }.groupBy { contactNameKey(it.contato.nome) }.filterValues { it.size >= 2 }
+    val grupos = visiveis.filter { it.nomeRepetido }.groupBy { contactNameKey120(it.contato.nome) }.filterValues { it.size >= 2 }
     return grupos.keys.singleOrNull()
 }
 

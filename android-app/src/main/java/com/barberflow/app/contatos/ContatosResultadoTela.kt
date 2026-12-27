@@ -102,14 +102,16 @@ internal fun ContatosResultadoTela(
         if (estaOcupado() || recibo.desfeito != null) return
         carregandoPrevisao = true
         recibo.desfazerFalhou = false
+        // Marca antes de suspender: se girar durante previsao(), o LaunchedEffect reabre a pergunta na tela nova.
+        recibo.perguntaAberta = true
         escopo.launch {
             try {
                 pergunta = previsao()
-                recibo.perguntaAberta = true
             } catch (cancelado: CancellationException) {
                 throw cancelado
             } catch (_: RuntimeException) {
                 // No recibo também: a tela que nascer de um giro conta a mesma falha.
+                recibo.perguntaAberta = false
                 recibo.desfazerFalhou = true
             } finally {
                 carregandoPrevisao = false

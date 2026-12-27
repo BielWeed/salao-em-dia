@@ -34,6 +34,7 @@ class ContatosListaEstadoSaverTest {
             confirmarMarcar = true
             confirmarSair = true
             perguntarChave = "k-12"
+            perguntarIndice = 1
             marcas = (1..TETO_CONTATOS).associate { i ->
                 val tipo = if (i % 2 == 0) TipoEscolha.CLIENTE else TipoEscolha.BLOQUEAR
                 "k-$i" to MarcaContato(tipo, if (tipo == TipoEscolha.CLIENTE) i % 2 else 0)
@@ -43,8 +44,8 @@ class ContatosListaEstadoSaverTest {
         val salvo = with(ContatosListaEstado.Saver) { SaverScope { true }.save(estado) }!!
         val itens = salvo as List<*>
         assertEquals(
-            "o Bundle deve guardar só filtro, busca, dois booleanos e perguntarChave",
-            listOf<Any>("ESCOLHIDOS", "mar", true, true, "k-12"),
+            "o Bundle deve guardar só filtro, busca, dois booleanos, perguntarChave e perguntarIndice",
+            listOf<Any>("ESCOLHIDOS", "mar", true, true, "k-12", 1),
             itens,
         )
         assertFalse(itens.any { it is Collection<*> })
@@ -58,6 +59,7 @@ class ContatosListaEstadoSaverTest {
         assertTrue(restaurado.confirmarMarcar)
         assertTrue(restaurado.confirmarSair)
         assertEquals("k-12", restaurado.perguntarChave)
+        assertEquals(1, restaurado.perguntarIndice)
         assertEquals(TETO_CONTATOS, restaurado.marcas.size)
         assertEquals(MarcaContato(TipoEscolha.BLOQUEAR, 0), restaurado.marcas["k-1"])
         assertEquals(MarcaContato(TipoEscolha.CLIENTE, 0), restaurado.marcas["k-$TETO_CONTATOS"])

@@ -216,7 +216,7 @@ internal class AndroidContatosFonte(
         // O corte nunca separa dois contatos com o mesmo nome: se visse só um, o reconhecimento ligaria o telefone dele
         // à conversa que também é do outro.
         var fim = minOf(TETO_CONTATOS, ordenados.size)
-        while (fim in 1 until ordenados.size && contactNameKey(ordenados[fim].nome) == contactNameKey(ordenados[fim - 1].nome)) fim++
+        while (fim in 1 until ordenados.size && contactNameKey120(ordenados[fim].nome) == contactNameKey120(ordenados[fim - 1].nome)) fim++
         return LeituraContatos.Lidos(ordenados.subList(0, fim).toList(), truncado = fim < ordenados.size)
     }
 

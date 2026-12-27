@@ -169,7 +169,8 @@ class ContatosImportacaoIndiceTest {
 
         assertNull(origemM1.nomeNoWhatsApp)
         assertNull(origemM2.nomeNoWhatsApp)
-        assertEquals(prefixo, origemL1.nomeNoWhatsApp)
+        // Com contactNameKey120, c3 e c4 colidem no rótulo de 120 chars do WhatsApp (nomeRepetido = true) e nenhum recebe nome pendente.
+        assertNull(origemL1.nomeNoWhatsApp)
         assertNull(origemL2.nomeNoWhatsApp)
         assertEquals("Pedro Novo", origemOk.nomeNoWhatsApp)
     }

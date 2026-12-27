@@ -5174,13 +5174,14 @@ class ContatosImportacaoTest {
         val salvos = runBlocking { clientes.allClients() }
         val longos = salvos.filter { it.name == prefixo }
         assertEquals(2, longos.size)
-        assertEquals(1, longos.count { origemDe(it).nomeNoWhatsApp == prefixo })
-        assertEquals(1, longos.count { origemDe(it).nomeNoWhatsApp == null })
+        // Com contactNameKey120, os dois colidem no rótulo de 120 chars do WhatsApp (nomeRepetido = true) e nenhum recebe nome pendente.
+        assertEquals(0, longos.count { origemDe(it).nomeNoWhatsApp == prefixo })
+        assertEquals(2, longos.count { origemDe(it).nomeNoWhatsApp == null })
 
         val comEmoji = salvos.filter { it.name == "C".repeat(119) }
         assertEquals(2, comEmoji.size)
-        assertEquals(1, comEmoji.count { origemDe(it).nomeNoWhatsApp == "C".repeat(119) })
-        assertEquals(1, comEmoji.count { origemDe(it).nomeNoWhatsApp == null })
+        assertEquals(0, comEmoji.count { origemDe(it).nomeNoWhatsApp == "C".repeat(119) })
+        assertEquals(2, comEmoji.count { origemDe(it).nomeNoWhatsApp == null })
         assertTrue(comEmoji.none { it.name.last().isHighSurrogate() })
     }
 }

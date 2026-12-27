@@ -33,7 +33,7 @@ private const val SUFIXO = 8
  * A chave de um nome como ele fica GUARDADO (cortado em 120 como o [encodeOrigem] faz). Nome da agenda com mais de 120
  * caracteres só bate com o que está gravado se os dois lados passarem pelo mesmo corte; senão "renomearia" a cada volta.
  */
-private fun chaveDe(nome: String): String = contactNameKey(nomeParaOrigem(nome) ?: nome)
+private fun chaveDe(nome: String): String = contactNameKey120(nome)
 
 /** O que os contatos lidos sabem dizer, indexado para não comparar cada cliente com os 5000 contatos. */
 private class IndiceContatos(contatos: List<ContatoCelular>) {
@@ -194,8 +194,8 @@ internal class ContatosRenomeSync(
             // A chave do contato é a identidade: contato apagado, ou com a chave trocada, não é achado e nada acontece.
             val contato = indice.contatoPorHash(requireNotNull(origem.chaveHash)) ?: continue
             if (!isMatchableLabel(contato.nome)) continue
-            val nomeNovo = nomeParaOrigem(contato.nome) ?: continue
-            val chaveNova = contactNameKey(nomeNovo)
+            val nomeNovo = nomeParaOrigem(contactDisplayName(contato.nome)) ?: continue
+            val chaveNova = chaveDe(nomeNovo)
             if (chaveNova == chaveDe(nomeAntigo)) continue
             if (indice.nomeRepetido(chaveNova) || catalogo.usadoPorOutro(chaveNova, cliente.id, null)) continue
             // Quem já tem conversa de verdade já foi reconhecido (o robô limpa o nome pendente nessa hora): não se mexe.
@@ -221,8 +221,8 @@ internal class ContatosRenomeSync(
                 // A identidade do marcador é o hash da chave deste contato: é ele, com o nome que tiver agora.
                 contato = porChave
                 if (!isMatchableLabel(contato.nome)) continue
-                val nomeNovo = nomeParaOrigem(contato.nome) ?: continue
-                val chaveNova = contactNameKey(nomeNovo)
+                val nomeNovo = nomeParaOrigem(contactDisplayName(contato.nome)) ?: continue
+                val chaveNova = chaveDe(nomeNovo)
                 if (chaveNova == chaveDoRotulo) continue
                 if (indice.outroComMesmoNumeroUsaNome(contato, chaveDoRotulo)) continue
                 if (nomeJaEDeOutro(indice, catalogo, chaveNova, marcador)) continue
@@ -236,8 +236,8 @@ internal class ContatosRenomeSync(
                     ?: encontrados.takeIf { it.size > 1 && it.map { c -> chaveDe(c.nome) }.distinct().size == 1 && saoMesmaPessoa(it) }?.first()
                     ?: continue
                 if (!isMatchableLabel(contato.nome)) continue
-                val nomeNovo = nomeParaOrigem(contato.nome) ?: continue
-                val chaveNova = contactNameKey(nomeNovo)
+                val nomeNovo = nomeParaOrigem(contactDisplayName(contato.nome)) ?: continue
+                val chaveNova = chaveDe(nomeNovo)
                 val mesmoNome = chaveNova == chaveDoRotulo
                 if (!mesmoNome) {
                     // Outra pessoa com o mesmo telefone (a Mãe continua nos contatos e o Pai tem o fixo de casa) não é renomeio.
@@ -250,7 +250,7 @@ internal class ContatosRenomeSync(
                 if (!identidadeAtual && !indice.hashColidiu(semente)) novoId = semente
                 if (mesmoNome && novoId == marcador.conversationId) continue
             }
-            val rotulo = if (chaveDe(contato.nome) == chaveDoRotulo) marcador.displayLabel else nomeParaOrigem(contato.nome) ?: continue
+            val rotulo = if (chaveDe(contato.nome) == chaveDoRotulo) marcador.displayLabel else nomeParaOrigem(contactDisplayName(contato.nome)) ?: continue
             if (gravarMarcador(marcador, novoId, rotulo)) atualizados++
         }
         return atualizados

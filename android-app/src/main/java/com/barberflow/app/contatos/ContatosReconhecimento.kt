@@ -339,9 +339,9 @@ internal fun reconhecerContatos(
     conversas: List<MessagingBindingEntity>,
     truncado: Boolean,
 ): List<ContatoReconhecido> {
-    // Cada nome é normalizado uma vez só.
+    // Cada nome é normalizado uma vez só (com o mesmo corte em 120 chars dos rótulos gravados).
     val chavesPorNome = HashMap<String, String>()
-    fun chaveDe(nome: String): String = chavesPorNome.getOrPut(nome) { contactNameKey(nome) }
+    fun chaveDe(nome: String): String = chavesPorNome.getOrPut(nome) { contactNameKey120(nome) }
     val clientesPorId = clientes.associateBy { it.id }
     val porTelefone = ProcuraPorTelefone(clientes)
     // Agenda cortada pode deixar de fora outro contato com o mesmo número: a prova pelo rótulo de telefone deixa de valer.
@@ -350,7 +350,8 @@ internal fun reconhecerContatos(
         .filter { !isContactPreBlock(it) && isMatchableLabel(it.displayLabel) }
         .groupBy { chaveDe(it.displayLabel) }
         .mapValues { (_, lista) -> lista.sortedBy { it.conversationId } }
-    val marcadores: Set<String> = conversas.filter { isContactPreBlock(it) }.map { it.conversationId }.toSet()
+    val marcadoresPorId: Map<String, MessagingBindingEntity> = conversas.filter { isContactPreBlock(it) }.associateBy { it.conversationId }
+    val chavesColididas: Set<String> = contatos.groupingBy { it.chave }.eachCount().filterValues { it > 1 }.keys
     val marcadoresPorCliente = HashMap<String, String>()
     val marcadoresPorNome = HashMap<String, String>()
     for (conversa in conversas) {
@@ -365,6 +366,14 @@ internal fun reconhecerContatos(
         val cid = conversa.clientId ?: continue
         val existente = marcadoresPorCliente[cid]
         if (existente == null || conversa.conversationId < existente) marcadoresPorCliente[cid] = conversa.conversationId
+    }
+    fun marcadorDaChave(alvo: ContatoCelular, chaveNome: String, clienteId: String?): String? {
+        val id = preBlockId(alvo.chave)
+        val marcador = marcadoresPorId[id] ?: return null
+        if (alvo.chave !in chavesColididas) return id
+        val mesmoCliente = marcador.clientId != null && marcador.clientId == clienteId
+        val mesmoNome = marcador.clientId == null && isMatchableLabel(alvo.nome) && chaveDe(marcador.displayLabel) == chaveNome
+        return if (mesmoCliente || mesmoNome) id else null
     }
     val conversasPorCliente: Map<String?, Int> = conversas
         .filter { !isContactPreBlock(it) }
@@ -416,10 +425,10 @@ internal fun reconhecerContatos(
             is Reconhecimento.JaConversou -> provisorio?.id
             Reconhecimento.Livre -> null
         }
-        val marcadorId = if (marcadores.isEmpty()) null else {
-            preBlockId(contato.chave).takeIf { it in marcadores }
-                ?: (if (!repetido && grupo.size > 1) grupo.firstNotNullOfOrNull { preBlockId(it.chave).takeIf { id -> id in marcadores } } else null)
-                ?: clienteDoContato?.let { preBlockId("cliente:$it").takeIf { id -> id in marcadores } ?: marcadoresPorCliente[it] }
+        val marcadorId = if (marcadoresPorId.isEmpty()) null else {
+            marcadorDaChave(contato, chaveDoNome, clienteDoContato)
+                ?: (if (!repetido && grupo.size > 1) grupo.firstNotNullOfOrNull { marcadorDaChave(it, chaveDoNome, clienteDoContato) } else null)
+                ?: clienteDoContato?.let { preBlockId("cliente:$it").takeIf { id -> id in marcadoresPorId } ?: marcadoresPorCliente[it] }
                 ?: (if (repetido && isMatchableLabel(contato.nome)) marcadoresPorNome[chaveDoNome] else null)
         }
         ContatoReconhecido(

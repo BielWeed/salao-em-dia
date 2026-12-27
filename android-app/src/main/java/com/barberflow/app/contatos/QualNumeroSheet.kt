@@ -60,9 +60,13 @@ internal fun QualNumeroSheet(
     contato: ContatoCelular,
     onUsar: (indice: Int) -> Unit,
     onCancelar: () -> Unit,
+    indiceInicial: Int? = null,
+    onIndiceMudou: (Int) -> Unit = {},
 ) {
     val cores = MaterialTheme.colorScheme
-    var escolhido by rememberSaveable(contato.chave, contato.contactId) { mutableIntStateOf(indiceInicialDoNumero(contato)) }
+    var escolhido by rememberSaveable(contato.chave, contato.contactId) {
+        mutableIntStateOf(indiceInicial?.takeIf { it in contato.numeros.indices } ?: indiceInicialDoNumero(contato))
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onCancelar,
@@ -95,7 +99,14 @@ internal fun QualNumeroSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 contato.numeros.forEachIndexed { i, numero ->
-                    OpcaoDeNumero(numero = numero, selecionada = i == escolhido, onClick = { escolhido = i })
+                    OpcaoDeNumero(
+                        numero = numero,
+                        selecionada = i == escolhido,
+                        onClick = {
+                            escolhido = i
+                            onIndiceMudou(i)
+                        },
+                    )
                 }
             }
             ListaBotaoPrincipal(
