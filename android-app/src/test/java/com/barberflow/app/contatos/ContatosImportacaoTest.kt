@@ -1312,11 +1312,16 @@ class ContatosImportacaoTest {
     @Test
     fun `H6 a contact whose name is already held by a marker without client never becomes a client`() {
         // O cliente foi bloqueado antes de escrever e depois removido: sobra o marcador do NOME (semente "cliente:<id>"), sem cliente.
-        // marcadorId só conhece preBlockId(chave do contato) e "cliente:<id> do cliente achado pelo telefone": aqui não vê nada.
+        // Monta a escolha antes do marcador existir (sem depender de reconhecerContatos ignorar marcadorPorNome quando !repetido)
+        // para garantir que gravar() barra pelo nome mesmo quando a escolha chega da tela.
+        val listaSemMarcador = reconhecerContatos(listOf(mae), emptyList(), emptyList(), truncado = false)
+        val escolhas = ContatosEscolhas(
+            escolhas = escolhasValidas(listaSemMarcador, mapOf(mae.chave to MarcaContato(TipoEscolha.CLIENTE))),
+            completarTelefone = emptyList(),
+        )
+        assertEquals(1, escolhas.escolhas.size)
         runBlocking { dao.saveMessagingBinding(marcador(preBlockId("cliente:c-removido"), "Mãe")) }
         fonte.leitura = lidos(listOf(mae))
-        val escolhas = daTela(listOf(mae), cliqueCliente(mae))
-        assertEquals("a tela ainda oferece Cliente: só o nome liga este contato ao marcador", 1, escolhas.escolhas.size)
 
         val recibo = recibo(gravar(escolhas))
 

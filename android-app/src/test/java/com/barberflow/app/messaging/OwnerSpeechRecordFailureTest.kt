@@ -1,12 +1,14 @@
 package com.barberflow.app.messaging
 
 import android.Manifest
+import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.Person
 import android.os.Process
 import android.service.notification.StatusBarNotification
 import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ConversationSessionEntity
@@ -21,7 +23,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
@@ -35,7 +36,7 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], shadows = [OperationalPendingIntentShadow::class])
 class OwnerSpeechRecordFailureTest {
-    private val context get() = RuntimeEnvironment.getApplication()
+    private val context get() = ApplicationProvider.getApplicationContext<Application>()
     private val originalListenerBackground = WhatsAppNotificationService.background
 
     @Before fun useSynchronousListenerBackground() {

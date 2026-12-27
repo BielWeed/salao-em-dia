@@ -429,6 +429,7 @@ class OutboxAndAgeHardening0588Test {
             val service = controller.get()
             service.databaseProvider = { db }
             service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
             service.activeNotificationsProvider = { emptyArray() }
             service.onListenerConnected()
 
@@ -498,6 +499,7 @@ class OutboxAndAgeHardening0588Test {
             val service = controller.get()
             service.databaseProvider = { db }
             service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
             service.activeNotificationsProvider = { emptyArray() }
             service.onListenerConnected()
 

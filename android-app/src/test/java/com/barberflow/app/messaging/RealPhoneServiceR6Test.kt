@@ -1,5 +1,6 @@
 package com.barberflow.app.messaging
 
+import android.app.Application
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Person
@@ -9,6 +10,7 @@ import android.os.Process
 import android.provider.Settings
 import android.service.notification.StatusBarNotification
 import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.TestKeys
@@ -46,7 +48,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
@@ -63,7 +64,7 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], shadows = [OperationalPendingIntentShadow::class])
 class RealPhoneServiceR6Test {
-    private val context get() = RuntimeEnvironment.getApplication()
+    private val context get() = ApplicationProvider.getApplicationContext<Application>()
     private val originalListenerBackground = WhatsAppNotificationService.background
 
     @Before fun useSynchronousListenerBackground() {

@@ -1,5 +1,6 @@
 package com.barberflow.app.messaging
 
+import android.app.Application
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Person
@@ -29,7 +30,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Instant
@@ -363,7 +363,7 @@ class ReplyPacingTest {
 
     @Test
     fun `valid booking confirmation near five minute limit is not dropped by pacing delay`() = runBlocking {
-        val appContext = RuntimeEnvironment.getApplication()
+        val appContext = ApplicationProvider.getApplicationContext<Application>()
         val confirmTime = clock
         val pending = PendingIntent.getBroadcast(
             appContext,

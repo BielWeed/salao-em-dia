@@ -444,4 +444,35 @@ class ConversasPresentationTest {
         assertEquals("Contato", safeConversationName(MessagingBindingEntity("wa:8", "w\u200Da:123", null, paused = false, lastSeenAt = 100), null))
         assertEquals("atual", safeClientName(zwjTechnicalClient))
     }
+
+    @Test
+    fun `safeConversationName safeContactName and safeClientName convert control whitespace into spaces instead of joining words`() {
+        for (sep in listOf("\t", "\n", "\r", "\u000B", "\u000C", "\u0085", "\r\n")) {
+            val client = ClientEntity("c-ws", "Ana${sep}Silva", "", nameConfirmed = true)
+            val binding = MessagingBindingEntity("wa:ws", "Ana${sep}Silva", "c-ws", paused = false, lastSeenAt = 100)
+            assertEquals("Ana Silva", safeConversationName(binding, client))
+            assertEquals("Ana Silva", safeContactName(binding, client))
+            assertEquals("Ana Silva", safeClientName(client))
+
+            val onlyWsClient = ClientEntity("c-only", sep, "", nameConfirmed = true)
+            val onlyWsBinding = MessagingBindingEntity("wa:only", sep, null, paused = false, lastSeenAt = 100)
+            assertEquals("Contato", safeConversationName(onlyWsBinding, null))
+            assertEquals("Contato", safeContactName(onlyWsBinding, null))
+            assertEquals("atual", safeClientName(onlyWsClient))
+
+            val paddedClient = ClientEntity("c-pad", "$sep  Ana$sep", "", nameConfirmed = true)
+            assertEquals("Ana", safeClientName(paddedClient))
+
+            val maskedWaBinding = MessagingBindingEntity("wa:masked", "${sep}wa:123456", null, paused = false, lastSeenAt = 100)
+            assertEquals("Contato", safeConversationName(maskedWaBinding, null))
+            assertEquals("Contato", safeContactName(maskedWaBinding, null))
+            assertEquals("atual", safeClientName(ClientEntity("c-wa", "${sep}wa:123456", "", nameConfirmed = true)))
+        }
+
+        val combinedClient = ClientEntity("c-mix", "Ana\u0000\t\n\u000B\u000C\r\u0085Silva", "", nameConfirmed = true)
+        val combinedBinding = MessagingBindingEntity("wa:mix", "Ana\u200B\nSilva", "c-mix", paused = false, lastSeenAt = 100)
+        assertEquals("Ana Silva", safeConversationName(combinedBinding, combinedClient))
+        assertEquals("Ana Silva", safeContactName(combinedBinding, combinedClient))
+        assertEquals("Ana Silva", safeClientName(combinedClient))
+    }
 }

@@ -182,13 +182,23 @@ class ContatosImportacaoIndiceTest {
         dao.insertEvent(InboundEventEntity(marcadoEventKey(markerId), 100L))
 
         val longo = contato("k-longo", "$rotulo Extra", "(34) 99200-0001")
+        // Monta as escolhas como vindas de uma lista anterior ao marcador (sem depender de reconhecerContatos ignorar !repetido).
+        val longoReconhecido = reconhecerContatos(listOf(longo), emptyList(), emptyList(), truncado = false).single()
+        val escolhasCliente = ContatosEscolhas(
+            escolhas = listOf(EscolhaContato(longoReconhecido, TipoEscolha.CLIENTE, longo.numeros.single())),
+            completarTelefone = emptyList(),
+        )
+        val escolhasBloq = ContatosEscolhas(
+            escolhas = listOf(EscolhaContato(longoReconhecido, TipoEscolha.BLOQUEAR, null)),
+            completarTelefone = emptyList(),
+        )
         fonte.leitura = LeituraContatos.Lidos(listOf(longo), truncado = false)
 
-        val recCliente = (importacao.gravar(daTela(listOf(longo), longo to MarcaContato(TipoEscolha.CLIENTE))) as ResultadoGravacao.Gravado).recibo
+        val recCliente = (importacao.gravar(escolhasCliente) as ResultadoGravacao.Gravado).recibo
         assertEquals(MotivoPulo.TEM_MARCADOR, (recCliente.linhas.single() as LinhaImportacao.Pulado).motivo)
         assertEquals(100L, dao.inboundEventAt(marcadoEventKey(markerId)))
 
-        val recBloq = (importacao.gravar(daTela(listOf(longo), longo to MarcaContato(TipoEscolha.BLOQUEAR))) as ResultadoGravacao.Gravado).recibo
+        val recBloq = (importacao.gravar(escolhasBloq) as ResultadoGravacao.Gravado).recibo
         assertEquals(MotivoPulo.TEM_MARCADOR, (recBloq.linhas.single() as LinhaImportacao.Pulado).motivo)
         assertEquals(1, recBloq.marcadoresRenovados.size)
         assertEquals(100L, recBloq.marcadoresRenovados.single().antesEm)

@@ -143,17 +143,19 @@ abstract class ShellHarness {
     }
 
     /** `null` = abre como o app abre de verdade (a orientação inicial vem das preferências). */
-    protected fun launch(state: AppNavigationState?): ShellTestActivity {
+    protected fun launch(state: AppNavigationState?): ShellTestActivity =
+        launchInternal(state, dataFlows = null)
+
+    internal fun launchWithFlows(state: AppNavigationState?, dataFlows: OperationalDataFlows): ShellTestActivity =
+        launchInternal(state, dataFlows = dataFlows)
+
+    private fun launchInternal(state: AppNavigationState?, dataFlows: OperationalDataFlows?): ShellTestActivity {
         ShellTestActivity.initial = state
+        ShellTestActivity.dataFlows = dataFlows
         val started = Robolectric.buildActivity(ShellTestActivity::class.java).setup()
         controller = started
         settle()
         return started.get()
-    }
-
-    internal fun launchWithFlows(state: AppNavigationState?, dataFlows: OperationalDataFlows): ShellTestActivity {
-        ShellTestActivity.dataFlows = dataFlows
-        return launch(state)
     }
 
     /**

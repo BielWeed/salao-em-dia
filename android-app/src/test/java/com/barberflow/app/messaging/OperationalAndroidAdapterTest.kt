@@ -1,5 +1,6 @@
 package com.barberflow.app.messaging
 
+import android.app.Application
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Person
@@ -8,20 +9,20 @@ import android.content.Intent
 import android.os.BadParcelableException
 import android.os.Process
 import android.service.notification.StatusBarNotification
+import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], shadows = [OperationalPendingIntentShadow::class])
 class OperationalAndroidAdapterTest {
-    private val context get() = RuntimeEnvironment.getApplication()
+    private val context get() = ApplicationProvider.getApplicationContext<Application>()
     private val self get() = Person.Builder().setName("Loja").setKey("self").build()
     private val peer get() = Person.Builder().setName("Cliente").setKey("peer").build()
     private fun notification(
