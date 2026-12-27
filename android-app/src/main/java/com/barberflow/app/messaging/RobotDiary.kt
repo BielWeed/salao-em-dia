@@ -95,8 +95,9 @@ internal class RobotDiary(context: Context, private val now: () -> Long = System
         val time = DateTimeFormatter.ofPattern("dd/MM HH:mm:ss", DIARY_LOCALE).withZone(zone)
         val lines = mutableListOf<String>()
         if (watch != null) {
-            lines += "Quedas do ouvinte: ${watch.blindWindowCount}; total ${minutes(watch.blindTotalDurationMs)}; " +
-                "maior ${minutes(watch.maxBlindDurationMs)}; última ${minutes(watch.lastBlindDurationMs)}"
+            val blind = watch.blindStatsSnapshot()
+            lines += "Quedas do ouvinte: ${blind.windowCount}; total ${minutes(blind.totalDurationMs)}; " +
+                "maior ${minutes(blind.maxDurationMs)}; última ${minutes(blind.lastDurationMs)}"
             val stopped = watch.stoppedWithoutWarning
             lines += "Parou sem avisar: ${stopped.total}"
         }

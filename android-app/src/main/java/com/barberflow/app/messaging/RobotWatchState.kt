@@ -437,19 +437,29 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
 
     /** Duração (ms) da última parada medida pela janela de cegueira. */
     val lastBlindDurationMs: Long
-        get() = preferences.getLong(KEY_BLIND_LAST_DURATION_MS, 0L)
+        get() = synchronized(BLIND_LOCK) { preferences.getLong(KEY_BLIND_LAST_DURATION_MS, 0L) }
 
     /** Quantas janelas de cegueira foram registradas neste aparelho. */
     val blindWindowCount: Int
-        get() = preferences.getInt(KEY_BLIND_COUNT, 0)
+        get() = synchronized(BLIND_LOCK) { preferences.getInt(KEY_BLIND_COUNT, 0) }
 
     /** Soma das durações (ms) das janelas de cegueira registradas neste aparelho. */
     val blindTotalDurationMs: Long
-        get() = preferences.getLong(KEY_BLIND_TOTAL_MS, 0L)
+        get() = synchronized(BLIND_LOCK) { preferences.getLong(KEY_BLIND_TOTAL_MS, 0L) }
 
     /** Maior duração (ms) de uma janela de cegueira registrada neste aparelho. */
     val maxBlindDurationMs: Long
-        get() = preferences.getLong(KEY_BLIND_MAX_MS, 0L)
+        get() = synchronized(BLIND_LOCK) { preferences.getLong(KEY_BLIND_MAX_MS, 0L) }
+
+    /** Leitura coerente dos contadores de quedas do ouvinte sob [BLIND_LOCK]. */
+    fun blindStatsSnapshot(): BlindStatsSnapshot = synchronized(BLIND_LOCK) {
+        BlindStatsSnapshot(
+            windowCount = preferences.getInt(KEY_BLIND_COUNT, 0),
+            totalDurationMs = preferences.getLong(KEY_BLIND_TOTAL_MS, 0L),
+            maxDurationMs = preferences.getLong(KEY_BLIND_MAX_MS, 0L),
+            lastDurationMs = preferences.getLong(KEY_BLIND_LAST_DURATION_MS, 0L),
+        )
+    }
 
     /**
      * Grava o sinal de vida (`lastAliveAt`). Sem [force], grava no máximo 1x por minuto
@@ -718,6 +728,14 @@ internal data class ActiveAlertSnapshot(
     val kind: String?,
     val resumeAt: Long,
     val lastSoundAt: Long,
+)
+
+/** Foto atômica dos contadores de quedas do ouvinte em `robot_watch`. */
+internal data class BlindStatsSnapshot(
+    val windowCount: Int,
+    val totalDurationMs: Long,
+    val maxDurationMs: Long,
+    val lastDurationMs: Long,
 )
 
 /** O que a reconexão do ouvinte gravou: se abriu uma janela de cegueira e o horário (`lastAliveAt`) que ela usou. */
