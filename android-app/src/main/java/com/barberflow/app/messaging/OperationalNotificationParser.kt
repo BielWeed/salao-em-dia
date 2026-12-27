@@ -5,9 +5,11 @@ import android.app.RemoteInput
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Parcelable
 import android.os.UserHandle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
+import androidx.core.os.BundleCompat
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -117,10 +119,19 @@ object OperationalNotificationParser {
     /** Metadata identifies an app conversation, not an authenticated customer. A local binding is still required. */
     fun parse(packageName: String, profileSerial: Long, notification: Notification): OperationalBatch? {
         if (packageName != PACKAGE || profileSerial < 0 || notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
-        @Suppress("DEPRECATION")
-        val rawMessages = notification.extras?.getParcelableArray(Notification.EXTRA_MESSAGES)
+        val rawMessages = try {
+            notification.extras?.let {
+                BundleCompat.getParcelableArray(it, Notification.EXTRA_MESSAGES, Parcelable::class.java)
+            }
+        } catch (_: RuntimeException) {
+            return null
+        }
         if (rawMessages != null && rawMessages.size > MAX_EVENTS) return null
-        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification) ?: return null
+        val style = try {
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+        } catch (_: RuntimeException) {
+            null
+        } ?: return null
         if (style.isGroupConversation || style.conversationTitle != null) return null
         val messages = style.messages
         if (messages.isEmpty() || messages.size > MAX_EVENTS) return null
@@ -128,8 +139,13 @@ object OperationalNotificationParser {
         if (shortcut != null && (shortcut.isBlank() || shortcut.length > MAX_IDENTITY || isNonPersonalJid(shortcut))) return null
         // Core 1.15's compat extractor restores only the display name for platform-built styles.
         val identityUser = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            @Suppress("DEPRECATION")
-            val platformUser = notification.extras.getParcelable<android.app.Person>(Notification.EXTRA_MESSAGING_PERSON)
+            val platformUser = try {
+                notification.extras?.let {
+                    BundleCompat.getParcelable(it, Notification.EXTRA_MESSAGING_PERSON, android.app.Person::class.java)
+                }
+            } catch (_: RuntimeException) {
+                return null
+            }
             if (platformUser == null) style.user else Person.Builder().setName(platformUser.name)
                 .setKey(platformUser.key).setUri(platformUser.uri).build()
         } else style.user
@@ -143,9 +159,16 @@ object OperationalNotificationParser {
         val alignedRaw = rawMessages?.takeIf { it.size == messages.size }
         for ((index, message) in messages.withIndex()) {
             val rawBundle = alignedRaw?.get(index) as? Bundle
-            val rawMime = rawBundle?.getString("type")
-            @Suppress("DEPRECATION")
-            val rawUri = rawBundle?.getParcelable<Uri>("uri")
+            val rawMime = try {
+                rawBundle?.getString("type")
+            } catch (_: RuntimeException) {
+                return null
+            }
+            val rawUri = try {
+                rawBundle?.let { BundleCompat.getParcelable(it, "uri", Uri::class.java) }
+            } catch (_: RuntimeException) {
+                return null
+            }
             val hasMediaData = message.dataMimeType != null || message.dataUri != null || rawMime != null || rawUri != null
             if (message.timestamp <= 0) return null
             val person = message.person
@@ -294,14 +317,24 @@ object OperationalNotificationParser {
         profileSerialForUser: (UserHandle) -> Long,
     ): Pair<Notification.Action, RemoteInput>? {
         if (packageName != PACKAGE || profileSerial < 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
-        for (action in notification.actions.orEmpty()) {
+        for (action in notification.actions.orEmpty().filterNotNull()) {
             if (action.semanticAction != Notification.Action.SEMANTIC_ACTION_REPLY) continue
             val pending = action.actionIntent ?: continue
-            if (pending.creatorPackage != packageName) continue
-            val creator = pending.creatorUserHandle ?: continue
+            val creatorPackage = try {
+                pending.creatorPackage
+            } catch (_: RuntimeException) {
+                continue
+            }
+            if (creatorPackage != packageName) continue
+            val creator = try {
+                pending.creatorUserHandle
+            } catch (_: RuntimeException) {
+                null
+            } ?: continue
             val serial = try { profileSerialForUser(creator) } catch (_: RuntimeException) { continue }
             if (serial != profileSerial) continue
-            val input = action.remoteInputs.orEmpty().firstOrNull { it.allowFreeFormInput && !it.resultKey.isNullOrBlank() } ?: continue
+            val input = action.remoteInputs.orEmpty().filterNotNull()
+                .firstOrNull { it.allowFreeFormInput && !it.resultKey.isNullOrBlank() } ?: continue
             return action to input
         }
         return null

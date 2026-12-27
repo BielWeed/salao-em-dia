@@ -97,14 +97,18 @@ object NotificationParser {
     fun parse(packageName: String, key: String, notification: Notification, postedAt: Long): IncomingMessage? {
         if (packageName != "com.whatsapp.w4b" || key.isBlank()) return null
         if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
-        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification) ?: return null
+        val style = try {
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+        } catch (_: RuntimeException) {
+            null
+        } ?: return null
         if (style.isGroupConversation) return null
         if (style.conversationTitle != null) return null
         val latest = style.messages.lastOrNull() ?: return null
         val sender = latest.sender?.toString()?.trim().orEmpty()
         val body = latest.text?.toString()?.trim().orEmpty()
         if (sender.isBlank() || body.isBlank() || latest.timestamp <= 0) return null
-        if (sender == style.userDisplayName?.toString()) return null
+        if (sender == style.userDisplayName?.toString()?.trim()) return null
         val conversation = notification.shortcutId?.takeIf { it.isNotBlank() } ?: key
         // Length prefixes make the encoding unambiguous even if a message includes separators.
         val identity = listOf(conversation, sender, body, latest.timestamp.toString())
@@ -130,7 +134,7 @@ object NotificationParser {
             "Mensagens Android/compat: ${raw.size}/${style?.messages?.size ?: 0}. " +
             "Último comando Android/compat: ${yes(command(rawLast?.get("text") as? CharSequence))}/${yes(command(last?.text))}. " +
             "Grupo: ${yes(style?.isGroupConversation == true)}; título: ${yes(style?.conversationTitle != null)}; " +
-            "remetente ausente: ${yes(sender.isBlank())}; próprio: ${yes(sender.isNotBlank() && sender == style?.userDisplayName?.toString())}."
+            "remetente ausente: ${yes(sender.isBlank())}; próprio: ${yes(sender.isNotBlank() && sender == style?.userDisplayName?.toString()?.trim())}."
     } catch (_: RuntimeException) {
         "Metadados de notificação incompatíveis; conteúdo omitido."
     }
@@ -140,13 +144,22 @@ object NotificationParser {
     fun replyAction(notification: Notification): Pair<Notification.Action, RemoteInput>? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
         val currentUser = Process.myUserHandle()
-        for (action in notification.actions.orEmpty()) {
+        for (action in notification.actions.orEmpty().filterNotNull()) {
             if (action.semanticAction != Notification.Action.SEMANTIC_ACTION_REPLY) continue
             val pending = action.actionIntent ?: continue
-            if (pending.creatorPackage != WHATSAPP_BUSINESS_PACKAGE) continue
-            val creator = pending.creatorUserHandle ?: continue
+            val creatorPackage = try {
+                pending.creatorPackage
+            } catch (_: RuntimeException) {
+                continue
+            }
+            if (creatorPackage != WHATSAPP_BUSINESS_PACKAGE) continue
+            val creator = try {
+                pending.creatorUserHandle
+            } catch (_: RuntimeException) {
+                null
+            } ?: continue
             if (creator != currentUser) continue
-            val input = action.remoteInputs.orEmpty()
+            val input = action.remoteInputs.orEmpty().filterNotNull()
                 .firstOrNull { it.allowFreeFormInput && !it.resultKey.isNullOrBlank() }
                 ?: continue
             return action to input
@@ -178,9 +191,20 @@ object NotificationParser {
 class AndroidMessagingAdapter(context: Context, private val notificationFor: (String) -> Notification?) : MessagingAdapter {
     private val applicationContext = context.applicationContext
     override suspend fun send(conversationId: String, body: String): SendResult {
-        val notification = notificationFor(conversationId) ?: return SendResult.Unavailable("Notificação indisponível")
-        val (action, input) = NotificationParser.replyAction(notification)
-            ?: return SendResult.Unavailable("Sem ação de resposta")
+        val notification = try {
+            notificationFor(conversationId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
+            null
+        } ?: return SendResult.Unavailable("Notificação indisponível")
+        val (action, input) = try {
+            NotificationParser.replyAction(notification)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
+            null
+        } ?: return SendResult.Unavailable("Sem ação de resposta")
         return NotificationParser.reply(applicationContext, action, input, body)
     }
 }
