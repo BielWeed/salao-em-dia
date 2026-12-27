@@ -208,8 +208,8 @@ internal object UpdateBackgroundCheck {
                             fetchWithTimeout(config, installedVersion, clock, effectiveTimeoutMs)
                         } catch (error: Exception) {
                             val code = diagnosticCodeFor(error)
-                            val detail = error.message?.takeIf { error is RejectedExecutionException }?.let { " - $it" }.orEmpty()
-                            Log.w(TAG, "checagem em segundo plano falhou ($code): ${error.javaClass.simpleName}$detail")
+                            val detail = if (error is RejectedExecutionException) " - executor de rede saturado" else ""
+                            Log.w(TAG, "checagem em segundo plano falhou ($code): ${error.javaClass.simpleName.ifBlank { "Exception" }}$detail")
                             runCatching { store.writeLastBackgroundDiagnostic(code) }
                             throw error
                         }

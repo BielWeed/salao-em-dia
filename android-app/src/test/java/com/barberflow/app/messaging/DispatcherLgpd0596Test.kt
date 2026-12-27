@@ -1,0 +1,561 @@
+package com.barberflow.app.messaging
+
+import android.content.Context
+import android.util.Log
+import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.BuildConfig
+import com.barberflow.app.ui.FreshSandboxRunner
+import com.barberflow.app.update.SharedPrefsUpdateCheckStore
+import com.barberflow.app.update.UpdateAutoChecker
+import com.barberflow.app.update.UpdateBackgroundCheck
+import com.barberflow.app.update.UpdateConfiguration
+import com.barberflow.app.update.UpdateRuntime
+import java.io.File
+import java.io.RandomAccessFile
+import java.security.KeyPairGenerator
+import java.security.spec.ECGenParameterSpec
+import java.time.Instant
+import java.util.Base64
+import java.util.concurrent.RejectedExecutionException
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
+
+/**
+ * Testes do lote 0.5.96-dispatcher-lgpd:
+ * 1) FileDispatcherCacheStore cifra `dispatcher_cache.v1` em repouso (AES-256-GCM via AndroidKeyStoreSecretBox)
+ *    com alias/AAD isolados, IV novo por escrita e sem PII em texto claro;
+ * 2) Lê cache legado em texto claro (<= 0.5.95) na atualização e regrava cifrado no próximo write();
+ * 3) Falha fechado quando `encrypt()` falha (sem texto claro em disco, preserva arquivo já cifrado, remove legado);
+ * 4) Descarta payload `enc1:` adulterado/ilegível, arquivo vazio ou acima de 16 MiB sem crashar nem vazar PII;
+ * 5) Poda conversas próprias considerando o overhead do envelope cifrado (`MAX_PLAINTEXT_BYTES` e pós-cifra);
+ * 6) UpdateBackgroundCheck não registra `error.message` bruto em `RejectedExecutionException`.
+ */
+@RunWith(FreshSandboxRunner::class)
+@Config(sdk = [34])
+class DispatcherLgpd0596Test {
+    private val context: Context get() = ApplicationProvider.getApplicationContext()
+    private val cacheFile: File get() = File(context.noBackupFilesDir, FileDispatcherCacheStore.FILE_NAME)
+    private val tmpFile: File get() = File(cacheFile.path + ".tmp")
+    private val safetyPrefs get() = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+    private val blindPrefs get() = context.getSharedPreferences(BlindWindowNotice.PREFS_FILE, Context.MODE_PRIVATE)
+    private val updatePrefs get() = context.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
+    private val baseClock = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+    private val chat0 = "wa:" + "0".repeat(64)
+    private val chat1 = "wa:" + "1".repeat(64)
+
+    @Before
+    fun setup() {
+        ShadowLog.clear()
+        FileDispatcherCacheStore.clear(context)
+        safetyPrefs.edit().clear().commit()
+        blindPrefs.edit().clear().commit()
+        updatePrefs.edit().clear().commit()
+        BlindWindowNotice(context).clear()
+        UpdateRuntime.resetForTest()
+        UpdateBackgroundCheck.resetForTest()
+    }
+
+    @After
+    fun teardown() {
+        UpdateRuntime.resetForTest()
+        UpdateBackgroundCheck.resetForTest()
+        BlindWindowNotice(context).clear()
+        FileDispatcherCacheStore.clear(context)
+        safetyPrefs.edit().clear().commit()
+        blindPrefs.edit().clear().commit()
+        updatePrefs.edit().clear().commit()
+        ShadowLog.clear()
+    }
+
+    private fun sampleSnapshot(
+        id: String = chat0,
+        label: String = "Maria Silva (11) 98765-4321",
+        eventKey: String = "ev-pix-1",
+        body: String = "Corte + Barba R$ 80,00. Chave: {{pix}}",
+        timestamp: Long = baseClock - 1_000L,
+    ): DispatcherCacheSnapshot = DispatcherCacheSnapshot(
+        firstSeenAt = linkedMapOf(eventKey to baseClock),
+        ownConversations = listOf(
+            PersistedOwnConversation(
+                id = id,
+                displayLabel = label,
+                identitySource = OperationalIdentitySource.SHORTCUT,
+                rememberedAt = baseClock,
+                receivedAt = linkedMapOf(eventKey to baseClock),
+                events = listOf(
+                    OperationalEvent(
+                        eventKey = eventKey,
+                        body = body,
+                        timestamp = timestamp,
+                        own = true,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    private fun legacyPlaintextJson(snapshot: DispatcherCacheSnapshot): String {
+        val firstSeenObj = JSONObject()
+        for ((key, value) in snapshot.firstSeenAt) {
+            firstSeenObj.put(key, value)
+        }
+        val ownArray = JSONArray()
+        for (entry in snapshot.ownConversations) {
+            val receivedObj = JSONObject()
+            for ((key, value) in entry.receivedAt) {
+                receivedObj.put(key, value)
+            }
+            val eventsArray = JSONArray()
+            for (event in entry.events) {
+                eventsArray.put(
+                    JSONObject()
+                        .put("k", event.eventKey)
+                        .put("b", event.body)
+                        .put("t", event.timestamp)
+                        .put("m", event.media)
+                        .put("mb", event.mediaFromBodyOnly),
+                )
+            }
+            ownArray.put(
+                JSONObject()
+                    .put("id", entry.id)
+                    .put("label", entry.displayLabel)
+                    .put("source", entry.identitySource.name)
+                    .put("rememberedAt", entry.rememberedAt)
+                    .put("receivedAt", receivedObj)
+                    .put("events", eventsArray),
+            )
+        }
+        return JSONObject()
+            .put("v", 1)
+            .put("firstSeen", firstSeenObj)
+            .put("own", ownArray)
+            .toString()
+    }
+
+    private fun extractIv(ciphertext: String): String {
+        val body = ciphertext.removePrefix(FileDispatcherCacheStore.ENCRYPTED_PREFIX)
+        val separator = body.indexOf(':')
+        assertTrue("ciphertext deve conter separador IV:dados", separator > 0)
+        return body.substring(0, separator)
+    }
+
+    private fun flipFirstCiphertextByte(ciphertext: String): String {
+        val body = ciphertext.removePrefix(FileDispatcherCacheStore.ENCRYPTED_PREFIX)
+        val separator = body.indexOf(':')
+        val iv = body.substring(0, separator)
+        val bytes = Base64.getDecoder().decode(body.substring(separator + 1))
+        bytes[0] = (bytes[0].toInt() xor 0xFF).toByte()
+        return "${FileDispatcherCacheStore.ENCRYPTED_PREFIX}$iv:${Base64.getEncoder().encodeToString(bytes)}"
+    }
+
+    private fun testUpdateConfiguration(): UpdateConfiguration {
+        val keys = KeyPairGenerator.getInstance("EC")
+            .apply { initialize(ECGenParameterSpec("secp256r1")) }
+            .generateKeyPair()
+        return UpdateConfiguration(
+            manifestUrl = "https://updates.example.test/manifest.json",
+            publicKey = Base64.getEncoder().encodeToString(keys.public.encoded),
+        )
+    }
+
+    @Test
+    fun `dispatcher cache write encrypts with enc1 prefix fresh IV no plaintext PII and read restores exactly`() {
+        val store = FileDispatcherCacheStore.forContext(context)
+        val snapshot = sampleSnapshot()
+
+        assertTrue(store.write(snapshot, store.currentClearEpoch()))
+        assertTrue(cacheFile.isFile)
+        val storedFirst = cacheFile.readText(Charsets.UTF_8)
+        assertTrue("arquivo deve começar com enc1:", storedFirst.startsWith(FileDispatcherCacheStore.ENCRYPTED_PREFIX))
+        assertFalse("{{pix}} não pode aparecer em texto claro", storedFirst.contains("{{pix}}"))
+        assertFalse("nome não pode aparecer em texto claro", storedFirst.contains("Maria Silva"))
+        assertFalse("telefone não pode aparecer em texto claro", storedFirst.contains("98765-4321"))
+        assertFalse("preço não pode aparecer em texto claro", storedFirst.contains("R$ 80,00"))
+        assertFalse("chatId não pode aparecer em texto claro", storedFirst.contains(chat0))
+        assertFalse("eventKey não pode aparecer em texto claro", storedFirst.contains("ev-pix-1"))
+        assertEquals(snapshot, store.read())
+
+        // Mesmo snapshot regravado precisa gerar IV aleatório novo.
+        assertTrue(store.write(snapshot, store.currentClearEpoch()))
+        val storedSecond = cacheFile.readText(Charsets.UTF_8)
+        assertTrue(storedSecond.startsWith(FileDispatcherCacheStore.ENCRYPTED_PREFIX))
+        assertNotEquals("nova escrita deve gerar ciphertext diferente", storedFirst, storedSecond)
+        assertNotEquals("nova escrita deve gerar IV diferente", extractIv(storedFirst), extractIv(storedSecond))
+        assertEquals(snapshot, store.read())
+    }
+
+    @Test
+    fun `dispatcher cache secret box is cryptographically isolated from messaging settings and blind window`() {
+        val secretName = "Helena Isolamento"
+        val settings = MessagingSettings(context, now = { baseClock })
+        assertTrue(settings.recordDismissedConfirmationWarning("Aviso para $secretName", baseClock))
+        val settingsCipher = requireNotNull(safetyPrefs.getString("op_dismissed_confirmations", null))
+
+        val notice = BlindWindowNotice(context, now = { baseClock })
+        assertTrue(notice.record(baseClock, chat0, secretName))
+        val blindCipher = requireNotNull(blindPrefs.getString("entries", null))
+
+        val store = FileDispatcherCacheStore.forContext(context)
+        cacheFile.parentFile?.mkdirs()
+
+        // Ciphertext do MessagingSettings no dispatcher_cache.v1 precisa falhar na tag GCM.
+        ShadowLog.clear()
+        cacheFile.writeText(settingsCipher, Charsets.UTF_8)
+        assertEquals(DispatcherCacheSnapshot.EMPTY, store.read())
+        assertFalse(cacheFile.exists())
+        val logsFromSettings = ShadowLog.getLogsForTag("DispatcherCacheStore")
+        assertEquals(1, logsFromSettings.size)
+        assertEquals(Log.WARN, logsFromSettings.single().type)
+        assertTrue(logsFromSettings.single().msg.orEmpty().contains("AEADBadTagException"))
+        assertFalse(logsFromSettings.single().msg.orEmpty().contains(secretName))
+
+        // Ciphertext do BlindWindowNotice no dispatcher_cache.v1 precisa falhar na tag GCM.
+        ShadowLog.clear()
+        cacheFile.writeText(blindCipher, Charsets.UTF_8)
+        assertEquals(DispatcherCacheSnapshot.EMPTY, store.read())
+        assertFalse(cacheFile.exists())
+        val logsFromBlind = ShadowLog.getLogsForTag("DispatcherCacheStore")
+        assertEquals(1, logsFromBlind.size)
+        assertEquals(Log.WARN, logsFromBlind.single().type)
+        assertTrue(logsFromBlind.single().msg.orEmpty().contains("AEADBadTagException"))
+        assertFalse(logsFromBlind.single().msg.orEmpty().contains(secretName))
+    }
+
+    @Test
+    fun `dispatcher cache reads legacy plaintext JSON without losing echoes and re-encrypts on next write`() {
+        val legacySnapshot = sampleSnapshot(
+            id = chat0,
+            label = "Ana Legada (11) 91111-2222",
+            eventKey = "ev-legado-1",
+            body = "Escova R$ 70. Pague em {{pix}}",
+        )
+        cacheFile.parentFile?.mkdirs()
+        cacheFile.writeText(legacyPlaintextJson(legacySnapshot), Charsets.UTF_8)
+
+        val store = FileDispatcherCacheStore.forContext(context)
+        assertEquals(legacySnapshot, store.read())
+        assertTrue(ShadowLog.getLogsForTag("DispatcherCacheStore").isEmpty())
+
+        val updatedSnapshot = DispatcherCacheSnapshot(
+            firstSeenAt = legacySnapshot.firstSeenAt + ("ev-novo-2" to (baseClock + 1_000L)),
+            ownConversations = legacySnapshot.ownConversations + sampleSnapshot(
+                id = chat1,
+                label = "Bia Nova (11) 93333-4444",
+                eventKey = "ev-novo-2",
+                body = "Manicure R$ 45. {{pix}}",
+                timestamp = baseClock,
+            ).ownConversations,
+        )
+        assertTrue(store.write(updatedSnapshot, store.currentClearEpoch()))
+        val migratedRaw = cacheFile.readText(Charsets.UTF_8)
+        assertTrue(migratedRaw.startsWith(FileDispatcherCacheStore.ENCRYPTED_PREFIX))
+        assertFalse(migratedRaw.contains("{{pix}}"))
+        assertFalse(migratedRaw.contains("Ana Legada"))
+        assertFalse(migratedRaw.contains("91111-2222"))
+        assertFalse(migratedRaw.contains("Bia Nova"))
+        assertFalse(migratedRaw.contains("93333-4444"))
+        assertEquals(updatedSnapshot, store.read())
+    }
+
+    @Test
+    fun `dispatcher cache encrypt returning null fails closed without writing plaintext`() {
+        val snapshot = sampleSnapshot()
+        val failingBox = object : SecretBox {
+            override fun encrypt(plaintext: String): String? = null
+            override fun decrypt(ciphertext: String): String = throw IllegalStateException("indisponível")
+        }
+        val failingStore = FileDispatcherCacheStore(cacheFile, failingBox)
+
+        assertFalse(failingStore.write(snapshot, failingStore.currentClearEpoch()))
+        assertFalse("não pode criar arquivo em texto claro", cacheFile.exists())
+        assertFalse("não pode sobrar arquivo temporário", tmpFile.exists())
+        val logs = ShadowLog.getLogsForTag("DispatcherCacheStore")
+        assertEquals(1, logs.size)
+        assertEquals(Log.WARN, logs.single().type)
+        assertTrue(logs.single().msg.orEmpty().contains("falha ao cifrar"))
+        assertFalse(logs.single().msg.orEmpty().contains("{{pix}}"))
+        assertFalse(logs.single().msg.orEmpty().contains("Maria Silva"))
+        assertFalse(logs.single().msg.orEmpty().contains("98765-4321"))
+    }
+
+    @Test
+    fun `dispatcher cache encrypt returning null preserves encrypted file and deletes legacy plaintext file`() {
+        val defaultStore = FileDispatcherCacheStore.forContext(context)
+        val snapshot = sampleSnapshot()
+        val failingBox = object : SecretBox {
+            override fun encrypt(plaintext: String): String? = null
+            override fun decrypt(ciphertext: String): String = throw IllegalStateException("indisponível")
+        }
+        val failingStore = FileDispatcherCacheStore(cacheFile, failingBox)
+
+        // Caso A: arquivo anterior já estava cifrado -> deve permanecer intacto byte a byte.
+        assertTrue(defaultStore.write(snapshot, defaultStore.currentClearEpoch()))
+        val encryptedBytes = cacheFile.readBytes()
+        ShadowLog.clear()
+        assertFalse(failingStore.write(sampleSnapshot(body = "Novo {{pix}} segredo"), failingStore.currentClearEpoch()))
+        assertTrue(cacheFile.isFile)
+        assertArrayEquals(encryptedBytes, cacheFile.readBytes())
+        assertEquals(snapshot, defaultStore.read())
+        assertEquals(1, ShadowLog.getLogsForTag("DispatcherCacheStore").size)
+
+        // Caso B: arquivo anterior era legado em texto claro -> removido em falha de cifra (fail-closed).
+        cacheFile.writeText(legacyPlaintextJson(snapshot), Charsets.UTF_8)
+        ShadowLog.clear()
+        assertFalse(failingStore.write(snapshot, failingStore.currentClearEpoch()))
+        assertFalse("legado em texto claro deve ser removido quando encrypt() falha", cacheFile.exists())
+        assertFalse(tmpFile.exists())
+        val legacyLogs = ShadowLog.getLogsForTag("DispatcherCacheStore")
+        assertEquals(1, legacyLogs.size)
+        assertEquals(Log.WARN, legacyLogs.single().type)
+        assertFalse(legacyLogs.single().msg.orEmpty().contains("{{pix}}"))
+        assertFalse(legacyLogs.single().msg.orEmpty().contains("Maria Silva"))
+    }
+
+    @Test
+    fun `dispatcher cache encrypt returning unprefixed blank or throwing exception fails closed without PII leak`() {
+        val snapshot = sampleSnapshot()
+        val epoch = FileDispatcherCacheStore.forContext(context).currentClearEpoch()
+
+        // 1) Retorno sem prefixo "enc1:" (ex.: texto claro acidental).
+        val unprefixedBox = object : SecretBox {
+            override fun encrypt(plaintext: String): String? = plaintext
+            override fun decrypt(ciphertext: String): String = ciphertext
+        }
+        assertFalse(FileDispatcherCacheStore(cacheFile, unprefixedBox).write(snapshot, epoch))
+        assertFalse(cacheFile.exists())
+
+        // 2) Retorno contendo somente o prefixo "enc1:".
+        val emptyBodyBox = object : SecretBox {
+            override fun encrypt(plaintext: String): String? = FileDispatcherCacheStore.ENCRYPTED_PREFIX
+            override fun decrypt(ciphertext: String): String = ""
+        }
+        assertFalse(FileDispatcherCacheStore(cacheFile, emptyBodyBox).write(snapshot, epoch))
+        assertFalse(cacheFile.exists())
+
+        // 3) Exceção anônima com PII na mensagem.
+        ShadowLog.clear()
+        val throwingBox = object : SecretBox {
+            override fun encrypt(plaintext: String): String? =
+                throw object : RuntimeException("segredo-encrypt-Maria-98765-{{pix}}") {}
+            override fun decrypt(ciphertext: String): String = ""
+        }
+        val throwingStore = FileDispatcherCacheStore(cacheFile, throwingBox)
+        assertFalse(throwingStore.write(snapshot, throwingStore.currentClearEpoch()))
+        assertFalse(cacheFile.exists())
+        assertFalse(tmpFile.exists())
+        val logs = ShadowLog.getLogsForTag("DispatcherCacheStore")
+        assertEquals(1, logs.size)
+        assertEquals(Log.WARN, logs.single().type)
+        assertTrue(logs.single().msg.orEmpty().endsWith(": Exception"))
+        assertFalse(logs.single().msg.orEmpty().contains("Maria"))
+        assertFalse(logs.single().msg.orEmpty().contains("98765"))
+        assertFalse(logs.single().msg.orEmpty().contains("{{pix}}"))
+        assertFalse(logs.single().msg.orEmpty().contains("segredo-encrypt"))
+    }
+
+    @Test
+    fun `dispatcher cache read discards corrupted enc1 tampered GCM wrong version and anonymous decrypt error`() {
+        val store = FileDispatcherCacheStore.forContext(context)
+        cacheFile.parentFile?.mkdirs()
+
+        // 1) Payload enc1: malformado com suposta PII.
+        cacheFile.writeText("enc1:adulterado-Joao-11999999999", Charsets.UTF_8)
+        assertEquals(DispatcherCacheSnapshot.EMPTY, store.read())
+        assertFalse(cacheFile.exists())
+
+        // 2) Ciphertext válido com byte adulterado (tag GCM inválida).
+        assertTrue(store.write(sampleSnapshot(), store.currentClearEpoch()))
+        val validCipher = cacheFile.readText(Charsets.UTF_8)
+        cacheFile.writeText(flipFirstCiphertextByte(validCipher), Charsets.UTF_8)
+        assertEquals(DispatcherCacheSnapshot.EMPTY, store.read())
+        assertFalse(cacheFile.exists())
+
+        // 3) Ciphertext válido contendo versão incompatível.
+        val wrongVersionBox = object : SecretBox {
+            override fun encrypt(plaintext: String): String? = "enc1:v2"
+            override fun decrypt(ciphertext: String): String = """{"v":2,"firstSeen":{},"own":[]}"""
+        }
+        cacheFile.writeText("enc1:v2", Charsets.UTF_8)
+        assertEquals(DispatcherCacheSnapshot.EMPTY, FileDispatcherCacheStore(cacheFile, wrongVersionBox).read())
+        assertFalse(cacheFile.exists())
+
+        // 4) Exceção anônima no decrypt() usa fallback "Exception" sem vazar mensagem.
+        val anonymousDecryptBox = object : SecretBox {
+            override fun encrypt(plaintext: String): String? = null
+            override fun decrypt(ciphertext: String): String =
+                throw object : RuntimeException("pii-decrypt-Carlos-11888888888") {}
+        }
+        cacheFile.writeText("enc1:qualquer", Charsets.UTF_8)
+        assertEquals(DispatcherCacheSnapshot.EMPTY, FileDispatcherCacheStore(cacheFile, anonymousDecryptBox).read())
+        assertFalse(cacheFile.exists())
+
+        val logs = ShadowLog.getLogsForTag("DispatcherCacheStore")
+        assertEquals(3, logs.size)
+        assertTrue(logs.all { it.type == Log.WARN })
+        assertTrue(logs.any { it.msg.orEmpty().contains("IllegalArgumentException") })
+        assertTrue(logs.any { it.msg.orEmpty().contains("AEADBadTagException") })
+        assertTrue(logs.any { it.msg.orEmpty().endsWith(": Exception") })
+        assertTrue(
+            logs.none {
+                val msg = it.msg.orEmpty()
+                msg.contains("Joao") || msg.contains("11999999999") || msg.contains("adulterado") ||
+                    msg.contains("Carlos") || msg.contains("11888888888") || msg.contains("pii-decrypt")
+            },
+        )
+    }
+
+    @Test
+    fun `dispatcher cache read discards empty and oversized files without crashing`() {
+        val store = FileDispatcherCacheStore.forContext(context)
+        cacheFile.parentFile?.mkdirs()
+
+        // Arquivo vazio (0 bytes).
+        cacheFile.writeBytes(ByteArray(0))
+        assertEquals(DispatcherCacheSnapshot.EMPTY, store.read())
+        assertFalse(cacheFile.exists())
+
+        // Arquivo acima de 16 MiB (alocado esparso via RandomAccessFile).
+        RandomAccessFile(cacheFile, "rw").use { raf ->
+            raf.setLength(16L * 1024L * 1024L + 1L)
+        }
+        assertEquals(DispatcherCacheSnapshot.EMPTY, store.read())
+        assertFalse(cacheFile.exists())
+    }
+
+    @Test
+    fun `dispatcher cache prunes oldest own conversation when encrypted payload exceeds MAX_CACHE_BYTES`() {
+        val maxCacheBytes = 16 * 1024 * 1024
+        val oversizedCipher = FileDispatcherCacheStore.ENCRYPTED_PREFIX + "a".repeat(maxCacheBytes)
+        val compactCipher = FileDispatcherCacheStore.ENCRYPTED_PREFIX + "b".repeat(64)
+        val snapshot = DispatcherCacheSnapshot(
+            firstSeenAt = linkedMapOf("ev-0" to baseClock, "ev-1" to baseClock),
+            ownConversations = listOf(
+                sampleSnapshot(id = chat0, eventKey = "ev-0", body = "Primeira {{pix}}").ownConversations.single(),
+                sampleSnapshot(id = chat1, eventKey = "ev-1", body = "Segunda {{pix}}").ownConversations.single(),
+            ),
+        )
+        val prunedBox = object : SecretBox {
+            override fun encrypt(plaintext: String): String? {
+                return if (plaintext.contains(chat0)) oversizedCipher else compactCipher
+            }
+
+            override fun decrypt(ciphertext: String): String =
+                legacyPlaintextJson(snapshot.copy(ownConversations = listOf(snapshot.ownConversations.last())))
+        }
+        val store = FileDispatcherCacheStore(cacheFile, prunedBox)
+
+        assertTrue(store.write(snapshot, store.currentClearEpoch()))
+        assertEquals(compactCipher, cacheFile.readText(Charsets.UTF_8))
+        val logs = ShadowLog.getLogsForTag("DispatcherCacheStore")
+        assertEquals(1, logs.size)
+        assertEquals(Log.WARN, logs.single().type)
+        assertTrue(logs.single().msg.orEmpty().contains("podado: 1 conversa(s)"))
+        assertFalse(logs.single().msg.orEmpty().contains("{{pix}}"))
+        assertFalse(logs.single().msg.orEmpty().contains(chat0))
+    }
+
+    @Test
+    fun `dispatcher cache MAX_PLAINTEXT_BYTES fits enc1 envelope and Base64 within 16 MiB`() {
+        val maxCacheBytes = 16 * 1024 * 1024
+        val gcmTagBytes = 16
+        val ivBase64Bytes = ((12 + 2) / 3) * 4
+        val cipherBase64Bytes = ((FileDispatcherCacheStore.MAX_PLAINTEXT_BYTES + gcmTagBytes + 2) / 3) * 4
+        val worstCaseTotalBytes = FileDispatcherCacheStore.ENCRYPTED_PREFIX.length +
+            ivBase64Bytes + 1 + cipherBase64Bytes
+        assertTrue(
+            "payload cifrado ($worstCaseTotalBytes) deve caber em $maxCacheBytes bytes",
+            worstCaseTotalBytes <= maxCacheBytes,
+        )
+    }
+
+    @Test
+    fun `dispatcher cache preserves legacy file when write is skipped due to oversized payload`() {
+        val maxCacheBytes = 16 * 1024 * 1024
+        val oversizedCipher = FileDispatcherCacheStore.ENCRYPTED_PREFIX + "x".repeat(maxCacheBytes)
+        val snapshot = sampleSnapshot()
+        val legacyText = legacyPlaintextJson(snapshot)
+        cacheFile.parentFile?.mkdirs()
+        cacheFile.writeText(legacyText, Charsets.UTF_8)
+
+        val alwaysOversizedBox = object : SecretBox {
+            override fun encrypt(plaintext: String): String? = oversizedCipher
+            override fun decrypt(ciphertext: String): String = ""
+        }
+        val store = FileDispatcherCacheStore(cacheFile, alwaysOversizedBox)
+
+        assertFalse(store.write(snapshot, store.currentClearEpoch()))
+        assertTrue("falha por limite não deve apagar arquivo legado", cacheFile.isFile)
+        assertEquals(legacyText, cacheFile.readText(Charsets.UTF_8))
+    }
+
+    @Test
+    fun `dispatcher cache write respects stale clearEpoch without calling encrypt`() {
+        var encryptCalls = 0
+        val countingBox = object : SecretBox {
+            override fun encrypt(plaintext: String): String? {
+                encryptCalls += 1
+                return null
+            }
+
+            override fun decrypt(ciphertext: String): String = ""
+        }
+        val store = FileDispatcherCacheStore(cacheFile, countingBox)
+        val staleEpoch = store.currentClearEpoch()
+        store.clear()
+
+        assertFalse(store.write(sampleSnapshot(), staleEpoch))
+        assertEquals(0, encryptCalls)
+        assertFalse(cacheFile.exists())
+        assertFalse(tmpFile.exists())
+    }
+
+    @Test
+    fun `update background check does not log raw RejectedExecutionException message`() {
+        var clock = 1_800_000_000_000L
+        val store = SharedPrefsUpdateCheckStore(context)
+        UpdateRuntime.selfUpdateEnabled = { true }
+        UpdateRuntime.configProvider = { testUpdateConfiguration() }
+        UpdateRuntime.clockMillis = { clock }
+        UpdateRuntime.installedVersionCodeProvider = { BuildConfig.VERSION_CODE }
+
+        // 1) RejectedExecutionException nomeada com PII na mensagem.
+        UpdateBackgroundCheck.manifestFetcher = { _, _, _ ->
+            throw RejectedExecutionException("segredo-11999999999-maria")
+        }
+        assertFalse(UpdateBackgroundCheck.runIfDue(context))
+        assertEquals("busy", store.readLastBackgroundDiagnostic())
+
+        // 2) Subclasse anônima de RejectedExecutionException com PII na mensagem.
+        clock += UpdateAutoChecker.FAILURE_RETRY_INTERVAL_MS
+        UpdateBackgroundCheck.manifestFetcher = { _, _, _ ->
+            throw object : RejectedExecutionException("segredo-anonimo-joao") {}
+        }
+        assertFalse(UpdateBackgroundCheck.runIfDue(context))
+        assertEquals("busy", store.readLastBackgroundDiagnostic())
+
+        val logs = ShadowLog.getLogsForTag("UpdateBackgroundCheck")
+        assertEquals(2, logs.size)
+        assertTrue(logs.all { it.type == Log.WARN })
+        assertTrue(logs[0].msg.orEmpty().contains("RejectedExecutionException - executor de rede saturado"))
+        assertTrue(logs[1].msg.orEmpty().contains(": Exception - executor de rede saturado"))
+        assertTrue(
+            logs.none {
+                val msg = it.msg.orEmpty()
+                msg.contains("segredo") || msg.contains("11999999999") ||
+                    msg.contains("maria") || msg.contains("anonimo") || msg.contains("joao")
+            },
+        )
+    }
+}

@@ -5,6 +5,7 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -53,7 +54,10 @@ internal interface DispatcherCacheStore {
  *
  * Ordem de travas: [FILE_LOCK] é sempre folha (nunca adquire `dispatcher.lock`, `operationalLock` nem `BLIND_LOCK`).
  */
-internal class FileDispatcherCacheStore(private val file: File) : DispatcherCacheStore {
+internal class FileDispatcherCacheStore internal constructor(
+    private val file: File,
+    private val secretBox: SecretBox = DEFAULT_SECRET_BOX,
+) : DispatcherCacheStore {
     override fun currentClearEpoch(): Long = clearEpoch.get()
 
     override fun read(): DispatcherCacheSnapshot = synchronized(FILE_LOCK) {
@@ -64,7 +68,14 @@ internal class FileDispatcherCacheStore(private val file: File) : DispatcherCach
             return@synchronized DispatcherCacheSnapshot.EMPTY
         }
         try {
-            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val raw = file.readText(Charsets.UTF_8)
+            val jsonText = if (raw.startsWith(ENCRYPTED_PREFIX)) {
+                secretBox.decrypt(raw)
+            } else {
+                // Legado em texto claro (<= 0.5.95): leitura transparente para migração; próximo write() regrava cifrado.
+                raw
+            }
+            val root = JSONObject(jsonText)
             if (root.optInt("v", 0) != VERSION) {
                 runCatching { file.delete() }
                 return@synchronized DispatcherCacheSnapshot.EMPTY
@@ -97,7 +108,14 @@ internal class FileDispatcherCacheStore(private val file: File) : DispatcherCach
 
     override fun write(snapshot: DispatcherCacheSnapshot, capturedEpoch: Long): Boolean = synchronized(FILE_LOCK) {
         if (clearEpoch.get() != capturedEpoch) return@synchronized false
-        val bytes = encodeWithinLimit(snapshot) ?: return@synchronized false
+        val bytes = when (val encoded = encodeWithinLimit(snapshot)) {
+            is EncodeResult.Ready -> encoded.bytes
+            EncodeResult.EncryptFailed -> {
+                deleteIfLegacyPlaintext()
+                return@synchronized false
+            }
+            EncodeResult.Skipped -> return@synchronized false
+        }
         val tmp = File(file.path + TMP_SUFFIX)
         try {
             file.parentFile?.mkdirs()
@@ -118,29 +136,82 @@ internal class FileDispatcherCacheStore(private val file: File) : DispatcherCach
         }
     }
 
-    private fun encodeWithinLimit(snapshot: DispatcherCacheSnapshot): ByteArray? {
+    private sealed interface EncodeResult {
+        class Ready(val bytes: ByteArray) : EncodeResult
+        data object EncryptFailed : EncodeResult
+        data object Skipped : EncodeResult
+    }
+
+    private fun encodeWithinLimit(snapshot: DispatcherCacheSnapshot): EncodeResult {
         var own = snapshot.ownConversations
         var dropped = 0
         while (true) {
             val candidate = if (dropped == 0) snapshot else snapshot.copy(ownConversations = own)
-            val bytes = try {
-                encode(candidate).toByteArray(Charsets.UTF_8)
+            val json = try {
+                encode(candidate)
             } catch (error: Exception) {
-                Log.w(TAG, "falha ao codificar cache do dispatcher: ${error.javaClass.simpleName}")
-                return null
+                Log.w(TAG, "falha ao codificar cache do dispatcher: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
+                return EncodeResult.Skipped
             }
+            val plainBytesLength = json.toByteArray(Charsets.UTF_8).size
+            if (plainBytesLength > MAX_PLAINTEXT_BYTES) {
+                if (own.isEmpty()) {
+                    Log.w(TAG, "cache do dispatcher acima do limite ($plainBytesLength bytes em claro); gravacao ignorada")
+                    return EncodeResult.Skipped
+                }
+                own = own.subList(1, own.size)
+                dropped += 1
+                continue
+            }
+            val encrypted = try {
+                secretBox.encrypt(json)
+            } catch (error: Exception) {
+                Log.w(TAG, "falha ao cifrar cache do dispatcher: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
+                return EncodeResult.EncryptFailed
+            }
+            if (encrypted == null || !encrypted.startsWith(ENCRYPTED_PREFIX) || encrypted.length <= ENCRYPTED_PREFIX.length) {
+                Log.w(TAG, "cache do dispatcher não gravado: falha ao cifrar")
+                return EncodeResult.EncryptFailed
+            }
+            val bytes = encrypted.toByteArray(Charsets.UTF_8)
             if (bytes.size <= MAX_CACHE_BYTES) {
                 if (dropped > 0) {
                     Log.w(TAG, "cache do dispatcher podado: $dropped conversa(s) removida(s) para caber no limite")
                 }
-                return bytes
+                return EncodeResult.Ready(bytes)
             }
             if (own.isEmpty()) {
                 Log.w(TAG, "cache do dispatcher acima do limite (${bytes.size} bytes); gravacao ignorada")
-                return null
+                return EncodeResult.Skipped
             }
             own = own.subList(1, own.size)
             dropped += 1
+        }
+    }
+
+    private fun deleteIfLegacyPlaintext() {
+        if (!file.isFile) return
+        // Preserva o arquivo anterior quando já está cifrado; remove legado em texto claro em falha de cifra (fail-closed).
+        if (hasEncryptedPrefix(file) == false) {
+            runCatching { file.delete() }
+        }
+    }
+
+    private fun hasEncryptedPrefix(target: File): Boolean? {
+        val prefixBytes = ENCRYPTED_PREFIX.toByteArray(Charsets.UTF_8)
+        return try {
+            FileInputStream(target).use { stream ->
+                val buffer = ByteArray(prefixBytes.size)
+                var offset = 0
+                while (offset < buffer.size) {
+                    val read = stream.read(buffer, offset, buffer.size - offset)
+                    if (read <= 0) return@use false
+                    offset += read
+                }
+                buffer.contentEquals(prefixBytes)
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -273,11 +344,25 @@ internal class FileDispatcherCacheStore(private val file: File) : DispatcherCach
 
     companion object {
         const val FILE_NAME = "dispatcher_cache.v1"
+        internal const val ENCRYPTED_PREFIX = MessagingSettings.DISMISSED_ENCRYPTED_PREFIX
         private const val TAG = "DispatcherCacheStore"
+        private val DEFAULT_SECRET_BOX = AndroidKeyStoreSecretBox(
+            keyAlias = "salao_dispatcher_cache_v1",
+            aad = "dispatcher_cache_v1",
+            tag = TAG,
+            encryptFailureMessage = "não consegui cifrar cache do dispatcher",
+            keyStoreUnavailableMessage = "AndroidKeyStore indisponível ao cifrar cache do dispatcher",
+            prefix = ENCRYPTED_PREFIX,
+        )
         private const val TMP_SUFFIX = ".tmp"
         private const val VERSION = 1
         private const val MAX_OWN_BODY_CHARS = 4096
         private const val MAX_CACHE_BYTES = 16 * 1024 * 1024
+        // Margem para prefixo "enc1:", IV (12 B -> 16 B Base64), ":" e expansão 4/3 do Base64.
+        private const val ENCRYPTED_OVERHEAD_MARGIN_BYTES = 64
+        private const val GCM_TAG_BYTES = 16
+        internal const val MAX_PLAINTEXT_BYTES =
+            ((MAX_CACHE_BYTES - ENCRYPTED_OVERHEAD_MARGIN_BYTES) / 4) * 3 - GCM_TAG_BYTES
         private val FILE_LOCK = Any()
         private val clearEpoch = AtomicLong(0L)
 
