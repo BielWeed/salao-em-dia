@@ -509,18 +509,18 @@ class MessagingSettings internal constructor(
     }
 
     /** Claim before dispatch. An uncertain send is never retried: RemoteInput has no delivery receipt. */
-    internal fun claim(message: IncomingMessage, now: Long): Boolean {
+    internal fun claim(message: IncomingMessage, now: Long): Boolean = synchronized(operationalLock) {
         val eventKey = "event_${NotificationParser.digest(message.eventKey)}"
-        if (preferences.contains(eventKey)) return false
+        if (preferences.contains(eventKey)) return@synchronized false
         val chatKey = "chat_${NotificationParser.digest(message.conversationId)}"
         val previous = preferences.getLong(chatKey, Long.MIN_VALUE)
-        if (previous != Long.MIN_VALUE && now - previous < 60_000) return false
+        if (previous != Long.MIN_VALUE && now >= previous && now - previous < 60_000) return@synchronized false
         val entries = preferences.all.filterKeys { it.startsWith("event_") || it.startsWith("chat_") }
-        val retained = entries.filterValues { it is Long && now - it <= 600_000 }
-        if (retained.size >= 2048) return false
+        val retained = entries.filterValues { it is Long && now >= it && now - it <= 600_000 }
+        if (retained.size >= 2048) return@synchronized false
         val editor = preferences.edit()
         (entries.keys - retained.keys).forEach { editor.remove(it) }
-        return editor.putLong(eventKey, now).putLong(chatKey, now).commit()
+        editor.putLong(eventKey, now).putLong(chatKey, now).commit()
     }
 
     internal fun recordResult(result: SendResult) {
@@ -655,8 +655,8 @@ class MessagingSettings internal constructor(
     internal fun alertStillApplies(kind: RobotAlertKind, resumeAt: Long? = null): Boolean = synchronized(operationalLock) {
         if (!preferences.getBoolean("operational", false)) return@synchronized false
         when (kind) {
-            // Parada por segurança (falhas, erro fatal, fila indisponível): vale enquanto o robô segue parado.
-            RobotAlertKind.FALHAS -> preferences.getBoolean("paused", true)
+            // Parada por segurança (falhas, erro fatal, fila indisponível): só vale se continua parado por segurança.
+            RobotAlertKind.FALHAS -> stoppedForSafety()
             RobotAlertKind.PAUSA_HORA -> {
                 val expected = resumeAt ?: return@synchronized false
                 preferences.getBoolean("paused", true) &&
