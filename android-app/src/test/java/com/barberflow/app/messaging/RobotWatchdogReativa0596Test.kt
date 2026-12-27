@@ -24,7 +24,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -255,6 +254,7 @@ class RobotWatchdogReativa0596Test {
         settings.setPausedByOwner(context, false)
         RobotAlerts.resetBootAlertClearedForTest()
         KeepAlive.resetPendingForTest()
+        while (shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService != null) Unit
         state.setKeepAliveLicenseState(
             stoppedForLicense = true,
             stoppedForUnconfirmedClock = false,
@@ -268,8 +268,14 @@ class RobotWatchdogReativa0596Test {
         }
         RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
         assertEquals("robô desligado manualmente durante licenseRound não pode iniciar KeepAlive", 0, starts)
+        assertEquals(
+            "robô desligado manualmente durante licenseRound deve chamar KeepAlive.stop",
+            RoboLigadoService::class.java.name,
+            shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService?.component?.className,
+        )
         assertTrue(alarms().isEmpty())
         assertFalse(state.keepAliveStoppedForLicense)
+        assertFalse(state.keepAliveStartRefused)
     }
 
     @Test fun `onBootOrUpdate respects KeepAlive disabled permanentFailure and hourly pause on VALID recovery`() {
@@ -342,6 +348,46 @@ class RobotWatchdogReativa0596Test {
         assertTrue("erro transitório de leitura na 2ª leitura deve preservar stoppedForLicense", state.keepAliveStoppedForLicense)
         assertFalse(state.keepAliveStartRefused)
         assertEquals(0, starts)
+    }
+
+    @Test fun `onBootOrUpdate skips KeepAlive when activation alert is active and 4th read turns UNREADABLE`() {
+        val state = RobotWatchState(context)
+        var starts = 0
+        KeepAlive.starter = { _, _ -> starts++ }
+        state.setKeepAliveLicenseState(
+            stoppedForLicense = false,
+            stoppedForUnconfirmedClock = false,
+            startRefused = true,
+        )
+
+        var reads = 0
+        robotLicenseProvider = {
+            if (++reads <= 3) {
+                false
+            } else {
+                throw IllegalStateException("disco ocupado")
+            }
+        }
+        RobotWatchdog.licenseRoundRunner = {
+            ActivationView(
+                initialized = true,
+                deviceCode = "ABCD-EFGH",
+                activated = false,
+                problem = ActivationProblem.PAID_EXPIRED,
+            )
+        }
+
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+
+        assertEquals(RobotAlertKind.PLANO_VENCIDO.name, state.activeAlertKind)
+        assertEquals(
+            RobotAlerts.TEXT_PLANO_VENCIDO,
+            alert()?.extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+        )
+        assertEquals(1, alarms().size)
+        assertFalse(state.keepAliveStoppedForLicense)
+        assertFalse(state.keepAliveStartRefused)
+        assertEquals("alerta de ativação ativo após raiseLicenseAlert deve impedir KeepAlive.start em UNREADABLE", 0, starts)
     }
 
     @Test fun `onBootOrUpdate maintains alert cancel and stoppedForLicense when 2nd read stays INVALID`() {

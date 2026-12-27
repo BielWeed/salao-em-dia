@@ -732,7 +732,11 @@ internal object RobotWatchdog {
                                 }
                                 RobotLicenseRead.UNREADABLE -> {
                                     val snapshot = state.keepAliveSnapshot()
-                                    if (snapshot.stoppedForLicense || !canStartKeepAlive || snapshot.permanentFailure) {
+                                    if (snapshot.stoppedForLicense ||
+                                        RobotAlerts.isActivationKind(state.activeAlertSnapshot().kind) ||
+                                        !canStartKeepAlive ||
+                                        snapshot.permanentFailure
+                                    ) {
                                         state.keepAliveStartRefused = false
                                     } else {
                                         KeepAlive.start(app)
