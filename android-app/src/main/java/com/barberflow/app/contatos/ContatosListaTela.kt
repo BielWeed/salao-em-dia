@@ -87,6 +87,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -117,6 +118,7 @@ import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.DicaDaBusca
 import com.barberflow.app.ui.TelaCheiaDialog
 import com.barberflow.app.ui.ladosLivres
+import com.barberflow.app.ui.maiorPalavraPx
 import com.barberflow.app.ui.rememberLugarDaLinha
 import com.barberflow.app.ui.safeBottomBarPadding
 import com.barberflow.app.ui.theme.BarberColors
@@ -1427,25 +1429,60 @@ private fun Rodape(
     Column(Modifier.fillMaxWidth().background(cores.surface)) {
         HorizontalDivider(color = cores.outlineVariant)
         if (compacto) {
-            Row(
-                modifier = Modifier.fillMaxWidth().ladosLivres().safeBottomBarPadding()
+            val configuracao = LocalConfiguration.current
+            val densidade = LocalDensity.current
+            val medidor = rememberTextMeasurer()
+            val empilharCompacto = configuracao.screenWidthDp < 360 || densidade.fontScale >= 1.3f
+            val estiloResumo = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .ladosLivres()
+                    .safeBottomBarPadding()
                     .padding(horizontal = 24.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Text(
-                    text = resumo,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
-                    color = if (vazio) cores.onSurfaceVariant else cores.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-                ListaBotaoPrincipal(
-                    texto = ContatosTextos.SALVAR_ESCOLHAS,
-                    onClick = onSalvar,
-                    habilitado = ligado,
-                    larguraTotal = false,
-                    alturaMinima = 48.dp,
-                    carregando = salvando,
+                val larguraDisponivelPx = constraints.maxWidth
+                val larguraMinimaResumo = remember(
+                    resumo,
+                    estiloResumo,
+                    densidade,
+                    medidor,
+                    empilharCompacto,
+                    larguraDisponivelPx,
+                ) {
+                    if (empilharCompacto) {
+                        larguraDisponivelPx + 1
+                    } else {
+                        maiorPalavraPx(resumo, estiloResumo, medidor)
+                    }
+                }
+                AoLadoOuEmbaixo(
+                    principal = {
+                        Text(
+                            text = resumo,
+                            style = estiloResumo,
+                            color = if (vazio) cores.onSurfaceVariant else cores.onSurface,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    },
+                    lateral = {
+                        ListaBotaoPrincipal(
+                            texto = ContatosTextos.SALVAR_ESCOLHAS,
+                            onClick = onSalvar,
+                            habilitado = ligado,
+                            larguraTotal = empilharCompacto,
+                            alturaMinima = 48.dp,
+                            carregando = salvando,
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    larguraMinima = larguraMinimaResumo,
+                    vao = 16.dp,
+                    vaoEmbaixo = 8.dp,
                 )
             }
         } else {
@@ -1454,7 +1491,10 @@ private fun Rodape(
                     text = resumo,
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
                     color = if (vazio) cores.onSurfaceVariant else cores.onSurface,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                 )
                 ListaBotaoPrincipal(texto = ContatosTextos.SALVAR_ESCOLHAS, onClick = onSalvar, habilitado = ligado, carregando = salvando)
             }

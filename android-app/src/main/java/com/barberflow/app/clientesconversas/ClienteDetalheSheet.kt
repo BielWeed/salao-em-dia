@@ -901,28 +901,48 @@ private fun DetalheConteudo(
         is BlocoWhatsApp.Conversas -> {
             SecaoWhatsApp()
             bloco.itens.forEach { item ->
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Text(
-                        text = ClientesTextos.apareceComo(item.nomeNoWhatsApp),
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                        color = cores.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .clickable(enabled = !ocupado, role = Role.Button) { onCorrigir(item.id) }
-                            .semantics {
-                                contentDescription = "Corrigir conversa ${item.nomeNoWhatsApp}"
-                            },
-                        contentAlignment = Alignment.CenterEnd,
-                    ) {
-                        Text(
-                            text = ClientesTextos.CORRIGIR,
-                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                            color = cores.primary,
-                        )
+                val textoAparece = ClientesTextos.apareceComo(item.nomeNoWhatsApp)
+                BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    val densidade = LocalDensity.current
+                    val medidor = rememberTextMeasurer()
+                    val estiloBase = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp)
+                    val larguraPx = constraints.maxWidth
+                    val estilo = remember(textoAparece, estiloBase, larguraPx, densidade, medidor) {
+                        estiloSemPartirPalavra(textoAparece, estiloBase, larguraPx, medidor)
                     }
+                    val larguraMinima = remember(textoAparece, estilo, densidade, medidor) {
+                        maiorPalavraPx(textoAparece, estilo, medidor)
+                    }
+                    AoLadoOuEmbaixo(
+                        principal = {
+                            Text(
+                                text = textoAparece,
+                                style = estilo,
+                                color = cores.onSurface,
+                            )
+                        },
+                        lateral = {
+                            Box(
+                                modifier = Modifier
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clickable(enabled = !ocupado, role = Role.Button) { onCorrigir(item.id) }
+                                    .semantics {
+                                        contentDescription = "Corrigir conversa ${item.nomeNoWhatsApp}"
+                                    },
+                                contentAlignment = Alignment.CenterEnd,
+                            ) {
+                                Text(
+                                    text = ClientesTextos.CORRIGIR,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                                    color = cores.primary,
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        larguraMinima = larguraMinima,
+                        vao = 12.dp,
+                        vaoEmbaixo = 4.dp,
+                    )
                 }
             }
         }
@@ -958,15 +978,40 @@ private fun SecaoWhatsApp() {
 @Composable
 private fun LinhaNome(rotulo: String, valor: String) {
     val cores = MaterialTheme.colorScheme
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().heightIn(min = 28.dp)) {
-        Text(text = rotulo, style = MaterialTheme.typography.bodySmall, color = cores.onSurfaceVariant, modifier = Modifier.weight(1f))
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = valor,
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-            color = cores.onSurface,
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(1.4f),
+    BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 28.dp)) {
+        val densidade = LocalDensity.current
+        val medidor = rememberTextMeasurer()
+        val larguraPx = constraints.maxWidth
+        val estiloRotuloBase = MaterialTheme.typography.bodySmall
+        val estiloValorBase = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        val estiloRotulo = remember(rotulo, estiloRotuloBase, larguraPx, densidade, medidor) {
+            estiloSemPartirPalavra(rotulo, estiloRotuloBase, larguraPx, medidor)
+        }
+        val estiloValor = remember(valor, estiloValorBase, larguraPx, densidade, medidor) {
+            estiloSemPartirPalavra(valor, estiloValorBase, larguraPx, medidor)
+        }
+        val larguraMinima = remember(rotulo, estiloRotulo, densidade, medidor) {
+            maiorPalavraPx(rotulo, estiloRotulo, medidor)
+        }
+        AoLadoOuEmbaixo(
+            principal = {
+                Text(
+                    text = rotulo,
+                    style = estiloRotulo,
+                    color = cores.onSurfaceVariant,
+                )
+            },
+            lateral = {
+                Text(
+                    text = valor,
+                    style = estiloValor,
+                    color = cores.onSurface,
+                )
+            },
+            modifier = Modifier.fillMaxWidth(),
+            larguraMinima = larguraMinima,
+            vao = 12.dp,
+            vaoEmbaixo = 4.dp,
         )
     }
 }

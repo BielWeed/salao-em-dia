@@ -197,7 +197,7 @@ internal object ContatosTextos {
             MotivoPulo.JA_E_CLIENTE -> if (cliente == null) "Já é cliente." else "Já é cliente: $cliente."
             MotivoPulo.TEM_MARCADOR -> "Já está bloqueado antes de escrever."
             MotivoPulo.CONVERSA_BLOQUEADA -> "Conversa bloqueada. Desbloqueie em Clientes antes de marcar como cliente."
-            MotivoPulo.NOME_REPETIDO -> "Nome repetido: bloquear pegaria as duas pessoas."
+            MotivoPulo.NOME_REPETIDO -> "Nome repetido: bloquear pegaria mais de uma pessoa."
             MotivoPulo.NOME_NAO_SERVE -> "O nome é só um número: o bloqueio não pegaria."
             MotivoPulo.TELEFONE_INVALIDO ->
                 if (cliente == null) "O telefone não é aceito no cadastro de cliente."
