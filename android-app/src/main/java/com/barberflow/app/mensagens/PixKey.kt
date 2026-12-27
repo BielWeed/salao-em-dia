@@ -116,8 +116,8 @@ internal fun describePixKey(key: String): String = when {
     '@' in key -> "E-mail"
     isForeignPhoneKey(key) -> "telefone de outro país"
     key.startsWith("+") -> "Celular"
-    key.length == 11 && key.all { it.isDigit() } -> "CPF"
-    key.length == 14 -> "CNPJ"
+    CPF_MASK.matches(key) || (key.length == 11 && key.all { it.isDigit() }) -> "CPF"
+    CNPJ_MASK.matches(key) || (key.length == 14 && key.all { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' }) -> "CNPJ"
     UUID_REGEX.matches(key) -> "Chave aleatória"
     else -> "Chave"
 }
