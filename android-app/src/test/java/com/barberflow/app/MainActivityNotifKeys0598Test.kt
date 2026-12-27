@@ -4,8 +4,10 @@ import android.Manifest
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
+import android.os.Parcel
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -324,6 +326,89 @@ class MainActivityNotifKeys0598Test {
 
         shows(next, "Ativação", "Código deste aparelho")
         assertFalse(MainActivity.wantsOpenActivation(next.intent))
+    }
+
+    @Test(timeout = 60_000)
+    fun `16 oversized onNewIntents store only fixed SHA-256 hashes under 4 KB and still block u1 replay`() {
+        val u1 = MainActivity.openUpdatesIntent(context)
+            .setData(Uri.parse("salao://notif/u1-" + "u".repeat(32 * 1024)))
+            .putExtra(MainActivity.EXTRA_NOTIFICATION_TOKEN, "u1-" + "v".repeat(32 * 1024))
+        assertEquals(0, u1.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+
+        val started = Robolectric.buildActivity(MainActivity::class.java, Intent(u1)).setup()
+        controller = started
+        val activity = started.get()
+        shows(activity, "Atualizações", "Versão do app")
+        assertFalse(MainActivity.wantsOpenUpdates(activity.intent))
+
+        for (index in 2..17) {
+            val oversized = MainActivity.openActivationIntent(
+                context,
+                source = "$index-" + "a".repeat(32 * 1024),
+            ).putExtra(
+                MainActivity.EXTRA_NOTIFICATION_TOKEN,
+                "$index-" + "b".repeat(32 * 1024),
+            )
+            started.newIntent(oversized)
+            settle(activity)
+        }
+        shows(activity, "Ativação", "Código deste aparelho")
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle(activity)
+        shows(activity, "Para o robô funcionar")
+
+        val savedState = Bundle()
+        started.pause().stop().saveInstanceState(savedState).destroy()
+        controller = null
+
+        val savedLaunch = requireNotNull(savedState.getString("launch_notification_key"))
+        val savedKeys = requireNotNull(savedState.getStringArrayList("consumed_notification_keys"))
+        assertEquals(64, savedLaunch.length)
+        assertTrue(savedLaunch.all { it in '0'..'9' || it in 'a'..'f' })
+        assertEquals(16, savedKeys.size)
+        assertTrue(savedKeys.all { key -> key.length == 64 && key.all { c -> c in '0'..'9' || c in 'a'..'f' } })
+        assertTrue(savedLaunch in savedKeys)
+
+        val notifOnlyBundle = Bundle().apply {
+            putString("launch_notification_key", savedLaunch)
+            putStringArrayList("consumed_notification_keys", savedKeys)
+        }
+        val notifOnlyBytes = parcelSize(notifOnlyBundle)
+        assertTrue(
+            "chaves de notificação salvas após 16 intents de 64 KB devem ficar < 4096 bytes, mas tiveram $notifOnlyBytes bytes",
+            notifOnlyBytes < 4_096,
+        )
+        val totalSavedBytes = parcelSize(savedState)
+        assertTrue(
+            "Bundle total salvo após 16 intents de 64 KB deve ficar < 16384 bytes, mas teve $totalSavedBytes bytes",
+            totalSavedBytes < 16_384,
+        )
+
+        val recreatedController = Robolectric.buildActivity(
+            MainActivity::class.java,
+            Intent(u1),
+        ).setup(savedState)
+        controller = recreatedController
+        val recreated = recreatedController.get()
+
+        shows(recreated, "Para o robô funcionar")
+        assertTrue(
+            "u1 gigante já consumida não pode reabrir Atualizações",
+            texts(recreated).none { it.contains("Versão do app") },
+        )
+        assertFalse("extra reapresentado em u1 deve ser limpo", MainActivity.wantsOpenUpdates(recreated.intent))
+        assertNull(recreated.intent.getStringExtra(MainActivity.EXTRA_NOTIFICATION_TOKEN))
+    }
+
+    private fun parcelSize(bundle: Bundle): Int {
+        val parcel = Parcel.obtain()
+        return try {
+            bundle.writeToParcel(parcel, 0)
+            parcel.dataSize()
+        } finally {
+            parcel.recycle()
+        }
     }
 
     @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)

@@ -19,6 +19,7 @@ import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import dagger.hilt.android.AndroidEntryPoint
+import java.security.MessageDigest
 import java.util.UUID
 import javax.inject.Inject
 
@@ -51,11 +52,12 @@ class MainActivity : ComponentActivity() {
         val request = readNotificationRequest(intent, checkHistoryFlag = true)
         if (request != null) {
             clearNotificationExtras(intent)
-            if (savedInstanceState == null || !isNotificationKeyConsumed(request.key)) {
+            val requestKey = request.key
+            if (savedInstanceState == null || !isNotificationKeyConsumed(requestKey)) {
                 if (launchNotificationKey == null) {
-                    launchNotificationKey = request.key
+                    launchNotificationKey = requestKey
                 }
-                recordConsumedNotificationKey(request.key)
+                recordConsumedNotificationKey(requestKey)
                 if (savedInstanceState == null) {
                     // Persiste o destino inicial até OperationalApp montar `nav` (evita perder o destino ao girar sobre DadosDanificadosTela).
                     pendingInitialDestinationKey = encodeInitialDestination(request)
@@ -113,20 +115,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun restoreConsumedNotificationKeys(savedInstanceState: Bundle) {
-        launchNotificationKey = savedInstanceState.getString(STATE_LAUNCH_NOTIFICATION_KEY)
-            ?.takeIf { it.isNotEmpty() }
+        launchNotificationKey = normalizeStoredNotificationKey(
+            savedInstanceState.getString(STATE_LAUNCH_NOTIFICATION_KEY),
+        )
         consumedNotificationKeys.clear()
         val savedKeys = savedInstanceState.getStringArrayList(STATE_CONSUMED_NOTIFICATION_KEYS)
         if (savedKeys != null) {
             for (key in savedKeys) {
-                if (!key.isNullOrEmpty()) {
-                    recordConsumedNotificationKey(key)
-                }
+                normalizeStoredNotificationKey(key)?.let(::recordConsumedNotificationKey)
             }
         } else {
             savedInstanceState.getString(STATE_CONSUMED_NOTIFICATION_KEY)
                 ?.takeIf { it.isNotEmpty() }
-                ?.let(::recordConsumedNotificationKey)
+                ?.let { recordConsumedNotificationKey(hashNotificationKey(it)) }
         }
         val pinned = launchNotificationKey
         if (pinned != null && pinned !in consumedNotificationKeys) {
@@ -184,11 +185,27 @@ class MainActivity : ComponentActivity() {
         private const val STATE_CONSUMED_NOTIFICATION_KEYS = "consumed_notification_keys"
         private const val STATE_CONSUMED_NOTIFICATION_KEY = "consumed_notification_key"
         private const val MAX_CONSUMED_NOTIFICATION_KEYS = 16
+        private const val SHA256_HEX_LENGTH = 64
+        private const val HEX_CHARS = "0123456789abcdef"
         private const val INITIAL_DEST_UPDATES = "UPDATES"
         private const val INITIAL_DEST_ACTIVATION = "ACTIVATION"
         private const val INITIAL_DEST_ROBO_GUIA = "ROBO_GUIA"
         private const val INITIAL_DEST_BATERIA = "BATERIA"
         private const val INITIAL_DEST_TAB_PREFIX = "TAB:"
+
+        private fun hashNotificationKey(raw: String): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+            val hex = CharArray(digest.size * 2)
+            for (i in digest.indices) {
+                val value = digest[i].toInt() and 0xFF
+                hex[i * 2] = HEX_CHARS[value ushr 4]
+                hex[i * 2 + 1] = HEX_CHARS[value and 0x0F]
+            }
+            return String(hex)
+        }
+
+        private fun normalizeStoredNotificationKey(raw: String?): String? =
+            raw?.takeIf { it.length == SHA256_HEX_LENGTH && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
 
         private data class NotificationRequest(
             val openUpdates: Boolean,
@@ -200,7 +217,9 @@ class MainActivity : ComponentActivity() {
             val token: String?,
         ) {
             val key: String
-                get() = "u=$openUpdates|a=$openActivation|r=$openRoboGuia|b=$openBateria|t=${openTab?.name.orEmpty()}|d=${dataString.orEmpty()}|k=${token.orEmpty()}"
+                get() = hashNotificationKey(
+                    "u=$openUpdates|a=$openActivation|r=$openRoboGuia|b=$openBateria|t=${openTab?.name.orEmpty()}|d=${dataString.orEmpty()}|k=${token.orEmpty()}",
+                )
         }
 
         private fun encodeInitialDestination(request: NotificationRequest): String? = when {
