@@ -1,5 +1,7 @@
 # Continuidade do produto atual
 
+> Registro histórico (16/09/2026): documento anterior à mudança de nome para Salão em Dia e à substituição do backend Supabase pela ativação offline (15/12/2026; ver `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md`). As referências abaixo a Barber Flow, barbearia/barbeiro, trial/Supabase e Mercado Pago refletem o estado da época.
+
 Data: 16/09/2026. Registro de decisões e evidências da conversa, não declaração de conclusão comercial.
 
 ## Evidências novas

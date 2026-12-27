@@ -1,5 +1,7 @@
 # Plano de retomada — 15/09/2026
 
+> Registro histórico (15/09/2026): documento anterior à mudança de nome para Salão em Dia e à remoção do backend Supabase (15/12/2026; o produto passou a venda única offline, com script atual `.\scripts\salao-em-dia.ps1 check` e sem Deno/pgTAP). Ver `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md`.
+
 Autorização: execução direta e isolamento aprovados pelo proprietário nesta conversa.
 Origem preservada: `C:/Users/Gabriel/Documents/agente zcode`.
 O estado anterior era uma fundação incompleta, sem APK local e com conflitos de cópia.

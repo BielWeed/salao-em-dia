@@ -1,5 +1,7 @@
 # `source .env` no Git Bash remove as aspas do BARBER_FLOW_LICENSE_KEYS_JSON
 
+> Nota histórica pré-venda-única: `BARBER_FLOW_LICENSE_KEYS_JSON` foi substituída por `android-app/licensing-keys.json` (ativação offline sem servidor).
+
 ## Contexto
 Rodar `:android-app:testDebugUnitTest` com as variáveis públicas exportadas a partir do `.env`
 (necessárias para o build integrar login/licença), a partir do Git Bash.

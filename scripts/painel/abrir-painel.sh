@@ -52,13 +52,12 @@ esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/
   for op in "${OPS[@]}"; do
     printf '<button onclick="decidir(this.textContent)">%s</button>' "$(printf '%s' "$op" | esc)"
   done
-  echo '</div><div id="st"></div><hr style="border:0;border-top:1px solid #2b3357;margin:24px 0"><div class="ops"><input id="k" type="password" inputmode="text" autocomplete="off" placeholder="Ou cole aqui a service_role key" style="font-size:16px;padding:14px;border-radius:12px;border:1px solid #2b3357;background:#111527;color:#eee;width:100%;box-sizing:border-box"><button onclick="enviarChave()">Enviar chave ao agente</button></div><div id="st2" style="margin-top:18px;color:#7dd487;min-height:24px;font-size:16px"></div></div><script>var token=(document.querySelector('\''meta[name="painel-token"]'\'')||{}).content||"";if(token==="__PAINEL_TOKEN__"){token="";}function decidir(t){fetch("/decidir?op="+encodeURIComponent(t),{headers:{"X-Painel-Token":token}}).then(function(r){if(!r.ok){throw new Error("HTTP "+r.status);}document.getElementById("st").textContent="Decisão registrada: "+t+" — pode fechar esta aba."}).catch(function(err){console.error(err);var msg=(err&&err.message)?err.message:String(err);document.getElementById("st").textContent="Falha ao registrar decisão ("+msg+") — tente de novo."})}function enviarChave(){var v=document.getElementById("k").value.trim();if(!v){return}fetch("/chave",{method:"POST",headers:{"X-Painel-Token":token},body:v}).then(function(r){if(r.status===400||r.status===403){document.getElementById("st2").textContent="Chave inválida ou não autorizada (HTTP "+r.status+") — confira e envie de novo.";return}if(!r.ok){throw new Error("HTTP "+r.status);}return r.text().then(function(t){if(t.replace(/<[^>]*>/g," ").indexOf("recebida")>=0){document.getElementById("st2").textContent="Chave enviada ao agente — pode fechar esta aba."}else{document.getElementById("st2").textContent="Resposta inesperada ao enviar chave — confira e envie de novo."}})}).catch(function(err){console.error(err);var msg=(err&&err.message)?err.message:String(err);document.getElementById("st2").textContent="Falha ao enviar chave ("+msg+") — tente de novo."})}</script></body></html>'
+  echo '</div><div id="st"></div></div><script>var token=(document.querySelector('\''meta[name="painel-token"]'\'')||{}).content||"";if(token==="__PAINEL_TOKEN__"){token="";}function decidir(t){fetch("/decidir?op="+encodeURIComponent(t),{headers:{"X-Painel-Token":token}}).then(function(r){if(!r.ok){throw new Error("HTTP "+r.status);}document.getElementById("st").textContent="Decisão registrada: "+t+" — pode fechar esta aba."}).catch(function(err){console.error(err);var msg=(err&&err.message)?err.message:String(err);document.getElementById("st").textContent="Falha ao registrar decisão ("+msg+") — tente de novo."})}</script></body></html>'
 } > "$DIR/painel.html"
 # Servidor DETACHED apenas em loopback (127.0.0.1) com porta dinâmica (-Port 0) e token por sessão.
 PS1W="$(cygpath -w "$_ROOT/scripts/painel/servir-painel-tcp.ps1")"
 HTMLW="$(cygpath -w "$DIR/painel.html")"
 JSONW="$(cygpath -w "$DIR/decisao.json")"
-ENVW="$(cygpath -w "$_ROOT/.env")"
 TOKENW="$(cygpath -w "$TOKEN_FILE")"
 PORTW="$(cygpath -w "$PORT_FILE")"
 PS_CMD="$(cat <<'PSEOF'
@@ -73,7 +72,6 @@ $argString = @(
   '-File', (q $env:PAINEL_PS1W),
   '-HtmlPath', (q $env:PAINEL_HTMLW),
   '-JsonPath', (q $env:PAINEL_JSONW),
-  '-EnvPath', (q $env:PAINEL_ENVW),
   '-TokenFile', (q $env:PAINEL_TOKENW),
   '-PortFile', (q $env:PAINEL_PORTW),
   '-Port', (q $env:PAINEL_PORT),
@@ -85,7 +83,6 @@ PSEOF
 PAINEL_PS1W="$PS1W" \
 PAINEL_HTMLW="$HTMLW" \
 PAINEL_JSONW="$JSONW" \
-PAINEL_ENVW="$ENVW" \
 PAINEL_TOKENW="$TOKENW" \
 PAINEL_PORTW="$PORTW" \
 PAINEL_PORT="$PORT" \

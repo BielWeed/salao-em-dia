@@ -1,17 +1,17 @@
 ﻿param(
   [Parameter(Mandatory=$true)][string]$HtmlPath,
   [Parameter(Mandatory=$true)][string]$JsonPath,
-  [Parameter(Mandatory=$true)][string]$EnvPath,
   [Parameter(Mandatory=$true)][string]$TokenFile,
   [string]$PortFile = "",
   [int]$TimeoutMin = 15,
   [int]$Port = 0
 )
-# R13 — painel de decisao + recepcao de chave service_role.
+$ErrorActionPreference = 'Stop'
+# R13 — painel de decisao.
 # TcpListener em 127.0.0.1 (loopback) com token aleatorio por sessao:
 # POST /auth valida token= no corpo (tempo constante) e emite cookie HttpOnly/SameSite=Lax;
 # GET / exige cookie valido e injeta um 2o token (CSRF) em memoria (meta tag e X-Painel-Token);
-# GET /decidir e POST /chave exigem cookie valido E header X-Painel-Token (tokens distintos, tempo constante).
+# GET /decidir exige cookie valido E header X-Painel-Token (tokens distintos, tempo constante).
 if ([string]::IsNullOrWhiteSpace($TokenFile)) {
   throw "TokenFile obrigatorio."
 }
@@ -218,23 +218,6 @@ function Write-AtomicFile([string]$destPath, [string]$content, [bool]$restrictAc
   }
 }
 
-function Grava-Chave([string]$chave) {
-  $linhas = @()
-  if ([System.IO.File]::Exists($EnvPath)) {
-    $linhas = @([System.IO.File]::ReadAllLines($EnvPath))
-  }
-  $achou = $false
-  for ($i = 0; $i -lt $linhas.Count; $i++) {
-    if ($linhas[$i] -like "SUPABASE_SERVICE_ROLE_KEY=*") {
-      $linhas[$i] = "SUPABASE_SERVICE_ROLE_KEY=$chave"
-      $achou = $true
-    }
-  }
-  if (-not $achou) { $linhas += "SUPABASE_SERVICE_ROLE_KEY=$chave" }
-  $conteudo = if ($linhas.Count -gt 0) { ($linhas -join [Environment]::NewLine) + [Environment]::NewLine } else { "" }
-  Write-AtomicFile $EnvPath $conteudo $true
-}
-
 function Format-DecisaoJson([string]$decisao) {
   return ([ordered]@{
     decisao = $decisao
@@ -260,7 +243,6 @@ try {
     }
     $client = $listener.AcceptTcpClient()
     $mem = $null
-    $chave = $null
     try {
       $stream = $client.GetStream()
       $stream.ReadTimeout = 5000
@@ -418,28 +400,7 @@ try {
         continue
       }
 
-      if ($metodo -eq "POST" -and $path -eq "/chave") {
-        if (-not (Test-TokenIgual $csrfToken $tokenHeader)) {
-          Send-Body $client "Nao autorizado" 403 "Forbidden"
-          continue
-        }
-        if (-not $hasContentLength) {
-          Send-Body $client "Content-Length obrigatorio" 411 "Length Required"
-          continue
-        }
-        $chave = $bodyText.Trim()
-        if ($chave.Length -ge 20 -and $chave -notmatch '[\s\x00-\x1F\x7F]') {
-          Grava-Chave $chave
-          $json = Format-DecisaoJson "service_role recebida e gravada no .env"
-          Write-AtomicFile $JsonPath $json $false
-          $corpo = "<html><body style='font-family:system-ui,sans-serif;background:#0f1220;color:#7dd487;text-align:center;padding-top:20vh'><h1>Chave recebida!</h1><p>O agente ja tem controle do Supabase. Pode fechar esta pagina.</p></body></html>"
-          $done = $true
-          Send-Body $client $corpo 200 "OK"
-        } else {
-          $corpo = "<html><body style='font-family:system-ui,sans-serif;background:#0f1220;color:#f5c26b;text-align:center;padding-top:20vh'><h1>Chave invalida</h1><p>Cole a chave completa (sem espacos) e envie de novo.</p></body></html>"
-          Send-Body $client $corpo 400 "Bad Request"
-        }
-      } elseif ($metodo -eq "GET" -and $path -eq "/decidir") {
+      if ($metodo -eq "GET" -and $path -eq "/decidir") {
         if (-not (Test-TokenIgual $csrfToken $tokenHeader)) {
           Send-Body $client "Nao autorizado" 403 "Forbidden"
           continue
@@ -463,7 +424,7 @@ try {
       }
     } catch {
       $errMsg = [string]$_.Exception.Message
-      foreach ($segredo in @($sessionToken, $csrfToken, $chave)) {
+      foreach ($segredo in @($sessionToken, $csrfToken)) {
         if (-not [string]::IsNullOrEmpty($segredo)) {
           $errMsg = $errMsg.Replace($segredo, "[REDACTED]")
         }

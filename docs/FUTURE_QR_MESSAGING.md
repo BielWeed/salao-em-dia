@@ -5,7 +5,7 @@ Estado: **ADIADO por decisão do proprietário. Não implementado nem validado n
 
 ## Decisão vigente
 
-Concluir o Barber Flow usando o adaptador atual de notificações do WhatsApp Business e resposta por RemoteInput. Não adicionar Evolution, Baileys, dependências, servidores ou vínculo por QR Code nesta etapa. Preservar a interface MessagingAdapter para permitir uma investigação isolada no futuro.
+Concluir o Salão em Dia usando o adaptador atual de notificações do WhatsApp Business e resposta por RemoteInput. Não adicionar Evolution, Baileys, dependências, servidores ou vínculo por QR Code nesta etapa. Preservar a interface MessagingAdapter para permitir uma investigação isolada no futuro.
 
 O interesse futuro é oferecer menus clicáveis por enquetes nativas, mantendo, se tecnicamente viável, a sessão de mensageria e o processamento no próprio celular. Processamento local não significa operação sem internet: a conexão com os serviços do WhatsApp permanece necessária. O licenciamento é offline (código de ativação, sem servidor) e não faz parte desta hipótese de mensageria local.
 
@@ -48,7 +48,7 @@ Não há base medida para atribuir percentuais de sucesso. O experimento pode re
 Esse limite foi sugerido, mas a execução foi adiada. Ao retomar, isolar o experimento e usar conta de teste explicitamente autorizada; não vincular automaticamente a conta comercial.
 
 1. Fixar versões, revisar licença de redistribuição e dependências; verificar runtime compatível com Android e o mecanismo de pareamento oferecido pela versão escolhida.
-2. Tentar executar o componente dentro de um APK de teste, sem exigir instalação manual de um ambiente auxiliar pelo barbeiro.
+2. Tentar executar o componente dentro de um APK de teste, sem exigir instalação manual de um ambiente auxiliar pelo profissional.
 3. Buscar evidência de inicialização e início do pareamento. Definir como o proprietário exibirá o QR em outra tela ou utilizará outro método suportado; não presumir que consegue escanear a própria tela.
 4. Registrar comandos, logs redigidos, aparelho, versões, resultado e impedimentos.
 5. Ao atingir o limite, entregar recomendação de continuar ou abandonar a abordagem. Não ampliar o experimento automaticamente.

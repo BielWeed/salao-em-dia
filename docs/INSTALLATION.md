@@ -18,4 +18,4 @@ Conclua onboarding, fuso, estabelecimento, profissionais, serviços e jornada. L
 
 ## Desinstalação
 
-Exporte dados se necessário, revogue o dispositivo/licença quando online, revogue acesso às notificações e então desinstale. A exclusão de dados locais é irreversível sem backup válido.
+Exporte dados se necessário, revogue acesso às notificações e então desinstale. A exclusão de dados locais é irreversível sem backup válido.

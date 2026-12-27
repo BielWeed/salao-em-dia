@@ -1,5 +1,7 @@
 # Plano ponta a ponta — Barber Flow
 
+> Registro histórico (19/09/2026): este documento e os arquivos em `docs/plano/passos/` são anteriores à mudança de nome para Salão em Dia e à transição para venda única offline sem servidor (15/12/2026; ver `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md`). Referências a Barber Flow, Supabase, trial e Mercado Pago refletem o plano da época.
+
 Criado em 19/09/2026 pela galeria ZCode (execução `1336ad74141e46a48403709f7e669eaf`),
 no modo **ponta a ponta sobre projeto existente**, com aprovação do dono. Os passos foram
 derivados das pendências reais registradas em `PROXIMO-PASSO.md`, `docs/ROADMAP.md` e
