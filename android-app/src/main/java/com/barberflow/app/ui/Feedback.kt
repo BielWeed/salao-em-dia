@@ -107,9 +107,10 @@ private suspend fun deliverOverlayErrorOrRethrow(
             delivered = true
         }
         false
-    } catch (_: CancellationException) {
-        // Só devolve ao host se a folha foi descartada antes de receber; se já recebeu, evita duplicar.
-        !delivered
+    } catch (cancelled: CancellationException) {
+        // Só devolve ao host se a folha foi descartada antes de receber; se já recebeu, preserva o cancelamento sem duplicar.
+        if (delivered) throw cancelled
+        true
     }
     if (showInHost) throw failure
     return ""
