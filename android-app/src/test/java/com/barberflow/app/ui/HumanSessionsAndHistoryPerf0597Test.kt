@@ -388,7 +388,7 @@ class HumanSessionsAndHistoryPerf0597Test {
     }
 
     @Test
-    fun `loadScoped produces exact same HistoryScreenModel as full table load including >100 cap`() = runBlocking {
+    fun `loadScoped produces exact same HistoryScreenModel as full table load including over 100 cap`() = runBlocking {
         val dao = db.dao()
         val now = epochMs(baseDate, LocalTime.of(14, 0))
         val cNew = ClientEntity("c-new", "Alice Atual", "34991110001")
