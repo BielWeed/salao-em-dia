@@ -10,7 +10,6 @@ import android.os.UserManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
-import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.BuildConfig
 import com.barberflow.app.activation.ActivationRuntime
@@ -1812,20 +1811,19 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 }
                 return null
             }
-            val batch = try { OperationalNotificationParser.parse(value.packageName, serial(value.user), value.notification) }
-            catch (_: RuntimeException) { null }
-            if (batch == null) {
-                if (!settings.pausedAsStored) {
-                    val style = try {
-                        NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(value.notification)
-                    } catch (_: RuntimeException) {
-                        null
-                    }
-                    if (style != null && !style.isGroupConversation && style.conversationTitle == null) {
+            val outcome = try {
+                OperationalNotificationParser.parseOutcome(value.packageName, serial(value.user), value.notification)
+            } catch (_: RuntimeException) {
+                OperationalParseOutcome.Rejected(unsafeIndividualStyle = false)
+            }
+            val batch = when (outcome) {
+                is OperationalParseOutcome.Parsed -> outcome.batch
+                is OperationalParseOutcome.Rejected -> {
+                    if (outcome.unsafeIndividualStyle && !settings.pausedAsStored) {
                         settings.diagnostic("Notificação sem metadados seguros; nenhum agendamento processado.")
                     }
+                    return null
                 }
-                return null
             }
             val dispatcher = ensureOperationalDispatcher()
             if (dispatcher == null || !dispatcher.enqueue(batch, value.key)) {
@@ -1845,14 +1843,20 @@ class WhatsAppNotificationService : NotificationListenerService() {
             }
             return batch.identityHash
         }
-        val parsed = try {
-            NotificationParser.parse(value.packageName, value.key, value.notification, value.postTime)
+        val outcome = try {
+            NotificationParser.parseOutcome(value.packageName, value.key, value.notification, value.postTime)
         } catch (_: RuntimeException) {
             settings.diagnostic("Notificação inválida; conteúdo ignorado.")
-            null
+            LegacyParseOutcome.Corrupted
         }
+        val parsed = (outcome as? LegacyParseOutcome.Parsed)?.message
         if (value.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0) {
-            observationUpdates.trySend(NotificationParser.observation(value.notification, parsed))
+            val observation = if (outcome === LegacyParseOutcome.Corrupted) {
+                NotificationParser.INCOMPATIBLE_OBSERVATION
+            } else {
+                NotificationParser.observation(value.notification, parsed)
+            }
+            observationUpdates.trySend(observation)
         }
         if (parsed == null) return null
         if (events.trySend(parsed to value.notification).isFailure) {

@@ -8,8 +8,10 @@ import android.content.Context
 import kotlinx.coroutines.CancellationException
 import android.os.Build
 import android.os.Bundle
+import android.os.Parcelable
 import android.os.Process
 import androidx.core.app.NotificationCompat
+import androidx.core.os.BundleCompat
 import java.security.MessageDigest
 
 internal const val MAX_OUTBOUND_BODY_LENGTH = 4000
@@ -91,29 +93,41 @@ internal fun truncateWithEllipsis(text: String, maxChars: Int): String {
 internal fun truncateOutboundBody(body: String): String =
     truncateWithEllipsis(body, MAX_OUTBOUND_BODY_LENGTH)
 
+/** Resultado da leitura legada distinguindo recusa normal de falha de desserialização. */
+internal sealed interface LegacyParseOutcome {
+    data class Parsed(val message: IncomingMessage) : LegacyParseOutcome
+    data object Ignored : LegacyParseOutcome
+    data object Corrupted : LegacyParseOutcome
+}
+
 object NotificationParser {
+    internal const val INCOMPATIBLE_OBSERVATION = "Metadados de notificação incompatíveis; conteúdo omitido."
+
     /** Fail closed when a notification cannot distinguish inbound messages from our own replies. */
+    fun parse(packageName: String, key: String, notification: Notification, postedAt: Long): IncomingMessage? =
+        (parseOutcome(packageName, key, notification, postedAt) as? LegacyParseOutcome.Parsed)?.message
+
     @Suppress("DEPRECATION", "UNUSED_PARAMETER")
-    fun parse(packageName: String, key: String, notification: Notification, postedAt: Long): IncomingMessage? {
-        if (packageName != "com.whatsapp.w4b" || key.isBlank()) return null
-        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
+    internal fun parseOutcome(packageName: String, key: String, notification: Notification, postedAt: Long): LegacyParseOutcome {
+        if (packageName != "com.whatsapp.w4b" || key.isBlank()) return LegacyParseOutcome.Ignored
+        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return LegacyParseOutcome.Ignored
         val style = try {
             NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
         } catch (_: RuntimeException) {
-            null
-        } ?: return null
-        if (style.isGroupConversation) return null
-        if (style.conversationTitle != null) return null
-        val latest = style.messages.lastOrNull() ?: return null
+            return LegacyParseOutcome.Corrupted
+        } ?: return LegacyParseOutcome.Ignored
+        if (style.isGroupConversation) return LegacyParseOutcome.Ignored
+        if (style.conversationTitle != null) return LegacyParseOutcome.Ignored
+        val latest = style.messages.lastOrNull() ?: return LegacyParseOutcome.Ignored
         val sender = latest.sender?.toString()?.trim().orEmpty()
         val body = latest.text?.toString()?.trim().orEmpty()
-        if (sender.isBlank() || body.isBlank() || latest.timestamp <= 0) return null
-        if (sender == style.userDisplayName?.toString()?.trim()) return null
+        if (sender.isBlank() || body.isBlank() || latest.timestamp <= 0) return LegacyParseOutcome.Ignored
+        if (sender == style.userDisplayName?.toString()?.trim()) return LegacyParseOutcome.Ignored
         val conversation = notification.shortcutId?.takeIf { it.isNotBlank() } ?: key
         // Length prefixes make the encoding unambiguous even if a message includes separators.
         val identity = listOf(conversation, sender, body, latest.timestamp.toString())
             .joinToString("") { "${it.length}:$it" }
-        return IncomingMessage(digest(identity), conversation, sender, body, latest.timestamp)
+        return LegacyParseOutcome.Parsed(IncomingMessage(digest(identity), conversation, sender, body, latest.timestamp))
     }
 
     internal fun digest(value: String): String = MessageDigest.getInstance("SHA-256")
@@ -122,7 +136,9 @@ object NotificationParser {
     /** Bounded support metadata only: never include text, names, keys or exception messages. */
     @Suppress("DEPRECATION")
     internal fun observation(notification: Notification, parsed: IncomingMessage?): String = try {
-        val raw = notification.extras?.getParcelableArray(Notification.EXTRA_MESSAGES).orEmpty()
+        val raw = notification.extras?.let {
+            BundleCompat.getParcelableArray(it, Notification.EXTRA_MESSAGES, Parcelable::class.java)
+        }.orEmpty()
         val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
         val last = style?.messages?.lastOrNull()
         fun command(value: CharSequence?) = TestReplyProcessor.isTestCommand(value)
@@ -136,7 +152,7 @@ object NotificationParser {
             "Grupo: ${yes(style?.isGroupConversation == true)}; título: ${yes(style?.conversationTitle != null)}; " +
             "remetente ausente: ${yes(sender.isBlank())}; próprio: ${yes(sender.isNotBlank() && sender == style?.userDisplayName?.toString()?.trim())}."
     } catch (_: RuntimeException) {
-        "Metadados de notificação incompatíveis; conteúdo omitido."
+        INCOMPATIBLE_OBSERVATION
     }
 
     private const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"

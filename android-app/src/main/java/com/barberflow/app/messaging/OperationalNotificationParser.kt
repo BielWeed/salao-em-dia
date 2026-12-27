@@ -67,6 +67,12 @@ internal fun safeTake(text: String, maxChars: Int): String {
     return text.substring(0, graphemeCutIndex(text, maxChars))
 }
 
+/** Resultado da leitura operacional sem obrigar o chamador a reler um `Bundle` possivelmente corrompido. */
+internal sealed interface OperationalParseOutcome {
+    data class Parsed(val batch: OperationalBatch) : OperationalParseOutcome
+    data class Rejected(val unsafeIndividualStyle: Boolean) : OperationalParseOutcome
+}
+
 object OperationalNotificationParser {
     private const val PACKAGE = "com.whatsapp.w4b"
     private const val MAX_EVENTS = 25
@@ -117,26 +123,39 @@ object OperationalNotificationParser {
     )
 
     /** Metadata identifies an app conversation, not an authenticated customer. A local binding is still required. */
-    fun parse(packageName: String, profileSerial: Long, notification: Notification): OperationalBatch? {
-        if (packageName != PACKAGE || profileSerial < 0 || notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
+    fun parse(packageName: String, profileSerial: Long, notification: Notification): OperationalBatch? =
+        (parseOutcome(packageName, profileSerial, notification) as? OperationalParseOutcome.Parsed)?.batch
+
+    internal fun parseOutcome(packageName: String, profileSerial: Long, notification: Notification): OperationalParseOutcome {
+        if (packageName != PACKAGE || profileSerial < 0 || notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) {
+            return OperationalParseOutcome.Rejected(unsafeIndividualStyle = false)
+        }
         val rawMessages = try {
             notification.extras?.let {
                 BundleCompat.getParcelableArray(it, Notification.EXTRA_MESSAGES, Parcelable::class.java)
             }
         } catch (_: RuntimeException) {
-            return null
+            return OperationalParseOutcome.Rejected(unsafeIndividualStyle = false)
         }
-        if (rawMessages != null && rawMessages.size > MAX_EVENTS) return null
+        if (rawMessages != null && rawMessages.size > MAX_EVENTS) {
+            return OperationalParseOutcome.Rejected(unsafeIndividualStyle = false)
+        }
         val style = try {
             NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
         } catch (_: RuntimeException) {
-            null
-        } ?: return null
-        if (style.isGroupConversation || style.conversationTitle != null) return null
+            return OperationalParseOutcome.Rejected(unsafeIndividualStyle = false)
+        } ?: return OperationalParseOutcome.Rejected(unsafeIndividualStyle = false)
+        if (style.isGroupConversation || style.conversationTitle != null) {
+            return OperationalParseOutcome.Rejected(unsafeIndividualStyle = false)
+        }
         val messages = style.messages
-        if (messages.isEmpty() || messages.size > MAX_EVENTS) return null
+        if (messages.isEmpty() || messages.size > MAX_EVENTS) {
+            return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
+        }
         val shortcut = notification.shortcutId
-        if (shortcut != null && (shortcut.isBlank() || shortcut.length > MAX_IDENTITY || isNonPersonalJid(shortcut))) return null
+        if (shortcut != null && (shortcut.isBlank() || shortcut.length > MAX_IDENTITY || isNonPersonalJid(shortcut))) {
+            return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
+        }
         // Core 1.15's compat extractor restores only the display name for platform-built styles.
         val identityUser = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val platformUser = try {
@@ -144,18 +163,20 @@ object OperationalNotificationParser {
                 if (extras != null && extras.containsKey(Notification.EXTRA_MESSAGING_PERSON)) {
                     @Suppress("DEPRECATION")
                     val rawUser = extras.get(Notification.EXTRA_MESSAGING_PERSON)
-                    if (rawUser != null && rawUser !is android.app.Person) return null
+                    if (rawUser != null && rawUser !is android.app.Person) {
+                        return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
+                    }
                     BundleCompat.getParcelable(extras, Notification.EXTRA_MESSAGING_PERSON, android.app.Person::class.java)
                 } else {
                     null
                 }
             } catch (_: RuntimeException) {
-                return null
+                return OperationalParseOutcome.Rejected(unsafeIndividualStyle = false)
             }
             if (platformUser == null) style.user else Person.Builder().setName(platformUser.name)
                 .setKey(platformUser.key).setUri(platformUser.uri).build()
         } else style.user
-        if (hasNonPersonalJid(identityUser)) return null
+        if (hasNonPersonalJid(identityUser)) return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
         val self = personIdentity(identityUser)
         val selfName = identityUser.name?.toString()?.trim()?.takeIf(::hasVisibleBody)
         val peers = mutableSetOf<Pair<OperationalIdentitySource, String>>()
@@ -168,24 +189,26 @@ object OperationalNotificationParser {
             val rawMime = try {
                 rawBundle?.getString("type")
             } catch (_: RuntimeException) {
-                return null
+                return OperationalParseOutcome.Rejected(unsafeIndividualStyle = false)
             }
             val rawUri = try {
                 if (rawBundle != null && rawBundle.containsKey("uri")) {
                     @Suppress("DEPRECATION")
                     val rawValue = rawBundle.get("uri")
-                    if (rawValue != null && rawValue !is Uri) return null
+                    if (rawValue != null && rawValue !is Uri) {
+                        return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
+                    }
                     BundleCompat.getParcelable(rawBundle, "uri", Uri::class.java)
                 } else {
                     null
                 }
             } catch (_: RuntimeException) {
-                return null
+                return OperationalParseOutcome.Rejected(unsafeIndividualStyle = false)
             }
             val hasMediaData = message.dataMimeType != null || message.dataUri != null || rawMime != null || rawUri != null
-            if (message.timestamp <= 0) return null
+            if (message.timestamp <= 0) return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
             val person = message.person
-            if (person != null && hasNonPersonalJid(person)) return null
+            if (person != null && hasNonPersonalJid(person)) return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
             val identity = person?.let { personIdentity(it) }
             val senderName = person?.name?.toString()?.trim()?.takeIf(::hasVisibleBody)
             val own = person == null ||
@@ -197,15 +220,23 @@ object OperationalNotificationParser {
                     // and may also omit key/uri on the self Person (leaving only its display name, e.g. "Você").
                     // The conversation shortcut still identifies the 1:1 chat while our own messages stay
                     // distinguishable through either a self identity or a non-empty self display name.
-                    if (shortcut == null || (self == null && selfName.isNullOrEmpty())) return null
+                    if (shortcut == null || (self == null && selfName.isNullOrEmpty())) {
+                        return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
+                    }
                     // One anonymous sender per batch, always named and never with our own name: anything else is ambiguous.
-                    if (selfName.isNullOrEmpty() || senderName.isNullOrEmpty() || senderName == selfName) return null
-                    if (anonymousName != null && anonymousName != senderName) return null
+                    if (selfName.isNullOrEmpty() || senderName.isNullOrEmpty() || senderName == selfName) {
+                        return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
+                    }
+                    if (anonymousName != null && anonymousName != senderName) {
+                        return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
+                    }
                     anonymousName = senderName
                 } else {
                     peers += identity
                 }
-                if (peers.size > 1 || (anonymousName != null && peers.isNotEmpty())) return null
+                if (peers.size > 1 || (anonymousName != null && peers.isNotEmpty())) {
+                    return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
+                }
                 label = person?.name?.toString()?.let { safeTake(it, 160) }?.takeIf(::hasVisibleBody) ?: "Conversa"
             }
             val fullBody = message.text?.toString()
@@ -222,14 +253,15 @@ object OperationalNotificationParser {
                     // sem derrubar o lote. Fala própria sem texto/mime falha fechado para não responder por cima do dono.
                     continue
                 } else {
-                    return null
+                    return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
                 }
             val media = hasMediaData || isNonTextBody(body, own)
             // Anexo real = a notificação traz mime/uri (hasMediaData). Só o texto parecer mídia não conta como anexo.
             parsed += ParsedMessage(body, message.timestamp, own, media, mediaFromBodyOnly = media && !hasMediaData)
         }
-        if (parsed.isEmpty()) return null
-        val source = if (shortcut != null) OperationalIdentitySource.SHORTCUT else peers.singleOrNull()?.first ?: return null
+        if (parsed.isEmpty()) return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
+        val source = if (shortcut != null) OperationalIdentitySource.SHORTCUT else peers.singleOrNull()?.first
+            ?: return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
         val value = shortcut ?: peers.single().second
         val conversation = "wa:" + digest(packageName, profileSerial.toString(), source.name, value)
         val events = parsed.sortedBy { it.timestamp }.map { (body, timestamp, own, media, mediaFromBodyOnly) ->
@@ -242,7 +274,7 @@ object OperationalNotificationParser {
                 mediaFromBodyOnly,
             )
         }.distinctBy { it.eventKey }
-        return OperationalBatch(conversation, source, label, events)
+        return OperationalParseOutcome.Parsed(OperationalBatch(conversation, source, label, events))
     }
 
     /** "🚫 hoje não consigo ir" é recado do cliente. Só é mensagem apagada o 🚫 sozinho ou com uma frase que fala de apagar mensagem. */

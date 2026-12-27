@@ -16,6 +16,7 @@ import android.os.UserHandle
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import androidx.core.os.BundleCompat
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -55,6 +56,28 @@ class ThrowingParcelable : Parcelable {
     }
 }
 
+/** Parcelable que conta quantas vezes createFromParcel foi acionado antes de lançar BadParcelableException. */
+class CountingBadParcelable : Parcelable {
+    override fun describeContents(): Int = 0
+    override fun writeToParcel(dest: Parcel, flags: Int) {
+        dest.writeInt(1)
+    }
+
+    companion object {
+        val calls = AtomicInteger(0)
+
+        @JvmField
+        val CREATOR: Parcelable.Creator<CountingBadParcelable> = object : Parcelable.Creator<CountingBadParcelable> {
+            override fun createFromParcel(source: Parcel): CountingBadParcelable {
+                calls.incrementAndGet()
+                throw BadParcelableException("parcel contado corrompido")
+            }
+
+            override fun newArray(size: Int): Array<CountingBadParcelable?> = arrayOfNulls(size)
+        }
+    }
+}
+
 /** Shadow de PendingIntent para simular exceções de IPC em creatorPackage e creatorUserHandle. */
 @Implements(PendingIntent::class)
 class NotifHardeningPendingIntentShadow : ShadowPendingIntent() {
@@ -86,6 +109,7 @@ class NotifParserHardening0595Test {
 
     @Before
     fun setUp() {
+        CountingBadParcelable.calls.set(0)
         WhatsAppNotificationService.background = { it.run() }
         preferences.edit().clear().commit()
     }
@@ -173,12 +197,12 @@ class NotifParserHardening0595Test {
         },
     )
 
-    private fun notificationWithCorruptedMessageBundle(): Notification {
+    private fun notificationWithCorruptedMessageBundle(parcelable: Parcelable = ThrowingParcelable()): Notification {
         val notif = operationalNotification()
         @Suppress("DEPRECATION")
         val rawMsg = notif.extras.getParcelableArray(Notification.EXTRA_MESSAGES)!![0] as Bundle
         val corruptedMsg = roundTripBundle(
-            Bundle(rawMsg).apply { putParcelable("extra_corrompido", ThrowingParcelable()) },
+            Bundle(rawMsg).apply { putParcelable("extra_corrompido", parcelable) },
         )
         notif.extras.putParcelableArray(Notification.EXTRA_MESSAGES, arrayOf<Parcelable>(corruptedMsg))
         return notif
@@ -669,12 +693,15 @@ class NotifParserHardening0595Test {
             assertFalse(settings.paused)
             assertFalse(service.operationalDispatcherFatalHandled)
 
-            // Bundle novo por notificação; WhatsAppNotificationService:1821 ainda relê o mesmo Bundle após parse() (item 0.5.96),
-            // então aqui validamos que não há falha operacional, pausa, nem vazamento da mensagem de exceção.
-            val badParcelBase = notificationWithCorruptedMessageBundle()
+            // Bundle corrompido não deve ser relido após parseOutcome(): CountingBadParcelable garante 1 único unparcel
+            // e o diagnóstico anterior deve permanecer intacto (Rejected(unsafeIndividualStyle = false)).
+            CountingBadParcelable.calls.set(0)
+            val badParcelBase = notificationWithCorruptedMessageBundle(CountingBadParcelable())
             service.onNotificationPosted(
                 StatusBarNotification("com.whatsapp.w4b", "com.whatsapp.w4b", 202, null, 0, 0, 0, badParcelBase, Process.myUserHandle(), 1_001L),
             )
+            assertEquals(1, CountingBadParcelable.calls.get())
+            assertEquals(previousDiagnostic, settings.lastDiagnostic)
             assertFalse(settings.lastDiagnostic.contains("corrompido"))
             assertEquals(0, preferences.getInt("op_failures", 0))
             assertFalse(settings.paused)
@@ -686,6 +713,7 @@ class NotifParserHardening0595Test {
             service.onNotificationPosted(
                 StatusBarNotification("com.whatsapp.w4b", "com.whatsapp.w4b", 203, null, 0, 0, 0, wrongPersonNotif, Process.myUserHandle(), 1_002L),
             )
+            assertEquals("Notificação sem metadados seguros; nenhum agendamento processado.", settings.lastDiagnostic)
             assertEquals(0, preferences.getInt("op_failures", 0))
             assertFalse(settings.paused)
             assertFalse(service.operationalDispatcherFatalHandled)
@@ -694,6 +722,191 @@ class NotifParserHardening0595Test {
             settings.setListenerConnected(false)
             settings.clearLocalData()
         }
+    }
+
+    @Test
+    fun `OperationalNotificationParser parseOutcome distinguishes unsafe 1to1 rejection from corruption and propagates shortcutId`() {
+        val valid = OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, operationalNotification())
+        assertTrue(valid is OperationalParseOutcome.Parsed)
+        assertEquals(listOf("oi"), (valid as OperationalParseOutcome.Parsed).batch.events.map { it.body })
+
+        val group = Notification.Builder(context, "test")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setShortcutId("chat")
+            .setStyle(
+                Notification.MessagingStyle(self)
+                    .setGroupConversation(true)
+                    .addMessage(Notification.MessagingStyle.Message("oi", 1_000L, peer)),
+            )
+            .build()
+        assertEquals(
+            OperationalParseOutcome.Rejected(unsafeIndividualStyle = false),
+            OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, group),
+        )
+
+        val withTitle = Notification.Builder(context, "test")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setShortcutId("chat")
+            .setStyle(
+                Notification.MessagingStyle(self)
+                    .setGroupConversation(false)
+                    .setConversationTitle("Grupo")
+                    .addMessage(Notification.MessagingStyle.Message("oi", 1_000L, peer)),
+            )
+            .build()
+        assertEquals(
+            OperationalParseOutcome.Rejected(unsafeIndividualStyle = false),
+            OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, withTitle),
+        )
+
+        val plain = Notification.Builder(context, "test")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Aviso")
+            .setContentText("Sem estilo")
+            .build()
+        assertEquals(
+            OperationalParseOutcome.Rejected(unsafeIndividualStyle = false),
+            OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, plain),
+        )
+
+        val npeBroken = operationalNotification().apply {
+            extras.putString("android.messagingStyleUser", "nao-e-bundle")
+        }
+        assertEquals(
+            OperationalParseOutcome.Rejected(unsafeIndividualStyle = false),
+            OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, npeBroken),
+        )
+
+        val badMessages = Notification().apply { extras = extrasWithCorruptedMessages() }
+        assertEquals(
+            OperationalParseOutcome.Rejected(unsafeIndividualStyle = false),
+            OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, badMessages),
+        )
+
+        assertEquals(
+            OperationalParseOutcome.Rejected(unsafeIndividualStyle = false),
+            OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, notificationWithCorruptedMessageBundle()),
+        )
+
+        val noShortcutAnon = Notification.Builder(context, "test")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setStyle(
+                Notification.MessagingStyle(Person.Builder().setName("Loja").build())
+                    .setGroupConversation(false)
+                    .addMessage(
+                        Notification.MessagingStyle.Message(
+                            "oi",
+                            1_000L,
+                            Person.Builder().setName("Anônimo").build(),
+                        ),
+                    ),
+            )
+            .build()
+        assertEquals(
+            OperationalParseOutcome.Rejected(unsafeIndividualStyle = true),
+            OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, noShortcutAnon),
+        )
+
+        val wrongPerson = operationalNotification().apply {
+            extras.putParcelable(Notification.EXTRA_MESSAGING_PERSON, Uri.parse("https://example.com/not-a-person"))
+        }
+        assertEquals(
+            OperationalParseOutcome.Rejected(unsafeIndividualStyle = true),
+            OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, wrongPerson),
+        )
+
+        val wrongUri = operationalNotification(body = "1")
+        @Suppress("DEPRECATION")
+        val wrongUriMsg = wrongUri.extras.getParcelableArray(Notification.EXTRA_MESSAGES)!![0] as Bundle
+        wrongUriMsg.remove("type")
+        wrongUriMsg.putParcelable("uri", Intent("local.test.wrong.uri"))
+        assertEquals(
+            OperationalParseOutcome.Rejected(unsafeIndividualStyle = true),
+            OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, wrongUri),
+        )
+
+        val twoPeers = Notification.Builder(context, "test")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setShortcutId("chat")
+            .setStyle(
+                Notification.MessagingStyle(self)
+                    .setGroupConversation(false)
+                    .addMessage(Notification.MessagingStyle.Message("oi 1", 1_000L, peer))
+                    .addMessage(
+                        Notification.MessagingStyle.Message(
+                            "oi 2",
+                            1_001L,
+                            Person.Builder().setName("Outro").setKey("peer-2").build(),
+                        ),
+                    ),
+            )
+            .build()
+        assertEquals(
+            OperationalParseOutcome.Rejected(unsafeIndividualStyle = true),
+            OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, twoPeers),
+        )
+
+        val base = operationalNotification()
+        val brokenShortcut = object : Notification() {
+            init {
+                extras = base.extras
+            }
+
+            override fun getShortcutId(): String = throw BadParcelableException("shortcut corrompido")
+        }
+        assertTrue(
+            runCatching { OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, brokenShortcut) }
+                .exceptionOrNull() is BadParcelableException,
+        )
+    }
+
+    @Test
+    fun `NotificationParser parseOutcome distinguishes ignored from corrupted and propagates shortcutId`() {
+        val valid = NotificationParser.parseOutcome("com.whatsapp.w4b", "chat", legacyNotification(), 1_000L)
+        assertTrue(valid is LegacyParseOutcome.Parsed)
+        assertEquals("oi", (valid as LegacyParseOutcome.Parsed).message.body)
+
+        val own = legacyNotification(userDisplayName = "Loja", sender = "Loja", body = "eco")
+        assertEquals(
+            LegacyParseOutcome.Ignored,
+            NotificationParser.parseOutcome("com.whatsapp.w4b", "chat", own, 1_000L),
+        )
+
+        val plain = Notification.Builder(context, "test")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Aviso")
+            .setContentText("Sem estilo")
+            .build()
+        assertEquals(
+            LegacyParseOutcome.Ignored,
+            NotificationParser.parseOutcome("com.whatsapp.w4b", "chat", plain, 1_000L),
+        )
+
+        val npeBroken = operationalNotification().apply {
+            extras.putString("android.messagingStyleUser", "nao-e-bundle")
+        }
+        assertEquals(
+            LegacyParseOutcome.Corrupted,
+            NotificationParser.parseOutcome("com.whatsapp.w4b", "chat", npeBroken, 1_000L),
+        )
+
+        assertEquals(
+            LegacyParseOutcome.Corrupted,
+            NotificationParser.parseOutcome("com.whatsapp.w4b", "chat", notificationWithCorruptedMessageBundle(), 1_000L),
+        )
+
+        val base = operationalNotification()
+        val brokenShortcut = object : Notification() {
+            init {
+                extras = base.extras
+            }
+
+            override fun getShortcutId(): String = throw BadParcelableException("shortcut corrompido")
+        }
+        assertTrue(
+            runCatching { NotificationParser.parseOutcome("com.whatsapp.w4b", "chat", brokenShortcut, 1_000L) }
+                .exceptionOrNull() is BadParcelableException,
+        )
     }
 
     @Test(timeout = 30_000)
@@ -714,7 +927,35 @@ class NotifParserHardening0595Test {
                 StatusBarNotification("com.whatsapp.w4b", "com.whatsapp.w4b", 210, null, 0, 0, 0, corrupted, Process.myUserHandle(), 1_000L),
             )
             val observed = awaitObservation { it.contains("incompatíveis") }
-            assertEquals("Metadados de notificação incompatíveis; conteúdo omitido.", observed)
+            assertEquals(NotificationParser.INCOMPATIBLE_OBSERVATION, observed)
+            assertEquals(0, preferences.getInt("op_failures", 0))
+            assertFalse(settings.paused)
+        } finally {
+            controller.destroy()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `legacy onNotificationPosted with corrupted message bundle unparcels once and emits INCOMPATIBLE_OBSERVATION`() {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = false
+            testRepliesEnabled = true
+            paused = false
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val corrupted = notificationWithCorruptedMessageBundle(CountingBadParcelable())
+            CountingBadParcelable.calls.set(0)
+            controller.get().onNotificationPosted(
+                StatusBarNotification("com.whatsapp.w4b", "com.whatsapp.w4b", 211, null, 0, 0, 0, corrupted, Process.myUserHandle(), 1_000L),
+            )
+            val observed = awaitObservation { it.contains("incompatíveis") }
+            assertEquals(NotificationParser.INCOMPATIBLE_OBSERVATION, observed)
+            assertEquals(1, CountingBadParcelable.calls.get())
             assertEquals(0, preferences.getInt("op_failures", 0))
             assertFalse(settings.paused)
         } finally {
