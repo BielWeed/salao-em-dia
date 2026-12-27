@@ -1062,7 +1062,7 @@ class LocalDataTransferTest {
         val transfer = LocalDataTransfer(db)
         val exported = transfer.exportJson()
         val exportedJson = JSONObject(exported)
-        assertEquals(17, exportedJson.getInt("databaseVersion"))
+        assertEquals(18, exportedJson.getInt("databaseVersion"))
         assertEquals(1, exportedJson.getJSONObject("tables").getJSONArray("professional_services").length())
 
         // Restaura links exatos (substituindo vínculos anteriores na mesma transação).
@@ -1819,7 +1819,7 @@ class LocalDataTransferTest {
         val exported = transfer.exportJson()
         val parsed = JSONObject(exported)
         assertEquals("Salão em Dia", parsed.getString("application"))
-        assertEquals(17, parsed.getInt("databaseVersion"))
+        assertEquals(18, parsed.getInt("databaseVersion"))
         assertTrue(parsed.getString("exportedAt").isNotBlank())
         val tables = parsed.getJSONObject("tables")
         // Salão: 16 tabelas do Barber Flow + professional_services.
@@ -2063,7 +2063,7 @@ class LocalDataTransferTest {
         val transfer = LocalDataTransfer(db)
         val exported = transfer.exportJson()
         val root = JSONObject(exported)
-        assertEquals(17, root.getInt("databaseVersion"))
+        assertEquals(18, root.getInt("databaseVersion"))
         val exportedAppointments = root.getJSONObject("tables").getJSONArray("appointments")
         val exportedPricesById = (0 until exportedAppointments.length()).associate { i ->
             val row = exportedAppointments.getJSONObject(i)
@@ -2145,7 +2145,7 @@ class LocalDataTransferTest {
         val transfer = LocalDataTransfer(db)
         val exported = transfer.exportJson()
         val root = JSONObject(exported)
-        assertEquals(17, root.getInt("databaseVersion"))
+        assertEquals(18, root.getInt("databaseVersion"))
         val exportedAppointments = root.getJSONObject("tables").getJSONArray("appointments")
         val exportedFrozenById = (0 until exportedAppointments.length()).associate { i ->
             val row = exportedAppointments.getJSONObject(i)
@@ -2217,7 +2217,7 @@ class LocalDataTransferTest {
         val restoreNow = 1_700_050_000_000L
         val exported = LocalDataTransfer(db, now = { exportNow }).exportJson()
         val root = JSONObject(exported)
-        assertEquals(17, root.getInt("databaseVersion"))
+        assertEquals(18, root.getInt("databaseVersion"))
         val exportedBindings = root.getJSONObject("tables").getJSONArray("messaging_bindings")
         assertTrue(exportedBindings.length() >= 3)
         for (i in 0 until exportedBindings.length()) {
@@ -2910,7 +2910,7 @@ class LocalDataTransferTest {
 
         val exported = LocalDataTransfer(db, now = { exportNow }).exportJson()
         val root = JSONObject(exported)
-        assertEquals(17, root.getInt("databaseVersion"))
+        assertEquals(18, root.getInt("databaseVersion"))
         assertTrue("cópia deve trazer ownerMarks no nível principal", root.has("ownerMarks"))
         val exportedMarks = root.getJSONArray("ownerMarks")
         val exportedMap = (0 until exportedMarks.length()).associate { i ->

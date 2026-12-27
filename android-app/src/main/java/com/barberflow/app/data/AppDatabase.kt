@@ -27,6 +27,8 @@ import com.barberflow.app.domain.performs
         Index(value = ["status", "startsAtEpochMs", "endsAtEpochMs"]),
         Index(value = ["professionalId", "status", "startsAtEpochMs", "endsAtEpochMs"]),
         Index(value = ["clientId", "status", "startsAtEpochMs"]),
+        Index(value = ["professionalId", "status", "endsAtEpochMs"]),
+        Index(value = ["status", "endsAtEpochMs"]),
     ],
 )
 data class AppointmentEntity(
@@ -82,7 +84,7 @@ data class AuditEventEntity(
     }
 }
 
-@Entity(tableName = "inbound_events")
+@Entity(tableName = "inbound_events", indices = [Index(value = ["receivedAt"])])
 data class InboundEventEntity(@PrimaryKey val eventKey: String, val receivedAt: Long)
 
 @Entity(
@@ -91,6 +93,7 @@ data class InboundEventEntity(@PrimaryKey val eventKey: String, val receivedAt: 
         Index(value = ["deduplicationKey"], unique = true),
         Index(value = ["conversationId", "state"]),
         Index(value = ["state"]),
+        Index(value = ["conversationId"]),
     ],
 )
 data class OutboxEntity(@PrimaryKey val id: String, val conversationId: String, val body: String, val deduplicationKey: String, val state: String = "PENDING", val attempts: Int = 0, @ColumnInfo(defaultValue = "0") val nextAttemptAt: Long = 0)
@@ -190,7 +193,7 @@ data class ProfessionalServiceEntity(
     }
 }
 
-@Entity(tableName = "clients", indices = [Index(value = ["name"])])
+@Entity(tableName = "clients", indices = [Index(value = ["name"]), Index(value = ["source"])])
 data class ClientEntity(
     @PrimaryKey val id: String,
     val name: String,
@@ -279,6 +282,18 @@ data class ConversationSessionEntity(
     @Query("DELETE FROM inbound_events WHERE eventKey=:eventKey") suspend fun deleteInboundEvent(eventKey: String)
     /** As chaves de [de] (inclusive) até [ate] (exclusive), pelo índice da chave. */
     @Query("SELECT eventKey FROM inbound_events WHERE eventKey>=:de AND eventKey<:ate") suspend fun chavesDeEventos(de: String, ate: String): List<String>
+    /** Remove eventos antigos de dedup preservando as 7 marcas permanentes do dono (intervalo `[prefixo:, prefixo;)`). */
+    @Query(
+        "DELETE FROM inbound_events WHERE receivedAt < :before " +
+            "AND NOT (eventKey >= 'devolvida:' AND eventKey < 'devolvida;') " +
+            "AND NOT (eventKey >= 'separada:' AND eventKey < 'separada;') " +
+            "AND NOT (eventKey >= 'solta:' AND eventKey < 'solta;') " +
+            "AND NOT (eventKey >= 'varios:' AND eventKey < 'varios;') " +
+            "AND NOT (eventKey >= 'marcado:' AND eventKey < 'marcado;') " +
+            "AND NOT (eventKey >= 'junto:' AND eventKey < 'junto;') " +
+            "AND NOT (eventKey >= 'outra:' AND eventKey < 'outra;')",
+    )
+    suspend fun pruneOldInboundEvents(before: Long): Int
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun enqueue(value: OutboxEntity): Long
     @Query("SELECT * FROM bot_settings WHERE singleton=1") fun settings(): Flow<BotSettingsEntity?>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun saveSettings(value: BotSettingsEntity)
@@ -298,6 +313,8 @@ data class ConversationSessionEntity(
     @Query("SELECT * FROM appointments ORDER BY startsAtEpochMs,id") fun appointments(): Flow<List<AppointmentEntity>>
     @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY startsAtEpochMs,id")
     suspend fun confirmedAppointmentsOverlapping(start: Long, end: Long): List<AppointmentEntity>
+    @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND endsAtEpochMs > :now ORDER BY startsAtEpochMs,id")
+    suspend fun futureConfirmedAppointments(now: Long): List<AppointmentEntity>
     @Query("SELECT * FROM appointments WHERE id=:id") suspend fun appointment(id: String): AppointmentEntity?
     @Query("SELECT * FROM appointments WHERE clientId=:clientId AND status='CONFIRMED' AND startsAtEpochMs>=:now ORDER BY startsAtEpochMs,id") suspend fun upcoming(clientId: String, now: Long): List<AppointmentEntity>
     @Query("SELECT COUNT(*) FROM appointments WHERE id != :exceptId AND professionalId=:professionalId AND status='CONFIRMED' AND startsAtEpochMs<:end AND endsAtEpochMs>:start") suspend fun conflicting(professionalId: String, start: Long, end: Long, exceptId: String): Int
@@ -378,7 +395,7 @@ data class ConversationSessionEntity(
     ServiceEntity::class, ProfessionalEntity::class, ProfessionalServiceEntity::class, ClientEntity::class, WorkingHoursEntity::class,
     TimeBlockEntity::class, BookingOperationEntity::class, ConversationSessionEntity::class, MessagingBindingEntity::class,
     ConversationPreferencesEntity::class, ConversationMetricsEntity::class, ReminderEntity::class, AuditEventEntity::class,
-    ConversationMenuEntity::class, MessageTemplateEntity::class], version=17, exportSchema=true)
+    ConversationMenuEntity::class, MessageTemplateEntity::class], version=18, exportSchema=true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): BarberDao
     abstract fun menus(): ConversationMenuDao
@@ -394,10 +411,19 @@ abstract class AppDatabase : RoomDatabase() {
             val appContext = context.applicationContext ?: context
             instance ?: Room.databaseBuilder(appContext, AppDatabase::class.java, "barber-flow.db")
                 .openHelperFactory(BancoDanificado.fabrica)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17).build().also {
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18).build().also {
                     instanceAppContext = appContext
                     instance = it
                 }
+        }
+        val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_appointments_professionalId_status_endsAtEpochMs ON appointments(professionalId, status, endsAtEpochMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_appointments_status_endsAtEpochMs ON appointments(status, endsAtEpochMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_outbox_conversationId ON outbox(conversationId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_clients_source ON clients(source)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_inbound_events_receivedAt ON inbound_events(receivedAt)")
+            }
         }
         val MIGRATION_16_17 = object : Migration(16, 17) {
             override fun migrate(db: SupportSQLiteDatabase) {

@@ -96,6 +96,24 @@ class IndexMigration16To17Test {
         ),
     )
 
+    // Índices aditivos introduzidos depois (v18): somados apenas em assertAllExpectedIndices
+    // para manter a contagem v17 (17 índices) e o check de rollback na v16 intactos.
+    private val laterIndicesByTable: Map<String, List<IndexSpec>> = mapOf(
+        "appointments" to listOf(
+            IndexSpec("index_appointments_professionalId_status_endsAtEpochMs", false, listOf("professionalId", "status", "endsAtEpochMs")),
+            IndexSpec("index_appointments_status_endsAtEpochMs", false, listOf("status", "endsAtEpochMs")),
+        ),
+        "outbox" to listOf(
+            IndexSpec("index_outbox_conversationId", false, listOf("conversationId")),
+        ),
+        "clients" to listOf(
+            IndexSpec("index_clients_source", false, listOf("source")),
+        ),
+        "inbound_events" to listOf(
+            IndexSpec("index_inbound_events_receivedAt", false, listOf("receivedAt")),
+        ),
+    )
+
     private fun loadSchema16(): JSONObject {
         val path = "schemas/com.barberflow.app.data.AppDatabase/16.json"
         return JSONObject(listOf(File(path), File("android-app/$path")).first { it.isFile }.readText())
@@ -223,9 +241,11 @@ class IndexMigration16To17Test {
 
     private fun assertAllExpectedIndices(db: SupportSQLiteDatabase) {
         assertEquals(17, newIndicesByTable.values.sumOf { it.size })
-        for (table in newIndicesByTable.keys) {
+        for (table in newIndicesByTable.keys + laterIndicesByTable.keys) {
             val actual = readTableIndices(db, table)
-            val expected = newIndicesByTable[table].orEmpty() + preservedIndicesByTable[table].orEmpty()
+            val expected = newIndicesByTable[table].orEmpty() +
+                preservedIndicesByTable[table].orEmpty() +
+                laterIndicesByTable[table].orEmpty()
             assertEquals("Conjunto de índices inesperado em $table", expected.map { it.name }.toSet(), actual.keys)
             for (spec in expected) {
                 assertEquals("Especificação divergente em $table.${spec.name}", spec, actual[spec.name])
@@ -251,11 +271,11 @@ class IndexMigration16To17Test {
         createV16Helper(context, name, seed = true).close()
 
         val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_16_17)
+            .addMigrations(AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18)
             .build()
         try {
             val writable = db.openHelper.writableDatabase
-            assertEquals(17, writable.version)
+            assertEquals(18, writable.version)
             assertAllExpectedIndices(writable)
 
             // Dados existentes (incluindo duplicatas e NULL) preservados integralmente.
@@ -383,11 +403,11 @@ class IndexMigration16To17Test {
 
         // Migração completa em banco vazio via Room também cria todos os 17 índices novos.
         val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_16_17)
+            .addMigrations(AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18)
             .build()
         try {
             val writable = db.openHelper.writableDatabase
-            assertEquals(17, writable.version)
+            assertEquals(18, writable.version)
             assertAllExpectedIndices(writable)
         } finally {
             db.close()

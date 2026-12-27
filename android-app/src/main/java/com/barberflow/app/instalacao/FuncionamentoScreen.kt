@@ -452,7 +452,7 @@ internal fun FuncionamentoPanel(
                                     evaluateTimezoneChangeImpact(
                                         oldZone = currentZone,
                                         newZone = validZone,
-                                        appointments = dao.confirmedAppointmentsOverlapping(nowEpochMs, Long.MAX_VALUE),
+                                        appointments = dao.futureConfirmedAppointments(nowEpochMs),
                                         timeBlocks = dao.timeBlocksOverlapping(nowEpochMs, Long.MAX_VALUE),
                                         nowEpochMs = nowEpochMs,
                                     )

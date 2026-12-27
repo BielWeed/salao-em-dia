@@ -223,7 +223,7 @@ private suspend fun setServiceActiveCheckingConflicts(
         if (!active && !force && latest.active) {
             val futureCount = countFutureConfirmedAppointmentsForService(
                 serviceId = serviceId,
-                appointments = dao.confirmedAppointmentsOverlapping(nowEpochMs, Long.MAX_VALUE),
+                appointments = dao.futureConfirmedAppointments(nowEpochMs),
                 nowEpochMs = nowEpochMs,
             )
             if (futureCount > 0) {
@@ -1614,7 +1614,7 @@ internal fun BarbeariaScreen(
                                             val frozenCount = if (previous != null && previous.priceCents != parsedCents) {
                                                 countFutureFrozenPriceAppointmentsForService(
                                                     serviceId = targetId,
-                                                    appointments = dao.confirmedAppointmentsOverlapping(nowEpochMs, Long.MAX_VALUE),
+                                                    appointments = dao.futureConfirmedAppointments(nowEpochMs),
                                                     nowEpochMs = nowEpochMs,
                                                     newPriceCents = parsedCents,
                                                 )
