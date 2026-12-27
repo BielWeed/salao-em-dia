@@ -1400,7 +1400,7 @@ object UpdateRuntime {
             if (awaiting != null && awaitingExpired) {
                 expiredAwaiting = true
                 expireUpdateLocked(appContext, awaiting.update)
-            } else if (!isOperationRunningLocked()) {
+            } else if (confirmToLaunch == null && !isOperationRunningLocked()) {
                 expireOfferOnScreenIfNeededLocked(appContext, clockMillis())
             }
         }
@@ -1505,6 +1505,7 @@ object UpdateRuntime {
         val consumed = AtomicReference<ConsumedConfirmation?>(null)
         val attempted = AtomicBoolean(false)
         val launchedOk = AtomicBoolean(false)
+        val restoredBeforeAttempt = AtomicBoolean(false)
         try {
             withContext(Dispatchers.IO) {
                 synchronized(scopeLock) {
@@ -1526,18 +1527,24 @@ object UpdateRuntime {
             val pendingConfirm = consumed.get()
             if (pendingConfirm != null && !attempted.get()) {
                 withContext(NonCancellable + Dispatchers.IO) {
-                    restorePendingConfirmationForResume(
-                        pendingConfirm.intent,
-                        pendingConfirm.sessionId,
-                        pendingConfirm.handoff,
-                    )
+                    try {
+                        restorePendingConfirmationForResume(
+                            pendingConfirm.intent,
+                            pendingConfirm.sessionId,
+                            pendingConfirm.handoff,
+                        )
+                    } finally {
+                        restoredBeforeAttempt.set(true)
+                    }
                 }
             }
             throw cancelled
         } finally {
             consumed.get()?.let { pendingConfirm ->
                 completePendingConfirmationHandoff(pendingConfirm.handoff)
-                finishConfirmationLaunch(pendingConfirm.sessionId, resetCooldown = !launchedOk.get())
+                if (!restoredBeforeAttempt.get()) {
+                    finishConfirmationLaunch(pendingConfirm.sessionId, resetCooldown = !launchedOk.get())
+                }
             }
         }
     }
@@ -2049,16 +2056,19 @@ object UpdateRuntime {
      */
     private fun handleInstallEvent(event: InstallCallbackEvent) {
         if (!selfUpdateEnabled()) return
-        synchronized(scopeLock) { handleInstallEventLocked(event) }
+        val sessionToAbandon = synchronized(scopeLock) { handleInstallEventLocked(event) }
+        if (sessionToAbandon != null) {
+            sessionAbandoner(sessionToAbandon.first, sessionToAbandon.second)
+        }
     }
 
-    private fun handleInstallEventLocked(event: InstallCallbackEvent) {
+    private fun handleInstallEventLocked(event: InstallCallbackEvent): Pair<Context, Int>? {
         var restoredFromDisk = false
         if (activeSessionId == -1) {
-            val target = lastAppContext ?: return
-            if (event.sessionId < 0) return
-            val persisted = runCatching { ActiveInstallSessionStore.read(target) }.getOrNull() ?: return
-            if (persisted.sessionId != event.sessionId) return
+            val target = lastAppContext ?: return null
+            if (event.sessionId < 0) return null
+            val persisted = runCatching { ActiveInstallSessionStore.read(target) }.getOrNull() ?: return null
+            if (persisted.sessionId != event.sessionId) return null
             activeSessionId = persisted.sessionId
             activeInstallUpdate = persisted.update
             restoredFromDisk = true
@@ -2067,16 +2077,16 @@ object UpdateRuntime {
         }
         val expectedSession = activeSessionId
         if (expectedSession == -1) {
-            return
+            return null
         }
         if (event.sessionId != -1 && event.sessionId != expectedSession) {
-            return
+            return null
         }
         val update = activeInstallUpdate
             ?: (_state.value as? UpdateCheckState.AwaitingConfirmation)?.update
-            ?: return
+            ?: return null
 
-        when (event) {
+        return when (event) {
             is InstallCallbackEvent.PendingUserAction -> {
                 val target = lastAppContext
                 val store = storeFor(target)
@@ -2098,11 +2108,11 @@ object UpdateRuntime {
                         }
                         _state.value = UpdateCheckState.UpToDate
                     }
-                    return
+                    return null
                 }
                 if (target != null && isUpdateExpired(update, clockMillis())) {
                     expireUpdateLocked(target, update)
-                    return
+                    return null
                 }
                 val stamp = offerIssuedAtLocked(store, update)
                 val watermark = store?.readMaxManifestIssuedAt() ?: ManifestReading.UNKNOWN_ISSUED_AT
@@ -2121,7 +2131,7 @@ object UpdateRuntime {
                     abandonActiveSession(target)
                     discardWithdrawnOffer(target, update)
                     transitionAfterWithdrawnOfferLocked(store, update.versionCode, otherCached)
-                    return
+                    return null
                 }
                 synchronized(confirmLock) {
                     pendingConfirmIntent = event.confirmIntent?.let { Intent(it) }
@@ -2138,6 +2148,7 @@ object UpdateRuntime {
                     lastConfirmationLaunchAtMs = -1L
                 }
                 _state.value = UpdateCheckState.AwaitingConfirmation(update)
+                null
             }
             is InstallCallbackEvent.Succeeded -> {
                 clearPendingConfirmation()
@@ -2151,20 +2162,21 @@ object UpdateRuntime {
                 clearPendingPermissionReturn(lastAppContext)
                 lastAppContext?.let { UpdateNotification(it).clearIfInstalled(update.versionCode) }
                 _state.value = UpdateCheckState.Installed(update)
+                null
             }
             is InstallCallbackEvent.Failed -> {
                 clearPendingConfirmation()
                 activeSessionId = -1
                 activeInstallUpdate = null
                 val target = lastAppContext
-                target?.let {
-                    runCatching { ActiveInstallSessionStore.clear(it) }
-                    if (event.reason == UpdateFailureReason.INSTALL_FAILED && expectedSession >= 0) {
-                        sessionAbandoner(it, expectedSession)
-                    }
-                }
+                target?.let { runCatching { ActiveInstallSessionStore.clear(it) } }
                 clearPendingPermissionReturn(target)
                 enterInstallFailed(target, event.reason, update)
+                if (target != null && event.reason == UpdateFailureReason.INSTALL_FAILED && expectedSession >= 0) {
+                    target to expectedSession
+                } else {
+                    null
+                }
             }
         }
     }
@@ -2254,6 +2266,7 @@ object UpdateRuntime {
         synchronized(scopeLock) {
             activeJob?.cancel()
             activeJob = null
+            downloadActive.set(false)
             startupJob?.cancel()
             startupJob = null
             awaitingPermissionSettingsReturn = false
@@ -2275,7 +2288,6 @@ object UpdateRuntime {
         }
         handoffsToRelease.forEach { it.complete(Unit) }
         startupCleanupDone.set(false)
-        downloadActive.set(false)
         permissionSettingsLaunchInFlight.set(false)
         lastAppContext = null
         activeSessionId = -1

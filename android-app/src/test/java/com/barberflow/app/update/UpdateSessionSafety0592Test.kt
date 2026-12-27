@@ -16,6 +16,7 @@ import java.util.Base64
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
@@ -471,14 +472,30 @@ class UpdateSessionSafety0592Test {
             assertNotNull("SecurityException não pode abandonar a sessão", packageInstaller.getSessionInfo(session3))
             assertTrue(UpdateRuntime.hasPendingConfirmationForTest())
 
-            // (d) Evento direto Failed(INSTALL_FAILED) aciona sessionAbandoner.
+            // (d) Evento direto Failed(INSTALL_FAILED) aciona sessionAbandoner fora de scopeLock.
             val abandoned = mutableListOf<Int>()
-            UpdateRuntime.sessionAbandoner = { _, id -> abandoned += id }
+            val lockFreeInAbandoner = AtomicBoolean(false)
+            UpdateRuntime.sessionAbandoner = { _, id ->
+                abandoned += id
+                val probeError = AtomicReference<Throwable?>(null)
+                val probe = Thread {
+                    try {
+                        UpdateRuntime.withScopeLockForTest { lockFreeInAbandoner.set(true) }
+                    } catch (error: Throwable) {
+                        probeError.set(error)
+                    }
+                }.apply { isDaemon = true }
+                probe.start()
+                probe.join(5_000L)
+                assertFalse("probe não pode ficar travado em scopeLock", probe.isAlive)
+                assertNull(probeError.get())
+            }
             UpdateRuntime.setAwaitingInstallForTest(v6, sessionId = 75)
             UpdateInstaller.dispatchInstallEvent(
                 InstallCallbackEvent.Failed(75, UpdateFailureReason.INSTALL_FAILED),
             )
             assertEquals(listOf(75), abandoned)
+            assertTrue("sessionAbandoner deve rodar fora de scopeLock", lockFreeInAbandoner.get())
         } finally {
             if (session3 >= 0) UpdateInstaller.abandonSession(app, session3)
             sessionApk.delete()
@@ -557,6 +574,51 @@ class UpdateSessionSafety0592Test {
         } finally {
             releaseJob1.countDown()
             releaseJob2.countDown()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `onResumeInUpdatePanelFromUi skips expireOfferOnScreenIfNeededLocked when consuming confirmation so handoff cannot leak`() {
+        val (_, v6) = writeCachedApk(6)
+        val clockCalls = AtomicInteger(0)
+        UpdateRuntime.setAwaitingInstallForTest(v6, sessionId = 76)
+        UpdateInstaller.dispatchInstallEvent(
+            InstallCallbackEvent.PendingUserAction(76, Intent("test.confirm.76"), launchedFromReceiver = false),
+        )
+        UpdateRuntime.clockMillis = {
+            if (clockCalls.incrementAndGet() == 1) {
+                nowMs
+            } else {
+                error("expireOfferOnScreenIfNeededLocked não deve rodar após consumir confirmToLaunch")
+            }
+        }
+        val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val errors = Collections.synchronizedList(mutableListOf<Throwable>())
+        try {
+            val epoch1 = UpdateRuntime.markPanelResumed()
+            val job1 = uiScope.launch {
+                runCatching { UpdateRuntime.onResumeInUpdatePanelFromUi(app, epoch1) }
+                    .onFailure { errors += it }
+            }
+            awaitJobsWithMainDrain(job1)
+            assertTrue("erros inesperados: $errors", errors.isEmpty())
+            assertEquals(1, clockCalls.get())
+            val launched = shadowOf(app).nextStartedActivity
+            assertNotNull(launched)
+            assertEquals("test.confirm.76", launched.action)
+
+            // Um próximo ON_RESUME não pode travar em handoff órfão.
+            UpdateRuntime.clockMillis = { nowMs }
+            val epoch2 = UpdateRuntime.markPanelResumed()
+            val job2 = uiScope.launch {
+                runCatching { UpdateRuntime.onResumeInUpdatePanelFromUi(app, epoch2) }
+                    .onFailure { errors += it }
+            }
+            awaitJobsWithMainDrain(job2)
+            assertTrue("erros inesperados: $errors", errors.isEmpty())
+            assertNull(shadowOf(app).nextStartedActivity)
+        } finally {
+            uiScope.cancel()
         }
     }
 }
