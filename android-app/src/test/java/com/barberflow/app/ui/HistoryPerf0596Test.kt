@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -132,7 +133,7 @@ class HistoryPerf0596Test : ShellHarness() {
     }
 
     @Test
-    fun `OperationsHistoryPanel computes off main thread and updates without flashing loading`() {
+    fun `OperationsHistoryPanel renders initial data and reflects new reminders without showing loading`() {
         val futureStart = System.currentTimeMillis() + 3L * 86_400_000L
         runBlocking {
             db.dao().saveService(ServiceEntity("s1", "Corte", 30, 4_000L))
@@ -189,7 +190,7 @@ class HistoryPerf0596Test : ShellHarness() {
                 assertFalse(withTimeout(5_000) { emissions.receive() })
             }
         } finally {
-            job.cancel()
+            runBlocking { job.cancelAndJoin() }
             collectorScope.cancel()
         }
     }

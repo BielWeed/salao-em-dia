@@ -47,7 +47,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -121,6 +120,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 private data class HistoryRawSnapshot(
     val appointments: List<AppointmentEntity>,
@@ -129,6 +129,7 @@ private data class HistoryRawSnapshot(
     val clients: List<ClientEntity>,
     val zone: ZoneId,
     val emittedAtEpochMs: Long,
+    val emittedSeq: Long,
 )
 
 private val EmptyHistoryScreenModel = HistoryScreenModel(
@@ -198,7 +199,11 @@ internal fun OperationsHistoryPanel(
     var localBusy by remember { mutableStateOf(false) }
     val busy = hostBusy || localBusy
     var retryTrigger by remember { mutableIntStateOf(0) }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val clockSeq = remember { AtomicLong(0L) }
+    var nowTick by remember { mutableStateOf(System.currentTimeMillis() to clockSeq.incrementAndGet()) }
+    fun refreshNow() {
+        nowTick = System.currentTimeMillis() to clockSeq.incrementAndGet()
+    }
 
     var feedback by rememberSaveable { mutableStateOf("") }
     var feedbackIsError by rememberSaveable { mutableStateOf(false) }
@@ -216,7 +221,7 @@ internal fun OperationsHistoryPanel(
         loading = true
         failed = false
         model = null
-        now = System.currentTimeMillis()
+        refreshNow()
         try {
             combine(
                 dataFlows.appointments(),
@@ -233,10 +238,11 @@ internal fun OperationsHistoryPanel(
                     zone = runCatching { ZoneId.of(settings?.timezone ?: "America/Sao_Paulo") }
                         .getOrDefault(ZoneId.of("America/Sao_Paulo")),
                     emittedAtEpochMs = System.currentTimeMillis(),
+                    emittedSeq = clockSeq.incrementAndGet(),
                 )
             }
-                .combine(snapshotFlow { now }) { raw, tickNow ->
-                    raw to maxOf(raw.emittedAtEpochMs, tickNow)
+                .combine(snapshotFlow { nowTick }) { raw, (tickNow, tickSeq) ->
+                    raw to if (raw.emittedSeq >= tickSeq) raw.emittedAtEpochMs else tickNow
                 }
                 .collectLatest { (raw, effectiveNow) ->
                     val computed = withContext(Dispatchers.Default) {
@@ -264,7 +270,7 @@ internal fun OperationsHistoryPanel(
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                now = System.currentTimeMillis()
+                refreshNow()
                 delay(AUTO_REFRESH_INTERVAL_MS)
             }
         }
@@ -293,7 +299,7 @@ internal fun OperationsHistoryPanel(
             runInsideOverlay(
                 onError = { message ->
                     onResult(message, true)
-                    now = System.currentTimeMillis()
+                    refreshNow()
                 },
             ) {
                 val (message, isError) = try {
@@ -307,7 +313,7 @@ internal fun OperationsHistoryPanel(
                 if (
                     updateScreenAfterSave {
                         onResult(message, false)
-                        now = System.currentTimeMillis()
+                        refreshNow()
                     }
                 ) {
                     ""

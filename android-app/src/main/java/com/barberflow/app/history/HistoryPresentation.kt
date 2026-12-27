@@ -246,8 +246,8 @@ internal fun buildHistoryScreenModel(
         }
     }
 
-    val appointmentsById = if (neededAppointmentIds.isEmpty()) {
-        emptyMap()
+    val appointmentsByIdMap = if (neededAppointmentIds.isEmpty()) {
+        null
     } else {
         HashMap<String, AppointmentEntity>(neededAppointmentIds.size * 2)
     }
@@ -256,7 +256,7 @@ internal fun buildHistoryScreenModel(
 
     for (booking in appointments) {
         if (booking.id in neededAppointmentIds) {
-            (appointmentsById as MutableMap<String, AppointmentEntity>)[booking.id] = booking
+            appointmentsByIdMap?.set(booking.id, booking)
         }
         if (booking.status == "CONFIRMED" && booking.startsAtEpochMs > nowEpochMs) {
             futureCandidates.add(booking)
@@ -265,13 +265,13 @@ internal fun buildHistoryScreenModel(
     }
 
     for (reminder in visibleReminders) {
-        val booking = appointmentsById[reminder.appointmentId] ?: continue
+        val booking = appointmentsByIdMap?.get(reminder.appointmentId) ?: continue
         val reminderClientId = reminderClientIdFromRequestKey(reminder.requestKey)
         neededClientIds.add(reminderClientId ?: booking.clientId)
     }
     for (event in visibleEvents) {
         val eventClientId = event.clientId?.takeIf { it.isNotBlank() }
-            ?: event.appointmentId?.let { appointmentsById[it]?.clientId }
+            ?: event.appointmentId?.let { appointmentsByIdMap?.get(it)?.clientId }
         if (eventClientId != null) {
             neededClientIds.add(eventClientId)
         }
@@ -313,7 +313,7 @@ internal fun buildHistoryScreenModel(
         }
 
     val reminderModels = visibleReminders.map { reminder ->
-        val booking = appointmentsById[reminder.appointmentId]
+        val booking = appointmentsByIdMap?.get(reminder.appointmentId)
         val reminderClientId = reminderClientIdFromRequestKey(reminder.requestKey)
         val clientName = when {
             booking == null -> UNAVAILABLE_BOOKING_LABEL
@@ -348,7 +348,7 @@ internal fun buildHistoryScreenModel(
 
     val eventModels = visibleEvents.map { event ->
         val clientName = (event.clientId?.takeIf { it.isNotBlank() }
-            ?: event.appointmentId?.let { appointmentsById[it]?.clientId })
+            ?: event.appointmentId?.let { appointmentsByIdMap?.get(it)?.clientId })
             ?.let(::clientNameForId)
         HistoryEventModel(
             id = event.id,
