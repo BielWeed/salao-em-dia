@@ -74,6 +74,7 @@ object OperationalNotificationParser {
     private const val MAX_EVENTS = 25
     private const val MAX_BODY = 4096
     private const val MAX_IDENTITY = 1024
+    private const val HEX_DIGITS = "0123456789abcdef"
 
     private data class ParsedMessage(
         val body: String,
@@ -241,23 +242,21 @@ object OperationalNotificationParser {
         return (key != null && isNonPersonalJid(key)) || (uri != null && isNonPersonalJid(uri))
     }
 
+    private fun isBlankOrVariation(c: Char): Boolean =
+        c.isISOControl() ||
+            c.isWhitespace() ||
+            Character.isSpaceChar(c) ||
+            c == '\u00A0' || c == '\u2007' || c == '\u202F' || c == '\uFE0F'
+
     /**
      * Indica se [body] contém conteúdo visível após ignorar marcas invisíveis/bidi (preservando ZWJ U+200D e emojis),
-     * caracteres de controle (`\p{Cc}`) e espaços (incluindo NBSP, figure space e narrow NBSP), mantendo o `rawBody` original quando há conteúdo.
+     * caracteres de controle (`\p{Cc}`), espaços (incluindo NBSP, figure space e narrow NBSP) e `\uFE0F`, mantendo o `rawBody` original quando há conteúdo.
      */
     private fun hasVisibleBody(body: String): Boolean =
-        body.filterNot(::isInvisibleMark)
-            .any {
-                !it.isISOControl() &&
-                    !it.isWhitespace() &&
-                    !Character.isSpaceChar(it) &&
-                    it != '\u00A0' && it != '\u2007' && it != '\u202F'
-            }
+        body.filterNot(::isInvisibleMark).any { !isBlankOrVariation(it) }
 
     private fun isNonTextBody(body: String, own: Boolean): Boolean {
-        val trimmed = body.filterNot(::isInvisibleMark).trim {
-            it.isWhitespace() || it == '\uFE0F'
-        }
+        val trimmed = body.filterNot(::isInvisibleMark).trim(::isBlankOrVariation)
         if (trimmed.isEmpty()) return false
         // A mensagem da própria barbearia fica como está: o eco do robô é reconhecido a partir dela.
         if (!own && isTypedForbiddenSign(trimmed)) return false
@@ -282,8 +281,14 @@ object OperationalNotificationParser {
 
     private fun digest(vararg values: String): String {
         val encoded = values.joinToString("") { "${it.length}:$it" }
-        return MessageDigest.getInstance("SHA-256").digest(encoded.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+        val bytes = MessageDigest.getInstance("SHA-256").digest(encoded.toByteArray(Charsets.UTF_8))
+        val chars = CharArray(bytes.size * 2)
+        for (index in bytes.indices) {
+            val value = bytes[index].toInt() and 0xFF
+            chars[index * 2] = HEX_DIGITS[value ushr 4]
+            chars[index * 2 + 1] = HEX_DIGITS[value and 0x0F]
+        }
+        return String(chars)
     }
 
     fun replyAction(

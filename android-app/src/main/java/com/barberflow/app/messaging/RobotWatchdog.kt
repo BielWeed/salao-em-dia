@@ -531,7 +531,11 @@ internal object RobotWatchdog {
                     return
                 }
                 if (robotLicenseProvider(app)) {
-                    KeepAlive.start(app)
+                    if (state.keepAlivePermanentFailure) {
+                        state.keepAliveStartRefused = false
+                    } else {
+                        KeepAlive.start(app)
+                    }
                 } else {
                     run(app, countsAsRound = false, goAsyncStartedElapsed = goAsyncStartedElapsed)
                 }

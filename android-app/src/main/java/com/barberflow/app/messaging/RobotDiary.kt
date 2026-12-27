@@ -9,6 +9,7 @@ import android.util.Log
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * Diário do robô: os números que provam (ou derrubam) a versão simples no celular de verdade — quedas do ouvinte e
@@ -82,14 +83,16 @@ internal class RobotDiary(context: Context, private val now: () -> Long = System
 
     /** Eventos gravados, do mais antigo ao mais novo (no máximo [MAX_EVENTS]). */
     fun events(): List<Event> = try {
-        preferences.getString(KEY_EVENTS, null).orEmpty().lineSequence().mapNotNull(Event::parse).toList()
+        synchronized(LOCK) {
+            preferences.getString(KEY_EVENTS, null).orEmpty().lineSequence().mapNotNull(Event::parse).toList()
+        }
     } catch (_: RuntimeException) {
         emptyList()
     }
 
     /** O diário em linhas legíveis (português), para a tela e para o `dumpsys`. */
     fun report(watch: RobotWatchState?, zone: ZoneId = ZoneId.systemDefault()): List<String> = try {
-        val time = DateTimeFormatter.ofPattern("dd/MM HH:mm:ss").withZone(zone)
+        val time = DateTimeFormatter.ofPattern("dd/MM HH:mm:ss", DIARY_LOCALE).withZone(zone)
         val lines = mutableListOf<String>()
         if (watch != null) {
             lines += "Quedas do ouvinte: ${watch.blindWindowCount}; total ${minutes(watch.blindTotalDurationMs)}; " +
@@ -97,24 +100,42 @@ internal class RobotDiary(context: Context, private val now: () -> Long = System
             val stopped = watch.stoppedWithoutWarning
             lines += "Parou sem avisar: ${stopped.total}"
         }
-        val replies = preferences.getInt(KEY_REPLY_COUNT, 0)
-        val average = if (replies > 0) preferences.getLong(KEY_REPLY_SUM, 0L) / replies else 0L
-        lines += "Respostas medidas: $replies; média ${seconds(average)}; maior ${seconds(preferences.getLong(KEY_REPLY_MAX, 0L))}; " +
-            "até 30 s ${preferences.getInt(KEY_REPLY_30S, 0)}, até 2 min ${preferences.getInt(KEY_REPLY_2MIN, 0)}, " +
-            "até 10 min ${preferences.getInt(KEY_REPLY_10MIN, 0)}, mais ${preferences.getInt(KEY_REPLY_MORE, 0)}"
-        lines += "Vigia: ${preferences.getInt(KEY_TICKS, 0)} rodadas; ${preferences.getInt(KEY_TICKS_DOWN, 0)} sem ouvinte; " +
-            "maior atraso ${minutes(preferences.getLong(KEY_TICK_LATE_MAX, 0L))}"
-        val buckets = BUCKET_NAMES.keys.mapNotNull { code ->
-            preferences.getInt(KEY_BUCKET_PREFIX + code, 0).takeIf { it > 0 }?.let { "${bucketName(code)} $it" }
+        // Snapshot único sob LOCK para não misturar contadores e eventos de gravações concorrentes;
+        // watch fica fora de LOCK para nunca aninhar travas.
+        val snapshot = synchronized(LOCK) {
+            ReportSnapshot(
+                replies = preferences.getInt(KEY_REPLY_COUNT, 0),
+                replySumMs = preferences.getLong(KEY_REPLY_SUM, 0L),
+                replyMaxMs = preferences.getLong(KEY_REPLY_MAX, 0L),
+                reply30s = preferences.getInt(KEY_REPLY_30S, 0),
+                reply2min = preferences.getInt(KEY_REPLY_2MIN, 0),
+                reply10min = preferences.getInt(KEY_REPLY_10MIN, 0),
+                replyMore = preferences.getInt(KEY_REPLY_MORE, 0),
+                ticks = preferences.getInt(KEY_TICKS, 0),
+                ticksDown = preferences.getInt(KEY_TICKS_DOWN, 0),
+                tickLateMaxMs = preferences.getLong(KEY_TICK_LATE_MAX, 0L),
+                buckets = BUCKET_NAMES.keys.mapNotNull { code ->
+                    preferences.getInt(KEY_BUCKET_PREFIX + code, 0).takeIf { it > 0 }?.let { "${bucketName(code)} $it" }
+                },
+                lastBucket = preferences.getInt(KEY_LAST_BUCKET, -1),
+                lastBattery = preferences.getInt(KEY_LAST_BATTERY, -1),
+                events = events(),
+            )
         }
-        lines += "Balde do Android: agora ${bucketName(preferences.getInt(KEY_LAST_BUCKET, -1))}" +
-            if (buckets.isEmpty()) "" else "; rodadas: ${buckets.joinToString(", ")}"
-        lines += "Bateria: " + when (preferences.getInt(KEY_LAST_BATTERY, -1)) {
+        val average = if (snapshot.replies > 0) snapshot.replySumMs / snapshot.replies else 0L
+        lines += "Respostas medidas: ${snapshot.replies}; média ${seconds(average)}; maior ${seconds(snapshot.replyMaxMs)}; " +
+            "até 30 s ${snapshot.reply30s}, até 2 min ${snapshot.reply2min}, " +
+            "até 10 min ${snapshot.reply10min}, mais ${snapshot.replyMore}"
+        lines += "Vigia: ${snapshot.ticks} rodadas; ${snapshot.ticksDown} sem ouvinte; " +
+            "maior atraso ${minutes(snapshot.tickLateMaxMs)}"
+        lines += "Balde do Android: agora ${bucketName(snapshot.lastBucket)}" +
+            if (snapshot.buckets.isEmpty()) "" else "; rodadas: ${snapshot.buckets.joinToString(", ")}"
+        lines += "Bateria: " + when (snapshot.lastBattery) {
             1 -> "liberada"
             0 -> "com otimização (pode parar o robô)"
             else -> "não medida"
         }
-        events().reversed().take(REPORT_EVENTS).forEach { event ->
+        snapshot.events.reversed().take(REPORT_EVENTS).forEach { event ->
             lines += "${time.format(Instant.ofEpochMilli(event.at))} ${describe(event, time)}"
         }
         lines
@@ -149,6 +170,23 @@ internal class RobotDiary(context: Context, private val now: () -> Long = System
         }
     }
 
+    private class ReportSnapshot(
+        val replies: Int,
+        val replySumMs: Long,
+        val replyMaxMs: Long,
+        val reply30s: Int,
+        val reply2min: Int,
+        val reply10min: Int,
+        val replyMore: Int,
+        val ticks: Int,
+        val ticksDown: Int,
+        val tickLateMaxMs: Long,
+        val buckets: List<String>,
+        val lastBucket: Int,
+        val lastBattery: Int,
+        val events: List<Event>,
+    )
+
     internal data class Event(val at: Long, val type: String, val value: Long = 0L, val extra: Long = 0L) {
         fun encode(): String = "$at;$type;$value;$extra"
 
@@ -163,6 +201,7 @@ internal class RobotDiary(context: Context, private val now: () -> Long = System
 
     companion object {
         private val LOCK = Any()
+        private val DIARY_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
         const val QUEDA = "QUEDA"
         const val DESCONECTOU = "DESCONECTOU"
         const val RESPOSTA_LENTA = "RESPOSTA_LENTA"

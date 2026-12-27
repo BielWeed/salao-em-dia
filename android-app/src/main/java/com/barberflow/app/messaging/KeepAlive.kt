@@ -90,13 +90,14 @@ object KeepAlive {
 
     /**
      * Chamado por [RoboLigadoService] quando `enterForeground()` conclui com sucesso.
-     * Só então limpa o diagnóstico anterior e eventual trava de falha permanente.
+     * Só então limpa o diagnóstico anterior, eventual marca de recusa e trava de falha permanente.
      */
     internal fun recordForegroundSuccess(context: Context) {
         val app = context.applicationContext
         synchronized(startStopLock) {
             val watchState = RobotWatchState(app)
             watchState.clearKeepAliveFailure()
+            watchState.keepAliveStartRefused = false
             watchState.keepAlivePermanentFailure = false
         }
     }
