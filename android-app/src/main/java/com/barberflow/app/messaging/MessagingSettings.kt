@@ -8,8 +8,10 @@ import android.util.Log
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.OutboxEntity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.KeyStore
@@ -1111,15 +1113,17 @@ internal suspend fun recordUnsentConfirmationWarning(
     confirmations: List<OutboxEntity>,
 ) {
     if (confirmations.isEmpty()) return
-    try {
-        val ids = confirmations.map { it.id }.distinct()
-        if (ids.all { settings.isConfirmationWarningRecorded(it) }) return
-        val clientName = clientId?.takeIf { it.isNotBlank() }?.let { db.dao().client(it)?.name }
-        settings.recordUnsentConfirmationWarningIfNew(clientName, ids)
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (error: Exception) {
-        // A gravação no banco já valeu; falha ao registrar o aviso não pode fazer a ação parecer falhada.
-        Log.w("MessagingSettings", "não consegui registrar aviso de confirmação não enviada: ${error.javaClass.simpleName}")
+    withContext(NonCancellable) {
+        try {
+            val ids = confirmations.map { it.id }.distinct()
+            if (ids.all { settings.isConfirmationWarningRecorded(it) }) return@withContext
+            val clientName = clientId?.takeIf { it.isNotBlank() }?.let { db.dao().client(it)?.name }
+            settings.recordUnsentConfirmationWarningIfNew(clientName, ids)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // A gravação no banco já valeu; falha ao registrar o aviso não pode fazer a ação parecer falhada.
+            Log.w("MessagingSettings", "não consegui registrar aviso de confirmação não enviada: ${error.javaClass.simpleName}")
+        }
     }
 }
