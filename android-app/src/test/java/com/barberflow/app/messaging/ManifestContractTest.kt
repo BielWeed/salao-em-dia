@@ -368,6 +368,89 @@ class ManifestContractTest {
         assertEquals("@string/notification_listener_label", listener.getAttributeNS(ANDROID_NS, "label"))
     }
 
+    @Test fun `manifest uses adaptive launcher icons and preserves ic_salao_em_dia vector`() {
+        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        val manifestDoc = factory.newDocumentBuilder().parse(File(moduleDir, "src/main/AndroidManifest.xml"))
+        val app = manifestDoc.getElementsByTagName("application").item(0) as Element
+        assertEquals("@mipmap/ic_launcher", app.getAttributeNS(ANDROID_NS, "icon"))
+        assertEquals("@mipmap/ic_launcher_round", app.getAttributeNS(ANDROID_NS, "roundIcon"))
+
+        val playText = File(moduleDir, "src/play/AndroidManifest.xml").readText()
+        assertFalse("src/play/AndroidManifest.xml não pode sobrescrever android:icon", playText.contains("android:icon"))
+        assertFalse("src/play/AndroidManifest.xml não pode sobrescrever android:roundIcon", playText.contains("android:roundIcon"))
+
+        val legacyVector = File(moduleDir, "src/main/res/drawable/ic_salao_em_dia.xml")
+        assertTrue("ic_salao_em_dia.xml deve ser mantido", legacyVector.isFile)
+        val legacyDoc = factory.newDocumentBuilder().parse(legacyVector)
+        assertEquals("vector", legacyDoc.documentElement.tagName)
+    }
+
+    @Test fun `adaptive launcher icons define background foreground and monochrome layers for Android 8 to 16`() {
+        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+
+        for (name in listOf("ic_launcher.xml", "ic_launcher_round.xml")) {
+            val file = File(moduleDir, "src/main/res/mipmap-anydpi-v26/$name")
+            assertTrue("falta mipmap-anydpi-v26/$name", file.isFile)
+            val doc = factory.newDocumentBuilder().parse(file)
+            val root = doc.documentElement
+            assertEquals("adaptive-icon", root.tagName)
+            val bg = root.getElementsByTagName("background").item(0) as? Element
+                ?: error("falta <background> em $name")
+            val fg = root.getElementsByTagName("foreground").item(0) as? Element
+                ?: error("falta <foreground> em $name")
+            val mono = root.getElementsByTagName("monochrome").item(0) as? Element
+                ?: error("falta <monochrome> em $name")
+            assertEquals("@drawable/ic_launcher_background", bg.getAttributeNS(ANDROID_NS, "drawable"))
+            assertEquals("@drawable/ic_launcher_foreground", fg.getAttributeNS(ANDROID_NS, "drawable"))
+            assertEquals("@drawable/ic_launcher_monochrome", mono.getAttributeNS(ANDROID_NS, "drawable"))
+        }
+
+        fun parseVector(fileName: String): Element {
+            val file = File(moduleDir, "src/main/res/drawable/$fileName")
+            assertTrue("falta drawable/$fileName", file.isFile)
+            val root = factory.newDocumentBuilder().parse(file).documentElement
+            assertEquals("vector", root.tagName)
+            assertEquals("108dp", root.getAttributeNS(ANDROID_NS, "width"))
+            assertEquals("108dp", root.getAttributeNS(ANDROID_NS, "height"))
+            assertEquals("108", root.getAttributeNS(ANDROID_NS, "viewportWidth"))
+            assertEquals("108", root.getAttributeNS(ANDROID_NS, "viewportHeight"))
+            return root
+        }
+
+        val bgRoot = parseVector("ic_launcher_background.xml")
+        val bgPaths = bgRoot.getElementsByTagName("path")
+        assertEquals(1, bgPaths.length)
+        assertEquals("#A23B5F", (bgPaths.item(0) as Element).getAttributeNS(ANDROID_NS, "fillColor"))
+
+        val legacyPaths = factory.newDocumentBuilder()
+            .parse(File(moduleDir, "src/main/res/drawable/ic_salao_em_dia.xml"))
+            .documentElement
+            .getElementsByTagName("path")
+        val expectedArtPaths = listOf(
+            (legacyPaths.item(1) as Element).getAttributeNS(ANDROID_NS, "pathData"),
+            (legacyPaths.item(2) as Element).getAttributeNS(ANDROID_NS, "pathData"),
+        )
+
+        fun assertArtLayer(fileName: String, expectedColors: List<String>) {
+            val root = parseVector(fileName)
+            val groups = root.getElementsByTagName("group")
+            assertEquals(1, groups.length)
+            val group = groups.item(0) as Element
+            assertEquals("1.25", group.getAttributeNS(ANDROID_NS, "scaleX"))
+            assertEquals("1.25", group.getAttributeNS(ANDROID_NS, "scaleY"))
+            assertEquals("24", group.getAttributeNS(ANDROID_NS, "translateX"))
+            assertEquals("24", group.getAttributeNS(ANDROID_NS, "translateY"))
+            val paths = group.getElementsByTagName("path")
+            assertEquals(2, paths.length)
+            val elements = (0 until paths.length).map { paths.item(it) as Element }
+            assertEquals(expectedColors, elements.map { it.getAttributeNS(ANDROID_NS, "fillColor") })
+            assertEquals(expectedArtPaths, elements.map { it.getAttributeNS(ANDROID_NS, "pathData") })
+        }
+
+        assertArtLayer("ic_launcher_foreground.xml", listOf("#FFFFFF", "#F8E6EC"))
+        assertArtLayer("ic_launcher_monochrome.xml", listOf("#000000", "#000000"))
+    }
+
     companion object {
         private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
         private const val TOOLS_NS = "http://schemas.android.com/tools"
