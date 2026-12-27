@@ -2,9 +2,9 @@
 
 ## Triagem segura
 
-Solicite versão do app/Android/WhatsApp Business, fabricante, horário aproximado e exportação diagnóstica redigida. Nunca peça senha, chave de acesso, conteúdo integral, backup não criptografado ou chave privada.
+Solicite versão do app/Android/WhatsApp Business, fabricante, horário aproximado e exportação diagnóstica redigida (arquivo de estado sem dados pessoais, nomes, telefones nem mensagens). Nunca peça senha, chave de acesso, conteúdo integral, backup não criptografado ou chave privada.
 
-O operador pode abrir Instalação › Funcionamento › Ferramentas de suporte → Salvar diagnóstico sem dados pessoais. O arquivo contém somente estados e contagens; não contém a versão do WhatsApp nem nomes de fabricantes. Contagem SENT inclui o simulador e não comprova entrega de mensagens reais.
+O operador pode abrir Instalação › Funcionamento › Ferramentas de suporte → Salvar diagnóstico sem dados pessoais. O arquivo contém somente estados e contagens; não contém a versão do WhatsApp nem nomes de fabricantes. A contagem `SENT` (respostas que a fila de saída entregou à ação de resposta do Android; não há mais simulador na interface) não comprova que a mensagem foi entregue no WhatsApp.
 
 ## Bot não recebe
 
@@ -12,19 +12,19 @@ Verifique botão global/conversa, acesso a notificações no sistema, pacote con
 
 ## Bot recebe, mas não responde
 
-Verifique presença da ação `RemoteInput`, estado humano, licença/cache, rate limit, circuit breaker e outbox. Variação do WhatsApp/fabricante pode tornar o recurso indisponível; não habilite Accessibility como atalho.
+Verifique se a notificação do WhatsApp trouxe a ação `RemoteInput` (o botão do Android para responder direto pela notificação), se a conversa não está em atendimento humano, se a ativação local do aparelho está válida, e se não houve bloqueio pelo limite de envio por minuto (`rate limit`), pausa automática após falhas seguidas (`circuit breaker`) ou pendências na fila de saída (`outbox`). Variação do WhatsApp/fabricante pode tornar o recurso indisponível; não habilite Acessibilidade (`Accessibility`) como atalho.
 
 ## Duplicação ou loop
 
-Pause imediatamente, preserve exportação diagnóstica redigida, registre versão/horário, e não reative até verificar deduplicação/chave de resposta própria. Trate envio à conversa errada como incidente crítico.
+Pause imediatamente, preserve a exportação diagnóstica sem dados pessoais, registre versão/horário, e não reative até verificar a deduplicação (controle que evita responder a mesma mensagem duas vezes) e a detecção de resposta própria (quando você mesmo responde no WhatsApp). Trate envio à conversa errada como incidente crítico.
 
 ## Agenda/conflito
 
-Pause automação, não edite SQLite manualmente, exporte backup e reproduza com horários/profissional sem dados pessoais. Reserva dupla confirmada é crítica.
+Pause a automação, não edite o banco local (`SQLite`) manualmente, exporte uma cópia de segurança e reproduza com horários/profissional sem dados pessoais. Reserva dupla confirmada é crítica.
 
 ## Ativação/licença
 
-Não conceda licença alterando armazenamento ou banco local. A ativação é offline por código assinado preso ao aparelho, sem backend nem webhook. Se houver erro na ativação, confira em Instalação › Ativação se o código foi colado completo, se foi gerado para aquele código de aparelho (que muda após restauração de fábrica ou troca de assinatura debug/venda) e se está no perfil principal (fora de Apps Duplos/Segundo Espaço). Quando necessário, o dono gera um código novo com `Gerar-Codigo-Salao-em-Dia.bat` (ou `:license-tool:run`).
+Não conceda licença alterando armazenamento ou banco local. A ativação é offline (sem internet) por código assinado preso ao aparelho, sem servidor próprio (`backend`) nem aviso automático de pagamento pela rede (`webhook`). Se houver erro na ativação, confira em Instalação › Ativação se o código foi colado completo, se foi gerado para aquele código de aparelho (que muda após restauração de fábrica ou troca de assinatura debug/venda) e se está no perfil principal (fora de Apps Duplos/Segundo Espaço). Quando necessário, o dono gera um código novo com `Gerar-Codigo-Salao-em-Dia.bat` (ou `:license-tool:run`).
 
 ## Dados
 

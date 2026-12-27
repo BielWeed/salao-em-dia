@@ -1,5 +1,7 @@
 # ADR 0006 — verificação local de licença assinada
 
+> **Status:** substituído em 15/12/2026 pela venda única sem servidor (docs/superpowers/specs/2026-12-15-ativacao-offline-design.md).
+
 O backend emite JWS ES256 usando P-256. O verificador Android recebe um mapa de chaves públicas confiáveis por `kid`, IDs esperados de estabelecimento/dispositivo e o instante de verificação. Não busca chaves em URLs recebidas, não aceita algoritmo selecionado livremente e não usa claims antes de validar a assinatura. Nenhuma chave privada participa do aplicativo.
 
 Assinaturas WebCrypto usam 64 bytes `r || s`; a API Java/Android `SHA256withECDSA` recebe DER. A conversão trata zeros iniciais e o bit de sinal. Os testes geram assinaturas pela implementação JVM P1363, independentemente da conversão de produção.

@@ -3,7 +3,7 @@
 ## Via ADB (desenvolvimento)
 
 1. Gere o APK pelo script/comando documentado no README.
-2. Confira o hash: `sha256sum <caminho-do-apk>`.
+2. Confira o hash: `Get-FileHash <caminho-do-apk> -Algorithm SHA256` (no PowerShell do Windows) ou `sha256sum <caminho-do-apk>` (no Git Bash/Linux/macOS).
 3. Conecte um aparelho de teste com depuração USB autorizada.
 4. Execute `adb devices` e depois `adb install -r <caminho-do-apk>`.
 5. Abra o app manualmente. Nunca automatize concessão ou contorne a tela oficial de acesso às notificações.
