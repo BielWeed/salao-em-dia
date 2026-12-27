@@ -1,5 +1,7 @@
 # Menus numerados e mensagens editáveis — plano aprovado
 
+> Registro histórico (16/09/2026): documento anterior à mudança de nome para Salão em Dia e à substituição do backend Supabase pela ativação offline (15/12/2026; ver `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md`). As referências abaixo a `CURRENT_PRODUCT_FOLLOWUP.md`, `MessageTemplatesPanel.kt`, `SettingsPanel.kt` e Supabase refletem o plano da época; para o uso atual das mensagens, consulte `docs/MESSAGES_USER_GUIDE.md`.
+
 Especificação: CURRENT_PRODUCT_FOLLOWUP.md e aprovação do proprietário nesta conversa.
 Arquitetura: manter notificações/RemoteInput, máquina determinística e transações de agenda/outbox. Acrescentar snapshots persistentes de escolhas e modelos de mensagem locais. Kotlin, Room e Compose existentes; nenhuma alteração Supabase, pagamento ou conexão WhatsApp.
 

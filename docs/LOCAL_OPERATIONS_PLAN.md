@@ -1,5 +1,7 @@
 # Configuração e operação local
 
+> Registro histórico (16/09/2026): documento anterior à mudança de nome para Salão em Dia e à substituição do backend Supabase pela ativação offline (15/12/2026; ver `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md`). As referências abaixo a telas, divisão de territórios e fluxo de entrega refletem aquele incremento; para o estado atual, consulte `README.md` e `docs/ARCHITECTURE.md`.
+
 Escopo autorizado pelo MVP, sem serviços externos novos.
 
 1. Persistir configurações de conversa em Room: timeout entre 1 e 120 minutos e saudação/entrada inválida editáveis e limitadas. Instruções determinísticas e confirmações de reserva permanecem estruturadas pelo motor. Aplicar na próxima transição, sem compartilhar estado mutável entre conversas. Tela Configurações com validação e restauração dos padrões.

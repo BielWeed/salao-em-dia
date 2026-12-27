@@ -7,13 +7,13 @@ Salão em Dia é um aplicativo Android, em português brasileiro, para automatiz
 ## Público e proposta
 
 - Salões de beleza pequenos (cabelo, unha, sobrancelha e estética) que usam um celular do estabelecimento.
-- Licença vitalícia por aparelho, ativada offline por código assinado gerado pelo dono após venda direta fora do aplicativo (o valor é definido na venda direta fora do app).
+- Ativação offline por código assinado gerado pelo dono fora do aplicativo (o valor é definido na venda direta fora do app), nas modalidades permanente (`lifetime`), teste grátis (`--teste` de 1 a 30 dias, padrão 7), planos pagos com prazo (`--meses 1|3|6`) e código de revisor (`--revisor`, 12 meses, aceito apenas na variante Google Play).
 - Uma ativação por aparelho (mudar de celular exige gerar um novo código para o novo aparelho).
 - Distribuição por APK direto assinado (com canal opcional de atualização assinado) e variante Google Play (`-Pdistribuicao=play`, sem permissão `INTERNET`), sem envio em massa e sem iniciar conversas.
 
 ## Escopo do MVP
 
-Cadastro de serviços, profissionais, jornada, intervalos e folgas; clientes e controle de conversas; agenda diária/semanal/lista; agendamento manual; consulta, criação, cancelamento e reagendamento por uma máquina de estados; transferência ao atendente; diagnóstico redigido; exportação, restauração e exclusão local; ativação offline por código assinado.
+Cadastro de serviços, profissionais, jornada, intervalos e folgas; clientes e controle de conversas; agenda diária/semanal; agendamento manual; consulta, criação, cancelamento e reagendamento por uma máquina de estados; transferência ao atendente; diagnóstico redigido; exportação, restauração e exclusão local; ativação offline por código assinado.
 
 ## Fora do escopo
 

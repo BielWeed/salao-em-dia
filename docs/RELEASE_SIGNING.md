@@ -8,7 +8,7 @@ A chave que assina o **Salão em Dia** de venda fica **só com o dono**, na past
 .\scripts\criar-keystore-release.ps1
 ```
 
-O script usa o `keytool` do Android Studio (ou do `JAVA_HOME`), cria `release.keystore` (RSA 4096, validade de 10000 dias, alias `salaoemdia`, `CN=Salao em Dia, O=Salao em Dia, C=BR`) e `keystore.properties` com uma senha aleatória, que fica só nesse arquivo e nunca é impressa. Ele **recusa sobrescrever**: se a pasta já tiver chave, nada muda. `-Pasta <diretório>` escolhe outra pasta (útil em teste).
+O script procura o `keytool` primeiro em `$env:JAVA_HOME`, depois no JBR do Android Studio e por fim no `PATH`, cria `release.keystore` (RSA 4096, validade de 10000 dias, alias `salaoemdia`, `CN=Salao em Dia, O=Salao em Dia, C=BR`) e `keystore.properties` com uma senha aleatória de 32 bytes, que fica só nesse arquivo e nunca é impressa. Em volumes NTFS/com suporte a ACL, aplica ACL restrita ao dono (owner-only) na pasta criada e nos arquivos; quando a pasta já existe, gera a keystore em diretório temporário `.tmp-ks-*` antes de movê-la e grava `keystore.properties` por `FileStream` atômico (`CreateNew`). Ele **recusa sobrescrever**: se a pasta já tiver chave, nada muda. `-Pasta <diretório>` escolhe outra pasta (útil em teste).
 
 **2. Guardar cópia.** Copie a pasta inteira para um pen drive guardado fora do computador. Sem a `release.keystore` não dá para atualizar apps já instalados com essa assinatura; sem a `chave-venda.pk8` não dá para gerar códigos de ativação.
 

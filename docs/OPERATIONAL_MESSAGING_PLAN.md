@@ -1,5 +1,7 @@
 # Mensageria operacional — integração controlada
 
+> Registro histórico (16/09/2026): documento anterior à mudança de nome para Salão em Dia e à substituição do backend Supabase pela ativação offline (15/12/2026; ver `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md`). As referências abaixo a SPIKE técnico, Room v5, aba Conversas e licença da época refletem aquele incremento; hoje o controle de conversas fica em **Clientes** e a ativação usa código assinado offline.
+
 Autorizada pelo plano principal; nenhuma mensagem real será enviada nesta execução. O SPIKE técnico continua disponível sem conta para validação física. Automação operacional será opt-in distinto e exige licença válida.
 
 1. **Identidade e parsing separados do SPIKE.** Novo parser retorna lote ordenado com identidade opaca tipada, escopo pacote + número serial do perfil Android. Usar shortcut de conversa ou Person key/URI; nunca promover nome ou chave temporária de notificação a identidade comercial. Ausência/ambiguidade bloqueia processamento. Eventos não dependem do nome exibido. Grupos/resumos/pacote não autorizado são recusados. Eventos próprios ficam identificados, não viram entrada do motor. RemoteInput operacional exige ação REPLY, pacote/perfil criador compatíveis e snapshot ainda atual.

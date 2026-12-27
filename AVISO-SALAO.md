@@ -33,16 +33,18 @@ O Barber Flow original continua intacto na pasta dele. Nada feito aqui deve volt
   `https://raw.githubusercontent.com/BielWeed/salao-em-dia/canal-atualizacao/manifest.json` e
   documentação principal atualizada para o Salão em Dia e `BielWeed/salao-em-dia`.
 
-## Pendente antes de qualquer versão distribuída
+## Estado atual e pendências
 
 - **Chave de assinatura da versão (dono):** a chave de venda (`sed-venda-2026-12`, já
-  embutida em `android-app/licensing-keys.json`) e a chave de atualização já existem em
-  `Documents\SalaoEmDia-Licencas` — **não gere de novo**, senão os códigos de ativação já vendidos
-  deixam de valer. Falta só a `release.keystore` (`.\scripts\criar-keystore-release.ps1`, que gera
-  uma senha aleatória de 32 bytes e grava em `keystore.properties`) e o backup da pasta inteira no
-  pen drive.
-- **Criar o repositório no GitHub (dono):** criar `BielWeed/salao-em-dia` (incluindo a branch
-  `canal-atualizacao` para o `manifest.json`) e configurar o remoto `origin` desta cópia. Nunca
-  empurrar para o repositório do Barber Flow. Branch de trabalho: `salao`.
-- **Validar o robô no WhatsApp real:** testar o funcionamento operacional completo no WhatsApp
-  Business em aparelho físico (junto com a frente de textos de telas/robô).
+  embutida em `android-app/licensing-keys.json`), a chave de atualização e `release.keystore` /
+  `keystore.properties` já existem em `Documents\SalaoEmDia-Licencas` — **não gere de novo**, senão
+  os códigos de ativação já vendidos e a assinatura das atualizações deixam de valer (mantenha o
+  backup da pasta inteira no pen drive). Na criação inicial, `.\scripts\criar-keystore-release.ps1`
+  gera senha aleatória de 32 bytes, restringe a ACL ao dono, usa pasta temporária `.tmp-ks-*` quando
+  o diretório já existe e grava `keystore.properties` via `FileStream` atômico.
+- **Repositório no GitHub e canal de atualização:** `BielWeed/salao-em-dia`, o remoto `origin`
+  desta cópia e a branch `canal-atualizacao` (com o `manifest.json`) já existem. A versão no ar em
+  `canal-atualizacao` é `0.5.71` (`versionCode = 77`), enquanto o código atual está em `0.5.92` /
+  `versionCode = 96`. Nunca empurrar para o repositório do Barber Flow.
+- **Validar o robô no WhatsApp real (pendente):** testar o funcionamento operacional completo no
+  WhatsApp Business em aparelho físico.

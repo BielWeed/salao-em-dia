@@ -1,5 +1,7 @@
 # Lembretes e auditoria locais
 
+> Registro histórico (16/09/2026): documento anterior à mudança de nome para Salão em Dia e à substituição do backend Supabase pela ativação offline (15/12/2026; ver `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md`). As referências abaixo a Room 8, tela Acompanhamento e divisão de territórios refletem aquele incremento.
+
 Lacunas da Fase2 confirmadas pelo diretor. Implementar após o marco Room7, em commit separado.
 
 1. Room8: lembrete estável relacionado a agendamento, prazo UTC e estado PENDING/DONE/CANCELLED; chave única de solicitação evita duplicação. Evento de auditoria somente tipo, identificador interno do agendamento e instante, sem texto livre ou dados pessoais completos.
