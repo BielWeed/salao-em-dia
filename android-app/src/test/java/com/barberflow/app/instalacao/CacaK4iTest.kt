@@ -53,14 +53,19 @@ class CacaK4iTest {
         assertEquals("ninguem le o RobotWatchState direto na tela", 0, Regex("""RobotWatchState\(""").findAll(screen).count())
     }
 
-    @Test fun `caca K4i - the polling and the resume still refresh the states through the IO reader`() {
-        assertTrue(
-            "as leituras repetidas passam pelo leitor fora da thread principal",
-            screen.contains("lerForaDaThreadPrincipal { settings.operationalEnabled to currentAlertsAction(context, avisosAgora) }"),
-        )
+    @Test fun `caca K4i - the polling refreshes all states through the IO reader without duplicating ON_RESUME`() {
+        val loaderBlock = screen.substringAfter("internal suspend fun lerEstadoRoboGuia(").substringBefore("/**")
+        assertTrue("lerEstadoRoboGuia roda em Dispatchers.IO", loaderBlock.contains("withContext(Dispatchers.IO)"))
+        assertTrue("operationalEnabled e lido em IO", loaderBlock.contains("settings.operationalEnabled"))
+        assertTrue("currentAlertsAction e lido em IO", loaderBlock.contains("currentAlertsAction(context, avisosAgora)"))
+        assertTrue("areAlertsEnabled e lido em IO", loaderBlock.contains("RobotAlerts.areAlertsEnabled(context)"))
+        assertTrue("lerNotificacoesLiberadas e lido em IO", loaderBlock.contains("lerNotificacoesLiberadas(context)"))
+        assertTrue("isWhatsAppBusinessInstalled e lido em IO", loaderBlock.contains("isWhatsAppBusinessInstalled(context)"))
+        assertTrue("listenerConnected e lido em IO", loaderBlock.contains("settings.listenerConnected"))
+        assertTrue("atualizarEstados usa lerEstadoRoboGuia", screen.contains("lerEstadoRoboGuia(context, settings)"))
         // O primeiro quadro: so a leitura pontual, uma vez, dentro de `remember` (nao a cada recomposicao).
         assertTrue(screen.contains("var acaoAvisos by remember(context) { mutableStateOf(currentAlertsAction(context, avisosLigados)) }"))
-        assertTrue("a retomada atualiza os estados", screen.contains("scope.launch { atualizarEstados() }"))
+        assertFalse("ON_RESUME nao deve duplicar atualizarEstados alem de repeatOnLifecycle(RESUMED)", screen.contains("scope.launch { atualizarEstados() }"))
         val polling = screen.substringAfter("repeatOnLifecycle(Lifecycle.State.RESUMED)").substringBefore("delay(POLL_INTERVAL_MS)")
         assertTrue("o polling atualiza os estados", polling.contains("atualizarEstados()"))
     }

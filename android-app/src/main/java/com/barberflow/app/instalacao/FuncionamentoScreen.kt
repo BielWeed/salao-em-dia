@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.room.invalidationTrackerFlow
 import androidx.room.withTransaction
 import com.barberflow.app.HealthPanel
 import com.barberflow.app.LocalStoreZoneLoaded
@@ -75,7 +76,9 @@ import com.barberflow.app.ui.updateScreenAfterSave
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
@@ -112,44 +115,56 @@ internal fun FuncionamentoPanel(
     var refreshTick by remember { mutableIntStateOf(0) }
     var healthPanelRefresh by rememberSaveable { mutableIntStateOf(0) }
 
+    suspend fun refreshFuncionamentoState() {
+        health = try {
+            readInstallationHealth(context, db)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            InstallationHealth(outbox = null, batteryRestricted = null, failed = true)
+        }
+        try {
+            val (diagnostic, diagnosticAt, dismissed) = withContext(Dispatchers.IO) {
+                Triple(
+                    settings.lastDiagnostic,
+                    settings.lastDiagnosticAt,
+                    settings.dismissedConfirmationWarnings,
+                )
+            }
+            lastDiagnostic = diagnostic
+            lastDiagnosticAt = diagnosticAt
+            dismissedWarnings = dismissed
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // Mantém os últimos valores conhecidos em caso de falha transitória.
+            Log.w("FuncionamentoScreen", "não consegui ler diagnóstico do robô: ${error.javaClass.simpleName}")
+        }
+        try {
+            stoppedWithoutWarning = withContext(Dispatchers.IO) { StoppedWithoutWarning.read(context) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // Sem o contador a linha some; o resto da tela segue.
+            Log.w("FuncionamentoScreen", "não consegui ler contador de parada sem aviso: ${error.javaClass.simpleName}")
+        }
+        diagnosticNowMs = System.currentTimeMillis()
+    }
+
     LaunchedEffect(db, owner, settings, refreshTick) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                health = try {
-                    readInstallationHealth(context, db)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    InstallationHealth(outbox = null, batteryRestricted = null, failed = true)
+            db.invalidationTrackerFlow("outbox", emitInitialState = true)
+                .flowOn(Dispatchers.IO)
+                .conflate()
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    if (error !is Exception) throw error
+                    Log.w("FuncionamentoScreen", "não consegui observar outbox: ${error.javaClass.simpleName}")
+                    emit(emptySet())
                 }
-                try {
-                    val (diagnostic, diagnosticAt, dismissed) = withContext(Dispatchers.IO) {
-                        Triple(
-                            settings.lastDiagnostic,
-                            settings.lastDiagnosticAt,
-                            settings.dismissedConfirmationWarnings,
-                        )
-                    }
-                    lastDiagnostic = diagnostic
-                    lastDiagnosticAt = diagnosticAt
-                    dismissedWarnings = dismissed
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    // Mantém os últimos valores conhecidos em caso de falha transitória.
-                    Log.w("FuncionamentoScreen", "não consegui ler diagnóstico do robô: ${error.javaClass.simpleName}")
+                .collect {
+                    refreshFuncionamentoState()
                 }
-                try {
-                    stoppedWithoutWarning = withContext(Dispatchers.IO) { StoppedWithoutWarning.read(context) }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    // Sem o contador a linha some; o resto da tela segue.
-                    Log.w("FuncionamentoScreen", "não consegui ler contador de parada sem aviso: ${error.javaClass.simpleName}")
-                }
-                diagnosticNowMs = System.currentTimeMillis()
-                delay(3_000L)
-            }
         }
     }
 

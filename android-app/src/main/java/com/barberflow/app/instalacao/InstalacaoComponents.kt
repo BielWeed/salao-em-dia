@@ -1,7 +1,6 @@
 package com.barberflow.app.instalacao
 
 import android.content.Context
-import android.os.Build
 import android.os.PowerManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -61,12 +60,10 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import com.barberflow.app.BuildConfig
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.diagnostics.DiagnosticOutboxCounts
 import com.barberflow.app.diagnostics.DiagnosticReport
-import com.barberflow.app.diagnostics.DiagnosticSafetySnapshot
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.isAndroidSupportedForRobot
 import com.barberflow.app.ui.AoLadoOuEmbaixo
@@ -90,28 +87,17 @@ internal data class InstallationHealth(
 )
 
 /**
- * Mesma fonte de [com.barberflow.app.HealthPanel]: captura o diagnóstico do banco e consulta
- * o [PowerManager] fora da thread principal, para que Instalação e Funcionamento nunca discordem.
+ * Lê apenas os contadores de `outbox`, a restrição de bateria e avisos de confirmação fora da
+ * thread principal, sem abrir transação de escrita nem contar `clients`/`appointments`.
  */
 internal suspend fun readInstallationHealth(context: Context, db: AppDatabase): InstallationHealth =
     withContext(Dispatchers.IO) {
         val settings = MessagingSettings(context)
-        val activation = ActivationRuntime.get(context).also { it.initialize() }
-        val safety = DiagnosticSafetySnapshot(
-            paused = settings.paused,
-            operationalConsent = settings.operationalEnabled,
-            testConsent = settings.testRepliesEnabled,
-            listenerConnected = settings.listenerConnected,
-            notificationPermission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName),
-            licenseAllowed = activation.view().automationAllowed,
-            androidApi = Build.VERSION.SDK_INT,
-            appVersionCode = BuildConfig.VERSION_CODE,
-        )
-        val report = DiagnosticReport.capture(db, safety)
+        val outbox = DiagnosticReport.captureOutboxCounts(db)
         val powerManager = context.getSystemService(PowerManager::class.java)
         val unrestrictedBattery = powerManager?.isIgnoringBatteryOptimizations(context.packageName)
         InstallationHealth(
-            outbox = report.outbox,
+            outbox = outbox,
             batteryRestricted = unrestrictedBattery?.not(),
             failed = false,
             dismissedConfirmations = settings.dismissedConfirmationWarnings.size,

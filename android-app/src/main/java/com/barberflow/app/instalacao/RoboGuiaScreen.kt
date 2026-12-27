@@ -121,6 +121,42 @@ internal suspend fun lerPausadoForaDaThreadPrincipal(read: () -> Boolean): Boole
  */
 internal suspend fun <T> lerForaDaThreadPrincipal(read: () -> T): T = withContext(Dispatchers.IO) { read() }
 
+internal data class RoboGuiaEstadoSnapshot(
+    val termoAceito: Boolean,
+    val notificacoesLiberadas: Boolean,
+    val servicoConectado: Boolean,
+    val pausado: Boolean,
+    val whatsappBusinessInstalado: Boolean,
+    val avisosLigados: Boolean,
+    val acaoAvisos: AlertsAction,
+)
+
+/**
+ * Lê todo o estado da tela (SharedPreferences, NotificationManager, PackageManager e listener)
+ * em uma única ida a [Dispatchers.IO], evitando Binder IPC na Main thread e preservando [CancellationException].
+ */
+internal suspend fun lerEstadoRoboGuia(
+    context: Context,
+    settings: MessagingSettings,
+): RoboGuiaEstadoSnapshot = withContext(Dispatchers.IO) {
+    val pausadoAgora = settings.paused
+    val avisosAgora = RobotAlerts.areAlertsEnabled(context)
+    val termoAgora = settings.operationalEnabled
+    val acaoAgora = currentAlertsAction(context, avisosAgora)
+    val notificacoesAgora = lerNotificacoesLiberadas(context)
+    val servicoAgora = settings.listenerConnected
+    val whatsappAgora = isWhatsAppBusinessInstalled(context)
+    RoboGuiaEstadoSnapshot(
+        termoAceito = termoAgora,
+        notificacoesLiberadas = notificacoesAgora,
+        servicoConectado = servicoAgora,
+        pausado = pausadoAgora,
+        whatsappBusinessInstalado = whatsappAgora,
+        avisosLigados = avisosAgora,
+        acaoAvisos = acaoAgora,
+    )
+}
+
 /**
  * Gancho mínimo para testes simularem falha inesperada ao ligar o robô antes de gravar `paused = false`.
  * Em produção é um no-op.
@@ -173,22 +209,20 @@ fun RoboGuiaScreen(
     var perguntandoAvisos by rememberSaveable { mutableStateOf(false) }
 
     val atualizarEstados: suspend () -> Unit = {
-        val pausadoAgora = lerPausadoForaDaThreadPrincipal { settings.paused }
-        val avisosAgora = RobotAlerts.areAlertsEnabled(context)
-        val (termoAgora, acaoAgora) = lerForaDaThreadPrincipal { settings.operationalEnabled to currentAlertsAction(context, avisosAgora) }
-        termoAceito = termoAgora
-        notificacoesLiberadas = lerNotificacoesLiberadas(context)
-        servicoConectado = settings.listenerConnected
-        pausado = pausadoAgora
-        whatsappBusinessInstalado = isWhatsAppBusinessInstalled(context)
-        avisosLigados = avisosAgora
-        acaoAvisos = acaoAgora
+        val snapshot = lerEstadoRoboGuia(context, settings)
+        termoAceito = snapshot.termoAceito
+        notificacoesLiberadas = snapshot.notificacoesLiberadas
+        servicoConectado = snapshot.servicoConectado
+        pausado = snapshot.pausado
+        whatsappBusinessInstalado = snapshot.whatsappBusinessInstalado
+        avisosLigados = snapshot.avisosLigados
+        acaoAvisos = snapshot.acaoAvisos
     }
 
-    DisposableEffect(lifecycleOwner, context) {
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                scope.launch { atualizarEstados() }
+                // repeatOnLifecycle(RESUMED) abaixo já executa atualizarEstados() imediatamente ao entrar em RESUMED.
                 perguntandoAvisos = false
             }
         }

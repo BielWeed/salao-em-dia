@@ -41,7 +41,14 @@ class CacaK3eTest {
             "o polling nao chama o getter de paused",
             Regex("""^\s*pausado = settings\.paused\s*$""", RegexOption.MULTILINE).containsMatchIn(screen),
         )
-        assertTrue("a atualizacao passa pelo leitor fora da thread principal", screen.contains("lerPausadoForaDaThreadPrincipal { settings.paused }"))
+        assertTrue(
+            "a atualizacao le paused dentro de withContext(Dispatchers.IO)",
+            screen.contains("internal suspend fun lerEstadoRoboGuia(") &&
+                screen.substringAfter("internal suspend fun lerEstadoRoboGuia(")
+                    .substringBefore("/**")
+                    .let { block -> block.contains("withContext(Dispatchers.IO)") && block.contains("val pausadoAgora = settings.paused") },
+        )
+        assertTrue("atualizarEstados delega para lerEstadoRoboGuia", screen.contains("lerEstadoRoboGuia(context, settings)"))
         assertFalse("a retomada nao atualiza os estados na thread principal", Regex("""ON_RESUME\)\s*\{\s*atualizarEstados\(\)""").containsMatchIn(screen))
     }
 }

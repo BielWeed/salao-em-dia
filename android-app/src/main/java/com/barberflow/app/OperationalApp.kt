@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.data.*
 import com.barberflow.app.agenda.NovoAgendamentoScreen
@@ -38,6 +39,7 @@ import com.barberflow.app.instalacao.EtapaInstalacao
 import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.instalacao.RoboGuiaScreen
 import com.barberflow.app.instalacao.rememberEtapasPendentes
+import com.barberflow.app.messaging.RobotWatchState
 import com.barberflow.app.screens.AgendaScreen
 import com.barberflow.app.screens.BarbeariaScreen
 import com.barberflow.app.screens.ClientesScreen
@@ -68,6 +70,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -104,6 +107,12 @@ internal const val ERASE_COMPLETE_MESSAGE =
 internal const val ERASE_PREFERENCES_CLEANUP_NOTICE =
     "Dados excluídos. A automação permanece pausada, mas não foi possível limpar suas preferências. Confira o consentimento em Instalação › Ligar o robô antes de reativar."
 internal const val CONVERSATIONS_RETRY_MIN_MS = 600L
+private val ONBOARDING_MESSAGING_KEYS = setOf(
+    "paused",
+    "operational",
+    "op_hourly_limit_paused",
+    "op_hourly_limit_resume_at",
+)
 
 internal fun exportBackupFailureMessage(error: Throwable): String = when (error) {
     is OutOfMemoryError -> EXPORT_OUT_OF_MEMORY_MESSAGE
@@ -216,14 +225,14 @@ internal fun OperationalApp(
     var dbReadFailed by remember(db, dataFlows) { mutableStateOf(false) }
     var dbRetry by remember(db, dataFlows) { mutableIntStateOf(0) }
     val onDbFailure: () -> Unit = { dbReadFailed = true }
-    val servicesOrNull: List<ServiceEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.services, onDbFailure) }.collectAsState(initial = null)
-    val professionalsOrNull: List<ProfessionalEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.professionals, onDbFailure) }.collectAsState(initial = null)
-    val professionalServicesOrNull: List<ProfessionalServiceEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.professionalServices, onDbFailure) }.collectAsState(initial = null)
-    val clientsOrNull: List<ClientEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.clients, onDbFailure) }.collectAsState(initial = null)
-    val appointmentsOrNull: List<AppointmentEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.appointments, onDbFailure) }.collectAsState(initial = null)
-    val workingHoursOrNull: List<WorkingHoursEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.workingHours, onDbFailure) }.collectAsState(initial = null)
-    val timeBlocksOrNull: List<TimeBlockEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.timeBlocks, onDbFailure) }.collectAsState(initial = null)
-    val messagingBindingsOrNull: List<MessagingBindingEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.messagingBindings, onDbFailure) }.collectAsState(initial = null)
+    val servicesOrNull: List<ServiceEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.services, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
+    val professionalsOrNull: List<ProfessionalEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.professionals, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
+    val professionalServicesOrNull: List<ProfessionalServiceEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.professionalServices, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
+    val clientsOrNull: List<ClientEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.clients, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
+    val appointmentsOrNull: List<AppointmentEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.appointments, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
+    val workingHoursOrNull: List<WorkingHoursEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.workingHours, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
+    val timeBlocksOrNull: List<TimeBlockEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.timeBlocks, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
+    val messagingBindingsOrNull: List<MessagingBindingEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.messagingBindings, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
     // Leitura OPCIONAL (só alimenta o cartão "Esperando atendimento"): se a tabela das conversas falhar, o cartão some e o
     // app segue, como a tela Instalação já faz. Não vira a tela cheia de "Não deu para abrir seus dados".
     // Só esta leitura falha em silêncio de propósito (não derruba o app), mas Clientes avisa: o cartão "Esperando o barbeiro" sumiria sem explicação.
@@ -246,13 +255,13 @@ internal fun OperationalApp(
             create = { dataFlows.conversations().onEach { conversationsFailed = false; retryAnswered = seq } },
             onFailure = { conversationsFailed = true; retryAnswered = seq },
         )
-    }.collectAsState(initial = null)
+    }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
     val botSettingsState: LoadedBotSettings by remember(dataFlows, dbRetry) {
         safeDatabaseFlow(
             create = { dataFlows.settings().map { LoadedBotSettings(loaded = true, settings = it) } },
             onFailure = onDbFailure,
         )
-    }.collectAsState(initial = LoadedBotSettings(loaded = false, settings = null))
+    }.collectAsStateWithLifecycle(initialValue = LoadedBotSettings(loaded = false, settings = null), minActiveState = Lifecycle.State.STARTED)
     val botSettings: BotSettingsEntity? = botSettingsState.settings
     val storeZoneLoaded = botSettingsState.loaded
     val onboardingPreferences = remember { context.getSharedPreferences("onboarding", android.content.Context.MODE_PRIVATE) }
@@ -572,22 +581,41 @@ internal fun OperationalApp(
             null
         }
     }
-    var onboardingStatusTick by remember { mutableIntStateOf(0) }
     // Quando o passo a passo está aberto, o próprio OnboardingPanel lê o estado e conclui; evita conclusão duplicada.
     if (!onboardingCompleted && !nav.showOnboarding && onboardingProgress?.localSchedulingReady == true) {
         val lifecycleOwner = LocalLifecycleOwner.current
-        DisposableEffect(context) {
+        val checkOnboardingSignal = remember { Channel<Unit>(Channel.CONFLATED) }
+        DisposableEffect(context, checkOnboardingSignal) {
             val appContext = context.applicationContext ?: context
             val messagingPrefs = appContext.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
-            val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-                scope.launch { onboardingStatusTick += 1 }
+            val watchPrefs = appContext.getSharedPreferences(RobotWatchState.FILE, Context.MODE_PRIVATE)
+            val messagingListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == null || key in ONBOARDING_MESSAGING_KEYS) {
+                    checkOnboardingSignal.trySend(Unit)
+                }
             }
-            messagingPrefs.registerOnSharedPreferenceChangeListener(listener)
-            onDispose { messagingPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+            val watchListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == null || key == RobotWatchState.KEY_LAST_CONNECTED) {
+                    checkOnboardingSignal.trySend(Unit)
+                }
+            }
+            messagingPrefs.registerOnSharedPreferenceChangeListener(messagingListener)
+            watchPrefs.registerOnSharedPreferenceChangeListener(watchListener)
+            onDispose {
+                messagingPrefs.unregisterOnSharedPreferenceChangeListener(messagingListener)
+                watchPrefs.unregisterOnSharedPreferenceChangeListener(watchListener)
+            }
         }
-        LaunchedEffect(context, lifecycleOwner, nav, onboardingProgress, onboardingStatusTick) {
+        // Trocar de tela interna (ex.: sair de Ativar o aparelho sem ON_RESUME) pede uma releitura sem reiniciar repeatOnLifecycle.
+        LaunchedEffect(nav.destination, checkOnboardingSignal) {
+            checkOnboardingSignal.trySend(Unit)
+        }
+        LaunchedEffect(context, lifecycleOwner, onboardingProgress, checkOnboardingSignal) {
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                checkOnboardingSignal.trySend(Unit)
                 while (!onboardingCompleted) {
+                    checkOnboardingSignal.receive()
+                    if (onboardingCompleted) break
                     val status = try {
                         readOnboardingRuntimeStatus(context)
                     } catch (cancelled: CancellationException) {
@@ -601,7 +629,6 @@ internal fun OperationalApp(
                         }
                         if (saved) onboardingCompleted = true
                     }
-                    delay(1500)
                 }
             }
         }
