@@ -24,6 +24,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -37,7 +40,23 @@ import kotlinx.coroutines.launch
 internal val FolhaSemVoltarProprio = ModalBottomSheetProperties(shouldDismissOnBackPress = false)
 
 /**
- * Impede o topo da folha de subir sob `statusBars` e `displayCutout` (edge-to-edge obrigatório no Android 15+).
+ * Garante ícones e pílula escuros nas barras do sistema sobre o fundo claro das folhas do app, mesmo quando o tema escuro do
+ * sistema está ativado. Na material3 1.3.1, `ModalBottomSheetDialogWrapper` aplica `!isSystemInDarkTheme()` ao abrir a janela
+ * da folha, deixando a barra de gestos e os ícones de status brancos sobre a folha branca.
+ */
+@Composable
+internal fun ForcarBarrasClarasDaFolha() {
+    val janela = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    SideEffect {
+        val controle = WindowCompat.getInsetsController(janela, janela.decorView)
+        controle.isAppearanceLightStatusBars = true
+        controle.isAppearanceLightNavigationBars = true
+    }
+}
+
+/**
+ * Impede o topo da folha de subir sob `statusBars` e `displayCutout` (edge-to-edge obrigatório no Android 15+) e mantém as barras
+ * do sistema em modo claro via [ForcarBarrasClarasDaFolha].
  * Vai no `modifier` externo de [androidx.compose.material3.ModalBottomSheet], e não em `contentWindowInsets`:
  * na material3 1.3.1, `BottomSheetDefaults.windowInsets` é só `safeDrawing.only(Bottom)` e `contentWindowInsets`
  * é aplicado dentro do `Surface` acima do `DragHandle`, abrindo um vão em branco mesmo em folha baixa.
@@ -45,6 +64,7 @@ internal val FolhaSemVoltarProprio = ModalBottomSheetProperties(shouldDismissOnB
  * a folha baixa permanece no mesmo `y` (`top + (H - top - h) = H - h`) e a folha alta para abaixo do recorte/barra.
  */
 internal fun Modifier.topoLivreDaFolha(): Modifier = composed {
+    ForcarBarrasClarasDaFolha()
     windowInsetsPadding(
         WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top),
     )
