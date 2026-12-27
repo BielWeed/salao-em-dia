@@ -514,7 +514,7 @@ internal fun launchActivationAttempt(
             ActivationUiAttemptState.clear(attemptId)
         }
     }
-    if (job.isCancelled && !enteredNonCancellable.get()) {
+    if (job.isCancelled && job.isCompleted && !enteredNonCancellable.get()) {
         ActivationUiAttemptState.clear(attemptId)
     }
     return job
