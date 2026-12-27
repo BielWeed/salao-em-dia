@@ -9,8 +9,8 @@ $Android = Join-Path $Root 'android-app'
 
 function Invoke-Gradle([string[]]$Arguments) {
   $wrapper = Join-Path $Root 'gradlew.bat'
-  if (Test-Path -LiteralPath $wrapper) { Push-Location $Root; try { & $wrapper --console=plain @Arguments } finally { Pop-Location } }
-  elseif (Get-Command gradle -ErrorAction SilentlyContinue) { Push-Location $Root; try { & gradle --console=plain @Arguments } finally { Pop-Location } }
+  if (Test-Path -LiteralPath $wrapper) { Push-Location -LiteralPath $Root; try { & $wrapper --console=plain @Arguments } finally { Pop-Location } }
+  elseif (Get-Command gradle -ErrorAction SilentlyContinue) { Push-Location -LiteralPath $Root; try { & gradle --console=plain @Arguments } finally { Pop-Location } }
   else { throw 'Gradle was not found. Install it or add the Gradle wrapper.' }
   if ($LASTEXITCODE -ne 0) { throw "Gradle failed with exit code $LASTEXITCODE" }
 }

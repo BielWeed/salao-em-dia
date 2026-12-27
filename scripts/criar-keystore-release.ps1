@@ -41,12 +41,28 @@ function Test-NtfsOrAclSupported([string]$PathToCheck) {
   }
 }
 
-function Set-OwnerOnlyAcl([string]$LiteralPath, [bool]$IsDirectory) {
+function New-OwnerOnlyFileSecurity {
   $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
   if (-not $currentSid) {
     throw 'Nao foi possivel identificar o SID do usuario atual para restringir a ACL.'
   }
+  $sec = New-Object System.Security.AccessControl.FileSecurity
+  $sec.SetAccessRuleProtection($true, $false)
+  $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+    $currentSid,
+    [Security.AccessControl.FileSystemRights]::FullControl,
+    [Security.AccessControl.AccessControlType]::Allow
+  )
+  $sec.SetAccessRule($rule)
+  return $sec
+}
+
+function Set-OwnerOnlyAcl([string]$LiteralPath, [bool]$IsDirectory) {
   if ($IsDirectory) {
+    $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    if (-not $currentSid) {
+      throw 'Nao foi possivel identificar o SID do usuario atual para restringir a ACL.'
+    }
     $sec = New-Object System.Security.AccessControl.DirectorySecurity
     $sec.SetAccessRuleProtection($true, $false)
     $inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
@@ -59,14 +75,7 @@ function Set-OwnerOnlyAcl([string]$LiteralPath, [bool]$IsDirectory) {
     )
     $sec.SetAccessRule($rule)
   } else {
-    $sec = New-Object System.Security.AccessControl.FileSecurity
-    $sec.SetAccessRuleProtection($true, $false)
-    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-      $currentSid,
-      [Security.AccessControl.FileSystemRights]::FullControl,
-      [Security.AccessControl.AccessControlType]::Allow
-    )
-    $sec.SetAccessRule($rule)
+    $sec = New-OwnerOnlyFileSecurity
   }
   Set-Acl -LiteralPath $LiteralPath -AclObject $sec
 }
@@ -74,11 +83,11 @@ function Set-OwnerOnlyAcl([string]$LiteralPath, [bool]$IsDirectory) {
 function Test-DirectoryAclOpen([string]$DirPath) {
   try {
     $acl = Get-Acl -LiteralPath $DirPath
-    $allowed = @('S-1-5-18', 'S-1-5-32-544')
+    $allowed = @('S-1-5-18', 'S-1-5-32-544', 'S-1-3-0')
     $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
     if ($currentSid) { $allowed += $currentSid.Value }
     $ownerSid = $acl.GetOwner([Security.Principal.SecurityIdentifier])
-    if ($ownerSid) { $allowed += $ownerSid.Value }
+    if ($ownerSid -and ($allowed -notcontains $ownerSid.Value)) { return $true }
     foreach ($rule in $acl.Access) {
       if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
       try {
@@ -89,6 +98,7 @@ function Test-DirectoryAclOpen([string]$DirPath) {
       if ($allowed -notcontains $sid) { return $true }
     }
   } catch {
+    Write-Warning "Nao foi possivel verificar as permissoes da pasta $DirPath : $($_.Exception.Message)"
     return $false
   }
   return $false
@@ -107,7 +117,8 @@ if ((Test-Path -LiteralPath $keystore) -or (Test-Path -LiteralPath $props)) {
   exit 1
 }
 
-if (Test-Path -LiteralPath $Pasta -PathType Container) {
+$pastaExistia = Test-Path -LiteralPath $Pasta -PathType Container
+if ($pastaExistia) {
   if (Test-DirectoryAclOpen $Pasta) {
     Write-Warning "A pasta $Pasta ja existia com permissoes abertas para outros usuarios. Os arquivos criados serao protegidos, mas revise as permissoes da pasta."
   }
@@ -126,24 +137,40 @@ $senha = New-Senha
 $env:SALAO_EM_DIA_KS_PASS = $senha
 $keystoreCriado = $false
 $propsCriado = $false
+$stageDir = $null
 try {
+  $keytoolTarget = $keystore
+  if ($pastaExistia) {
+    $stageDir = Join-Path $Pasta ('.tmp-ks-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $stageDir | Out-Null
+    if (Test-NtfsOrAclSupported $stageDir) {
+      Set-OwnerOnlyAcl -LiteralPath $stageDir -IsDirectory $true
+    }
+    $keytoolTarget = Join-Path $stageDir 'release.keystore'
+  }
+
   $ErrorActionPreference = 'Continue'
-  $saida = & $keytool -genkeypair -keystore $keystore -storetype PKCS12 -alias salaoemdia `
+  $saida = & $keytool -genkeypair -keystore $keytoolTarget -storetype PKCS12 -alias salaoemdia `
     -keyalg RSA -keysize 4096 -validity 10000 -dname 'CN=Salao em Dia, O=Salao em Dia, C=BR' `
     '-storepass:env' SALAO_EM_DIA_KS_PASS '-keypass:env' SALAO_EM_DIA_KS_PASS 2>&1
   $codigo = $LASTEXITCODE
   $ErrorActionPreference = 'Stop'
-  if ($codigo -ne 0 -or -not (Test-Path -LiteralPath $keystore)) {
+  if ($codigo -ne 0 -or -not (Test-Path -LiteralPath $keytoolTarget)) {
     Write-Host 'Nao consegui criar a chave. Detalhe do keytool:'
     $saida | ForEach-Object { Write-Host $_ }
-    if (Test-Path -LiteralPath $keystore) { Remove-Item -LiteralPath $keystore -Force }
+    if (-not $pastaExistia -and (Test-Path -LiteralPath $keytoolTarget)) {
+      Remove-Item -LiteralPath $keytoolTarget -Force
+    }
     exit 1
   }
-  $keystoreCriado = $true
 
-  if (Test-NtfsOrAclSupported $keystore) {
-    Set-OwnerOnlyAcl -LiteralPath $keystore -IsDirectory $false
+  if (Test-NtfsOrAclSupported $keytoolTarget) {
+    Set-OwnerOnlyAcl -LiteralPath $keytoolTarget -IsDirectory $false
   }
+  if ($pastaExistia) {
+    Move-Item -LiteralPath $keytoolTarget -Destination $keystore
+  }
+  $keystoreCriado = $true
 
   $linhas = @(
     'storeFile=release.keystore',
@@ -151,12 +178,34 @@ try {
     'keyAlias=salaoemdia',
     "keyPassword=$senha"
   )
-  [IO.File]::WriteAllText($props, '')
-  $propsCriado = $true
-  if (Test-NtfsOrAclSupported $props) {
-    Set-OwnerOnlyAcl -LiteralPath $props -IsDirectory $false
+  $conteudo = ($linhas -join [Environment]::NewLine) + [Environment]::NewLine
+  $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($conteudo)
+  $usarAclProps = Test-NtfsOrAclSupported $props
+  $fileSec = if ($usarAclProps) { New-OwnerOnlyFileSecurity } else { $null }
+  $hasSecCtor = $usarAclProps -and ($null -ne ([IO.FileStream].GetConstructor(@(
+    [string],
+    [IO.FileMode],
+    [Security.AccessControl.FileSystemRights],
+    [IO.FileShare],
+    [int],
+    [IO.FileOptions],
+    [Security.AccessControl.FileSecurity]
+  ))))
+  if ($hasSecCtor) {
+    $fs = New-Object IO.FileStream($props, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $fileSec)
+  } else {
+    $fs = New-Object IO.FileStream($props, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
   }
-  [IO.File]::WriteAllLines($props, $linhas, (New-Object Text.UTF8Encoding($false)))
+  $propsCriado = $true
+  try {
+    if ($usarAclProps -and -not $hasSecCtor) {
+      Set-Acl -LiteralPath $props -AclObject $fileSec
+    }
+    $fs.Write($bytes, 0, $bytes.Length)
+    $fs.Flush()
+  } finally {
+    $fs.Dispose()
+  }
 } catch {
   $ErrorActionPreference = 'Stop'
   if ($propsCriado -and (Test-Path -LiteralPath $props)) {
@@ -168,6 +217,9 @@ try {
   throw
 } finally {
   $ErrorActionPreference = 'Stop'
+  if ($stageDir -and (Test-Path -LiteralPath $stageDir)) {
+    Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
   Remove-Item Env:\SALAO_EM_DIA_KS_PASS -ErrorAction SilentlyContinue
   $senha = $null
 }
