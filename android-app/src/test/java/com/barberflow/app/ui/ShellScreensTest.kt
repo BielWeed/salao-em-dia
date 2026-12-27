@@ -18,7 +18,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
-import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
@@ -26,7 +25,7 @@ import org.robolectric.annotation.Config
  * certa. Sem interação (a primeira composição basta); toque, voltar e rotação estão em
  * [ShellAgendaEInstalacaoInteractionTest] e [ShellFluxosERotacaoInteractionTest].
  */
-@RunWith(RobolectricTestRunner::class)
+@RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34])
 class ShellScreensTest : ShellHarness() {
     @Test fun `each tab opens its own screen with the bottom bar and the Instalacao pill`() {
