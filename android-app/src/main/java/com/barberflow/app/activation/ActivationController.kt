@@ -826,14 +826,16 @@ class ActivationController internal constructor(
     private class Declared(val deviceId: UUID, val issuedAt: Instant)
 
     /** Lê (sem confiar) o aparelho e o `issuedAt` que o código diz ter; quem confere é o [LicenseVerifier]. */
-    private fun declaredClaims(token: String): Declared? = try {
-        val parts = token.split('.')
-        if (parts.size != 3) return null
-        val json = StrictManifestJson.parseObject(decodeStrictUtf8(Base64.getUrlDecoder().decode(parts[1])))
-        val deviceId = json["deviceId"] as? String ?: return null
-        val issuedAt = json["issuedAt"] as? String ?: return null
-        Declared(UUID.fromString(deviceId), Instant.parse(issuedAt))
-    } catch (_: Exception) {
-        null
+    private fun declaredClaims(token: String): Declared? {
+        return try {
+            val parts = token.split('.')
+            if (parts.size != 3) return null
+            val json = StrictManifestJson.parseObject(decodeStrictUtf8(Base64.getUrlDecoder().decode(parts[1])))
+            val deviceId = json["deviceId"] as? String ?: return null
+            val issuedAt = json["issuedAt"] as? String ?: return null
+            Declared(UUID.fromString(deviceId), Instant.parse(issuedAt))
+        } catch (_: Exception) {
+            null
+        }
     }
 }
