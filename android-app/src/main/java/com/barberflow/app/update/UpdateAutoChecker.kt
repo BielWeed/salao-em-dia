@@ -306,13 +306,15 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
     fun readLastBackgroundDiagnostic(): String? = prefs.getString(KEY_LAST_BACKGROUND_DIAGNOSTIC, null)
 
     fun writeLastBackgroundDiagnostic(diagnostic: String?) {
-        val editor = prefs.edit()
-        if (diagnostic == null) {
-            editor.remove(KEY_LAST_BACKGROUND_DIAGNOSTIC)
-        } else {
-            editor.putString(KEY_LAST_BACKGROUND_DIAGNOSTIC, diagnostic.take(MAX_DIAGNOSTIC_LENGTH))
+        synchronized(STORE_LOCK) {
+            val editor = prefs.edit()
+            if (diagnostic == null) {
+                editor.remove(KEY_LAST_BACKGROUND_DIAGNOSTIC)
+            } else {
+                editor.putString(KEY_LAST_BACKGROUND_DIAGNOSTIC, diagnostic.take(MAX_DIAGNOSTIC_LENGTH))
+            }
+            editor.commit()
         }
-        editor.commit()
     }
 
     companion object {

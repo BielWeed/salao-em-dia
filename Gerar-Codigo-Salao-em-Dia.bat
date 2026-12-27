@@ -24,6 +24,7 @@ rem ---- 1. Achar o Java: JAVA_HOME, depois o do Android Studio, depois o PATH -
 set "JAVA_EXE="
 if not defined JAVA_HOME goto :java_jbr
 set "JAVA_HOME=%JAVA_HOME:"=%"
+if not defined JAVA_HOME goto :java_jbr
 if exist "%JAVA_HOME%\bin\java.exe" set "JAVA_EXE=%JAVA_HOME%\bin\java.exe"
 if defined JAVA_EXE goto :java_ok
 
@@ -216,7 +217,7 @@ set "TOOL_EXIT=%ERRORLEVEL%"
 goto :run_done
 
 :run_with_client
-"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --cliente "%CLIENTE%" -- "%DEVICE_CODE%" > "%OUT_FILE%"
+"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --cliente="%CLIENTE%" -- "%DEVICE_CODE%" > "%OUT_FILE%"
 set "TOOL_EXIT=%ERRORLEVEL%"
 goto :run_done
 
@@ -229,7 +230,7 @@ set "TOOL_EXIT=%ERRORLEVEL%"
 goto :run_done
 
 :run_trial_with_client
-"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --teste --cliente "%CLIENTE%" -- "%DEVICE_CODE%" > "%OUT_FILE%"
+"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --teste --cliente="%CLIENTE%" -- "%DEVICE_CODE%" > "%OUT_FILE%"
 set "TOOL_EXIT=%ERRORLEVEL%"
 goto :run_done
 
@@ -292,7 +293,7 @@ set "TOOL_EXIT=%ERRORLEVEL%"
 goto :run_done
 
 :run_paid_with_client
-"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --meses "%MESES%" %DO_ZERO_FLAG% --cliente "%CLIENTE%" -- "%DEVICE_CODE%" > "%OUT_FILE%"
+"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --meses "%MESES%" %DO_ZERO_FLAG% --cliente="%CLIENTE%" -- "%DEVICE_CODE%" > "%OUT_FILE%"
 set "TOOL_EXIT=%ERRORLEVEL%"
 goto :run_done
 

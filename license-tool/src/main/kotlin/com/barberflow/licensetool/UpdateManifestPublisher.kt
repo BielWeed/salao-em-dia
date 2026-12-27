@@ -345,8 +345,8 @@ object UpdateManifestValidator {
         require(outer.keys == EXPECTED_OUTER_KEYS) {
             "Envelope do manifesto deve conter exatamente 'payload' e 'signature'."
         }
-        val payloadBytes = Base64.getDecoder().decode(outer.strictString("payload"))
-        val signatureBytes = Base64.getDecoder().decode(outer.strictString("signature"))
+        val payloadBytes = decodeBase64Strict(outer.strictString("payload"), "payload", "manifesto")
+        val signatureBytes = decodeBase64Strict(outer.strictString("signature"), "signature", "manifesto")
         require(payloadBytes.size in 1..MAX_PAYLOAD_BYTES && signatureBytes.size in MIN_SIGNATURE_BYTES..MAX_SIGNATURE_BYTES) {
             "Tamanho de payload ou assinatura inválido."
         }
@@ -415,14 +415,20 @@ object UpdateManifestValidator {
         require(outer.keys == EXPECTED_OUTER_KEYS) {
             "Envelope do $titleLabel deve conter exatamente 'payload' e 'signature'."
         }
-        val payloadBytes = Base64.getDecoder().decode(outer.strictString("payload"))
-        val signatureBytes = Base64.getDecoder().decode(outer.strictString("signature"))
+        val payloadBytes = decodeBase64Strict(outer.strictString("payload"), "payload", titleLabel)
+        val signatureBytes = decodeBase64Strict(outer.strictString("signature"), "signature", titleLabel)
         require(payloadBytes.size in 1..MAX_PAYLOAD_BYTES && signatureBytes.size in MIN_SIGNATURE_BYTES..MAX_SIGNATURE_BYTES) {
             "Tamanho de payload ou assinatura inválido no $titleLabel."
         }
         require(verifySignatureBytes(payloadBytes, signatureBytes, publicKey)) {
             "Assinatura ECDSA do $titleLabel não confere com a chave pública."
         }
+    }
+
+    private fun decodeBase64Strict(value: String, field: String, label: String): ByteArray = try {
+        Base64.getDecoder().decode(value)
+    } catch (_: IllegalArgumentException) {
+        throw IllegalArgumentException("Campo '$field' em Base64 inválido no $label.")
     }
 
     private fun verifySignatureBytes(
@@ -471,7 +477,7 @@ object UpdateManifestValidator {
         require(outer.keys == EXPECTED_OUTER_KEYS) {
             "$titleLabel não está no formato esperado ('payload' e 'signature')."
         }
-        val payloadBytes = Base64.getDecoder().decode(outer.strictString("payload"))
+        val payloadBytes = decodeBase64Strict(outer.strictString("payload"), "payload", lowerLabel)
         require(payloadBytes.size in 1..MAX_PAYLOAD_BYTES) {
             "Payload do $lowerLabel inválido."
         }
