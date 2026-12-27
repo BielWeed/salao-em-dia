@@ -1,6 +1,6 @@
 # FAQ e solução de problemas
 
-**Estado atual:** versão de desenvolvimento. Agenda, simulador, restauração, configuração, métricas e ativação são locais: o produto é de venda única, sem servidor e sem conta. A integração operacional de WhatsApp exige a ativação do aparelho por código e tem implementação e testes locais; ainda faltam validações físicas. O teste técnico de resposta permanece separado.
+**Estado atual:** versão de desenvolvimento. Agenda, restauração, configuração, métricas e ativação são locais: o produto é de venda única, sem servidor e sem conta. A integração operacional de WhatsApp exige a ativação do aparelho por código e tem implementação e testes locais; ainda faltam validações físicas. O teste técnico de resposta (`TestReplyProcessor`) é apenas interno/para testes automatizados, sem controle na interface.
 
 ## O celular disse que o app não é seguro. É vírus?
 
@@ -58,7 +58,7 @@ Sem ativação válida (código ausente, vencido, ilegível, de outro aparelho o
 
 ## Posso trocar de aparelho?
 
-O código de ativação não passa de um aparelho para outro. No aparelho novo, abra Instalação › Ativação, copie o código do aparelho e mande para quem vendeu o Salão em Dia, que gera um código novo. O backup transfere catálogo e agenda separadamente e não transfere a ativação; conversas antigas não são reativadas. Limites de restauração: formatos 2–17, até 25 MB e 60 mil registros.
+O código de ativação não passa de um aparelho para outro. No aparelho novo, abra Instalação › Ativação, copie o código do aparelho e mande para quem vendeu o Salão em Dia, que gera um código novo. O backup transfere catálogo e agenda separadamente e não transfere a ativação; conversas antigas não são reativadas. Limites de restauração: formatos 2–18, até 25 MB e 60 mil registros.
 
 O código do aparelho muda depois de restaurar o celular de fábrica e também quando o app é instalado com outra assinatura (por exemplo, trocar a versão de teste pela versão de venda). Reinstalar o mesmo app no mesmo celular mantém o código, e o código de ativação guardado volta a valer. Instale no perfil principal do celular, fora de Apps Duplos ou Segundo Espaço.
 

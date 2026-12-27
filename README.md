@@ -90,7 +90,7 @@ No server URLs, backend secrets, or payment credentials are used by this project
 
 - Salão em Dia responds only through user-consented Android notification access; it does not send campaigns or spam.
 - `RemoteInput` is the primary reply path. Accessibility is not a fallback hidden from users and must remain isolated and optional if ever introduced.
-- Local diagnostics redact phone numbers, message content, and tokens.
+- Local diagnostics redact phone numbers, message content, and access keys.
 - Scheduling, services, professionals, availability, customers, and conversation state remain usable offline.
 - Consult [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/DEFINITION_OF_DONE.md`](docs/DEFINITION_OF_DONE.md), and [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md) before declaring a release ready.
 

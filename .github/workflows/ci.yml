@@ -48,6 +48,8 @@ jobs:
           # O pacote padrão 'tools' não existe mais no sdkmanager (falha com exit 1).
           packages: 'platform-tools'
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Baixar as imagens do Robolectric (com repeticao)
         run: bash scripts/robolectric-ci.sh
       - name: Make scripts executable
@@ -65,6 +67,8 @@ jobs:
           trap 'kill "$MEM_PID" 2>/dev/null || true' EXIT
           ./gradlew --console=plain -Pkotlin.daemon.jvmargs="-Xmx4g" :android-app:compileDebugUnitTestKotlin
           ./gradlew --stop
+          pkill -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
+          sleep 1
           TEST_SOMENTE=android ./scripts/test.sh
       - name: Upload test reports
         if: always()
@@ -104,6 +108,8 @@ jobs:
           # O pacote padrão 'tools' não existe mais no sdkmanager (falha com exit 1).
           packages: 'platform-tools'
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Baixar as imagens do Robolectric (com repeticao)
         run: bash scripts/robolectric-ci.sh
       - name: Make scripts executable
@@ -121,6 +127,8 @@ jobs:
           trap 'kill "$MEM_PID" 2>/dev/null || true' EXIT
           ./gradlew --console=plain -Pkotlin.daemon.jvmargs="-Xmx4g" :android-app:compileDebugUnitTestKotlin
           ./gradlew --stop
+          pkill -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
+          sleep 1
           TEST_SOMENTE=android ./scripts/test.sh
       - name: Upload test reports
         if: always()
@@ -204,6 +212,8 @@ jobs:
           # O pacote padrão 'tools' não existe mais no sdkmanager (falha com exit 1).
           packages: 'platform-tools'
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Make scripts executable
         run: |
           chmod +x scripts/*.sh
@@ -254,6 +264,8 @@ jobs:
         with:
           packages: 'platform-tools'
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Baixar as imagens do Robolectric (com repeticao)
         run: bash scripts/robolectric-ci.sh
       - name: Resolver os plugins do Gradle (com repeticao)
@@ -276,6 +288,8 @@ jobs:
               --tests 'com.barberflow.app.ui.BateriaScreenTest' \
             :android-app:lintDebug :android-app:assembleDebug
           ./gradlew --stop
+          pkill -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
+          sleep 1
           ./gradlew --no-daemon --console=plain -Pdistribuicao=play --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
             :android-app:lintVitalRelease
       - name: Play merged manifest has no forbidden permission or component

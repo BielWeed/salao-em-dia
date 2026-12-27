@@ -43,8 +43,8 @@ O Barber Flow original continua intacto na pasta dele. Nada feito aqui deve volt
   gera senha aleatória de 32 bytes, restringe a ACL ao dono, usa pasta temporária `.tmp-ks-*` quando
   o diretório já existe e grava `keystore.properties` via `FileStream` atômico.
 - **Repositório no GitHub e canal de atualização:** `BielWeed/salao-em-dia`, o remoto `origin`
-  desta cópia e a branch `canal-atualizacao` (com o `manifest.json`) já existem. A versão no ar em
-  `canal-atualizacao` é `0.5.71` (`versionCode = 77`), enquanto o código atual está em `0.5.92` /
-  `versionCode = 96`. Nunca empurrar para o repositório do Barber Flow.
+  desta cópia e a branch `canal-atualizacao` (com o `manifest.json`) já existem. A versão atual do
+  app é definida por `versionCode`/`versionName` em `android-app/build.gradle.kts`. Nunca empurrar
+  para o repositório do Barber Flow.
 - **Validar o robô no WhatsApp real (pendente):** testar o funcionamento operacional completo no
   WhatsApp Business em aparelho físico.
