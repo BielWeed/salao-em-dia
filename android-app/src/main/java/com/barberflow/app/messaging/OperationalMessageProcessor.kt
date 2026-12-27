@@ -1161,13 +1161,13 @@ class OperationalMessageProcessor(
                 // ligados ao horário cancelado ("Essa ação já foi concluída", lista de horários, limite de 2);
                 // cancelar evita informação falsa e impede que a linha fique presa em PENDING.
                 suspend fun cancelFollowingPrompts(fromIndex: Int) {
-                    for (j in (fromIndex + 1) until outcome.items.size) {
+                    val promptIndices = ((fromIndex + 1) until outcome.items.size).filter { j ->
                         val next = outcome.items[j]
-                        if (!next.isConfirmation && !next.isNotice) {
-                            db.dao().cancelOutboxById(next.outboxId)
-                            cancelledPromptIndices += j
-                        }
+                        !next.isConfirmation && !next.isNotice
                     }
+                    if (promptIndices.isEmpty()) return
+                    cancelPromptOutboxIds(promptIndices.map { outcome.items[it].outboxId })
+                    cancelledPromptIndices += promptIndices
                 }
                 for ((index, item) in outcome.items.withIndex()) {
                     if (index in cancelledPromptIndices) continue
@@ -1275,15 +1275,19 @@ class OperationalMessageProcessor(
                             if (item.isConfirmation) {
                                 if (currentState == "FAILED" || currentState == "UNCERTAIN") {
                                     // O lote para aqui: a confirmação seguinte que ficasse PENDING não sairia nunca nem avisaria.
-                                    val unsent = mutableListOf<String>()
-                                    for (j in (index + 1) until outcome.items.size) {
-                                        unsent += cancelItem(outcome.items[j])
-                                    }
-                                    // Só FAILED avisa "não foi enviada": em UNCERTAIN o envio pode ter saído e outbox.uncertain
-                                    // já exibe o alerta dedicado de conferência nas telas Funcionamento e Saúde do sistema.
-                                    if (currentState == "FAILED") {
-                                        unsent += item.confirmationIds.ifEmpty { listOf(item.outboxId) }
-                                            .filter { db.dao().outboxMessage(it)?.state == "FAILED" }
+                                    val unsent = db.withTransaction {
+                                        val collected = mutableListOf<String>()
+                                        for (j in (index + 1) until outcome.items.size) {
+                                            collected += cancelItem(outcome.items[j])
+                                        }
+                                        // Só FAILED avisa "não foi enviada": em UNCERTAIN o envio pode ter saído e outbox.uncertain
+                                        // já exibe o alerta dedicado de conferência nas telas Funcionamento e Saúde do sistema.
+                                        if (currentState == "FAILED") {
+                                            val dao = db.dao()
+                                            collected += item.confirmationIds.ifEmpty { listOf(item.outboxId) }
+                                                .filter { dao.outboxMessage(it)?.state == "FAILED" }
+                                        }
+                                        collected
                                     }
                                     val unwarned = unsent.filter { settings?.isConfirmationWarningRecorded(it) != true }
                                     if (unwarned.isNotEmpty()) {
@@ -1303,7 +1307,7 @@ class OperationalMessageProcessor(
                                     // O despachante cancelou a linha ao reivindicar o envio (a cota do minuto da conversa ou a da hora
                                     // estourou DENTRO do despacho, depois de o portão ver "pronto"): a confirmação do horário gravado morre,
                                     // e as seguintes do lote também não saem.
-                                    for (j in (index + 1) until outcome.items.size) cancelItem(outcome.items[j])
+                                    cancelItemsInTransaction(outcome.items, index + 1)
                                     warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
                                 }
                             }
@@ -1347,32 +1351,35 @@ class OperationalMessageProcessor(
                                 val currentState = db.dao().outboxMessage(item.outboxId)?.state
                                 when (currentState) {
                                     "FAILED", "UNCERTAIN" -> {
-                                        val unsent = mutableListOf<String>()
-                                        for (j in (index + 1) until outcome.items.size) {
-                                            unsent += cancelItem(outcome.items[j])
-                                        }
-                                        val alreadyInUnsent = unsent.toSet()
-                                        for (j in (index + 1) until outcome.items.size) {
-                                            val next = outcome.items[j]
-                                            if (!next.isConfirmation) continue
-                                            for (id in next.confirmationIds.ifEmpty { listOf(next.outboxId) }) {
-                                                if (id in alreadyInUnsent) continue
-                                                val row = db.dao().outboxMessage(id)
-                                                if (row != null && row.state == "CANCELLED" &&
-                                                    settings?.isConfirmationWarningRecorded(id) != true &&
-                                                    bookedSlotStillOnAgenda(row.deduplicationKey, bookedSlots[id])
-                                                ) {
-                                                    unsent += id
+                                        val unsent = db.withTransaction {
+                                            val dao = db.dao()
+                                            val collected = mutableListOf<String>()
+                                            for (j in (index + 1) until outcome.items.size) {
+                                                collected += cancelItem(outcome.items[j])
+                                            }
+                                            val alreadyInUnsent = collected.toSet()
+                                            for (j in (index + 1) until outcome.items.size) {
+                                                val next = outcome.items[j]
+                                                if (!next.isConfirmation) continue
+                                                for (id in next.confirmationIds.ifEmpty { listOf(next.outboxId) }) {
+                                                    if (id in alreadyInUnsent) continue
+                                                    val row = dao.outboxMessage(id)
+                                                    if (row != null && row.state == "CANCELLED" &&
+                                                        bookedSlotStillOnAgenda(row.deduplicationKey, bookedSlots[id])
+                                                    ) {
+                                                        collected += id
+                                                    }
                                                 }
                                             }
-                                        }
-                                        if (currentState == "FAILED") {
-                                            unsent += item.confirmationIds.ifEmpty { listOf(item.outboxId) }
-                                                .filter { id ->
-                                                    val r = db.dao().outboxMessage(id)
-                                                    r != null && r.state == "FAILED" &&
-                                                        bookedSlotStillOnAgenda(r.deduplicationKey, bookedSlots[id])
-                                                }
+                                            if (currentState == "FAILED") {
+                                                collected += item.confirmationIds.ifEmpty { listOf(item.outboxId) }
+                                                    .filter { id ->
+                                                        val r = dao.outboxMessage(id)
+                                                        r != null && r.state == "FAILED" &&
+                                                            bookedSlotStillOnAgenda(r.deduplicationKey, bookedSlots[id])
+                                                    }
+                                            }
+                                            collected
                                         }
                                         val unwarned = unsent.distinct().filter { settings?.isConfirmationWarningRecorded(it) != true }
                                         if (unwarned.isNotEmpty()) {
@@ -1383,7 +1390,7 @@ class OperationalMessageProcessor(
                                         if (confirmationDroppedByBookingChange(item, bookedSlots)) {
                                             cancelFollowingPrompts(index)
                                         } else {
-                                            for (j in (index + 1) until outcome.items.size) cancelItem(outcome.items[j])
+                                            cancelItemsInTransaction(outcome.items, index + 1)
                                         }
                                         warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
                                     }
@@ -1619,14 +1626,36 @@ class OperationalMessageProcessor(
         return cancelledConfirmations
     }
 
+    /** Cancela em transação única uma faixa de itens; devolve os IDs de confirmação que de fato estavam PENDING. */
+    private suspend fun cancelItemsInTransaction(items: List<DispatchItem>, fromIndex: Int): List<String> =
+        if (fromIndex >= items.size) {
+            emptyList()
+        } else {
+            db.withTransaction {
+                val unsent = mutableListOf<String>()
+                for (j in fromIndex until items.size) unsent += cancelItem(items[j])
+                unsent
+            }
+        }
+
+    /** Cancela em transação única os prompts seguintes ainda pendentes. */
+    internal suspend fun cancelPromptOutboxIds(outboxIds: List<String>) {
+        if (outboxIds.isEmpty()) return
+        db.withTransaction {
+            val dao = db.dao()
+            for (id in outboxIds) {
+                dao.cancelOutboxById(id)
+            }
+        }
+    }
+
     /**
      * O portão de envio recusou (pausa da dona, robô desligado, vínculo mudado) depois de a transação já ter gravado o horário na
      * agenda: o que ainda estava PENDING não sai mais, e a dona é avisada, uma vez por confirmação, de que o cliente não a recebeu.
      */
     private suspend fun cancelRemainingItems(items: List<DispatchItem>, fromIndex: Int, clientId: String) {
         withContext(NonCancellable) {
-            val unsent = mutableListOf<String>()
-            for (j in fromIndex until items.size) unsent += cancelItem(items[j])
+            val unsent = cancelItemsInTransaction(items, fromIndex)
             val unwarned = unsent.filter { settings?.isConfirmationWarningRecorded(it) != true }
             if (unwarned.isNotEmpty()) recordUnsentConfirmationWarning(clientId, unwarned)
         }
@@ -1883,15 +1912,18 @@ class OperationalMessageProcessor(
         fromIndex: Int,
     ) {
         withContext(NonCancellable) {
-            val dao = db.dao()
-            val cancelledIds = items.drop(fromIndex)
+            val candidateIds = items.drop(fromIndex)
                 .filter { it.isConfirmation }
                 .flatMap { item -> item.confirmationIds.ifEmpty { listOf(item.outboxId) } }
                 .distinct()
-                .filter { id ->
+            if (candidateIds.isEmpty()) return@withContext
+            val cancelledIds = db.withTransaction {
+                val dao = db.dao()
+                candidateIds.filter { id ->
                     val row = dao.outboxMessage(id)
                     row != null && row.state == "PENDING" && dao.cancelOutboxById(id) == 1
                 }
+            }
             if (cancelledIds.isEmpty()) return@withContext
             val unwarnedIds = cancelledIds.filter { settings?.isConfirmationWarningRecorded(it) != true }
             if (unwarnedIds.isEmpty()) return@withContext
