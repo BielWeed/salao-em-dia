@@ -360,4 +360,72 @@ class LargeFontNarrowScreenDefectsTest : ShellHarness() {
             agendaNowEpochMs = System::currentTimeMillis
         }
     }
+
+    @Test
+    fun `L6 Hoje last upcoming card scrolls above two-line FAB at fontScale 2f on 320dp`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 2, 3)
+        val fakeNow = LocalDateTime.of(monday, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        fun startAt(hour: Int) = LocalDateTime.of(monday, LocalTime.of(hour, 0)).atZone(zone).toInstant().toEpochMilli()
+        hojeNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+                listOf("Ana Paula", "Bruno Silva", "Carlos Dias", "Último Cliente").forEachIndexed { index, name ->
+                    val clientId = "c${index + 1}"
+                    val start = startAt(10 + index)
+                    db.dao().saveClient(ClientEntity(clientId, name, "3499123456$index"))
+                    db.dao().insertAppointment(
+                        AppointmentEntity("a${index + 1}", clientId, "p1", "s1", start, start + 30 * 60_000L, "CONFIRMED"),
+                    )
+                }
+            }
+
+            ShellTestActivity.fontScale = 2f
+            val activity = launch(AppNavigationState())
+            activity.scrollUntilVisible("Último Cliente")
+
+            repeat(25) {
+                val scrollable = activity.findVerticalScrollable() ?: return@repeat
+                val axis = scrollable.config[SemanticsProperties.VerticalScrollAxisRange]
+                val remaining = axis.maxValue() - axis.value()
+                if (remaining <= 1f) return@repeat
+                val ok = scrollable.config[SemanticsActions.ScrollBy].action?.invoke(0f, minOf(300f, remaining)) == true
+                if (!ok) return@repeat
+                repeat(3) { settle() }
+            }
+
+            val root = roots(activity).first()
+            val lastCard = root.walk().firstOrNull { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Último Cliente" } }
+            } ?: error("último card de agendamento não encontrado; textos: ${texts(activity)}")
+            val fab = root.walk().firstOrNull { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Novo agendamento" } }
+            } ?: error("FAB Novo agendamento não encontrado; textos: ${texts(activity)}")
+
+            val cardBounds = lastCard.boundsInRoot
+            val fabBounds = fab.boundsInRoot
+            assertTrue("último card precisa ficar visível; bounds=$cardBounds", cardBounds.height > 0f)
+            assertTrue(
+                "último card ($cardBounds) não pode ficar sob o FAB ($fabBounds)",
+                cardBounds.bottom <= fabBounds.top + 0.5f,
+            )
+
+            // Em 320dp @ 2.0x no modo LEGACY o texto do FAB não quebra para medir 2 linhas reais (~88dp + 16dp = 104dp);
+            // conferir a folga inferior do LazyColumn garante que contentPadding bottom foi elevado acima de 96dp.
+            val listBounds = activity.findVerticalScrollable()!!.boundsInRoot
+            val density = activity.resources.displayMetrics.density
+            val bottomClearanceDp = (listBounds.bottom - cardBounds.bottom) / density
+            assertTrue(
+                "folga inferior do LazyColumn (${bottomClearanceDp}dp) precisa comportar FAB de 2 linhas em 320dp @ 2.0x (list=$listBounds, card=$cardBounds)",
+                bottomClearanceDp >= 120f,
+            )
+        } finally {
+            hojeNowEpochMs = System::currentTimeMillis
+        }
+    }
 }

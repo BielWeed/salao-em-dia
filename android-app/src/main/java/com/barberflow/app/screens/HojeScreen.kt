@@ -179,12 +179,13 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         }
     }
     val listState = rememberLazyListState()
+    val listBottomPadding = if (LocalDensity.current.fontScale >= 1.5f) 128.dp else 96.dp
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             state = listState,
-            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 96.dp),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = listBottomPadding),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(key = "header") {
@@ -1214,7 +1215,7 @@ private fun UpcomingAppointmentCard(
             contentAlignment = Alignment.CenterStart,
         ) {
             val cardWidth = maxWidth
-            val stackTrailing = cardWidth.value / fontScale.coerceAtLeast(1f) < 210f
+            val stackTrailing = cardWidth.value / fontScale.coerceAtLeast(1f) < 260f
             val timeMaxWidth = (cardWidth * 0.35f).coerceAtLeast(52.dp)
             val trailingMaxWidth = (cardWidth * 0.35f).coerceAtLeast(64.dp)
 

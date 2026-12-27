@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.data.AppDatabase
@@ -655,5 +656,134 @@ class BarbeariaSheetBusyDismissTest {
 
         releaseCheck.complete(Unit)
         activity.shows("Desativar profissional?", expectedDialogMsg, "Desativar", "Cancelar")
+    }
+
+    @Test
+    fun `ProfessionalDetailView blocks header and system back while busy saving name or services inside AppShell`() {
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L, active = true))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
+        }
+        val data = sampleData()
+        var busy by mutableStateOf(false)
+        var nav by mutableStateOf(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        var releaseSave = CompletableDeferred<Unit>()
+
+        val activity = launch {
+            val scope = rememberCoroutineScope()
+            val runExecute = remember(scope) {
+                operationalExecute(
+                    scope = scope,
+                    onBusyChange = { busy = it },
+                    onFeedback = { _, _ -> },
+                )
+            }
+            AppShell(
+                state = nav,
+                onStateChange = { nav = it },
+                backBlocked = isBackBlocked(busy, nav.destination),
+            ) {
+                when (nav.destination) {
+                    Destination.Tab(MainTab.BARBEARIA) -> BarbeariaScreen(
+                        db = db,
+                        data = data,
+                        host = ScreenHost(
+                            busy = busy,
+                            execute = { block ->
+                                val gate = releaseSave
+                                runExecute {
+                                    gate.await()
+                                    block()
+                                }
+                            },
+                            navigate = {},
+                            onOpenAppointment = {},
+                        ),
+                    )
+                    else -> Text("Aba Hoje stub")
+                }
+            }
+        }
+
+        fun findBackButton(): SemanticsNode =
+            roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == "Voltar" }
+            } ?: error("esperava botão Voltar no cabeçalho do profissional")
+
+        activity.shows("Equipe", "Rafael")
+        activity.click("Rafael")
+        activity.shows("Nome do profissional", "Salvar nome", "Salvar serviços")
+
+        // 1) Salvando nome: Voltar do cabeçalho fica desabilitado e BackHandler absorve o voltar do sistema.
+        val nameField = roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.SetText)
+        } ?: error("esperava campo Nome do profissional")
+        nameField.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("Rafael Lima"))
+        settle()
+        activity.click("Salvar nome")
+        awaitCondition("esperava host.busy = true ao salvar nome") { busy }
+
+        val backWhileSavingName = findBackButton()
+        assertTrue(
+            "botão Voltar precisa ficar desabilitado enquanto host.busy ao salvar nome",
+            backWhileSavingName.config.contains(SemanticsProperties.Disabled),
+        )
+        backWhileSavingName.config[SemanticsActions.OnClick].action?.invoke()
+        settle()
+        assertEquals(Destination.Tab(MainTab.BARBEARIA), nav.destination)
+        activity.shows("Salvar nome")
+        activity.doesNotShow("Descartar alterações?", "Aba Hoje stub")
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        assertEquals(Destination.Tab(MainTab.BARBEARIA), nav.destination)
+        activity.shows("Salvar nome")
+        activity.doesNotShow("Descartar alterações?", "Aba Hoje stub")
+
+        val nameGate = releaseSave
+        releaseSave = CompletableDeferred()
+        nameGate.complete(Unit)
+        awaitCondition("esperava host.busy = false após salvar nome") { !busy }
+        assertFalse(
+            "botão Voltar precisa reabilitar após salvar nome",
+            findBackButton().config.contains(SemanticsProperties.Disabled),
+        )
+
+        // 2) Salvando serviços (com alteração pendente): Voltar e BackHandler também ficam bloqueados até terminar.
+        activity.click("Corte")
+        activity.click("Salvar serviços")
+        awaitCondition("esperava host.busy = true ao salvar serviços") { busy }
+
+        val backWhileSavingServices = findBackButton()
+        assertTrue(
+            "botão Voltar precisa ficar desabilitado enquanto host.busy ao salvar serviços",
+            backWhileSavingServices.config.contains(SemanticsProperties.Disabled),
+        )
+        backWhileSavingServices.config[SemanticsActions.OnClick].action?.invoke()
+        settle()
+        assertEquals(Destination.Tab(MainTab.BARBEARIA), nav.destination)
+        activity.shows("Salvar serviços")
+        activity.doesNotShow("Descartar alterações?", "Aba Hoje stub")
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        assertEquals(Destination.Tab(MainTab.BARBEARIA), nav.destination)
+        activity.shows("Salvar serviços")
+        activity.doesNotShow("Descartar alterações?", "Aba Hoje stub")
+
+        releaseSave.complete(Unit)
+        awaitCondition("esperava host.busy = false após salvar serviços") { !busy }
+        assertFalse(
+            "botão Voltar precisa reabilitar após salvar serviços",
+            findBackButton().config.contains(SemanticsProperties.Disabled),
+        )
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        awaitCondition("voltar deve fechar detalhe do profissional quando livre") {
+            texts(activity).any { it == "Equipe" }
+        }
+        activity.shows("Equipe")
+        activity.doesNotShow("Salvar nome", "Aba Hoje stub")
     }
 }
