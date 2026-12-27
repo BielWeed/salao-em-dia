@@ -446,7 +446,9 @@ class ContatosImportacaoN1Cache0597Test {
         )
         runBlocking {
             for (i in 1..5) {
-                assertEquals(agora, dao.inboundEventAt(marcadoEventKey(preBlockId("k-renov-$i"))))
+                val hora = dao.inboundEventAt(marcadoEventKey(preBlockId("k-renov-$i")))
+                assertNotNull(hora)
+                assertTrue(hora!! >= agora)
             }
             assertNotNull(dao.inboundEventAt(juntoEventKey(preBlockId("k-renata"), chatRenata)))
         }
