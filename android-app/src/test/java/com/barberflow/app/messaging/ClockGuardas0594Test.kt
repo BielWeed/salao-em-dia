@@ -56,16 +56,18 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], shadows = [OperationalPendingIntentShadow::class])
 class ClockGuardas0594Test {
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val app: Application get() = context as Application
     private val notifications: NotificationManager get() = context.getSystemService(NotificationManager::class.java)
     private val chat = "wa:" + "a".repeat(64)
+    private val originalListenerBackground = WhatsAppNotificationService.background
     private lateinit var db: AppDatabase
 
     @Before
     fun setUp() {
+        WhatsAppNotificationService.background = { it.run() }
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
             it.openHelper.writableDatabase
         }
@@ -77,6 +79,7 @@ class ClockGuardas0594Test {
 
     @After
     fun tearDown() {
+        WhatsAppNotificationService.background = originalListenerBackground
         BarberRequestThrottle(context).clear()
         notifications.cancelAll()
         db.close()
@@ -543,7 +546,12 @@ class ClockGuardas0594Test {
             val self = Person.Builder().setName("Loja").setKey("self").build()
             val peer = Person.Builder().setName("Rafael Mendes").setKey("peer-$tag").build()
             val actionName = "local.test.reply.$tag"
-            val pending = PendingIntent.getBroadcast(context, requestCode, Intent(actionName), PendingIntent.FLAG_UPDATE_CURRENT)
+            val pending = PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                Intent(actionName).setPackage("com.whatsapp.w4b"),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+            )
             shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
             val replyAction = Notification.Action.Builder(null, "Responder", pending)
                 .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
