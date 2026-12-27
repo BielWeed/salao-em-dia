@@ -44,11 +44,35 @@ internal data class ContatoCelular(
 )
 
 /**
+ * Remove marcas invisíveis de controle/formatação bidi (incluindo `\u200B`-`\u200F`, `\u202A`-`\u202E`,
+ * `\u2060`, `\u2066`-`\u2069`, `\uFEFF`, além das demais marcas de [marcaInvisivel]) e espaços nas pontas.
+ */
+private fun limparNumeroDeMarcasInvisiveis(raw: String?): String {
+    if (raw.isNullOrEmpty()) return ""
+    var primeiroInvisivel = -1
+    for (i in raw.indices) {
+        val c = raw[i]
+        if (marcaInvisivel(c) || c == '\u200D') {
+            primeiroInvisivel = i
+            break
+        }
+    }
+    if (primeiroInvisivel < 0) return raw.trim()
+    val sb = StringBuilder(raw.length)
+    sb.append(raw, 0, primeiroInvisivel)
+    for (i in primeiroInvisivel + 1 until raw.length) {
+        val c = raw[i]
+        if (!marcaInvisivel(c) && c != '\u200D') sb.append(c)
+    }
+    return sb.toString().trim()
+}
+
+/**
  * O número no formato internacional que o celular calcula (`NORMALIZED_NUMBER`), só quando dá para confiar: começa com "+" e
  * tem dígitos de um telefone. Serve apenas para COMPARAR: nunca é gravado nos contatos nem vira o telefone do cliente por si.
  */
 internal fun numeroNormalizadoConfiavel(bruto: String?): String? {
-    val texto = bruto?.trim().orEmpty()
+    val texto = limparNumeroDeMarcasInvisiveis(bruto)
     if (!texto.startsWith("+")) return null
     return texto.takeIf { phoneComparisonKey(it).length >= MIN_PHONE_DIGITS }
 }
@@ -170,6 +194,26 @@ internal interface ContatosFonte {
 
 private val LOCALE_PT_BR: Locale = Locale.forLanguageTag("pt-BR")
 
+/**
+ * Ordena contatos pelo collator pt-BR (Á conta como A, maiúscula não separa), calculando `java.text.CollationKey`
+ * uma vez por contato (mesmo padrão de `sortClientsForDisplay`). Empate: nome exato e depois a chave.
+ */
+internal fun ordenarContatosPorNome(contatos: List<ContatoCelular>): List<ContatoCelular> {
+    if (contatos.size <= 1) return contatos
+    val collator = Collator.getInstance(LOCALE_PT_BR).apply {
+        strength = Collator.SECONDARY
+        decomposition = Collator.CANONICAL_DECOMPOSITION
+    }
+    return contatos
+        .map { contato -> contato to collator.getCollationKey(contato.nome) }
+        .sortedWith { (a, keyA), (b, keyB) ->
+            keyA.compareTo(keyB).takeIf { it != 0 }
+                ?: a.nome.compareTo(b.nome).takeIf { it != 0 }
+                ?: a.chave.compareTo(b.chave)
+        }
+        .map { it.first }
+}
+
 private val PROJECAO = arrayOf(
     Phone.CONTACT_ID,
     Phone.LOOKUP_KEY,
@@ -213,7 +257,7 @@ internal class AndroidContatosFonte(
             val nome = pessoa.nome.ifEmpty { pessoa.numeros.first().numero }
             ContatoCelular(pessoa.contactId, pessoa.chave, nome, pessoa.numeros.toList())
         }
-        val ordenados = todos.sortedWith(porNome())
+        val ordenados = ordenarContatosPorNome(todos)
         // O corte nunca separa dois contatos com o mesmo nome: se visse só um, o reconhecimento ligaria o telefone dele
         // à conversa que também é do outro.
         var fim = minOf(TETO_CONTATOS, ordenados.size)
@@ -244,8 +288,8 @@ internal class AndroidContatosFonte(
                 val chave = (if (iChave >= 0) cursor.getString(iChave)?.trim().orEmpty() else "").ifEmpty { "id:$id" }
                 PessoaEmLeitura(id, chave, nomeLinha).also { pessoas[id] = it }
             }
-            val numeroTexto = if (iNumero >= 0) cursor.getString(iNumero)?.trim().orEmpty() else ""
-            val normalizadoBruto = if (iNormalizado >= 0) cursor.getString(iNormalizado)?.trim().orEmpty() else ""
+            val numeroTexto = if (iNumero >= 0) limparNumeroDeMarcasInvisiveis(cursor.getString(iNumero)) else ""
+            val normalizadoBruto = if (iNormalizado >= 0) limparNumeroDeMarcasInvisiveis(cursor.getString(iNormalizado)) else ""
             val bruto = numeroTexto.ifEmpty { normalizadoBruto }
             val normalizado = numeroNormalizadoConfiavel(normalizadoBruto.ifEmpty { null })
             // NUMBER que o app não aceita (curto, com letras/ramal, +55 quebrado, sem dígitos): vale o formato internacional, se o celular deu um bom.
@@ -259,19 +303,6 @@ internal class AndroidContatosFonte(
                     rotulo = if (iRotulo >= 0) cursor.getString(iRotulo)?.trim()?.takeIf { it.isNotEmpty() } else null,
                 ),
             )
-        }
-    }
-
-    /** Nome pelo collator pt-BR (Á conta como A, maiúscula não separa); empate: nome exato e depois a chave, sempre a mesma ordem. */
-    private fun porNome(): Comparator<ContatoCelular> {
-        val collator = Collator.getInstance(LOCALE_PT_BR).apply {
-            strength = Collator.SECONDARY
-            decomposition = Collator.CANONICAL_DECOMPOSITION
-        }
-        return Comparator { a, b ->
-            collator.compare(a.nome, b.nome).takeIf { it != 0 }
-                ?: a.nome.compareTo(b.nome).takeIf { it != 0 }
-                ?: a.chave.compareTo(b.chave)
         }
     }
 }

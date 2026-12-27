@@ -111,6 +111,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.util.IdentityHashMap
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.ui.AoLadoOuEmbaixo
@@ -181,9 +182,18 @@ internal fun ContatoReconhecido.chaveUi(colididas: Set<String>): String {
 internal fun escolhasValidas(lista: List<ContatoReconhecido>, marcas: Map<String, MarcaContato>): List<EscolhaContato> {
     if (marcas.isEmpty()) return emptyList()
     val colididas = chavesColididas(lista)
+    return escolhasValidasComChaves(lista, marcas) { it.chaveUi(colididas) }
+}
+
+private inline fun escolhasValidasComChaves(
+    lista: List<ContatoReconhecido>,
+    marcas: Map<String, MarcaContato>,
+    chaveDe: (ContatoReconhecido) -> String,
+): List<EscolhaContato> {
+    if (marcas.isEmpty()) return emptyList()
     val valendo = ArrayList<EscolhaContato>(marcas.size)
     for (item in lista) {
-        val marca = marcas[item.chaveUi(colididas)] ?: continue
+        val marca = marcas[chaveDe(item)] ?: continue
         if (!item.aceita(marca.tipo)) continue
         val numero = if (marca.tipo == TipoEscolha.CLIENTE) item.contato.numeros.getOrNull(marca.indiceNumero) ?: continue else null
         valendo += EscolhaContato(item, marca.tipo, numero)
@@ -294,17 +304,23 @@ internal fun ContatosListaTela(
     val clientesPorId = remember(clientes) { clientes.associateBy { it.id } }
     val tamanhoDosGrupos = remember(lista) { lista.groupingBy { contactNameKey120(it.contato.nome) }.eachCount() }
     val colididas = remember(lista) { chavesColididas(lista) }
-    val chavesUnicas = remember(lista, colididas) { lista.mapTo(HashSet()) { it.chaveUi(colididas) }.size == lista.size }
+    val chavesPorItem = remember(lista, colididas) {
+        IdentityHashMap<ContatoReconhecido, String>(lista.size).apply {
+            for (item in lista) put(item, item.chaveUi(colididas))
+        }
+    }
+    fun chaveUiMemorizada(item: ContatoReconhecido): String = chavesPorItem[item] ?: item.chaveUi(colididas)
+    val chavesUnicas = remember(lista, chavesPorItem) { chavesPorItem.values.toHashSet().size == lista.size }
     val marcas = estado.marcas
-    val validas = remember(lista, marcas) { escolhasValidas(lista, marcas) }
-    val chavesEscolhidas = remember(validas, colididas) { validas.mapTo(HashSet()) { it.contato.chaveUi(colididas) } }
+    val validas = remember(lista, marcas, chavesPorItem) { escolhasValidasComChaves(lista, marcas) { chaveUiMemorizada(it) } }
+    val chavesEscolhidas = remember(validas, chavesPorItem) { validas.mapTo(HashSet(validas.size)) { chaveUiMemorizada(it.contato) } }
     val busca = estado.busca
     val filtro = estado.filtro
     val indiceBusca = remember(lista) { IndiceBuscaContatos(lista) }
     val buscados = remember(indiceBusca, busca) { indiceBusca.buscar(busca) }
     val jaConversaramBuscados = remember(buscados) { buscados.filter { it.conversaId != null } }
-    val totalEscolhidosNaLista = remember(lista, chavesEscolhidas, colididas) {
-        if (chavesEscolhidas.isEmpty()) 0 else lista.count { it.chaveUi(colididas) in chavesEscolhidas }
+    val totalEscolhidosNaLista = remember(lista, chavesEscolhidas, chavesPorItem) {
+        if (chavesEscolhidas.isEmpty()) 0 else lista.count { chaveUiMemorizada(it) in chavesEscolhidas }
     }
     val contagens = remember(buscados, jaConversaramBuscados, totalEscolhidosNaLista) {
         ContatosContagens(
@@ -315,17 +331,17 @@ internal fun ContatosListaTela(
     }
     // O subtítulo fala da agenda inteira, como em "Todos": com uma busca sem resultado, "Nenhum contato conversou com você" seria falso.
     val jaConversaramAoTodo = remember(lista) { lista.count { it.conversaId != null } }
-    val visiveis = remember(buscados, jaConversaramBuscados, filtro, chavesEscolhidas, colididas) {
+    val visiveis = remember(buscados, jaConversaramBuscados, filtro, chavesEscolhidas, chavesPorItem) {
         when (filtro) {
             FiltroContatos.TODOS -> buscados
             FiltroContatos.JA_CONVERSARAM -> jaConversaramBuscados
-            FiltroContatos.ESCOLHIDOS -> if (chavesEscolhidas.isEmpty()) emptyList() else buscados.filter { it.chaveUi(colididas) in chavesEscolhidas }
+            FiltroContatos.ESCOLHIDOS -> if (chavesEscolhidas.isEmpty()) emptyList() else buscados.filter { chaveUiMemorizada(it) in chavesEscolhidas }
         }
     }
     // O cartão "Marcar os N" e a pergunta dele valem SÓ para quem já conversou: a frase da pergunta afirma isso de todos.
     val podeMarcarTodos = listaPronta && filtro == FiltroContatos.JA_CONVERSARAM && visiveis.size >= 2 &&
         // Quem tem dois números só entra pela pergunta da própria linha: sozinho, ele deixaria um cartão que não marca ninguém.
-        visiveis.any { it.aceita(TipoEscolha.CLIENTE) && it.chaveUi(colididas) !in marcas && !it.perguntaNumero() }
+        visiveis.any { it.aceita(TipoEscolha.CLIENTE) && chaveUiMemorizada(it) !in marcas && !it.perguntaNumero() }
     // Com a lista ainda sem ler, sem banco carregado ou que falhou só se sabe o que as marcas guardadas dizem.
     val escolhasDeClientes = if (listaPronta) validas.count { it.tipo == TipoEscolha.CLIENTE } else marcas.values.count { it.tipo == TipoEscolha.CLIENTE }
     val escolhasDeBloqueados = if (listaPronta) validas.count { it.tipo == TipoEscolha.BLOQUEAR } else marcas.values.count { it.tipo == TipoEscolha.BLOQUEAR }
@@ -342,7 +358,7 @@ internal fun ContatosListaTela(
     fun aoVoltar() {
         if (salvando) return
         desistirDaPergunta()
-        if (totalEscolhido > 0) estado.confirmarSair = true else onFechar()
+        if (totalEscolhido > 0 && leitura !is LeituraContatos.SemPermissao) estado.confirmarSair = true else onFechar()
     }
 
     // Outra busca é outra lista: a pergunta "Marcar os N" que um giro deixou esperando a leitura não volta com outro N.
@@ -354,7 +370,7 @@ internal fun ContatosListaTela(
 
     fun aoTocar(item: ContatoReconhecido, tipo: TipoEscolha) {
         if (salvando || !item.aceita(tipo)) return
-        val chaveUi = item.chaveUi(colididas)
+        val chaveUi = chaveUiMemorizada(item)
         when {
             estado.marcas[chaveUi]?.tipo == tipo -> estado.marcar(chaveUi, null)
             tipo == TipoEscolha.CLIENTE && item.perguntaNumero() -> {
@@ -498,7 +514,7 @@ internal fun ContatosListaTela(
                                             )
                                         }
                                     }
-                                    itemsIndexed(visiveis, key = if (chavesUnicas) ({ _: Int, item: ContatoReconhecido -> item.chaveUi(colididas) }) else null) { i, item ->
+                                    itemsIndexed(visiveis, key = if (chavesUnicas) ({ _: Int, item: ContatoReconhecido -> chaveUiMemorizada(item) }) else null) { i, item ->
                                         val chaveDoNome = contactNameKey120(item.contato.nome)
                                         val clienteDoWhatsApp = (item.reconhecimento as? Reconhecimento.JaEClientePeloWhatsApp)
                                             ?.let { clientesPorId[it.clientId]?.name?.trim() }
@@ -506,7 +522,7 @@ internal fun ContatosListaTela(
                                         val lugar = if (filtro == FiltroContatos.ESCOLHIDOS) rememberLugarDaLinha(i, busca) else null
                                         ContatoLinha(
                                             item = item,
-                                            marca = marcas[item.chaveUi(colididas)],
+                                            marca = marcas[chaveUiMemorizada(item)],
                                             tamanhoDoGrupo = tamanhoDosGrupos[chaveDoNome] ?: 1,
                                             explicadoPeloCartao = grupoDoCartao != null && chaveDoNome == grupoDoCartao,
                                             clienteDoWhatsApp = clienteDoWhatsApp,
@@ -556,7 +572,7 @@ internal fun ContatosListaTela(
             // a pergunta dele fecha junto, sem piscar "Marcar os 0".
             LaunchedEffect(Unit) { estado.confirmarMarcar = false }
         } else {
-            val pulados = visiveis.count { it.aceita(TipoEscolha.CLIENTE) && it.chaveUi(colididas) !in marcas && it.perguntaNumero() }
+            val pulados = visiveis.count { it.aceita(TipoEscolha.CLIENTE) && chaveUiMemorizada(it) !in marcas && it.perguntaNumero() }
             ConfirmacaoDialogo(
                 titulo = ContatosTextos.marcarTitulo(visiveis.size),
                 texto = ContatosTextos.MARCAR_TEXTO,
@@ -571,7 +587,7 @@ internal fun ContatosListaTela(
                     val novas = estado.marcas.toMutableMap()
                     // Só quem ainda não tem escolha: uma escolha do dono (um Bloquear, um Cliente já com número) nunca é trocada.
                     for (item in visiveis) {
-                        val chaveUi = item.chaveUi(colididas)
+                        val chaveUi = chaveUiMemorizada(item)
                         if (item.aceita(TipoEscolha.CLIENTE) && chaveUi !in novas && !item.perguntaNumero()) novas[chaveUi] = MarcaContato(TipoEscolha.CLIENTE)
                     }
                     estado.marcas = novas
@@ -603,7 +619,7 @@ internal fun ContatosListaTela(
 
     val perguntando = estado.perguntarChave
     if (perguntando != null && listaPronta && !salvando) {
-        val alvo = lista.firstOrNull { it.chaveUi(colididas) == perguntando }
+        val alvo = lista.firstOrNull { chaveUiMemorizada(it) == perguntando }
         when {
             alvo != null && alvo.aceita(TipoEscolha.CLIENTE) && alvo.perguntaNumero() -> QualNumeroSheet(
                 contato = alvo.contato,
@@ -611,7 +627,7 @@ internal fun ContatosListaTela(
                 onIndiceMudou = { estado.perguntarIndice = it },
                 onUsar = { indice ->
                     if (salvando) return@QualNumeroSheet
-                    estado.marcar(alvo.chaveUi(colididas), MarcaContato(TipoEscolha.CLIENTE, indice))
+                    estado.marcar(chaveUiMemorizada(alvo), MarcaContato(TipoEscolha.CLIENTE, indice))
                     estado.perguntarChave = null
                     estado.perguntarIndice = null
                 },
