@@ -27,7 +27,7 @@ Depois de atualizar o app, o serviço de notificações pode ficar como "Descone
 1. Abra **Acesso a notificações** nas configurações do celular.
 2. Desligue o **Salão em Dia** (serviço **Salão em Dia — mensagens**).
 3. Ligue o **Salão em Dia** de novo e toque em **Permitir**.
-4. Volte ao app e confira em **Instalação** se **Serviço conectado** ficou verde.
+4. Volte ao app e confira em **Instalação** se a linha **Funcionamento** mostra **"Tudo certo"** (ou abra **Instalação › Funcionamento** e confira se aparece **"Recebendo mensagens do WhatsApp"**).
 
 **Importante:** atualizar por cima não apaga a agenda; **desinstalar** apaga. Se o celular oferecer desinstalar o app antigo, toque em **Cancelar**.
 
@@ -41,7 +41,7 @@ Não. O MVP responde a conversas recebidas e não oferece disparo em massa.
 
 ## Funciona sem internet?
 
-Agenda, motor e ativação são locais. A ativação é um código vitalício conferido no próprio aparelho, sem internet, sem conta e sem verificação periódica. No APK direto com canal configurado, o app faz checagem automática silenciosa de atualização (ao abrir, no máximo 1 vez por hora após sucesso ou nova tentativa em 15 min após falha; e em segundo plano, a cada ~4 h, mesmo com o robô desligado), além da consulta manual. A variante Google Play sai sem a permissão `INTERNET` e sem autoatualizador; nela, só o próprio WhatsApp usa a rede.
+Agenda, motor e ativação são locais. A ativação é um código assinado conferido no próprio aparelho, sem internet, sem conta e sem servidor (pode ser permanente ou com prazo: teste grátis de 1 a 30 dias, plano pago de 1, 3 ou 6 meses, ou código de revisor de 12 meses na variante Play). No APK direto com canal configurado, o app faz checagem automática silenciosa de atualização (ao abrir, no máximo 1 vez por hora após sucesso ou nova tentativa em 15 min após falha; e em segundo plano, a cada ~4 h, mesmo com o robô desligado), além da consulta manual. A variante Google Play sai sem a permissão `INTERNET` e sem autoatualizador; nela, só o próprio WhatsApp usa a rede.
 
 ## Por que não respondeu?
 
@@ -49,7 +49,12 @@ Confira pausa, atendimento humano, acesso às notificações, bateria, ativaçã
 
 ## O código de ativação vence?
 
-Não. O código é vitalício e vale só no aparelho para o qual foi gerado. Sem ativação válida (código ausente, ilegível, de outro aparelho ou assinatura inválida), o robô do WhatsApp fica desligado e a agenda e a exportação continuam funcionando. O processador verifica a ativação antes de alterar o estado e novamente antes do envio. O teste técnico é separado e não representa operação comercial.
+Depende do tipo de código emitido:
+
+- **Código permanente (`lifetime`)**: não vence e vale para sempre no aparelho para o qual foi gerado (nem depende do relógio do celular).
+- **Códigos com prazo**: vencem às 23:59:59 (horário de Brasília) do último dia — **teste grátis** (`--teste`, 1 a 30 dias, padrão de 7 dias), **plano pago** (`--meses 1|3|6` — mensal, trimestral ou semestral) e **código de revisor** da Google Play (`--revisor`, 12 meses, aceito somente na variante Play).
+
+Sem ativação válida (código ausente, vencido, ilegível, de outro aparelho ou assinatura inválida), o robô do WhatsApp fica desligado (fail-closed) enquanto a agenda e a exportação/cópia de segurança continuam funcionando. O processador verifica a ativação antes de alterar o estado e novamente antes do envio.
 
 ## Posso trocar de aparelho?
 

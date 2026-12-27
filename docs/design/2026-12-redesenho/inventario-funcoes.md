@@ -1,4 +1,6 @@
 === GEMINI (gemini-4-neon-high) | SUCCESS | 474s | 272429 tokens
+> Registro histórico (pré-redesenho, dezembro/2026): este inventário e os links/números de linha abaixo refletem o estado anterior ao redesenho de navegação e à mudança para Salão em Dia (`AppShell.kt`, telas em `Instalação`, abas em Clientes e exportação de diagnóstico atual como `salao-em-dia-diagnostico.json` em `HealthPanel.kt`).
+
 Inventário completo das telas, ações, dados, diálogos de segurança, feedbacks e acoplamentos de navegação do **Barber Flow** (`android-app/src/main/java/com/barberflow/app/`).
 
 ---
@@ -199,7 +201,7 @@ Inventário completo das telas, ações, dados, diálogos de segurança, feedbac
 
 ### Claramente técnico (só instalação, validação ou suporte)
 - **Ativação (`6`)**: copiar/enviar código do aparelho, colar código de ativação ECDSA ([ActivationPanel.kt:58-150](../../../android-app/src/main/java/com/barberflow/app/activation/ActivationPanel.kt#L58-L150)).
-- **Saúde (`8`)**: diagnóstico de flags de segurança, contagens internas de `outbox`, versão de schema SQLite/API Android/versionCode, abrir otimização de bateria e exportar `barber-flow-diagnostico.json` ([HealthPanel.kt:26-94](../../../android-app/src/main/java/com/barberflow/app/HealthPanel.kt#L26-L94)).
+- **Saúde (`8`)**: diagnóstico de flags de segurança, contagens internas de `outbox`, versão de schema SQLite/API Android/versionCode, abrir otimização de bateria e exportar `barber-flow-diagnostico.json` (atualizado após o redesenho para `salao-em-dia-diagnostico.json`) ([HealthPanel.kt:26-94](../../../android-app/src/main/java/com/barberflow/app/HealthPanel.kt#L26-L94)).
 - **Atualizações (`9`)**: consultar manifesto assinado, exibir SHA-256, abrir download do APK no navegador ([UpdatePanel.kt:18-56](../../../android-app/src/main/java/com/barberflow/app/update/UpdatePanel.kt#L18-L56)).
 - **Teste de mensagens no Painel (`0` → `MessagingPanel`)**: comando literal `"teste barber flow"`, diagnóstico bruto (`lastDiagnostic`) e observação de notificação (`lastNotificationObservation`) ([MessagingPanel.kt:15-55](../../../android-app/src/main/java/com/barberflow/app/MessagingPanel.kt#L15-L55)).
 - **Fuso horário manual em texto IANA (`America/Sao_Paulo`) e dados de demonstração no Painel (`0`)**: ([OperationalApp.kt:84,86-89](../../../android-app/src/main/java/com/barberflow/app/OperationalApp.kt#L84)).

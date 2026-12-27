@@ -27,7 +27,7 @@ O evento recebido é redigido antes de diagnóstico, deduplicado e rejeitado se 
 
 - Não há backend, conta nem checkout no app: nenhum `service_role`, token de gateway ou webhook existe no produto atual.
 - A chave privada de ativação (`chave-venda.pk8`) e a chave privada do canal de atualização (`chave-atualizacao.pk8`) ficam somente com o dono, fora do repositório; o APK contém apenas as chaves públicas (`android-app/licensing-keys.json` e, quando configurado no APK direto, `SALAO_EM_DIA_UPDATE_PUBLIC_KEY` / `chave-atualizacao.pub`).
-- O código de ativação é assinado em ES256, vitalício e preso ao aparelho; a verificação ocorre localmente, sem internet.
+- O código de ativação é assinado em ES256 e conferido localmente, sem internet; pode ser permanente (`lifetime`) ou com prazo (`--teste` de 1–30 dias, `--meses 1|3|6`), sempre preso ao aparelho (além do código `--revisor` de 12 meses aceito apenas na variante Google Play).
 - O canal de atualização opcional do APK direto valida manifesto assinado (HTTPS) e SHA-256/assinatura do APK antes de abrir o `PackageInstaller` com confirmação explícita do usuário. A variante Google Play (`-Pdistribuicao=play`) desliga o atualizador e remove a permissão `INTERNET`.
 - Exportação e exclusão continuam disponíveis mesmo sem ativação válida.
 

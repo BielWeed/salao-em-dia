@@ -8,7 +8,9 @@ O histórico anterior continua no git (`git log -- PROXIMO-PASSO.md`).
 - O salão compra **uma vez**. Não existe login, mensalidade nem servidor.
 - O app abre direto na agenda. O **robô do WhatsApp** só liga depois que o app é **ativado**.
 - Ativar = o salão manda o **código do aparelho** para você, e você devolve um **código de
-  ativação**. Esse código só funciona **naquele celular** e vale para sempre.
+  ativação**. Esse código só funciona **naquele celular** — o código de venda permanente vale para
+  sempre, e também há códigos com prazo (teste grátis de 7 dias no `.bat` ou 1 a 30 dias na
+  ferramenta, e planos pagos de 1, 3 ou 6 meses).
 - Quem emite os códigos é só você, com a **pasta de chaves** `SalaoEmDia-Licencas`
   (`%USERPROFILE%\Documents\SalaoEmDia-Licencas`). Essa pasta **nunca** vai para o git, para o
   WhatsApp nem para a internet — e nunca deve ser misturada com a pasta do Barber Flow.
@@ -22,10 +24,14 @@ O histórico anterior continua no git (`git log -- PROXIMO-PASSO.md`).
    `GR9T-PAS9-3J6K-Q96N-01C6-M800-V8QA`.
 3. No seu computador, abra a pasta do projeto `salao-app` e dê **duplo clique** em
    `Gerar-Codigo-Salao-em-Dia.bat`.
-4. Na janela preta: cole o código do aparelho e aperte **Enter**. Depois digite o nome do cliente
-   (pode deixar em branco) e aperte **Enter**.
-5. Aparece **"PRONTO! O codigo de ativacao foi COPIADO"**. Abra o WhatsApp do cliente, cole
-   (**Ctrl + V**) e envie. É um texto longo, e está certo ser longo.
+4. Na janela preta: primeiro escolha o tipo digitando de **1** a **5** e apertando **Enter**
+   (`1` = Permanente, `2` = Teste grátis de 7 dias, `3` = Mensal de 1 mês, `4` = Trimestral de
+   3 meses, `5` = Semestral de 6 meses). Depois cole o código do aparelho e aperte **Enter**, e
+   digite o nome do cliente (opcional, pode deixar em branco) e aperte **Enter**. Nos planos
+   `3`, `4` e `5`, se o aparelho já tiver plano pago válido no registro, ele pergunta se o novo
+   código soma (`S`) ou conta de hoje (`N`).
+5. Aparece **"PRONTO! O codigo ... foi COPIADO"**. Abra o WhatsApp do cliente, cole (**Ctrl + V**) e
+   envie. É um texto longo, e está certo ser longo.
 6. No celular do salão, copie a mensagem, abra **Instalação › Ativação**, toque em **Colar** e
    depois em **Ativar**. Pode colar a mensagem inteira, com "Pronto, tá liberado" junto: o app acha
    o código sozinho. Deve aparecer **"Pronto! Salão em Dia ativado neste aparelho."**
@@ -55,6 +61,10 @@ que você manda para o salão.
 - Sem a linha do `SALAO_EM_DIA_RELEASE_DIR`, o Gradle **para** com a mensagem "Para gerar o APK de
   venda, defina SALAO_EM_DIA_RELEASE_DIR...". É a trava de segurança: nunca sai APK de venda sem a
   sua assinatura.
+- Para o APK de venda (`distribuicao=apk`, padrão de `assembleRelease`), a pasta `SALAO_EM_DIA_RELEASE_DIR`
+  também precisa conter `chave-atualizacao.pub` (ou `SALAO_EM_DIA_UPDATE_PUBLIC_KEY` definida); sem
+  ela, o build bloqueia `assembleRelease`. Na variante Google Play (`-Pdistribuicao=play`), o
+  autoatualizador fica desligado, `chave-atualizacao.pub` não é exigida e `targetSdk` já sai como `36`.
 - Se `SALAO_EM_DIA_RELEASE_DIR` apontar para uma pasta com `BarberFlow` no caminho, o Gradle também
   **recusa** imediatamente: a chave do Barber Flow nunca pode assinar o Salão em Dia.
 - O APK de venda é assinado com o `release.keystore` da pasta `SalaoEmDia-Licencas`. **Todas as
@@ -125,8 +135,9 @@ WhatsApp, e-mail ou nuvem).
 
 ## O que ainda falta
 
-1. **Criar a chave de assinatura da versão (dono, com a senha dele):** rodar
-   `.\scripts\criar-keystore-release.ps1`, que cria `release.keystore` em `Documents\SalaoEmDia-Licencas`.
+1. **Criar a chave de assinatura da versão (dono):** rodar
+   `.\scripts\criar-keystore-release.ps1`, que gera uma senha aleatória de 32 bytes e cria
+   `release.keystore` e `keystore.properties` em `Documents\SalaoEmDia-Licencas`.
    A chave de venda (`sed-venda-2026-12`, já embutida em `android-app/licensing-keys.json`) e a chave de
    atualização **já existem** nessa pasta: não gere de novo, senão os códigos já vendidos deixam de valer.
    Depois, fazer o backup da pasta inteira no pen drive.
@@ -141,7 +152,8 @@ WhatsApp, e-mail ou nuvem).
    aviso do Play Protect e o "Acesso negado ao app". Decisão do dono em 16/12/2026: pagar em
    janeiro/2027. Contexto: desde 30/09/2026 o Brasil exige desenvolvedor cadastrado nas lojas
    participantes; para app instalado por arquivo o Google prevê a exigência em 2027
-   (developer.android.com/developer-verification). A Play exige `targetSdk` 36.
+   (developer.android.com/developer-verification). A Play exige `targetSdk` 36 (já aplicado no build
+   quando compilado com `-Pdistribuicao=play`).
 6. **Guia de instalação com fotos** dos avisos do Android para mandar ao salão junto com o APK.
 
 ## Ambiente de trabalho (Windows, PowerShell)

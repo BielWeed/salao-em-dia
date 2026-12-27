@@ -8,9 +8,9 @@ Use aparelho de teste, conta/conversa sem dados reais, WhatsApp Business suporta
 
 ## Procedimento base
 
-1. Instale o APK, abra Instalação › Funcionamento (seção "Teste técnico") e confirme teste pausado.
+1. Instale o APK, abra **Instalação › Ligar o robô do WhatsApp** e confira o estado inicial pausado (também visível em **Instalação › Funcionamento**).
 2. Conceda acesso às notificações ao **Salão em Dia** (serviço **Salão em Dia — mensagens**) nas configurações do Android; confirme estado na UI.
-3. Leia e marque o consentimento da resposta de teste; ative o teste. O pacote permitido é `com.whatsapp.w4b`.
+3. Em **Instalação › Ligar o robô do WhatsApp**, aceite o termo do robô (passo 1), libere as notificações (passo 2) e aguarde o serviço conectar (passo 3). O pacote permitido é `com.whatsapp.w4b`.
 4. Envie o texto exato `teste salão em dia` (ou `teste salao em dia`) em conversa individual de outro aparelho. Esta ação deve ser feita pelo testador autorizado, não pelo agente de desenvolvimento.
 5. Confirme no máximo uma resposta determinística. Este SPIKE não cria agendamentos. O diagnóstico não deve incluir nome, telefone ou mensagem.
 6. Repita a mesma notificação/atualização e confirme deduplicação.
@@ -38,7 +38,7 @@ Para cada cenário: `PASS/FAIL/BLOCKED`, horário, passos, captura/log redigido 
 
 ## Modo operacional — pendente em aparelho
 
-1. Em Instalação › Ativação, copie o código do aparelho, gere o código de ativação com `Gerar-Codigo-Salao-em-Dia.bat` e ative. Antes disso, e com um código gerado para outro aparelho ("Este código é de outro aparelho"), a automação operacional deve permanecer bloqueada. O SPIKE acima continua disponível separadamente.
+1. Em **Instalação › Ativação**, copie o código do aparelho, gere o código de ativação com `Gerar-Codigo-Salao-em-Dia.bat` e ative. Antes disso, com um código gerado para outro aparelho ("Este código é de outro aparelho") ou ao tentar avançar em **Instalação › Ligar o robô do WhatsApp** sem ativação ("Ative o aparelho primeiro"), a automação operacional deve permanecer bloqueada.
 2. Na aba Clientes, autorize observação. Receba uma mensagem individual de teste; confirme que aparece sem vínculo e pausada. Grupos, remetentes sem chave/URI, perfis sem serial e Android anterior ao 9 não devem provocar envio operacional.
 3. Confira a conversa original, vincule cliente fictício cadastrado e confirme que vincular sozinho não ativa respostas. Retome explicitamente e ative a automação com ativação válida. Envie mensagens novas para serviço, profissional, data, horário, revisão e confirmação; confira a agenda local e o recebimento real, separadamente.
 4. Repita com duas pessoas de mesmo nome e com mudança de nome. Nenhuma troca automática de cliente deve acontecer. Mudança do identificador deve exigir novo vínculo.

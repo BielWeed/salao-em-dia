@@ -1,5 +1,7 @@
 # Reconciliação comercial — próximo incremento
 
+> Registro histórico (16/09/2026): documento anterior à mudança de nome para Salão em Dia e à substituição do backend Supabase e cobrança online pela ativação offline (15/12/2026; ver `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md`). As referências abaixo a webhook, provedor, faturas/preapproval, RLS e servidor refletem o estado da época.
+
 Execução autorizada pelo plano principal. Nenhum pagamento, email ou deploy real será efetuado. Contratos são validados com fixtures e PostgreSQL isolado; sandbox continua obrigatório antes da cobrança.
 
 1. Normalizar recursos obtidos por GET autenticado do provedor, nunca o status fornecido no webhook. Conferir conta recebedora, moeda, preço exato, referência da intenção e cadeia de recursos: fatura/preapproval/pagamento mensal; pedido/preferência/pagamento vitalício.

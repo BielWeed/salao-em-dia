@@ -1,6 +1,6 @@
 # Salão em Dia
 
-**Retomada local:** esta cópia foi derivada do Barber Flow para virar o aplicativo de salão de beleza **Salão em Dia** (`com.salaoemdia.app`, repositório `BielWeed/salao-em-dia`). Agenda, catálogo, expediente, bloqueios, backup e simulador usam Room. A integração operacional conecta o motor às notificações por vínculo explícito, consentimento e ativação offline válida; seu funcionamento no WhatsApp continua **PENDING_PHYSICAL_VALIDATION**. O produto opera em modelo de venda única sem servidor, com ativação vitalícia por código gerado localmente pelo dono. Consulte `AVISO-SALAO.md`, `docs/RESUMPTION_PLAN.md`, `docs/VALIDATION_2026-09-16.md` e `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md`.
+**Retomada local:** esta cópia foi derivada do Barber Flow para virar o aplicativo de salão de beleza **Salão em Dia** (`com.salaoemdia.app`, repositório `BielWeed/salao-em-dia`). Agenda, catálogo, expediente, bloqueios, backup e simulador usam Room. A integração operacional conecta o motor às notificações por vínculo explícito, consentimento e ativação offline válida; seu funcionamento no WhatsApp continua **PENDING_PHYSICAL_VALIDATION**. O produto opera sem servidor, com ativação offline por código gerado localmente pelo dono (permanente `lifetime`, teste grátis `--teste` de 1 a 30 dias, plano pago `--meses 1|3|6` e código de revisor `--revisor` de 12 meses para a Play Store). Consulte `AVISO-SALAO.md`, `docs/RESUMPTION_PLAN.md`, `docs/VALIDATION_2026-09-16.md` e `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md`.
 
 Salão em Dia is an offline-first Android application for deterministic beauty salon scheduling through WhatsApp Business notification replies. All business scheduling data remains local, and licensing uses one-time offline activation codes bound to the device—no backend server is required.
 
@@ -45,14 +45,14 @@ On Windows PowerShell:
 
 ```bash
 ./scripts/build.sh                 # assemble debug
-./scripts/test.sh                  # Android unit tests
+./scripts/test.sh                  # JVM licensing, Android unit, and contract tests
 ./scripts/lint.sh                  # Android lint
 ./scripts/check.sh                 # tests + lint + debug build
 ./scripts/generate-debug-apk.sh    # build and print APK path
 ./scripts/clean.sh                 # remove generated build/report outputs only
 ```
 
-PowerShell `.\scripts\salao-em-dia.ps1 check` and Bash `./scripts/check.sh` run Android unit tests, lint, and debug build. CI runs the JVM licensing tests (`:licensing-core:test` and `:license-tool:test`), Android checks (`./scripts/check.sh`), and secret scanning, uploading reports and debug APKs; remote CI execution has not been demonstrated in this local checkout.
+PowerShell `.\scripts\salao-em-dia.ps1 check` and Bash `./scripts/check.sh` run the JVM licensing tests (`:licensing-core:test` and `:license-tool:test`), Android unit tests (`testDebugUnitTest`), Python contract tests (`contracts/tests`), Android lint (`lintDebug`), and debug build (`:android-app:assembleDebug`). In `.github/workflows/ci.yml`, CI runs `android-tests` (4 shards for `TEST_GRUPO=comum`) and `android-tests-nativos` (4 shards for `TEST_GRUPO=nativo`) verified together by `android-tests-completas`; `android` (`TEST_SOMENTE=outros ./scripts/test.sh`, `./scripts/lint.sh`, `:android-app:lintVitalRelease`, `./scripts/build.sh`, uploading reports and debug APKs); `play` (`-Pdistribuicao=play` with `targetSdk` 36 distribution tests, `lintDebug`, `lintVitalRelease`, `assembleDebug`, and merged manifest verification); and `secrets` (`gitleaks` v8.30.1).
 
 ## Install and physically validate
 
@@ -64,15 +64,15 @@ With exactly one authorized device visible in `adb devices`:
 
 Then follow [`docs/PHYSICAL_TEST_PLAN.md`](docs/PHYSICAL_TEST_PLAN.md). Grant notification access explicitly in Android settings. Do not enable hidden permissions or infer that WhatsApp Business behavior passed from emulator/unit results.
 
-## One-time offline licensing (no server)
+## Offline licensing (no server)
 
-Salão em Dia is distributed as a **one-time purchase with offline activation**. There is no backend server, user login/account, trial period, or payment gateway integration.
+Salão em Dia uses **offline activation** with no backend server, user login/account, or in-app payment gateway. Codes are issued locally by the owner in permanent (`lifetime`) or time-limited variants (`--teste` 1–30 days with a 7-day default, `--meses 1|3|6`, and `--revisor` 12 months for Google Play review).
 
 1. The salon installs the app and opens **Instalação › Ativação** to copy its **device code** (derived from `ANDROID_ID` and `packageName` in Crockford Base32 plus a check character).
-2. After payment outside the app (for example, via Pix), the owner runs `Gerar-Codigo-Salao-em-Dia.bat` on Windows, pastes the customer's device code, and gets a signed ES256 lifetime **activation code** (copied automatically to the clipboard and logged in `%USERPROFILE%\Documents\SalaoEmDia-Licencas\registro.csv`).
-3. The salon pastes the activation code in **Instalação › Ativação** and taps **Ativar**. The app verifies the signature offline against the public key committed in `android-app/licensing-keys.json` and unlocks WhatsApp automation permanently for that device. Reinstalling on the same device keeps the same device code, so the same activation code remains valid.
+2. Outside the app (for example, after Pix payment or for a trial), the owner runs `Gerar-Codigo-Salao-em-Dia.bat` on Windows, picks `1`–`5` (`1` permanent `lifetime`, `2` 7-day free trial, `3` 1-month, `4` 3-month, or `5` 6-month; for `3`–`5`, it checks existing validity and asks `S/N` when renewing), pastes the customer's device code, and gets a signed ES256 **activation code** (copied automatically to the clipboard and logged in `%USERPROFILE%\Documents\SalaoEmDia-Licencas\registro.csv`). Via `license-tool` CLI, the owner can also pass `--teste [--dias <1..30>]`, `--meses <1|3|6>`, or `--revisor` (12-month Google Play reviewer code, not logged to `registro.csv`).
+3. The salon pastes the activation code in **Instalação › Ativação** and taps **Ativar**. The app verifies the signature offline against the public key committed in `android-app/licensing-keys.json` and unlocks WhatsApp automation for that device (permanently for `lifetime`, or until expiry for time-limited plans). Reinstalling on the same device keeps the same device code, so the same activation code remains valid.
 
-Without a valid `lifetime` activation code for the current device, WhatsApp automation remains locked (fail-closed) while local scheduling, catalog, simulator, and backup/export remain usable. The **Conversas** tab connects notification events to the scheduling engine only with explicit client binding, consent, and a valid activation. The technical notification test remains separate; neither mode has physical WhatsApp validation yet.
+Without a valid activation code for the current device (permanent `lifetime`, active `trial`, active paid `monthly` plan, or a valid 12-month reviewer code on Play builds), WhatsApp automation remains locked (fail-closed) while local scheduling, catalog, simulator, and backup/export remain usable. Conversations are managed under the **Clientes** tab and require explicit consent, notification access, and a valid activation; physical WhatsApp validation remains pending.
 
 The owner's private signing key (`chave-venda.pk8`) and release keystore live exclusively outside the repository in `%USERPROFILE%\Documents\SalaoEmDia-Licencas\` (backed up offline by the owner) and must never enter the repository, Gradle resources, logs, or an APK.
 

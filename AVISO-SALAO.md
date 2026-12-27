@@ -35,11 +35,12 @@ O Barber Flow original continua intacto na pasta dele. Nada feito aqui deve volt
 
 ## Pendente antes de qualquer versão distribuída
 
-- **Chave de assinatura da versão (dono, com a senha dele):** a chave de venda (`sed-venda-2026-12`, já
+- **Chave de assinatura da versão (dono):** a chave de venda (`sed-venda-2026-12`, já
   embutida em `android-app/licensing-keys.json`) e a chave de atualização já existem em
   `Documents\SalaoEmDia-Licencas` — **não gere de novo**, senão os códigos de ativação já vendidos
-  deixam de valer. Falta só a `release.keystore` (`.\scripts\criar-keystore-release.ps1`, pede uma
-  senha que só o dono digita) e o backup da pasta inteira no pen drive.
+  deixam de valer. Falta só a `release.keystore` (`.\scripts\criar-keystore-release.ps1`, que gera
+  uma senha aleatória de 32 bytes e grava em `keystore.properties`) e o backup da pasta inteira no
+  pen drive.
 - **Criar o repositório no GitHub (dono):** criar `BielWeed/salao-em-dia` (incluindo a branch
   `canal-atualizacao` para o `manifest.json`) e configurar o remoto `origin` desta cópia. Nunca
   empurrar para o repositório do Barber Flow. Branch de trabalho: `salao`.

@@ -1,5 +1,7 @@
 # Troca de aparelho — plano verificável
 
+> Registro histórico (16/09/2026): documento anterior à mudança de nome para Salão em Dia e à substituição do backend Supabase pela ativação offline (15/12/2026; ver `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md`). As referências abaixo a RPCs, Supabase, trial online e transferência remota refletem o plano da época; hoje cada aparelho tem código de ativação próprio e os dados locais são transferidos via **Instalação › Cópia de segurança**.
+
 O proprietário autenticado poderá listar seus estabelecimentos e confirmar a transferência para esta instalação. Não coletar IMEI, telefone ou fingerprint adicional; reutilizar o hash da instalação já existente. Não transferir agenda pela rede: orientar exportação/restauração local.
 
 1. RPC de leitura retorna apenas estabelecimentos em que auth.uid possui papel owner, com nome/fuso/UUID. RPC de transferência usa auth.uid, chave idempotente e hash desta instalação. Validar e bloquear perfil antes de estabelecimento, conforme trial/checkout.

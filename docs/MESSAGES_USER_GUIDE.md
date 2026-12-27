@@ -12,15 +12,14 @@ Os números pertencem à lista apresentada. Se um item mudar, o bot pode solicit
 
 ## Personalizar o texto no aplicativo
 
-Na aba **Configurações**, abra **Mensagens do atendimento** e escolha a mensagem que deseja editar. Toque no texto para posicionar o cursor. Para incluir uma informação automática, toque em uma etiqueta, como **Nome do cliente**, ou segure e arraste a etiqueta até a posição desejada no campo.
+Em **Instalação › Mensagens do robô**, escolha como o robô fala e orienta o pagamento:
 
-Cada etiqueta é uma unidade. Apagá-la remove o campo inteiro; não é preciso escrever comandos entre chaves. As etiquetas disponíveis variam conforme a etapa, para não oferecer informações que ainda não foram escolhidas.
+1. **Seu salão**: preencha **Nome do salão** (opcional, até 59 caracteres, exibido no começo das boas-vindas) e toque em **Salvar nome**.
+2. **Jeito de falar**: escolha um dos 4 estilos prontos em **Tom das respostas** (**Padrão**, **Formal**, **Descontraído** ou **Curto e direto**), confira a prévia em **Ver exemplo** e toque em **Salvar**.
+3. **Pagamento**: escolha **Pagar no salão** ou **Pix** (informando **Sua chave Pix**, validada pelo app) e toque em **Salvar**.
+4. **Mais opções** (seção recolhida): ajuste **Tempo de espera da conversa** (**Minutos sem resposta** de 1 a 120, padrão 30, com **Salvar tempo** e **Voltar para 30 minutos**) e **Contagens neste aparelho** (consentimento opcional para estatísticas locais).
 
-Confira a prévia com dados fictícios e toque em **Salvar mensagem**. As próximas respostas passam a usar o texto salvo neste aparelho. Respostas já preparadas na outbox preservam seu conteúdo original; a edição não envia mensagens sozinha e não ativa o bot.
-
-As listas numeradas de opções e os dados da reserva são acrescentados pelo sistema. As perguntas dos menus, as instruções de resposta, os resumos de resultado, as opções de confirmação e os avisos de horário também podem ser personalizados no mesmo painel. A prévia mostra o trecho personalizado, não uma simulação completa da agenda.
-
-**Restaurar esta mensagem** pede confirmação e altera somente o modelo escolhido. Ao trocar de mensagem com alterações não salvas, o editor também pede confirmação. Textos personalizados anteriormente são preservados; padrões antigos intactos podem receber a redação nova.
+Ao tentar sair com alterações pendentes, o app pede confirmação (**"Sair sem salvar?"**). As mudanças passam a valer para as próximas mensagens e agendamentos; editar esta tela não envia mensagens sozinha e não liga o robô.
 
 ## Dados e restauração
 
