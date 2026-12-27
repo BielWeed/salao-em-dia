@@ -659,7 +659,7 @@ class BarbeariaSheetBusyDismissTest {
     }
 
     @Test
-    fun `ProfessionalDetailView blocks header and system back while busy saving name or services inside AppShell`() {
+    fun `ProfessionalDetailView blocks back while saving services and preserves back during Salvar nome inside AppShell`() {
         runBlocking {
             db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L, active = true))
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
@@ -711,46 +711,19 @@ class BarbeariaSheetBusyDismissTest {
                     node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == "Voltar" }
             } ?: error("esperava botão Voltar no cabeçalho do profissional")
 
+        fun setProfessionalName(value: String) {
+            val field = roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+                node.config.contains(SemanticsActions.SetText)
+            } ?: error("esperava campo Nome do profissional")
+            field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString(value))
+            settle()
+        }
+
         activity.shows("Equipe", "Rafael")
         activity.click("Rafael")
         activity.shows("Nome do profissional", "Salvar nome", "Salvar serviços")
 
-        // 1) Salvando nome: Voltar do cabeçalho fica desabilitado e BackHandler absorve o voltar do sistema.
-        val nameField = roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
-            node.config.contains(SemanticsActions.SetText)
-        } ?: error("esperava campo Nome do profissional")
-        nameField.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("Rafael Lima"))
-        settle()
-        activity.click("Salvar nome")
-        awaitCondition("esperava host.busy = true ao salvar nome") { busy }
-
-        val backWhileSavingName = findBackButton()
-        assertTrue(
-            "botão Voltar precisa ficar desabilitado enquanto host.busy ao salvar nome",
-            backWhileSavingName.config.contains(SemanticsProperties.Disabled),
-        )
-        backWhileSavingName.config[SemanticsActions.OnClick].action?.invoke()
-        settle()
-        assertEquals(Destination.Tab(MainTab.BARBEARIA), nav.destination)
-        activity.shows("Salvar nome")
-        activity.doesNotShow("Descartar alterações?", "Aba Hoje stub")
-
-        activity.onBackPressedDispatcher.onBackPressed()
-        settle()
-        assertEquals(Destination.Tab(MainTab.BARBEARIA), nav.destination)
-        activity.shows("Salvar nome")
-        activity.doesNotShow("Descartar alterações?", "Aba Hoje stub")
-
-        val nameGate = releaseSave
-        releaseSave = CompletableDeferred()
-        nameGate.complete(Unit)
-        awaitCondition("esperava host.busy = false após salvar nome") { !busy }
-        assertFalse(
-            "botão Voltar precisa reabilitar após salvar nome",
-            findBackButton().config.contains(SemanticsProperties.Disabled),
-        )
-
-        // 2) Salvando serviços (com alteração pendente): Voltar e BackHandler também ficam bloqueados até terminar.
+        // 1) Salvando serviços (com alteração pendente): Voltar do cabeçalho fica desabilitado e BackHandler absorve o voltar do sistema.
         activity.click("Corte")
         activity.click("Salvar serviços")
         awaitCondition("esperava host.busy = true ao salvar serviços") { busy }
@@ -764,26 +737,50 @@ class BarbeariaSheetBusyDismissTest {
         settle()
         assertEquals(Destination.Tab(MainTab.BARBEARIA), nav.destination)
         activity.shows("Salvar serviços")
-        activity.doesNotShow("Descartar alterações?", "Aba Hoje stub")
+        activity.doesNotShow("Sair sem salvar?", "Aba Hoje stub")
 
         activity.onBackPressedDispatcher.onBackPressed()
         settle()
         assertEquals(Destination.Tab(MainTab.BARBEARIA), nav.destination)
         activity.shows("Salvar serviços")
-        activity.doesNotShow("Descartar alterações?", "Aba Hoje stub")
+        activity.doesNotShow("Sair sem salvar?", "Aba Hoje stub")
 
-        releaseSave.complete(Unit)
+        val servicesGate = releaseSave
+        releaseSave = CompletableDeferred()
+        servicesGate.complete(Unit)
         awaitCondition("esperava host.busy = false após salvar serviços") { !busy }
         assertFalse(
             "botão Voltar precisa reabilitar após salvar serviços",
             findBackButton().config.contains(SemanticsProperties.Disabled),
         )
 
+        // 2) Salvando nome (contrato c2a2a78de): Voltar e BackHandler seguem funcionando durante host.busy.
+        setProfessionalName("Rafael Lima")
+        activity.click("Salvar nome")
+        awaitCondition("esperava host.busy = true ao salvar nome") { busy }
+        assertFalse(
+            "botão Voltar precisa seguir habilitado durante Salvar nome",
+            findBackButton().config.contains(SemanticsProperties.Disabled),
+        )
+
+        setProfessionalName("Rafael Lima Jr")
         activity.onBackPressedDispatcher.onBackPressed()
-        awaitCondition("voltar deve fechar detalhe do profissional quando livre") {
+        settle()
+        activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        activity.click("Continuar editando")
+        activity.doesNotShow("Sair sem salvar?")
+
+        setProfessionalName("Rafael Lima")
+        activity.onBackPressedDispatcher.onBackPressed()
+        awaitCondition("BackHandler deve fechar detalhe durante Salvar nome quando não há alteração extra") {
             texts(activity).any { it == "Equipe" }
         }
-        activity.shows("Equipe")
-        activity.doesNotShow("Salvar nome", "Aba Hoje stub")
+        assertEquals(Destination.Tab(MainTab.BARBEARIA), nav.destination)
+        activity.shows("Serviços", "Equipe")
+        activity.doesNotShow("Sair sem salvar?", "Aba Hoje stub")
+
+        releaseSave.complete(Unit)
+        awaitCondition("esperava host.busy = false após concluir Salvar nome") { !busy }
+        assertEquals("Rafael Lima", runBlocking { db.dao().professional("p1")?.name })
     }
 }

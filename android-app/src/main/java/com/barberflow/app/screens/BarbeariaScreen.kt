@@ -383,6 +383,14 @@ internal fun BarbeariaScreen(
     var proServicesJustSavedJson by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmDeactivateProId by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmDeactivateProCount by rememberSaveable { mutableIntStateOf(0) }
+    var proActiveSaveInFlight by rememberSaveable { mutableStateOf(false) }
+    var proServicesSaveInFlight by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(host.busy) {
+        if (!host.busy) {
+            proActiveSaveInFlight = false
+            proServicesSaveInFlight = false
+        }
+    }
     var hasUnsavedProSchedule by rememberSaveable { mutableStateOf(false) }
     var confirmDiscardProDetail by rememberSaveable { mutableStateOf(false) }
 
@@ -468,6 +476,8 @@ internal fun BarbeariaScreen(
                     proNameBeingSaved = null
                     editProNameError = null
                     confirmDeactivateProId = null
+                    proActiveSaveInFlight = false
+                    proServicesSaveInFlight = false
                     hasUnsavedProSchedule = false
                     confirmDiscardProDetail = false
                     serviceSheetOpen = false
@@ -810,24 +820,29 @@ internal fun BarbeariaScreen(
     }
 
     fun saveProfessionalActive(targetId: String, active: Boolean, force: Boolean) {
+        proActiveSaveInFlight = true
         host.execute {
-            when (
-                val result = setProfessionalActiveCheckingConflicts(
-                    db = db,
-                    professionalId = targetId,
-                    active = active,
-                    nowEpochMs = barbeariaNowEpochMs(),
-                    force = force,
-                )
-            ) {
-                is ActiveUpdateResult.NeedsConfirmation -> {
-                    askOnScreen {
-                        confirmDeactivateProId = targetId
-                        confirmDeactivateProCount = result.futureCount
+            try {
+                when (
+                    val result = setProfessionalActiveCheckingConflicts(
+                        db = db,
+                        professionalId = targetId,
+                        active = active,
+                        nowEpochMs = barbeariaNowEpochMs(),
+                        force = force,
+                    )
+                ) {
+                    is ActiveUpdateResult.NeedsConfirmation -> {
+                        askOnScreen {
+                            confirmDeactivateProId = targetId
+                            confirmDeactivateProCount = result.futureCount
+                        }
+                        ""
                     }
-                    ""
+                    is ActiveUpdateResult.Saved -> savedOrWarn(PROFESSIONAL_ACTIVE_UPDATED_MESSAGE, result.bookingGapWarning)
                 }
-                is ActiveUpdateResult.Saved -> savedOrWarn(PROFESSIONAL_ACTIVE_UPDATED_MESSAGE, result.bookingGapWarning)
+            } finally {
+                updateScreenAfterSave { proActiveSaveInFlight = false }
             }
         }
     }
@@ -840,13 +855,15 @@ internal fun BarbeariaScreen(
         proNameBeingSaved = null
         editProNameError = null
         confirmDeactivateProId = null
+        proActiveSaveInFlight = false
+        proServicesSaveInFlight = false
         hasUnsavedProSchedule = false
         confirmDiscardProDetail = false
         pendingSectionScrollOnDiscard = false
     }
 
     fun requestCloseProfessionalDetail() {
-        if (host.busy) return
+        if (host.busy && (proActiveSaveInFlight || proServicesSaveInFlight)) return
         if (hasUnsavedProDetail) {
             confirmDiscardProDetail = true
         } else {
@@ -895,6 +912,7 @@ internal fun BarbeariaScreen(
             professional = selectedProfessional,
             editName = editProName,
             nameError = editProNameError,
+            backBlocked = host.busy && (proActiveSaveInFlight || proServicesSaveInFlight),
             selectedServiceIds = selectedProServiceIds,
             onNameChange = {
                 editProName = limitCatalogName(it)
@@ -965,25 +983,30 @@ internal fun BarbeariaScreen(
                 // Enquanto grava, a escolha conta como mudança: se girar no meio, a tela recriada compara com o que chegar do banco.
                 editProServicesDirty = true
                 proServicesJustSavedJson = null
+                proServicesSaveInFlight = true
                 host.execute {
-                    // Sobrevive ao giro enquanto grava. Lê de volta na mesma transação: serviço apagado no meio não é gravado e
-                    // não pode ficar sendo esperado.
-                    val (savedIds, linkGap) = finishDespiteRotation {
-                        db.withTransaction {
-                            if (dao.professional(targetId) == null) throw FeedbackNotice(PROFESSIONAL_DELETED_ERROR_MESSAGE)
-                            val linkGapBefore = currentRobotLinkGap(db)
-                            replaceServicesForProfessional(db, targetId, idsToSave)
-                            dao.professionalServicesForProfessional(targetId).map { it.serviceId } to newRobotLinkGap(db, linkGapBefore)
+                    try {
+                        // Sobrevive ao giro enquanto grava. Lê de volta na mesma transação: serviço apagado no meio não é gravado e
+                        // não pode ficar sendo esperado.
+                        val (savedIds, linkGap) = finishDespiteRotation {
+                            db.withTransaction {
+                                if (dao.professional(targetId) == null) throw FeedbackNotice(PROFESSIONAL_DELETED_ERROR_MESSAGE)
+                                val linkGapBefore = currentRobotLinkGap(db)
+                                replaceServicesForProfessional(db, targetId, idsToSave)
+                                dao.professionalServicesForProfessional(targetId).map { it.serviceId } to newRobotLinkGap(db, linkGapBefore)
+                            }
                         }
-                    }
-                    updateScreenAfterSave {
-                        if (selectedProfessionalId == targetId) {
-                            proServicesJustSavedJson = encodeIdSet(savedIds)
-                            editProServiceIdsJson = encodeIdSet(savedIds)
-                            editProServicesDirty = false
+                        updateScreenAfterSave {
+                            if (selectedProfessionalId == targetId) {
+                                proServicesJustSavedJson = encodeIdSet(savedIds)
+                                editProServiceIdsJson = encodeIdSet(savedIds)
+                                editProServicesDirty = false
+                            }
                         }
+                        savedOrWarn("Serviços do profissional salvos.", linkGap)
+                    } finally {
+                        updateScreenAfterSave { proServicesSaveInFlight = false }
                     }
-                    savedOrWarn("Serviços do profissional salvos.", linkGap)
                 }
             },
             onUnsavedScheduleChange = { dirty ->
@@ -2087,6 +2110,7 @@ private fun ProfessionalDetailView(
     editName: String,
     nameError: String?,
     selectedServiceIds: Set<String>,
+    backBlocked: Boolean,
     onNameChange: (String) -> Unit,
     onSaveName: () -> Boolean,
     onToggleActive: (Boolean) -> Unit,
@@ -2098,7 +2122,7 @@ private fun ProfessionalDetailView(
     val detailScroll = rememberScrollState()
     val detailErrorScroll = rememberRolagemDeErro(detailScroll)
     Column(Modifier.fillMaxSize()) {
-        SubHeader(title = professional.name, onBack = onBack, backEnabled = !host.busy)
+        SubHeader(title = professional.name, onBack = onBack, backEnabled = !backBlocked)
         ScreenColumn(Modifier.areaDeErro(detailErrorScroll), detailScroll) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
