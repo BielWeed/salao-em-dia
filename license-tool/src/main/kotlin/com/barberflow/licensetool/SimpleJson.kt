@@ -26,22 +26,35 @@ internal object SimpleJson {
 
     fun escapeString(value: String): String = buildString(value.length + 2) {
         append('"')
-        for (ch in value) {
-            when (ch) {
-                '"' -> append("\\\"")
-                '\\' -> append("\\\\")
-                '\b' -> append("\\b")
-                '\u000C' -> append("\\f")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
-                else -> if (ch.code < 0x20) {
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            when {
+                ch == '"' -> append("\\\"")
+                ch == '\\' -> append("\\\\")
+                ch == '\b' -> append("\\b")
+                ch == '\u000C' -> append("\\f")
+                ch == '\n' -> append("\\n")
+                ch == '\r' -> append("\\r")
+                ch == '\t' -> append("\\t")
+                ch.isHighSurrogate() -> {
+                    if (i + 1 >= value.length || !value[i + 1].isLowSurrogate()) {
+                        throw IllegalArgumentException("String contém surrogate UTF-16 desemparelhado.")
+                    }
+                    append(ch)
+                    append(value[i + 1])
+                    i++
+                }
+                ch.isLowSurrogate() -> {
+                    throw IllegalArgumentException("String contém surrogate UTF-16 desemparelhado.")
+                }
+                ch.code < 0x20 -> {
                     append("\\u")
                     append(ch.code.toString(16).padStart(4, '0'))
-                } else {
-                    append(ch)
                 }
+                else -> append(ch)
             }
+            i++
         }
         append('"')
     }
@@ -154,25 +167,57 @@ internal object SimpleJson {
                             'r' -> sb.append('\r')
                             't' -> sb.append('\t')
                             'u' -> {
-                                if (pos + 4 > input.length) {
-                                    throw IllegalArgumentException("Escape unicode JSON incompleto.")
+                                val unit = readUnicodeEscape()
+                                when {
+                                    unit.isHighSurrogate() -> {
+                                        if (pos + 2 > input.length || input[pos] != '\\' || input[pos + 1] != 'u') {
+                                            throw IllegalArgumentException("Surrogate alto JSON sem surrogate baixo seguinte.")
+                                        }
+                                        pos += 2
+                                        val low = readUnicodeEscape()
+                                        if (!low.isLowSurrogate()) {
+                                            throw IllegalArgumentException("Surrogate alto JSON seguido de código inválido.")
+                                        }
+                                        sb.append(unit)
+                                        sb.append(low)
+                                    }
+                                    unit.isLowSurrogate() -> {
+                                        throw IllegalArgumentException("Surrogate baixo JSON isolado.")
+                                    }
+                                    else -> sb.append(unit)
                                 }
-                                val hex = input.substring(pos, pos + 4)
-                                if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
-                                    throw IllegalArgumentException("Escape unicode JSON inválido: \\u$hex.")
-                                }
-                                val codePoint = hex.toInt(16)
-                                pos += 4
-                                sb.append(codePoint.toChar())
                             }
                             else -> throw IllegalArgumentException("Escape JSON inválido: \\$esc.")
                         }
                     }
                     ch.code < 0x20 -> throw IllegalArgumentException("Caractere de controle não escapado em string JSON.")
+                    ch.isHighSurrogate() -> {
+                        if (isAtEnd() || !input[pos].isLowSurrogate()) {
+                            throw IllegalArgumentException("Surrogate alto JSON sem surrogate baixo seguinte.")
+                        }
+                        sb.append(ch)
+                        sb.append(input[pos++])
+                    }
+                    ch.isLowSurrogate() -> {
+                        throw IllegalArgumentException("Surrogate baixo JSON isolado.")
+                    }
                     else -> sb.append(ch)
                 }
             }
             throw IllegalArgumentException("String JSON não fechada.")
+        }
+
+        private fun readUnicodeEscape(): Char {
+            if (pos + 4 > input.length) {
+                throw IllegalArgumentException("Escape unicode JSON incompleto.")
+            }
+            val hex = input.substring(pos, pos + 4)
+            if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                throw IllegalArgumentException("Escape unicode JSON inválido: \\u$hex.")
+            }
+            val codeUnit = hex.toInt(16)
+            pos += 4
+            return codeUnit.toChar()
         }
 
         private fun readLiteral(literal: String, result: Any?): Any? {

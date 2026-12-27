@@ -242,11 +242,21 @@ class KeyVault internal constructor(
                                 else -> RegisterEncoding.UTF8
                             }
                             if (encoding == RegisterEncoding.UTF8) {
-                                needsHeader = false
-                                val lastByte = ByteBuffer.allocate(1)
-                                readFullyAt(channel, lastByte, size - 1L)
-                                val last = lastByte.get(0)
-                                needsLeadingNewline = last != LF_BYTE && last != CR_BYTE
+                                val isUtf8BomOnly = size == 3L &&
+                                    b0 == 0xEF.toByte() &&
+                                    b1 == 0xBB.toByte() &&
+                                    header.get(2) == 0xBF.toByte()
+                                if (isUtf8BomOnly) {
+                                    // Arquivo contém apenas o BOM UTF-8: escreve cabeçalho + linha sem repetir o BOM.
+                                    needsHeader = true
+                                    needsLeadingNewline = false
+                                } else {
+                                    needsHeader = false
+                                    val lastByte = ByteBuffer.allocate(1)
+                                    readFullyAt(channel, lastByte, size - 1L)
+                                    val last = lastByte.get(0)
+                                    needsLeadingNewline = last != LF_BYTE && last != CR_BYTE
+                                }
                             } else {
                                 if (size % 2L != 0L) {
                                     throw IllegalStateException(
@@ -281,7 +291,7 @@ class KeyVault internal constructor(
 
                     val payload = buildString {
                         if (needsHeader) {
-                            if (encoding == RegisterEncoding.UTF8) {
+                            if (encoding == RegisterEncoding.UTF8 && size == 0L) {
                                 append(UTF8_BOM)
                             }
                             append(CSV_HEADER)

@@ -867,6 +867,9 @@ class LocalDataTransfer(
                 // Data valida para o Instant mas fora da faixa de milissegundos (ex.: "+300000000-01-01T00:00:00Z").
                 throw BackupValidationException(BackupValidationError.CORRUPTED_DATA, cause = e)
             }
+            if (exportedAtMs < 0L) {
+                throw BackupValidationException(BackupValidationError.CORRUPTED_DATA)
+            }
             deferredTablesError?.let { throw it }
             val parsedTables = tablesData
             if (!seenTables || parsedTables == null) {
@@ -1168,6 +1171,7 @@ class LocalDataTransfer(
                 !unansweredHumanLimitPause &&
                 raw.pausedAt != null &&
                 raw.pausedAt > 0L &&
+                exportedAtMs >= raw.pausedAt &&
                 exportedAtMs - raw.pausedAt >= PAUSE_AUTO_RESUME_MS
             val wasPaused = raw.wasPaused && !pauseAlreadyExpired
             val activeLoopBreakerWait = loopBreakerHumanWait && !pauseAlreadyExpired
