@@ -1198,35 +1198,35 @@ class OperationalMessageProcessor(
                             return@withLock finalResult
                         }
                     }
-                    if (replyPacing !== ReplyPacing.None && !paced) {
-                        paced = true
-                        // Wait outside any database transaction and before claiming the outbox row so cancellation or
-                        // process death during the delay never leaves an UNCERTAIN send.
-                        replyPacing.beforeSend()
-                        when (val gate = evaluateDispatchGate(item.outboxId, expectedClient, generation)) {
-                            DispatchGate.Ready -> Unit
-                            is DispatchGate.Cancel -> {
-                                cancelRemainingItems(outcome.items, index, expectedClient)
-                                if (!anySent) recordSilence(gate.reason)
-                                return@withLock finalResult
-                            }
-                            is DispatchGate.Defer -> {
-                                if (confirmationDroppedByBookingChange(item, bookedSlots)) {
-                                    cancelFollowingPrompts(index)
-                                    continue
+                    try {
+                        if (replyPacing !== ReplyPacing.None && !paced) {
+                            paced = true
+                            // Wait outside any database transaction and before claiming the outbox row so cancellation or
+                            // process death during the delay never leaves an UNCERTAIN send.
+                            replyPacing.beforeSend()
+                            when (val gate = evaluateDispatchGate(item.outboxId, expectedClient, generation)) {
+                                DispatchGate.Ready -> Unit
+                                is DispatchGate.Cancel -> {
+                                    cancelRemainingItems(outcome.items, index, expectedClient)
+                                    if (!anySent) recordSilence(gate.reason)
+                                    return@withLock finalResult
                                 }
-                                if (gate.notificationDismissed) {
-                                    recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
+                                is DispatchGate.Defer -> {
+                                    if (confirmationDroppedByBookingChange(item, bookedSlots)) {
+                                        cancelFollowingPrompts(index)
+                                        continue
+                                    }
+                                    if (gate.notificationDismissed) {
+                                        recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
+                                    }
+                                    warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
+                                    if (finalResult == null && gate.retryAt != null) {
+                                        pendingBackoffRetryAt = gate.retryAt
+                                    }
+                                    return@withLock finalResult
                                 }
-                                warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
-                                if (finalResult == null && gate.retryAt != null) {
-                                    pendingBackoffRetryAt = gate.retryAt
-                                }
-                                return@withLock finalResult
                             }
                         }
-                    }
-                    try {
                         val result = OutboxDispatcher(
                             db = db,
                             adapter = adapter,
