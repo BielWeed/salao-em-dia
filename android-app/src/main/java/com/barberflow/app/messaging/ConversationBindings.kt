@@ -22,6 +22,7 @@ import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.OutboxEntity
 import androidx.room.withTransaction
+import java.util.WeakHashMap
 
 typealias ConversationBinding = com.barberflow.app.data.MessagingBindingEntity
 
@@ -103,6 +104,7 @@ class ConversationBindings(
         val blockedByLabel: Boolean = false,
         val clientId: String? = null,
         val cancelledConfirmations: List<OutboxEntity> = emptyList(),
+        val ranHeavyPrunes: Boolean = false,
     )
 
     private suspend fun notifyCancelledConfirmations(clientId: String?, confirmations: List<OutboxEntity>) {
@@ -118,6 +120,8 @@ class ConversationBindings(
         // o Room não fica preso esperando o ContentResolver.
         val agenda = lerAgendaParaReconhecer(db, id, label)
         val outcome = observeEmTransacao(id, label, now, agenda)
+        // Atualiza o relógio da poda somente depois do commit de observeEmTransacao; rollback tenta de novo na próxima chamada.
+        if (outcome.ranHeavyPrunes) markPruned(db, now)
         if (outcome.blockedByLabel) {
             onLeftWaiting(id)
             notifyCancelledConfirmations(outcome.clientId, outcome.cancelledConfirmations)
@@ -132,15 +136,18 @@ class ConversationBindings(
         val vistoEm = if (relogioAtras) current.lastSeenAt else now
         dao.pruneUnknownBindings(now - 7 * 86_400_000L)
         dao.pruneOldInboundEvents(now - 30L * 86_400_000L)
-        dao.pruneOldTerminalOutbox(1_000)
-        dao.pruneOldNonHumanSessions(now - 30L * 86_400_000L)
-        dao.pruneOldAuditEvents(now - 90L * 86_400_000L, 1_000)
+        val ranHeavyPrunes = shouldPruneNow(db, now)
+        if (ranHeavyPrunes) {
+            dao.pruneOldTerminalOutbox(1_000)
+            dao.pruneOldNonHumanSessions(now - 30L * 86_400_000L)
+            dao.pruneOldAuditEvents(now - 90L * 86_400_000L, 1_000)
+        }
         // Conversa que o app ainda não conhece (ou a que só a fala do dono criou, mesmo após Devolver ao robô): reconhece quem o dono já
         // trouxe ou bloqueou pelo nome. Antes da cota, porque quem nasce ligado ou bloqueado não é um desconhecido e não ocupa vaga.
         if ((current == null || ehConversaReconhecivel(db, current)) &&
             reconhecerNaPrimeiraMensagem(db, id, label, vistoEm, current, agenda)
-        ) return@withTransaction ObserveOutcome()
-        if (current == null && dao.unknownBindingCount() >= 100) return@withTransaction ObserveOutcome()
+        ) return@withTransaction ObserveOutcome(ranHeavyPrunes = ranHeavyPrunes)
+        if (current == null && dao.unknownBindingCount() >= 100) return@withTransaction ObserveOutcome(ranHeavyPrunes = ranHeavyPrunes)
         val rawIncomingLabel = safeTake(label, 120)
         val cleanIncomingLabel = visibleLabelOrEmpty(rawIncomingLabel)
         val incomingLabel = if (cleanIncomingLabel.isEmpty()) "" else rawIncomingLabel
@@ -163,11 +170,12 @@ class ConversationBindings(
                     blockedByLabel = true,
                     clientId = blockedClientId,
                     cancelledConfirmations = cancelledConfirmations,
+                    ranHeavyPrunes = ranHeavyPrunes,
                 )
             }
         }
         // Com pequeno recuo do relógio, só reconhecimento e bloqueio pelo nome agem; fora disso a linha não muda.
-        if (relogioAtras) return@withTransaction ObserveOutcome()
+        if (relogioAtras) return@withTransaction ObserveOutcome(ranHeavyPrunes = ranHeavyPrunes)
         val updated = current?.copy(displayLabel = preservedLabel, lastSeenAt = now)
             ?: ConversationBinding(
                 conversationId = id,
@@ -182,7 +190,23 @@ class ConversationBindings(
                 pausedAt = 0,
             )
         dao.saveMessagingBinding(updated)
-        ObserveOutcome()
+        ObserveOutcome(ranHeavyPrunes = ranHeavyPrunes)
+    }
+
+    internal companion object {
+        internal const val PRUNE_INTERVAL_MS = 60L * 60_000L
+        private val lastPruneByDb = WeakHashMap<AppDatabase, Long>()
+
+        private fun shouldPruneNow(db: AppDatabase, now: Long): Boolean {
+            val last = synchronized(lastPruneByDb) { lastPruneByDb[db] } ?: return true
+            return now < last || now - last >= PRUNE_INTERVAL_MS
+        }
+
+        private fun markPruned(db: AppDatabase, now: Long) {
+            synchronized(lastPruneByDb) {
+                lastPruneByDb[db] = now
+            }
+        }
     }
     suspend fun get(id: String): ConversationBinding? = db.dao().messagingBinding(id)
     suspend fun clientLinkedElsewhere(id: String, clientId: String): Boolean =

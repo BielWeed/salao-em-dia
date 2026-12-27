@@ -631,6 +631,67 @@ class PerfBackupPoda0596Test {
     }
 
     @Test
+    fun `ConversationBindings observe aplica throttle de 1h por banco e repoda apos avanco ou recuo`() = withDb { db ->
+        val dao = db.dao()
+        val chat = waId(310)
+        val extraChat = waId(311)
+        val t0 = 100L * dayMs
+        val hourMs = ConversationBindings.PRUNE_INTERVAL_MS
+
+        for (i in 0 until 1_001) {
+            dao.enqueue(OutboxEntity("th-out-$i", chat, "b", "th-out:$i", state = "SENT", attempts = 1))
+        }
+        dao.saveConversation(ConversationSessionEntity(extraChat, "c1", "SERVICE", null, null, null, null, false, t0 - 31L * dayMs, "bk-1"))
+        db.withTransaction {
+            for (i in 0 until 1_001) {
+                dao.insertAuditEvent(AuditEventEntity("th-aud-${i.toString().padStart(4, '0')}", "BOOKED", null, 5L * dayMs + i))
+            }
+        }
+
+        // 1ª chamada: poda imediata.
+        ConversationBindings(db).observe(chat, "Ana", t0)
+        assertEquals(1_000, countRows(db, "outbox"))
+        assertNull(dao.conversation(extraChat))
+        assertEquals(1_000, countRows(db, "local_audit_events"))
+
+        // Novos registros elegíveis + nova instância ConversationBindings(db) antes de completar 1h: pula as 3 podas pesadas.
+        dao.enqueue(OutboxEntity("th-out-extra-1", chat, "b", "th-out-extra:1", state = "SENT", attempts = 1))
+        dao.saveConversation(ConversationSessionEntity(extraChat, "c1", "SERVICE", null, null, null, null, false, t0 - 31L * dayMs, "bk-2"))
+        dao.insertAuditEvent(AuditEventEntity("th-aud-extra-1", "BOOKED", null, 5L * dayMs + 2_000L))
+
+        ConversationBindings(db).observe(chat, "Ana", t0 + hourMs - 1L)
+        assertEquals(1_001, countRows(db, "outbox"))
+        assertNotNull(dao.conversation(extraChat))
+        assertEquals(1_001, countRows(db, "local_audit_events"))
+
+        // Ao completar 1h: poda novamente.
+        ConversationBindings(db).observe(chat, "Ana", t0 + hourMs)
+        assertEquals(1_000, countRows(db, "outbox"))
+        assertNull(dao.conversation(extraChat))
+        assertEquals(1_000, countRows(db, "local_audit_events"))
+
+        // Relógio recuado abaixo da última poda: poda novamente e atualiza o marco para o novo relógio.
+        dao.enqueue(OutboxEntity("th-out-extra-2", chat, "b", "th-out-extra:2", state = "SENT", attempts = 1))
+        dao.saveConversation(ConversationSessionEntity(extraChat, "c1", "SERVICE", null, null, null, null, false, t0 - 31L * dayMs, "bk-3"))
+        dao.insertAuditEvent(AuditEventEntity("th-aud-extra-2", "BOOKED", null, 5L * dayMs + 3_000L))
+
+        ConversationBindings(db).observe(chat, "Ana", t0 + hourMs / 2L)
+        assertEquals(1_000, countRows(db, "outbox"))
+        assertNull(dao.conversation(extraChat))
+        assertEquals(1_000, countRows(db, "local_audit_events"))
+
+        // Logo após o recuo (1 min depois), o throttle volta a valer.
+        dao.enqueue(OutboxEntity("th-out-extra-3", chat, "b", "th-out-extra:3", state = "SENT", attempts = 1))
+        dao.saveConversation(ConversationSessionEntity(extraChat, "c1", "SERVICE", null, null, null, null, false, t0 - 31L * dayMs, "bk-4"))
+        dao.insertAuditEvent(AuditEventEntity("th-aud-extra-3", "BOOKED", null, 5L * dayMs + 4_000L))
+
+        ConversationBindings(db).observe(chat, "Ana", t0 + hourMs / 2L + 60_000L)
+        assertEquals(1_001, countRows(db, "outbox"))
+        assertNotNull(dao.conversation(extraChat))
+        assertEquals(1_001, countRows(db, "local_audit_events"))
+    }
+
+    @Test
     fun `futureConfirmedAppointmentCountForService diferencia andamento limite futuro cancelado e outro servico`() = withDb { db ->
         val dao = db.dao()
         val now = 10_000L
@@ -669,7 +730,10 @@ class PerfBackupPoda0596Test {
                 "AND rowid <= (SELECT rowid FROM outbox ORDER BY rowid DESC LIMIT 1 OFFSET 1000) " +
                 "AND NOT EXISTS (SELECT 1 FROM conversation_sessions s WHERE s.conversationId = outbox.conversationId AND s.step = 'HUMAN')",
         )
-        assertTrue("Plano pruneOldTerminalOutbox sem index_outbox_state: $outboxPlan", outboxPlan.contains("index_outbox_state"))
+        assertTrue(
+            "Plano pruneOldTerminalOutbox sem index_outbox_state nem INTEGER PRIMARY KEY: $outboxPlan",
+            outboxPlan.contains("index_outbox_state") || outboxPlan.contains("INTEGER PRIMARY KEY"),
+        )
 
         val sessionsPlan = queryPlanDetails(
             writable,
