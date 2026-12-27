@@ -491,6 +491,7 @@ class UpdateInstallerTest {
         val store = SharedPrefsUpdateCheckStore(app)
         val dir = UpdateCleanup.updatesDir(app).apply { mkdirs() }
         val apkFile = File(dir, "6.apk").apply { writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04)) }
+        val previousSessionInfoChecker = UpdateRuntime.sessionInfoChecker
         try {
             store.writeCachedUpdate(sampleUpdate, 2_000L)
             ActiveInstallSessionStore.save(app, sessionId = 101, update = sampleUpdate, createdAtMs = nowMs)
@@ -500,6 +501,7 @@ class UpdateInstallerTest {
             UpdateInstaller.receiverBackground = { it() }
             UpdateRuntime.clockMillis = { nowMs }
             UpdateRuntime.installedVersionCodeProvider = { 5 }
+            UpdateRuntime.sessionInfoChecker = { _, id -> id == 101 }
 
             // ID de sessão divergente nunca restaura sessão persistida.
             UpdateInstallReceiver().onReceive(
@@ -533,6 +535,7 @@ class UpdateInstallerTest {
             UpdateInstaller.receiverBackground = { it() }
             UpdateRuntime.clockMillis = { nowMs }
             UpdateRuntime.installedVersionCodeProvider = { 5 }
+            UpdateRuntime.sessionInfoChecker = { _, id -> id == 101 }
             UpdateInstallReceiver().onReceive(
                 app,
                 Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
@@ -548,6 +551,7 @@ class UpdateInstallerTest {
             assertNull("cache deve ser limpo em INSTALL_BLOCKED", store.readCachedUpdate())
             assertFalse("APK em cache deve ser apagado em INSTALL_BLOCKED", apkFile.exists())
         } finally {
+            UpdateRuntime.sessionInfoChecker = previousSessionInfoChecker
             apkFile.delete()
             app.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
                 .edit().clear().commit()

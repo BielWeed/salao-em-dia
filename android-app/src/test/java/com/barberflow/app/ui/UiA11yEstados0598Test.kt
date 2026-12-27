@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import android.database.sqlite.SQLiteException
 import android.provider.Settings
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
@@ -22,6 +23,9 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.HealthPanel
 import com.barberflow.app.OnboardingPanel
@@ -220,34 +224,48 @@ class UiA11yEstados0598Test : ClientesSheetHarness() {
     @Test(timeout = 30_000)
     fun `onboarding when catalogError occurs keeps steps 1 to 3 FUTURO indisponivel and shows header error`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val brokenDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
-        brokenDb.openHelper.writableDatabase
-        brokenDb.close()
-        mostrar {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                OnboardingPanel(
-                    db = brokenDb,
-                    onNavigate = {},
-                    onOpenBarbearia = {},
-                    onFinish = {},
-                )
+        val failingFactory = SupportSQLiteOpenHelper.Factory { config ->
+            val delegate = FrameworkSQLiteOpenHelperFactory().create(config)
+            object : SupportSQLiteOpenHelper by delegate {
+                override val writableDatabase: SupportSQLiteDatabase
+                    get() = throw SQLiteException("falha simulada")
+
+                override val readableDatabase: SupportSQLiteDatabase
+                    get() = throw SQLiteException("falha simulada")
             }
         }
+        val brokenDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .openHelperFactory(failingFactory)
+            .build()
+        try {
+            mostrar {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    OnboardingPanel(
+                        db = brokenDb,
+                        onNavigate = {},
+                        onOpenBarbearia = {},
+                        onFinish = {},
+                    )
+                }
+            }
 
-        awaitNode("Não foi possível conferir") { nodeWithTextOrNull("Não foi possível conferir") }
-        mostra("Não foi possível ler seus cadastros.")
-        for (title in listOf("Serviços", "Equipe e horários", "Primeiro cliente")) {
-            val card = nodeWithDescription("$title, indisponível")
-            assertFalse("'$title, indisponível' não deve ser clicável", card.config.contains(SemanticsActions.OnClick))
-            assertNull("'$title, indisponível' não deve ter Role.Button", card.role())
-            assertFalse(
-                "'$title, indisponível' não pode ser Passo atual",
-                card.config.getOrNull(SemanticsProperties.StateDescription) == "Passo atual",
-            )
-            assertTrue(
-                "'$title' não pode aparecer como pendente",
-                descriptions().none { it == "$title, pendente" },
-            )
+            awaitNode("Não foi possível conferir") { nodeWithTextOrNull("Não foi possível conferir") }
+            mostra("Não foi possível ler seus cadastros.")
+            for (title in listOf("Serviços", "Equipe e horários", "Primeiro cliente")) {
+                val card = nodeWithDescription("$title, indisponível")
+                assertFalse("'$title, indisponível' não deve ser clicável", card.config.contains(SemanticsActions.OnClick))
+                assertNull("'$title, indisponível' não deve ter Role.Button", card.role())
+                assertFalse(
+                    "'$title, indisponível' não pode ser Passo atual",
+                    card.config.getOrNull(SemanticsProperties.StateDescription) == "Passo atual",
+                )
+                assertTrue(
+                    "'$title' não pode aparecer como pendente",
+                    descriptions().none { it == "$title, pendente" },
+                )
+            }
+        } finally {
+            brokenDb.close()
         }
     }
 

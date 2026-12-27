@@ -90,14 +90,37 @@ class ContatosUiPolish0598Test : ClientesScreenTestBase() {
         } ?: error("nenhum campo '$rotulo'; textos: ${texts()}")
 
     private fun rolarAteOFimNaJanelaDeCima() {
-        repeat(8) {
+        repeat(20) {
             val rolavel = roots().last().walk().first {
                 it.config.contains(SemanticsActions.ScrollBy) && it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
             }
             val eixo = rolavel.config[SemanticsProperties.VerticalScrollAxisRange]
             val falta = eixo.maxValue() - eixo.value()
             if (falta <= 1f) return
-            rolavel.config[SemanticsActions.ScrollBy].action!!.invoke(0f, falta)
+            // LazyColumn estima maxValue como value + 100f enquanto canScrollForward == true; usar falta trava em 50dp/passo.
+            val passo = maxOf(128f * density, rolavel.size.height.toFloat())
+            rolavel.config[SemanticsActions.ScrollBy].action!!.invoke(0f, passo)
+            settle()
+        }
+    }
+
+    private fun rolarAteBruno() {
+        repeat(20) {
+            val brunoVisivel = roots().asReversed().flatMap { it.walk().toList() }.any { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.walk().any { child ->
+                        child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Bruno Lima" }
+                    }
+            }
+            if (brunoVisivel) return
+            val rolavel = roots().last().walk().firstOrNull {
+                it.config.contains(SemanticsActions.ScrollBy) && it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
+            } ?: return
+            val eixo = rolavel.config[SemanticsProperties.VerticalScrollAxisRange]
+            val falta = eixo.maxValue() - eixo.value()
+            if (falta <= 1f) return
+            val passo = maxOf(64f * density, rolavel.size.height * 0.6f)
+            rolavel.config[SemanticsActions.ScrollBy].action?.invoke(0f, passo)
             settle()
         }
     }
@@ -219,6 +242,7 @@ class ContatosUiPolish0598Test : ClientesScreenTestBase() {
     fun `ClientesScreen moves FabOuAvisoDesfazer above keyboard with imePadding`() {
         semearElenco()
         abrirTela(escala = 2.0f)
+        rolarAteBruno()
         bloquearBruno()
 
         WindowCompat.setDecorFitsSystemWindows(activity.window, false)
@@ -246,6 +270,7 @@ class ContatosUiPolish0598Test : ClientesScreenTestBase() {
             .map { cliente(it, "(34) 99111-0000") }
         semear(clientes = extras)
         abrirTela(escala = 2.0f)
+        rolarAteBruno()
         bloquearBruno()
 
         rolarAteOFimNaJanelaDeCima()
