@@ -630,9 +630,18 @@ internal fun AgendaDatePickerDialog(
             DatePickerDialog(
                 onDismissRequest = onDismiss,
                 confirmButton = {
-                    TextButton(enabled = canConfirm, onClick = onConfirm) { Text("Selecionar") }
+                    TextButton(
+                        enabled = canConfirm,
+                        onClick = onConfirm,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Selecionar") }
                 },
-                dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+                dismissButton = {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Cancelar") }
+                },
             ) {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     key(minDate) {

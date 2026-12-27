@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteException
 import android.os.Bundle
 import android.os.Looper
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -92,11 +93,18 @@ class HumanSessionsAndHistoryPerf0597Test {
     private lateinit var db: AppDatabase
     private val executedSql = CopyOnWriteArrayList<String>()
     private var controller: ActivityController<HumanSessionsHistoryTestActivity>? = null
+    private var previousAnimatorScale = 1f
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        preparaTrava(context, semAnimacao = false)
+        previousAnimatorScale = Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        )
+        // Com loadScoped suspenso em gate.await(), o LinearProgressIndicator indeterminado anima sem fim se a escala != 0f.
+        preparaTrava(context, semAnimacao = true)
         context.getSharedPreferences("onboarding", Context.MODE_PRIVATE)
             .edit().putBoolean("completed", true).commit()
         executedSql.clear()
@@ -106,9 +114,15 @@ class HumanSessionsAndHistoryPerf0597Test {
     @After
     fun tearDown() {
         controller?.let { runCatching { it.pause().stop().destroy() } }
+        shadowOf(Looper.getMainLooper()).idle()
         controller = null
         HumanSessionsHistoryTestActivity.contentProvider = null
         db.close()
+        Settings.Global.putFloat(
+            ApplicationProvider.getApplicationContext<Context>().contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            previousAnimatorScale,
+        )
         confereTrava()
     }
 
@@ -578,6 +592,7 @@ class HumanSessionsAndHistoryPerf0597Test {
         runBlocking { withTimeout(5_000L) { started.await() } }
         activity.doesNotShow("Não deu para ler os lembretes agora. Nada foi alterado.")
         controller?.let { runCatching { it.pause().stop().destroy() } }
+        shadowOf(Looper.getMainLooper()).idle()
         controller = null
         assertTrue("CancellationException precisa propagar no cancelamento do painel", cancelledCaught.get())
     }
