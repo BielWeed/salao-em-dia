@@ -43,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -384,6 +385,11 @@ internal fun OperationsHistoryPanel(
         }
     }
 
+    val panelMounted = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) {
+        panelMounted.set(true)
+        onDispose { panelMounted.set(false) }
+    }
     val executeInFlight = remember { AtomicBoolean(false) }
     val runner = hostExecute ?: remember(scope) {
         operationalExecute(
@@ -406,6 +412,7 @@ internal fun OperationsHistoryPanel(
         runner {
             runInsideOverlay(
                 onError = { message ->
+                    if (!panelMounted.get()) throw FeedbackNotice(message)
                     onResult(message, true)
                     refreshNow()
                 },
@@ -418,11 +425,15 @@ internal fun OperationsHistoryPanel(
                     throw FeedbackNotice("Não deu para concluir agora. Tente de novo em instantes.")
                 }
                 if (isError) throw FeedbackNotice(message)
+                var appliedOnPanel = false
                 if (
                     updateScreenAfterSave {
-                        onResult(message, false)
-                        refreshNow()
-                    }
+                        if (panelMounted.get()) {
+                            onResult(message, false)
+                            refreshNow()
+                            appliedOnPanel = true
+                        }
+                    } && appliedOnPanel
                 ) {
                     ""
                 } else {
@@ -1456,62 +1467,70 @@ private fun BookingPickerDialog(
                     .selectableGroup(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                bookings.forEach { choice ->
-                    val isSelected = choice.appointmentId == selectedId
-                    Surface(
-                        selected = isSelected,
-                        onClick = { onSelect(choice.appointmentId) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .semantics { role = Role.RadioButton },
-                        shape = ChipShape,
-                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                        ),
-                    ) {
-                        Row(
+                if (bookings.isEmpty()) {
+                    Text(
+                        text = "Nenhum horário futuro disponível agora.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    bookings.forEach { choice ->
+                        val isSelected = choice.appointmentId == selectedId
+                        Surface(
+                            selected = isSelected,
+                            onClick = { onSelect(choice.appointmentId) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                .heightIn(min = 48.dp)
+                                .semantics { role = Role.RadioButton },
+                            shape = ChipShape,
+                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            ),
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text(
-                                    text = choice.clientName,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = "${choice.dayLabel} às ${choice.timeLabel}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = choice.clientName,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "${choice.dayLabel} às ${choice.timeLabel}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
                             }
                         }
                     }
-                }
-                if (hasMore) {
-                    Box(modifier = Modifier.padding(top = 4.dp)) {
-                        Text(
-                            text = "Mostrando os primeiros 100 horários futuros.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    if (hasMore) {
+                        Box(modifier = Modifier.padding(top = 4.dp)) {
+                            Text(
+                                text = "Mostrando os primeiros 100 horários futuros.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
