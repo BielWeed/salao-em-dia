@@ -1323,6 +1323,7 @@ internal fun NovoAgendamentoScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.semantics { heading() },
                     )
+                    val saveLabel = if (duplicateNewClient != null) "Salvar mesmo assim" else "Salvar cliente"
                     OutlinedTextField(
                         value = newClientName,
                         onValueChange = {
@@ -1335,7 +1336,7 @@ internal fun NovoAgendamentoScreen(
                         label = { Text("Nome do cliente") },
                         singleLine = true,
                         supportingText = if (!hasCatalogNameText(newClientName)) {
-                            { Text("O nome é obrigatório para habilitar Salvar cliente.") }
+                            { Text("O nome é obrigatório para habilitar $saveLabel.") }
                         } else null,
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Words,

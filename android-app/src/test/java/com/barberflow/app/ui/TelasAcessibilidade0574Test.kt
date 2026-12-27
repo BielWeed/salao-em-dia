@@ -352,6 +352,23 @@ class TelasAcessibilidade0574Test : ClientesHarness() {
         settle()
         naoMostra(hint)
         assertTrue("Salvar cliente deve habilitar após preencher o nome", clickableWithText("Salvar cliente").isEnabled())
+
+        check(campoPorRotulo("Telefone").config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("34991110001")))
+        settle()
+        clicar("Salvar cliente")
+        esperar("aviso de telefone duplicado abriu") { texts().any { it == "Salvar mesmo assim" } }
+
+        val duplicateHint = "O nome é obrigatório para habilitar Salvar mesmo assim."
+        check(campoPorRotulo("Nome do cliente").config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("")))
+        settle()
+        mostra(duplicateHint)
+        naoMostra(hint)
+        assertFalse("Salvar mesmo assim deve desabilitar sem nome", clickableWithText("Salvar mesmo assim").isEnabled())
+
+        check(campoPorRotulo("Nome do cliente").config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Marina")))
+        settle()
+        naoMostra(duplicateHint)
+        assertTrue("Salvar mesmo assim deve habilitar após preencher o nome", clickableWithText("Salvar mesmo assim").isEnabled())
     }
 
     // ---- Itens 3 e 4: ExemploConversaDialog paisagem e avatar decorativo -----------------------------------------
