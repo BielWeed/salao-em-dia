@@ -176,7 +176,11 @@ class OutboxDispatcher(
                     !sendStarted &&
                     (!enteredAdapter || tracksSendStart)
                 if (safeToUnclaimBeforeSend) {
-                    unclaimGroup(partners)
+                    try {
+                        unclaimGroup(partners)
+                    } catch (unclaimError: Exception) {
+                        if (unclaimError !== cancelled) cancelled.addSuppressed(unclaimError)
+                    }
                     throw cancelled
                 }
                 delivered ?: throw cancelled

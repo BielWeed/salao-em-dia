@@ -307,20 +307,12 @@ class OperationalMessageProcessor(
         // Só cria vínculo novo quando o cliente mandou texto: contatos que enviam só mídia/reação não podem ocupar o teto de 100 desconhecidos.
         // Conversa já conhecida continua atualizando nome/lastSeenAt; fala do dono sem vínculo continua pausando dentro da transação.
         if (wasEnabled && (events.any { !it.own && !it.media } || bindings.get(batch.identityHash) != null)) {
-            bindings.observe(batch.identityHash, batch.displayLabel, currentTime)
-            if (labelBlockedConfirmations.isNotEmpty()) {
-                val unwarned = labelBlockedConfirmations
-                    .filter { settings?.isConfirmationWarningRecorded(it.id) != true }
-                    .map { it.id }
-                    .distinct()
-                if (unwarned.isNotEmpty()) {
-                    recordUnsentConfirmationWarning(labelBlockedClientId?.takeIf { it.isNotBlank() }, unwarned)
-                }
-            }
-            if (observedLeftWaiting.isNotEmpty()) {
-                deliverOwnerNotices(observedLeftWaiting.map { OwnerNotice.LeftWaiting(it, resetThrottle = true) })
-                observedLeftWaiting.clear()
-            }
+            runObserveWithLabelBlockDelivery(
+                observe = { bindings.observe(batch.identityHash, batch.displayLabel, currentTime) },
+                observedLeftWaiting = observedLeftWaiting,
+                labelBlockedClientId = { labelBlockedClientId },
+                labelBlockedConfirmations = { labelBlockedConfirmations },
+            )
         }
         // Avisos recolhidos DENTRO da transação e entregues só se ela gravar: lote desfeito (StaleBatchException) não avisa.
         val ownerNotices = mutableListOf<OwnerNotice>()
@@ -1901,6 +1893,69 @@ class OperationalMessageProcessor(
             Log.w(TAG, "aviso de cliente sem resposta na queda falhou: ${error.javaClass.simpleName}")
         }
         return true
+    }
+
+    // Se `observe` cancelar depois do commit de bloqueio pelo nome, os avisos já coletados ainda saem em NonCancellable;
+    // falhas secundárias viram `suppressed` para não mascarar o cancelamento original.
+    internal suspend fun runObserveWithLabelBlockDelivery(
+        observe: suspend () -> Unit,
+        observedLeftWaiting: MutableList<String>,
+        labelBlockedClientId: () -> String?,
+        labelBlockedConfirmations: () -> List<OutboxEntity>,
+    ) {
+        var observeCancelled: CancellationException? = null
+        try {
+            observe()
+        } catch (cancelled: CancellationException) {
+            observeCancelled = cancelled
+        }
+        val cancelled = observeCancelled
+        val confirmations = labelBlockedConfirmations()
+        if (confirmations.isNotEmpty()) {
+            val warnBlock: suspend () -> Unit = {
+                val unwarned = confirmations
+                    .filter { settings?.isConfirmationWarningRecorded(it.id) != true }
+                    .map { it.id }
+                    .distinct()
+                if (unwarned.isNotEmpty()) {
+                    recordUnsentConfirmationWarning(labelBlockedClientId()?.takeIf { it.isNotBlank() }, unwarned)
+                }
+            }
+            try {
+                if (cancelled != null) {
+                    withContext(NonCancellable) { warnBlock() }
+                } else {
+                    warnBlock()
+                }
+            } catch (error: Exception) {
+                if (cancelled != null) {
+                    if (error !== cancelled) cancelled.addSuppressed(error)
+                } else {
+                    throw error
+                }
+            }
+        }
+        if (observedLeftWaiting.isNotEmpty()) {
+            val leftWaitingNotices = observedLeftWaiting.map { OwnerNotice.LeftWaiting(it, resetThrottle = true) }
+            try {
+                if (cancelled != null) {
+                    withContext(NonCancellable) {
+                        deliverOwnerNotices(leftWaitingNotices)
+                    }
+                } else {
+                    deliverOwnerNotices(leftWaitingNotices)
+                }
+            } catch (error: Exception) {
+                if (cancelled != null) {
+                    if (error !== cancelled) cancelled.addSuppressed(error)
+                } else {
+                    throw error
+                }
+            } finally {
+                observedLeftWaiting.clear()
+            }
+        }
+        if (cancelled != null) throw cancelled
     }
 
     private suspend fun deliverOwnerNotices(notices: List<OwnerNotice>) {
