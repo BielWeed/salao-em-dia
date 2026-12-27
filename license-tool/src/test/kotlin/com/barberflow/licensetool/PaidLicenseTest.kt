@@ -1031,6 +1031,158 @@ class PaidLicenseTest {
         assertFalse("nenhum registro pode ser criado em erro de validação", File(dir, KeyVault.REGISTER_FILE).exists())
     }
 
+    @Test
+    fun paidReader_failOnLongLineBoundaryWithAndWithoutCrlf() {
+        val maxLineChars = 200_000
+        val realMonthly = issuerAt(noon).issuePaid(deviceA, 1).token
+        val realExpiry = Instant.parse("2027-01-20T02:59:59Z")
+
+        fun writeRegister(name: String, content: String): File =
+            File(File(tempFolder.root, name).apply { mkdirs() }, KeyVault.REGISTER_FILE).also {
+                it.writeText(content, Charsets.UTF_8)
+            }
+
+        fun assertRejectedWithoutToken(label: String, file: File) {
+            assertEquals(label, PaidHistory.Unreadable, PaidRegisterReader.read(file.toPath(), deviceA))
+            val emitted = mutableListOf<String>()
+            val outcome = RegisterCsvReader.scanTokens(
+                file = file.toPath(),
+                failOnLongLine = true,
+                failOnOversizedToken = true,
+                onToken = emitted::add,
+            )
+            assertEquals(label, RegisterCsvReader.ScanOutcome.Unreadable, outcome)
+            assertTrue("$label não pode emitir token da linha acima do teto", emitted.isEmpty())
+        }
+
+        // 1) HEADERLESS: 200.000 chars exatos passam; 200.001 (com \r\n, com \n, ou sem quebra final) falham fechados.
+        val headerlessExact = writeRegister("pago-hl-200k", "${"A".repeat(maxLineChars)}\r\n$realMonthly\r\n")
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(headerlessExact.toPath(), deviceA),
+        )
+
+        val hlPad = maxLineChars + 1 - realMonthly.length - 1
+        assertRejectedWithoutToken(
+            "headerless 200.001 com CRLF",
+            writeRegister("pago-hl-200k1-crlf", "$realMonthly,${"A".repeat(hlPad)}\r\n"),
+        )
+        assertRejectedWithoutToken(
+            "headerless 200.001 com LF",
+            writeRegister("pago-hl-200k1-lf", "$realMonthly,${"A".repeat(hlPad)}\n"),
+        )
+        assertRejectedWithoutToken(
+            "headerless 200.001 sem quebra final",
+            writeRegister("pago-hl-200k1-eof", "$realMonthly,${"A".repeat(hlPad)}"),
+        )
+
+        // Mesmo com token válido em linha anterior, linha seguinte > 200k invalida o histórico inteiro.
+        val hlAfterValidCrlf = writeRegister("pago-hl-apos-valido-crlf", "$realMonthly\r\n${"B".repeat(maxLineChars + 1)}\r\n")
+        assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(hlAfterValidCrlf.toPath(), deviceA))
+        val hlAfterValidEof = writeRegister("pago-hl-apos-valido-eof", "$realMonthly\n${"B".repeat(maxLineChars + 1)}")
+        assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(hlAfterValidEof.toPath(), deviceA))
+
+        // Linha única muito longa (1.000.000 chars, abaixo do teto de 16 MiB) aborta sem OOM nem leitura de token.
+        assertRejectedWithoutToken(
+            "headerless 1M chars sem quebra",
+            writeRegister("pago-hl-1m", "$realMonthly,${"C".repeat(1_000_000)}"),
+        )
+
+        // 2) HEADER: token antes do padding longo; 200.000 exatos passam, 200.001 falham mesmo sem quebra final.
+        val header = "data,codigo_ativacao,cliente\r\n"
+        val rowPrefix = "2026-12-19,$realMonthly,"
+        val headerExactPad = maxLineChars - rowPrefix.length
+        val headerExactCrlf = writeRegister("pago-hdr-200k-crlf", "$header$rowPrefix${"A".repeat(headerExactPad)}\r\n")
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(headerExactCrlf.toPath(), deviceA),
+        )
+        val headerExactEof = writeRegister("pago-hdr-200k-eof", "$header$rowPrefix${"A".repeat(headerExactPad)}")
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(headerExactEof.toPath(), deviceA),
+        )
+
+        assertRejectedWithoutToken(
+            "header 200.001 com CRLF",
+            writeRegister("pago-hdr-200k1-crlf", "$header$rowPrefix${"A".repeat(headerExactPad + 1)}\r\n"),
+        )
+        assertRejectedWithoutToken(
+            "header 200.001 sem quebra final",
+            writeRegister("pago-hdr-200k1-eof", "$header$rowPrefix${"A".repeat(headerExactPad + 1)}"),
+        )
+        assertRejectedWithoutToken(
+            "header 1M chars sem quebra",
+            writeRegister("pago-hdr-1m-eof", "$header$rowPrefix${"A".repeat(1_000_000)}"),
+        )
+    }
+
+    @Test
+    fun paidReader_failOnLongLineInQuotedMultilineHeaderAndUtf16() {
+        val maxLineChars = 200_000
+        val realMonthly = issuerAt(noon).issuePaid(deviceA, 1).token
+        val realExpiry = Instant.parse("2027-01-20T02:59:59Z")
+
+        fun assertRejectedWithoutToken(label: String, file: File) {
+            assertEquals(label, PaidHistory.Unreadable, PaidRegisterReader.read(file.toPath(), deviceA))
+            val emitted = mutableListOf<String>()
+            val outcome = RegisterCsvReader.scanTokens(
+                file = file.toPath(),
+                failOnLongLine = true,
+                failOnOversizedToken = true,
+                onToken = emitted::add,
+            )
+            assertEquals(label, RegisterCsvReader.ScanOutcome.Unreadable, outcome)
+            assertTrue("$label não pode emitir token da linha acima do teto", emitted.isEmpty())
+        }
+
+        // 1) HEADER com célula `cliente` multilinha entre aspas (\r\n interno conta 2 chars em rowChars).
+        val header = "data,codigo_ativacao,cliente\r\n"
+        val prefix = "2026-12-19,$realMonthly,\""
+        val firstHalfLen = 100_000
+        val remainingExact = maxLineChars - prefix.length - firstHalfLen - 2
+        val bodyExact = "${"A".repeat(firstHalfLen)}\r\n${"B".repeat(remainingExact)}"
+        val bodyOver = "${"A".repeat(firstHalfLen)}\r\n${"B".repeat(remainingExact + 1)}"
+
+        val quotedExact = File(File(tempFolder.root, "pago-qhdr-200k").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        quotedExact.writeText("$header$prefix$bodyExact\"\r\n", Charsets.UTF_8)
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(quotedExact.toPath(), deviceA),
+        )
+
+        val quotedOverCrlf = File(File(tempFolder.root, "pago-qhdr-200k1-crlf").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        quotedOverCrlf.writeText("$header$prefix$bodyOver\"\r\n", Charsets.UTF_8)
+        assertRejectedWithoutToken("header citado multilinha 200.001 com CRLF", quotedOverCrlf)
+
+        val quotedOverEof = File(File(tempFolder.root, "pago-qhdr-200k1-eof").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        quotedOverEof.writeText("$header$prefix$bodyOver\"", Charsets.UTF_8)
+        assertRejectedWithoutToken("header citado multilinha 200.001 sem quebra", quotedOverEof)
+
+        // 200.001º caractere sendo o delimitador `,` logo após fechar a aspa.
+        val quotedDelimiterOver = File(File(tempFolder.root, "pago-qhdr-200k1-delim").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        quotedDelimiterOver.writeText("$header$prefix$bodyExact\",", Charsets.UTF_8)
+        assertRejectedWithoutToken("header citado 200.001º char delimitador", quotedDelimiterOver)
+
+        // 2) UTF-16LE: 200.000 exatos passam; 200.001 sem \r\n (e com \r\n) falham fechados sem emitir token.
+        val utf16Bom = byteArrayOf(0xFF.toByte(), 0xFE.toByte())
+        val utf16Exact = File(File(tempFolder.root, "pago-utf16-200k").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        utf16Exact.writeBytes(utf16Bom + ("${"A".repeat(maxLineChars)}\r\n$realMonthly").toByteArray(Charsets.UTF_16LE))
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(utf16Exact.toPath(), deviceA),
+        )
+
+        val utf16Pad = maxLineChars + 1 - realMonthly.length - 1
+        val utf16OverEof = File(File(tempFolder.root, "pago-utf16-200k1-eof").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        utf16OverEof.writeBytes(utf16Bom + ("$realMonthly,${"A".repeat(utf16Pad)}").toByteArray(Charsets.UTF_16LE))
+        assertRejectedWithoutToken("utf16le 200.001 sem quebra final", utf16OverEof)
+
+        val utf16OverCrlf = File(File(tempFolder.root, "pago-utf16-200k1-crlf").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        utf16OverCrlf.writeBytes(utf16Bom + ("$realMonthly,${"A".repeat(utf16Pad)}\r\n").toByteArray(Charsets.UTF_16LE))
+        assertRejectedWithoutToken("utf16le 200.001 com CRLF", utf16OverCrlf)
+    }
+
     // ---------------------------------------------------------------- apoio
 
     private class Run(val code: Int, val out: String, val err: String)
