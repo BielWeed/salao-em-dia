@@ -16,6 +16,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,11 +53,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -79,6 +82,7 @@ import com.barberflow.app.messaging.rememberAskAlertsPermission
 import com.barberflow.app.messaging.setPausedByOwner
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.messaging.isAndroidSupportedForRobot
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.tryAcquireTapWindow
 import kotlinx.coroutines.CancellationException
@@ -446,14 +450,18 @@ fun RoboGuiaScreen(
         }
     }
 
-    val perguntarAvisos = rememberAskAlertsPermission {
-        // Qualquer resposta (Permitir, Não permitir ou fechar a janela) liga o robô: o aviso é um extra, nunca uma exigência.
+    val finalizarPerguntaAvisos: () -> Unit = {
+        // Qualquer resposta (Permitir, Não permitir, fechar ou falha ao abrir a janela) liga o robô: o aviso é um extra, nunca uma exigência.
         perguntandoAvisos = false
         if (aguardandoAvisos) {
             aguardandoAvisos = false
             ligarRobo()
         }
     }
+    val perguntarAvisos = rememberAskAlertsPermission(
+        onLaunchFailed = finalizarPerguntaAvisos,
+        onAnswered = finalizarPerguntaAvisos,
+    )
 
     val passosPermissao = remember(sdk) {
         notificationAccessSteps(NotificationAccessProblem.PERMISSION_MISSING, sdk)
@@ -480,12 +488,22 @@ fun RoboGuiaScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp),
             ) {
-                Text(
-                    text = "Ligar o robô do WhatsApp",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.semantics { heading() },
-                )
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val titulo = "Ligar o robô do WhatsApp"
+                    val density = LocalDensity.current
+                    val measurer = rememberTextMeasurer()
+                    val baseStyle = MaterialTheme.typography.headlineMedium
+                    val availablePx = constraints.maxWidth
+                    val titleStyle = remember(titulo, baseStyle, availablePx, density, measurer) {
+                        estiloSemPartirPalavra(titulo, baseStyle, availablePx, measurer)
+                    }
+                    Text(
+                        text = titulo,
+                        style = titleStyle,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                }
                 if (!androidSuportado) {
                     Spacer(Modifier.height(16.dp))
                     Surface(

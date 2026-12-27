@@ -78,16 +78,35 @@ internal fun openAppNotificationSettings(context: Context): Boolean {
 /**
  * Pede a permissão de notificação pela janela do Android, contando o pedido (o Android só pergunta duas vezes).
  * O resultado ([onAnswered]) chega depois, seja qual for a resposta da dona.
+ * Se o sistema falhar ao abrir o diálogo ([ActivityNotFoundException] ou [SecurityException]), não conta o pedido,
+ * aciona [onLaunchFailed] e retorna `false`.
  */
 @Composable
-internal fun rememberAskAlertsPermission(onAnswered: () -> Unit = {}): () -> Unit {
+internal fun rememberAskAlertsPermission(
+    onLaunchFailed: () -> Unit = {},
+    onAnswered: () -> Unit = {},
+): () -> Boolean {
     val context = LocalContext.current
     val currentOnAnswered by rememberUpdatedState(onAnswered)
+    val currentOnLaunchFailed by rememberUpdatedState(onLaunchFailed)
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { currentOnAnswered() }
     return remember(context, launcher) {
         {
-            RobotWatchState(context).let { it.permissionRequests = it.permissionRequests + 1 }
-            launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            val launched = try {
+                launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                true
+            } catch (_: ActivityNotFoundException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
+            if (launched) {
+                RobotWatchState(context).let { it.permissionRequests = it.permissionRequests + 1 }
+                true
+            } else {
+                currentOnLaunchFailed()
+                false
+            }
         }
     }
 }
@@ -108,6 +127,12 @@ internal fun rememberEnableAlerts(
     val tapGuard = remember { AtomicLong(-1L) }
     val askInFlight = remember { AtomicBoolean(false) }
     val ask = rememberAskAlertsPermission(
+        onLaunchFailed = {
+            askInFlight.set(false)
+            if (!notificationSettingsOpener(context)) {
+                currentOnOpenSettingsFailed()
+            }
+        },
         onAnswered = {
             askInFlight.set(false)
             currentOnAnswered()

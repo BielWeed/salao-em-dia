@@ -436,8 +436,14 @@ fun HealthPanel(
 
 internal suspend fun readIgnoringBatteryOptimizations(context: Context): Boolean? =
     withContext(Dispatchers.IO) {
-        context.getSystemService(PowerManager::class.java)
-            ?.isIgnoringBatteryOptimizations(context.packageName)
+        try {
+            context.getSystemService(PowerManager::class.java)
+                ?.isIgnoringBatteryOptimizations(context.packageName)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
+            null
+        }
     }
 
 internal fun openBatterySettingsFromHealth(
