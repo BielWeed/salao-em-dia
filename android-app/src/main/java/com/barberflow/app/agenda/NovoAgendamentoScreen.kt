@@ -1137,6 +1137,7 @@ internal fun NovoAgendamentoScreen(
         AgendaDatePickerDialog(
             initialDate = selectedDate,
             minDate = today,
+            today = today,
             onDismiss = { showDatePicker = false },
             onSelect = { picked ->
                 userSelectedDate = picked != today
@@ -1542,6 +1543,7 @@ private fun SelectedClientCard(
                 )
             }
             Spacer(Modifier.width(12.dp))
+            val allowFullClientName = LocalDensity.current.fontScale > 1f
             AoLadoOuEmbaixo(
                 principal = {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1549,8 +1551,8 @@ private fun SelectedClientCard(
                             text = displayName,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
+                            maxLines = if (allowFullClientName) Int.MAX_VALUE else 3,
+                            overflow = if (allowFullClientName) TextOverflow.Clip else TextOverflow.Ellipsis,
                         )
                         if (formattedPhone.isNotEmpty()) {
                             Text(
@@ -1777,13 +1779,14 @@ private fun ClientPickerRow(
             )
         }
         Spacer(Modifier.width(12.dp))
+        val allowFullClientName = LocalDensity.current.fontScale > 1f
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = displayName,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
+                maxLines = if (allowFullClientName) Int.MAX_VALUE else 3,
+                overflow = if (allowFullClientName) TextOverflow.Clip else TextOverflow.Ellipsis,
             )
             if (formattedPhone.isNotEmpty()) {
                 Text(

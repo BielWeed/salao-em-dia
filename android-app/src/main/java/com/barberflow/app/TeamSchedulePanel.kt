@@ -769,13 +769,23 @@ fun TeamSchedulePanel(
                         Text(dayNames[day-1], style = MaterialTheme.typography.titleSmall)
                         rows.forEach { row ->
                             key(row.id) {
-                                Text("${clockLabel(row.startMinute)}–${clockLabel(row.endMinute)}")
+                                val faixa = "${clockLabel(row.startMinute)}–${clockLabel(row.endMinute)}"
+                                Text(faixa)
                                 FlowRow {
-                                    TextButton(enabled = !busy, onClick = {
-                                        editing = row.id; editingSavedSnapshot = workingHoursSnapshot(row); dayMask = 1 shl (day-1); start = row.startMinute; end = row.endMinute; lunch = false; lunchStart = DEFAULT_LUNCH_START; lunchEnd = DEFAULT_LUNCH_END; clearSavingDraft(); workingExpanded = true
-                                    }) { Text("Editar horário") }
                                     TextButton(
                                         enabled = !busy,
+                                        modifier = Modifier.semantics {
+                                            contentDescription = "Editar horário de ${dayNames[day - 1]}, $faixa"
+                                        },
+                                        onClick = {
+                                            editing = row.id; editingSavedSnapshot = workingHoursSnapshot(row); dayMask = 1 shl (day-1); start = row.startMinute; end = row.endMinute; lunch = false; lunchStart = DEFAULT_LUNCH_START; lunchEnd = DEFAULT_LUNCH_END; clearSavingDraft(); workingExpanded = true
+                                        },
+                                    ) { Text("Editar horário") }
+                                    TextButton(
+                                        enabled = !busy,
+                                        modifier = Modifier.semantics {
+                                            contentDescription = "Remover horário de ${dayNames[day - 1]}, $faixa"
+                                        },
                                         onClick = {
                                             val person = selected
                                             val rowId = row.id
@@ -932,9 +942,17 @@ fun TeamSchedulePanel(
                     Column(Modifier.padding(12.dp)) {
                         val from = Instant.ofEpochMilli(block.startsAtEpochMs).atZone(zone)
                         val to = Instant.ofEpochMilli(block.endsAtEpochMs).atZone(zone)
-                        Text(from.format(brazilDate), style = MaterialTheme.typography.titleSmall)
-                        Text(if (from.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalDate() == from.toLocalDate().plusDays(1)) "Dia inteiro" else "${from.format(DateTimeFormatter.ofPattern("HH:mm"))} até ${to.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))}")
-                        ScheduleRemove("Remover bloqueio", "Este período ficará disponível conforme a jornada do profissional.", !busy) { execute { finishDespiteRotation { db.dao().deleteTimeBlock(block.id) }; "Bloqueio removido." } }
+                        val blockDate = from.format(brazilDate)
+                        val blockRange = if (from.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalDate() == from.toLocalDate().plusDays(1)) "Dia inteiro" else "${from.format(DateTimeFormatter.ofPattern("HH:mm"))} até ${to.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))}"
+                        val descricao = "$blockDate, $blockRange"
+                        Text(blockDate, style = MaterialTheme.typography.titleSmall)
+                        Text(blockRange)
+                        ScheduleRemove(
+                            label = "Remover bloqueio",
+                            detail = "Este período ficará disponível conforme a jornada do profissional.",
+                            enabled = !busy,
+                            contentDescription = "Remover bloqueio de $descricao",
+                        ) { execute { finishDespiteRotation { db.dao().deleteTimeBlock(block.id) }; "Bloqueio removido." } }
                     }
                 }
             }
@@ -943,6 +961,7 @@ fun TeamSchedulePanel(
     if (dateDialog) ScheduleDate(
         value = LocalDate.parse(dateValue),
         minDate = today,
+        today = today,
         dismiss = { dateDialog = false },
     ) { picked ->
         savingBlockSignature = null
@@ -1265,6 +1284,7 @@ private fun ScheduleTimePair(
 private fun ScheduleDate(
     value: LocalDate,
     minDate: LocalDate,
+    today: LocalDate = minDate,
     dismiss: () -> Unit,
     select: (LocalDate) -> Unit,
 ) {
@@ -1273,12 +1293,28 @@ private fun ScheduleDate(
         onDismiss = dismiss,
         onSelect = select,
         minDate = minDate,
+        today = today,
     )
 }
 
-@Composable private fun ScheduleRemove(label: String, detail: String, enabled: Boolean, remove: () -> Unit) {
+@Composable
+private fun ScheduleRemove(
+    label: String,
+    detail: String,
+    enabled: Boolean,
+    contentDescription: String? = null,
+    remove: () -> Unit,
+) {
     var ask by rememberSaveable { mutableStateOf(false) }
-    TextButton(enabled = enabled, onClick = { ask = true }) { Text(label) }
+    TextButton(
+        enabled = enabled,
+        modifier = if (contentDescription != null) {
+            Modifier.semantics { this.contentDescription = contentDescription }
+        } else {
+            Modifier
+        },
+        onClick = { ask = true },
+    ) { Text(label) }
     if (ask) AlertDialog(
         onDismissRequest = { ask = false },
         title = { Text("Confirmar remoção") },

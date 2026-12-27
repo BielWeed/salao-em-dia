@@ -2,6 +2,7 @@ package com.barberflow.app.agenda
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -48,11 +49,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,6 +76,7 @@ import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.FolhaSemVoltarProprio
 import com.barberflow.app.ui.VoltarDaFolha
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.feedbackErrorMessage
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.ladosLivres
@@ -524,12 +528,21 @@ internal fun RemarcarSheet(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = clientName,
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.semantics { heading() },
-                    )
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val density = LocalDensity.current
+                        val measurer = rememberTextMeasurer()
+                        val baseStyle = MaterialTheme.typography.headlineSmall
+                        val availablePx = constraints.maxWidth
+                        val clientNameStyle = remember(clientName, baseStyle, availablePx, density, measurer) {
+                            estiloSemPartirPalavra(clientName, baseStyle, availablePx, measurer)
+                        }
+                        Text(
+                            text = clientName,
+                            style = clientNameStyle,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                    }
                     val detailLine = buildString {
                         append(serviceName)
                         append(" · ")
@@ -1033,6 +1046,7 @@ internal fun RemarcarSheet(
         AgendaDatePickerDialog(
             initialDate = targetDate,
             minDate = today,
+            today = today,
             onDismiss = { showDatePicker = false },
             onSelect = { picked ->
                 userSelectedTargetDate = picked != today

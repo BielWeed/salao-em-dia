@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -550,6 +552,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     if (showDatePicker) {
         AgendaDatePickerDialog(
             initialDate = selectedDate,
+            today = today,
             onDismiss = { showDatePicker = false },
             onSelect = { picked ->
                 userSelectedDate = picked != today
@@ -573,6 +576,7 @@ private fun AgendaModeSelector(
             .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(28.dp))
             .background(AgendaSegmentedTrackColor)
+            .selectableGroup()
             .padding(4.dp),
     ) {
         options.forEach { (mode, label) ->
@@ -672,6 +676,7 @@ private fun AgendaDayChipCard(
             color = weekdayColor,
             maxLines = 1,
             softWrap = false,
+            modifier = Modifier.clearAndSetSemantics {},
         )
         Text(
             text = chip.dayOfMonth.toString(),

@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -326,6 +327,7 @@ internal fun TrocarClienteStep(
                             )
                         }
                         Spacer(Modifier.width(12.dp))
+                        val allowFullClientName = LocalDensity.current.fontScale > 1f
                         AoLadoOuEmbaixo(
                             principal = {
                                 Column {
@@ -337,8 +339,8 @@ internal fun TrocarClienteStep(
                                         } else {
                                             MaterialTheme.colorScheme.onSurface
                                         },
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
+                                        maxLines = if (allowFullClientName) Int.MAX_VALUE else 3,
+                                        overflow = if (allowFullClientName) TextOverflow.Clip else TextOverflow.Ellipsis,
                                     )
                                     if (formattedPhone.isNotEmpty()) {
                                         Text(

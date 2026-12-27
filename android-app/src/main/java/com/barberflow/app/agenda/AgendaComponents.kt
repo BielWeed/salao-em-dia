@@ -102,6 +102,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.YearMonth
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.WeekFields
@@ -416,6 +417,7 @@ internal fun AppointmentCard(
     }
 
     val stackTrailing = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
+    val allowFullClientName = LocalDensity.current.fontScale > 1f
     val trailingBadge: (@Composable () -> Unit)? = when {
         item.isCancelled -> {
             {
@@ -469,8 +471,8 @@ internal fun AppointmentCard(
                         item.isPast -> MaterialTheme.colorScheme.onSurfaceVariant
                         else -> MaterialTheme.colorScheme.onSurface
                     },
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
+                    maxLines = if (allowFullClientName) Int.MAX_VALUE else 3,
+                    overflow = if (allowFullClientName) TextOverflow.Clip else TextOverflow.Ellipsis,
                 )
                 Text(
                     text = subtitle,
@@ -500,8 +502,8 @@ internal fun AppointmentCard(
                             item.isPast -> MaterialTheme.colorScheme.onSurfaceVariant
                             else -> MaterialTheme.colorScheme.onSurface
                         },
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
+                        maxLines = if (allowFullClientName) Int.MAX_VALUE else 3,
+                        overflow = if (allowFullClientName) TextOverflow.Clip else TextOverflow.Ellipsis,
                     )
                     Text(
                         text = subtitle,
@@ -586,9 +588,12 @@ internal fun AgendaDatePickerDialog(
     onDismiss: () -> Unit,
     onSelect: (LocalDate) -> Unit,
     minDate: LocalDate? = null,
+    zone: ZoneId = ZoneId.systemDefault(),
+    today: LocalDate = Instant.ofEpochMilli(agendaNowEpochMs()).atZone(zone).toLocalDate(),
 ) {
     val configuration = Configuration(LocalConfiguration.current).apply { setLocale(AGENDA_LOCALE) }
-    val useCompactDialog = configuration.screenWidthDp < 360
+    val useCompactDialog = configuration.screenWidthDp < 360 ||
+        maxOf(configuration.fontScale, LocalDensity.current.fontScale) >= 1.3f
     CompositionLocalProvider(LocalConfiguration provides configuration) {
         // Guarda a data escolhida fora do state para preservá-la (ou avançá-la para hoje) se minDate virar na meia-noite.
         var currentDateIso by rememberSaveable { mutableStateOf<String?>(initialDate.toString()) }
@@ -623,6 +628,7 @@ internal fun AgendaDatePickerDialog(
                 selectedDate = selectedDate,
                 selectableDates = selectableDates,
                 canConfirm = canConfirm,
+                today = today,
                 onDismiss = onDismiss,
                 onConfirm = onConfirm,
             )
@@ -670,6 +676,7 @@ private fun CompactDatePickerDialog(
     selectedDate: LocalDate?,
     selectableDates: SelectableDates,
     canConfirm: Boolean,
+    today: LocalDate,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -680,7 +687,6 @@ private fun CompactDatePickerDialog(
     val monthFontSize = (20f / safeScale).coerceAtMost(baseTypography.titleSmall.fontSize.value).sp
     val weekdayFontSize = (18f / safeScale).coerceAtMost(baseTypography.bodySmall.fontSize.value).sp
     val dayFontSize = (22f / safeScale).coerceAtMost(baseTypography.bodyMedium.fontSize.value).sp
-    val today = remember { LocalDate.now() }
     val displayedMonth = remember(state.displayedMonthMillis) {
         Instant.ofEpochMilli(state.displayedMonthMillis).atZone(ZoneOffset.UTC).toLocalDate().let {
             YearMonth.of(it.year, it.month)

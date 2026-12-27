@@ -1878,12 +1878,21 @@ internal fun BarbeariaScreen(
                     .padding(horizontal = 24.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Text(
-                    text = "Novo profissional",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.semantics { heading() },
-                )
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val density = LocalDensity.current
+                    val measurer = rememberTextMeasurer()
+                    val baseStyle = MaterialTheme.typography.headlineSmall
+                    val availablePx = constraints.maxWidth
+                    val titleStyle = remember(baseStyle, availablePx, density, measurer) {
+                        estiloSemPartirPalavra("Novo profissional", baseStyle, availablePx, measurer)
+                    }
+                    Text(
+                        text = "Novo profissional",
+                        style = titleStyle,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                }
 
                 OutlinedTextField(
                     value = newProName,
