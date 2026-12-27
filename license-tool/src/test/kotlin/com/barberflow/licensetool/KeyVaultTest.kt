@@ -3,8 +3,10 @@ package com.barberflow.licensetool
 import com.barberflow.licensing.DeviceCode
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.PrintStream
 import com.sun.nio.file.ExtendedOpenOption
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.AclEntryPermission
@@ -59,6 +61,107 @@ class KeyVaultTest {
 
         assertArrayEquals(originalHash, sha256(pkFile.readBytes()))
         assertEquals("bf-venda-test", Files.readString(kidFile.toPath(), Charsets.UTF_8))
+    }
+
+    @Test
+    fun vault_createRefusesWhenOnlyKidExistsWithoutOverwriting() {
+        val dir = File(tempFolder.root, "cofre-so-kid").apply { mkdirs() }
+        val kidFile = File(dir, KeyVault.KID_FILE).apply { writeText("bf-kid-original", Charsets.UTF_8) }
+        val pkFile = File(dir, KeyVault.PRIVATE_KEY_FILE)
+
+        val err = assertThrows(IllegalStateException::class.java) {
+            KeyVault(dir).create("bf-kid-novo")
+        }
+
+        assertTrue(err.message!!.contains("Já existe uma chave de venda"))
+        assertEquals("bf-kid-original", Files.readString(kidFile.toPath(), Charsets.UTF_8))
+        assertFalse("não deve criar .pk8 quando .kid já existe", pkFile.exists())
+    }
+
+    @Test
+    fun vault_createRollsBackPk8WhenKidWriteFailsOrRaces() {
+        val failDir = File(tempFolder.root, "cofre-kid-io")
+        val failVault = KeyVault(failDir) { _, _ ->
+            throw IOException("falha simulada ao gravar chave-venda.kid")
+        }
+
+        assertThrows(IOException::class.java) {
+            failVault.create("bf-rollback")
+        }
+        assertFalse(
+            "chave-venda.pk8 deve ser removida se a escrita do .kid falhar",
+            File(failDir, KeyVault.PRIVATE_KEY_FILE).exists(),
+        )
+        assertFalse(File(failDir, KeyVault.KID_FILE).exists())
+
+        val raceDir = File(tempFolder.root, "cofre-kid-corrida")
+        val raceVault = KeyVault(raceDir) { path, _ ->
+            Files.writeString(path, "bf-kid-vencedor", Charsets.UTF_8)
+            throw FileAlreadyExistsException(path.toString())
+        }
+
+        val raceErr = assertThrows(IllegalStateException::class.java) {
+            raceVault.create("bf-kid-perdedor")
+        }
+        assertTrue(raceErr.message!!.contains("Já existe uma chave de venda"))
+        assertFalse(
+            "chave-venda.pk8 recém-criada deve ser removida em corrida no .kid",
+            File(raceDir, KeyVault.PRIVATE_KEY_FILE).exists(),
+        )
+        assertEquals(
+            "bf-kid-vencedor",
+            Files.readString(File(raceDir, KeyVault.KID_FILE).toPath(), Charsets.UTF_8),
+        )
+    }
+
+    @Test
+    fun vault_recordInsertsNewlineWhenExistingRegisterHasNoTrailingBreak() {
+        val dir = File(tempFolder.root, "cofre-sem-eol")
+        val vault = KeyVault(dir)
+        vault.create("bf-venda-eol")
+        val (kid, privateKey) = vault.load()
+        val fixedNow = Instant.parse("2026-12-20T15:00:00Z")
+        val issuer = ActivationIssuer(kid = kid, privateKey = privateKey, clock = { fixedNow })
+        val deviceId = UUID.fromString("10000000-0000-4000-8000-000000000099")
+        val deviceCode = DeviceCode.format(deviceId)
+        val paid = issuer.issuePaid(deviceId, months = 1)
+        val permanent = issuer.issue(deviceId)
+
+        val registerFile = File(dir, KeyVault.REGISTER_FILE)
+        val initialWithoutNewline =
+            "\uFEFF${KeyVault.CSV_HEADER}\n2026-12-20T15:00:00Z,Primeiro,$deviceCode,lic-paid,${paid.token},mensal,${paid.expiresAt}"
+        registerFile.writeBytes(initialWithoutNewline.toByteArray(Charsets.UTF_8))
+
+        vault.record(deviceCode, "lic-perm", permanent, cliente = "Segundo", emitidoEm = fixedNow)
+
+        val history = vault.paidHistory(deviceId)
+        assertEquals(PaidHistory.Loaded(latestPaidExpiresAt = paid.expiresAt, hasLifetime = true), history)
+        val rows = readCsv(registerFile)
+        assertEquals(3, rows.size)
+        assertEquals(paid.token, rows[1][4])
+        assertEquals(permanent, rows[2][4])
+
+        // Casos de borda: arquivo vazio (0 bytes) e 1 byte ('x', '\n', '\r').
+        val emptyDir = File(tempFolder.root, "cofre-vazio-reg").apply { mkdirs() }
+        val emptyReg = File(emptyDir, KeyVault.REGISTER_FILE).apply { writeBytes(ByteArray(0)) }
+        KeyVault(emptyDir).record(deviceCode, "lic-0", permanent, emitidoEm = fixedNow)
+        assertArrayEquals(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()), emptyReg.readBytes().copyOfRange(0, 3))
+        assertEquals(2, readCsv(emptyReg).size)
+
+        val oneByteCharDir = File(tempFolder.root, "cofre-1byte-char").apply { mkdirs() }
+        val oneByteCharReg = File(oneByteCharDir, KeyVault.REGISTER_FILE).apply { writeBytes(byteArrayOf('x'.code.toByte())) }
+        KeyVault(oneByteCharDir).record(deviceCode, "lic-1", permanent, emitidoEm = fixedNow)
+        assertTrue(oneByteCharReg.readText(Charsets.UTF_8).startsWith("x\n2026-12-20T15:00:00Z,"))
+
+        val oneByteLfDir = File(tempFolder.root, "cofre-1byte-lf").apply { mkdirs() }
+        val oneByteLfReg = File(oneByteLfDir, KeyVault.REGISTER_FILE).apply { writeBytes(byteArrayOf('\n'.code.toByte())) }
+        KeyVault(oneByteLfDir).record(deviceCode, "lic-2", permanent, emitidoEm = fixedNow)
+        assertTrue(oneByteLfReg.readText(Charsets.UTF_8).startsWith("\n2026-12-20T15:00:00Z,"))
+
+        val oneByteCrDir = File(tempFolder.root, "cofre-1byte-cr").apply { mkdirs() }
+        val oneByteCrReg = File(oneByteCrDir, KeyVault.REGISTER_FILE).apply { writeBytes(byteArrayOf('\r'.code.toByte())) }
+        KeyVault(oneByteCrDir).record(deviceCode, "lic-3", permanent, emitidoEm = fixedNow)
+        assertTrue(oneByteCrReg.readText(Charsets.UTF_8).startsWith("\r2026-12-20T15:00:00Z,"))
     }
 
     @Test

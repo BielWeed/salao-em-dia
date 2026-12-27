@@ -1,8 +1,12 @@
 package com.barberflow.licensetool
 
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -20,7 +24,23 @@ import java.util.UUID
  * A chave privada fica somente no arquivo `chave-venda.pk8` dentro da pasta informada e nunca é
  * exibida nem registrada em mensagens de erro.
  */
-class KeyVault(private val dir: File) {
+class KeyVault internal constructor(
+    private val dir: File,
+    private val kidWriter: (Path, String) -> Unit,
+) {
+    constructor(dir: File) : this(
+        dir = dir,
+        kidWriter = { path, content ->
+            Files.writeString(
+                path,
+                content,
+                Charsets.UTF_8,
+                StandardOpenOption.CREATE_NEW,
+                StandardOpenOption.WRITE,
+            )
+        },
+    )
+
     private val privateKeyFile = File(dir, PRIVATE_KEY_FILE)
     private val kidFile = File(dir, KID_FILE)
     private val registerFile = File(dir, REGISTER_FILE)
@@ -29,12 +49,16 @@ class KeyVault(private val dir: File) {
      * Gera um novo par EC P-256, grava a chave privada em PKCS#8 (`chave-venda.pk8`) e o
      * identificador em `chave-venda.kid`, e devolve a chave pública em SPKI Base64.
      *
-     * Lança [IllegalStateException] se `chave-venda.pk8` já existir (nunca sobrescreve).
+     * Lança [IllegalStateException] se `chave-venda.pk8` ou `chave-venda.kid` já existir
+     * (nunca sobrescreve). Se a escrita de `chave-venda.kid` falhar após gravar `chave-venda.pk8`,
+     * apaga a `.pk8` recém-criada para não deixar o par pela metade.
      */
     fun create(kid: String): String {
         require(isValidKid(kid)) { "Identificador da chave (kid) inválido." }
 
-        if (privateKeyFile.exists()) {
+        if (Files.exists(privateKeyFile.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+            Files.exists(kidFile.toPath(), LinkOption.NOFOLLOW_LINKS)
+        ) {
             throw IllegalStateException(
                 "Já existe uma chave de venda nesta pasta (${dir.absolutePath}). Por segurança, nada foi substituído.",
             )
@@ -46,9 +70,6 @@ class KeyVault(private val dir: File) {
             initialize(ECGenParameterSpec("secp256r1"))
         }.generateKeyPair()
 
-        // O kid vai primeiro: se algo falhar no meio, nunca sobra uma chave privada sem nome
-        // (que `create` se recusaria a substituir e `load` não conseguiria usar).
-        Files.writeString(kidFile.toPath(), kid, Charsets.UTF_8)
         val privateBytes = pair.private.encoded
         try {
             VaultFileSecurity.writeRestrictedNewFile(privateKeyFile.toPath(), privateBytes)
@@ -58,6 +79,27 @@ class KeyVault(private val dir: File) {
             )
         } finally {
             privateBytes.fill(0.toByte())
+        }
+
+        try {
+            kidWriter(kidFile.toPath(), kid)
+        } catch (_: FileAlreadyExistsException) {
+            val exists = IllegalStateException(
+                "Já existe uma chave de venda nesta pasta (${dir.absolutePath}). Por segurança, nada foi substituído.",
+            )
+            try {
+                Files.deleteIfExists(privateKeyFile.toPath())
+            } catch (cleanupError: Throwable) {
+                exists.addSuppressed(cleanupError)
+            }
+            throw exists
+        } catch (e: Throwable) {
+            try {
+                Files.deleteIfExists(privateKeyFile.toPath())
+            } catch (cleanupError: Throwable) {
+                e.addSuppressed(cleanupError)
+            }
+            throw e
         }
 
         return Base64.getEncoder().encodeToString(pair.public.encoded)
@@ -114,38 +156,54 @@ class KeyVault(private val dir: File) {
     ) {
         require(tipo in VALID_TYPES) { "Tipo de registro inválido." }
         VaultFileSecurity.createRestrictedDirectory(dir.toPath())
-        val needsHeader = !registerFile.exists() || registerFile.length() == 0L
         val timestamp = emitidoEm.truncatedTo(ChronoUnit.SECONDS).toString()
 
-        val payload = buildString {
-            if (needsHeader) {
-                append(UTF8_BOM)
-                append(CSV_HEADER)
+        FileChannel.open(
+            registerFile.toPath(),
+            StandardOpenOption.CREATE,
+            StandardOpenOption.READ,
+            StandardOpenOption.WRITE,
+        ).use { channel ->
+            val size = channel.size()
+            val needsHeader = size == 0L
+            val needsLeadingNewline = if (needsHeader) {
+                false
+            } else {
+                val lastByte = ByteBuffer.allocate(1)
+                val read = channel.read(lastByte, size - 1)
+                read == 1 && lastByte.get(0) != LF_BYTE && lastByte.get(0) != CR_BYTE
+            }
+
+            val payload = buildString {
+                if (needsHeader) {
+                    append(UTF8_BOM)
+                    append(CSV_HEADER)
+                    append('\n')
+                } else if (needsLeadingNewline) {
+                    append('\n')
+                }
+                append(csvCell(timestamp))
+                append(',')
+                append(csvCell(cliente.trim()))
+                append(',')
+                append(csvCell(deviceCode))
+                append(',')
+                append(csvCell(licenseId))
+                append(',')
+                append(csvCell(token))
+                append(',')
+                append(csvCell(tipo))
+                append(',')
+                append(csvCell(vence))
                 append('\n')
             }
-            append(csvCell(timestamp))
-            append(',')
-            append(csvCell(cliente.trim()))
-            append(',')
-            append(csvCell(deviceCode))
-            append(',')
-            append(csvCell(licenseId))
-            append(',')
-            append(csvCell(token))
-            append(',')
-            append(csvCell(tipo))
-            append(',')
-            append(csvCell(vence))
-            append('\n')
-        }
 
-        Files.writeString(
-            registerFile.toPath(),
-            payload,
-            Charsets.UTF_8,
-            StandardOpenOption.CREATE,
-            StandardOpenOption.APPEND,
-        )
+            channel.position(size)
+            val buffer = ByteBuffer.wrap(payload.toByteArray(Charsets.UTF_8))
+            while (buffer.hasRemaining()) {
+                channel.write(buffer)
+            }
+        }
     }
 
     /**
@@ -197,5 +255,7 @@ class KeyVault(private val dir: File) {
         private val VALID_TYPES = setOf(TYPE_PERMANENT, TYPE_TRIAL, TYPE_MONTHLY, TYPE_QUARTERLY, TYPE_SEMIANNUAL)
         private val FORMULA_TRIGGERS = charArrayOf('=', '+', '-', '@', '\t', '\r')
         private const val UTF8_BOM = "\uFEFF"
+        private const val LF_BYTE: Byte = 0x0A
+        private const val CR_BYTE: Byte = 0x0D
     }
 }

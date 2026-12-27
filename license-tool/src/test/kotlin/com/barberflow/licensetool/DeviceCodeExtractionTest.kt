@@ -107,6 +107,41 @@ class DeviceCodeExtractionTest {
     }
 
     @Test
+    fun `accepts Unicode spaces and common 4-letter prose without blocking valid code`() {
+        val unicodeSpaces = listOf('\u2009', '\u2003', '\u3000', '\u205F')
+        for (space in unicodeSpaces) {
+            val label = "space U+%04X".format(space.code)
+            val embedded = "Código do meu aparelho (Salão em Dia): ${firstCode.replace('-', space)}"
+            assertEquals(label, firstDeviceId, parseDeviceCodeInput(embedded))
+        }
+        assertEquals(
+            firstDeviceId,
+            parseDeviceCodeInput("Código do meu aparelho (Salão em Dia): ${firstCode.replace("-", "\u2009-\u2003")}"),
+        )
+        assertNull(parseDeviceCodeInput("$firstCode\u2028$secondCode"))
+        assertNull(parseDeviceCodeInput("$firstCode\u2029$secondCode"))
+
+        val goldenId = UUID.fromString("438b45d7-3454-88a4-a4fd-c8872a3939ef")
+        val goldenCode = "8E5M-BNSM-AJ4A-997X-S23J-ME9S-XWME"
+        assertEquals(goldenId, parseDeviceCodeInput("Esse aqui sera para voce usar hoje $goldenCode"))
+        assertEquals(
+            goldenId,
+            parseDeviceCodeInput("Esse aqui sera para voce usar hoje ${goldenCode.replace('-', ' ')}"),
+        )
+        assertNull(parseDeviceCodeInput("$firstCode 1234 5678 9012 3456 7890 1234 5678"))
+    }
+
+    @Test
+    fun `scans past 256 four-letter windows within input limit`() {
+        val filler = "aaaa ".repeat(265)
+        assertTrue(("$firstCode $filler$secondCode").length <= 4_096)
+        assertNull(parseDeviceCodeInput("$firstCode $filler$secondCode"))
+        assertEquals(firstDeviceId, parseDeviceCodeInput("$filler$firstCode"))
+        assertEquals(firstDeviceId, parseDeviceCodeInput("$firstCode $filler"))
+        assertNull(parseDeviceCodeInput("$firstCode ${filler}AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG"))
+    }
+
+    @Test
     fun `cli gerar accepts WhatsApp bubble text and rejects garbage or multiple codes`() {
         val vaultDir = File(tempFolder.root, "cofre-m1")
         KeyVault(vaultDir).create("bf-teste-m1")

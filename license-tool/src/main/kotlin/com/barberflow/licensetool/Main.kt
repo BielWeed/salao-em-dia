@@ -692,31 +692,71 @@ private fun normalizeDeviceCodeText(raw: String): String {
     for (ch in raw) {
         // Preserva \u200B e \uFEFF para EMBEDDED_DEVICE_CODE_REGEX continuar tratando-os como separadores entre grupos.
         if (ch.category == CharCategory.FORMAT && ch != '\u200B' && ch != '\uFEFF') continue
-        cleaned.append(if (isAlternateDash(ch)) '-' else ch)
+        cleaned.append(
+            when {
+                isAlternateDash(ch) -> '-'
+                ch == '\n' || ch == '\r' -> ch
+                ch == '\u2028' || ch == '\u2029' -> '\n'
+                ch.isWhitespace() || Character.isSpaceChar(ch) -> ' '
+                else -> ch
+            },
+        )
     }
     return cleaned.toString()
 }
+
+private fun isCodeLikeCandidate(rawWindow: String): Boolean =
+    rawWindow.any { it == '-' || it == '\u200B' || it == '\uFEFF' || it in '0'..'9' }
+
+private data class CandidateWindow(val range: IntRange, val raw: String, val compact: String)
 
 internal fun parseDeviceCodeInput(raw: String): UUID? {
     DeviceCode.parse(raw)?.let { return it }
     if (raw.length > MAX_DEVICE_CODE_INPUT_CHARS) return null
     val normalized = normalizeDeviceCodeText(raw)
     DeviceCode.parse(normalized)?.let { return it }
-    // Todas as janelas candidatas (sobrepostas) passam pela conferência; aceita só se exatamente UM aparelho sobrar.
-    // Janela que NÃO se sobrepõe à vencedora e traz outra sequência (outro código, mesmo com erro de digitação)
-    // deixa tudo inválido: nunca escolher entre dois códigos colados juntos.
+    // Todas as janelas candidatas (sobrepostas) dentro do limite passam pela conferência; aceita só se
+    // exatamente UM aparelho sobrar. Janela não sobreposta que pareça código (hífen, separador invisível
+    // ou dígito) e traga outra sequência deixa tudo inválido; 7 palavras comuns separadas só por espaço
+    // não bloqueiam um código válido no mesmo texto.
     val windows = EMBEDDED_DEVICE_CODE_REGEX.findAll(normalized)
         .mapNotNull { match ->
             val group = match.groups[1] ?: return@mapNotNull null
-            Triple(group.range, group.value.replace(DEVICE_CODE_SEPARATORS_REGEX, "").uppercase(Locale.ROOT), match)
+            val compact = group.value.replace(DEVICE_CODE_SEPARATORS_REGEX, "").uppercase(Locale.ROOT)
+            CandidateWindow(group.range, group.value, compact)
         }
-        .take(256)
         .toList()
-    val accepted = windows.mapNotNull { (range, text, _) -> DeviceCode.parse(text)?.let { Triple(range, text, it) } }
-    val device = accepted.map { it.third }.distinct().singleOrNull() ?: return null
-    val winners = accepted.filter { it.third == device }
-    val conflicting = windows.any { (range, text, _) ->
-        text !in winners.map { it.second } && winners.none { w -> range.first <= w.first.last && w.first.first <= range.last }
+    val parsedCache = HashMap<String, UUID?>()
+    val accepted = windows.mapNotNull { window ->
+        val parsed = if (parsedCache.containsKey(window.compact)) {
+            parsedCache[window.compact]
+        } else {
+            DeviceCode.parse(window.compact).also { parsedCache[window.compact] = it }
+        }
+        parsed?.let { window to it }
+    }
+    val device = accepted.map { it.second }.distinct().singleOrNull() ?: return null
+    val winnerTexts = HashSet<String>()
+    val mergedWinnerRanges = ArrayList<IntRange>()
+    for ((window, parsed) in accepted) {
+        if (parsed != device) continue
+        winnerTexts.add(window.compact)
+        val range = window.range
+        val last = mergedWinnerRanges.lastOrNull()
+        if (last != null && range.first <= last.last) {
+            mergedWinnerRanges[mergedWinnerRanges.lastIndex] = last.first..maxOf(last.last, range.last)
+        } else {
+            mergedWinnerRanges.add(range)
+        }
+    }
+    var winnerIdx = 0
+    val conflicting = windows.any { window ->
+        while (winnerIdx < mergedWinnerRanges.size && mergedWinnerRanges[winnerIdx].last < window.range.first) {
+            winnerIdx++
+        }
+        val overlapsWinner = winnerIdx < mergedWinnerRanges.size &&
+            mergedWinnerRanges[winnerIdx].first <= window.range.last
+        !overlapsWinner && window.compact !in winnerTexts && isCodeLikeCandidate(window.raw)
     }
     return if (conflicting) null else device
 }
