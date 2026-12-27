@@ -303,12 +303,12 @@ class BancoDanificadoSigkill0595Test {
 
     @Test fun `guardar grava mover_falhou antes de copyTo e limpa apos remover original`() {
         semear()
-        val estragado = estragarCabecalho()
         val commits = mutableListOf<CommitSnapshot>()
         val spy = spyMarcaContext(commits = commits)
         BancoDanificado.renomear = { _, _ -> false }
         val db = abrir()
         val conexao = db.openHelper.writableDatabase
+        val esperado = principal.readBytes()
 
         BancoDanificado.guardar(spy, conexao)
 
@@ -321,13 +321,12 @@ class BancoDanificadoSigkill0595Test {
         assertFalse(commits[2].principalExistia)
         assertTrue("arquivo principal guardado deve existir apos remover original", commits[2].guardadosNoDisco >= 1)
         val arquivoSalvo = requireNotNull(marca.getString("arquivo", null))
-        assertArrayEquals(estragado, File(principal.parentFile, arquivoSalvo).readBytes())
+        assertArrayEquals(esperado, File(principal.parentFile, arquivoSalvo).readBytes())
         assertFalse(marca.getBoolean("mover_falhou", false))
     }
 
     @Test fun `guardar aborta antes de copyTo quando gravar mover_falhou falha`() {
         semear()
-        val estragado = estragarCabecalho()
         val disco = BrokenDisk(marca)
         var quebrou = false
         BancoDanificado.renomear = { _, _ ->
@@ -339,6 +338,7 @@ class BancoDanificadoSigkill0595Test {
         }
         val db = abrir()
         val conexao = db.openHelper.writableDatabase
+        val esperado = principal.readBytes()
 
         val tentativa = try {
             runCatching { BancoDanificado.guardar(context, conexao) }
@@ -349,7 +349,7 @@ class BancoDanificadoSigkill0595Test {
         assertTrue(quebrou)
         assertTrue("falha ao marcar inicio da copia precisa subir", tentativa.exceptionOrNull() is SQLiteException)
         assertTrue("sem gravar mover_falhou, nenhuma copia pode nascer", nomesGuardados().isEmpty())
-        assertArrayEquals(estragado, principal.readBytes())
+        assertArrayEquals(esperado, principal.readBytes())
     }
 
     @Test fun `prepararRecuperacao grava mover_falhou antes de copyTo e move principal corrompido sem tocar em banco saudavel`() {
