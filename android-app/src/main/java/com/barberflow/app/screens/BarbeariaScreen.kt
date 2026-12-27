@@ -452,10 +452,12 @@ internal fun BarbeariaScreen(
     var confirmDeactivateProCount by rememberSaveable { mutableIntStateOf(0) }
     var proActiveSaveInFlight by rememberSaveable { mutableStateOf(false) }
     var proServicesSaveInFlight by rememberSaveable { mutableStateOf(false) }
+    var teamScheduleActionInFlight by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(host.busy) {
         if (!host.busy) {
             proActiveSaveInFlight = false
             proServicesSaveInFlight = false
+            teamScheduleActionInFlight = false
         }
     }
     var hasUnsavedProSchedule by rememberSaveable { mutableStateOf(false) }
@@ -545,6 +547,7 @@ internal fun BarbeariaScreen(
                     confirmDeactivateProId = null
                     proActiveSaveInFlight = false
                     proServicesSaveInFlight = false
+                    teamScheduleActionInFlight = false
                     hasUnsavedProSchedule = false
                     confirmDiscardProDetail = false
                     serviceSheetOpen = false
@@ -578,6 +581,9 @@ internal fun BarbeariaScreen(
             lastSavedProName = null
             proNameBeingSaved = null
             confirmDeactivateProId = null
+            proActiveSaveInFlight = false
+            proServicesSaveInFlight = false
+            teamScheduleActionInFlight = false
             hasUnsavedProSchedule = false
             confirmDiscardProDetail = false
             pendingSectionScrollOnDiscard = false
@@ -943,6 +949,7 @@ internal fun BarbeariaScreen(
         confirmDeactivateProId = null
         proActiveSaveInFlight = false
         proServicesSaveInFlight = false
+        teamScheduleActionInFlight = false
         hasUnsavedProSchedule = false
         confirmDiscardProDetail = false
         pendingSectionScrollOnDiscard = false
@@ -951,7 +958,7 @@ internal fun BarbeariaScreen(
     val bottomBarBlocked = LocalBottomBarBlocked.current
     val detailBackBlocked = selectedProfessional != null &&
         host.busy &&
-        (proActiveSaveInFlight || proServicesSaveInFlight)
+        (proActiveSaveInFlight || proServicesSaveInFlight || teamScheduleActionInFlight)
     SideEffect { bottomBarBlocked?.value = detailBackBlocked }
     DisposableEffect(bottomBarBlocked) { onDispose { bottomBarBlocked?.value = false } }
 
@@ -1104,6 +1111,9 @@ internal fun BarbeariaScreen(
             },
             onUnsavedScheduleChange = { dirty ->
                 if (hasUnsavedProSchedule != dirty) hasUnsavedProSchedule = dirty
+            },
+            onScheduleActionInFlightChange = { inFlight ->
+                if (teamScheduleActionInFlight != inFlight) teamScheduleActionInFlight = inFlight
             },
             onBack = { requestCloseProfessionalDetail() },
         )
@@ -2249,6 +2259,7 @@ private fun ProfessionalDetailView(
     onToggleService: (String, Boolean) -> Unit,
     onSaveServices: () -> Unit,
     onUnsavedScheduleChange: (Boolean) -> Unit,
+    onScheduleActionInFlightChange: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     val detailScroll = rememberScrollState()
@@ -2429,6 +2440,7 @@ private fun ProfessionalDetailView(
                     execute = host.execute,
                     initialProfessionalId = professional.id,
                     onUnsavedChangesChange = onUnsavedScheduleChange,
+                    onActionInFlightChange = onScheduleActionInFlightChange,
                 )
             }
         }

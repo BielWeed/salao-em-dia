@@ -307,6 +307,7 @@ fun TeamSchedulePanel(
     execute: (suspend () -> String) -> Unit,
     initialProfessionalId: String? = null,
     onUnsavedChangesChange: (Boolean) -> Unit = {},
+    onActionInFlightChange: (Boolean) -> Unit = {},
 ) {
     val readRetryState = remember(db) { mutableIntStateOf(0) }
     var readFailedAttempt by remember(db) { mutableIntStateOf(-1) }
@@ -377,6 +378,29 @@ fun TeamSchedulePanel(
     var dateDialog by rememberSaveable { mutableStateOf(false) }
     val executionState = LocalOperationalExecutionState.current
     val executionFailureSeq = executionState?.failureSeq ?: 0
+    val onActionInFlightChangeNow by rememberUpdatedState(onActionInFlightChange)
+    LaunchedEffect(busy) {
+        if (!busy) onActionInFlightChangeNow(false)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onActionInFlightChangeNow(false) }
+    }
+    fun executeTracked(block: suspend () -> String) {
+        if (busy) return
+        onActionInFlightChangeNow(true)
+        try {
+            execute {
+                try {
+                    block()
+                } finally {
+                    updateScreenAfterSave { onActionInFlightChangeNow(false) }
+                }
+            }
+        } catch (failure: Throwable) {
+            onActionInFlightChangeNow(false)
+            throw failure
+        }
+    }
     // Assinaturas do que ESTA tela mandou gravar: se girar no meio, limpa o rascunho assim que o dado chegar do banco.
     var savingDraftSignature by rememberSaveable { mutableStateOf<String?>(null) }
     // Token "<len>:<replacingId>:<assinatura>" enquanto uma edição de jornada existente está em voo.
@@ -697,7 +721,7 @@ fun TeamSchedulePanel(
             savingDraftFailureSeq = executionState?.failureSeq ?: 0
             savingDraftSignature = expectedDraftSignature
             savingReplacingToken = expectedReplacingToken
-            execute {
+            executeTracked {
                 val (result, bookingGapWarning) = runWithSavingDraftSignature(
                     expectedSignature = expectedReplacingToken ?: expectedDraftSignature,
                     currentSignature = { if (expectedReplacingToken != null) savingReplacingToken else savingDraftSignature },
@@ -789,7 +813,7 @@ fun TeamSchedulePanel(
                                         onClick = {
                                             val person = selected
                                             val rowId = row.id
-                                            execute {
+                                            executeTracked {
                                                 val affected = finishDespiteRotation {
                                                     countAffectedAppointmentsForWorkingHoursRemoval(
                                                         db = db,
@@ -872,7 +896,7 @@ fun TeamSchedulePanel(
                 }
             savingBlockFailureSeq = executionState?.failureSeq ?: 0
             savingBlockSignature = expectedBlockSignature
-            execute {
+            executeTracked {
                 val (result, range) = try {
                     val computedRange = scheduleBlockRange(date, zone, full, from, to)
                     // Sobrevive ao giro enquanto grava; na tela recriada, o rascunho limpa quando o bloqueio chegar do banco.
@@ -952,7 +976,7 @@ fun TeamSchedulePanel(
                             detail = "Este período ficará disponível conforme a jornada do profissional.",
                             enabled = !busy,
                             contentDescription = "Remover bloqueio de $descricao",
-                        ) { execute { finishDespiteRotation { db.dao().deleteTimeBlock(block.id) }; "Bloqueio removido." } }
+                        ) { executeTracked { finishDespiteRotation { db.dao().deleteTimeBlock(block.id) }; "Bloqueio removido." } }
                     }
                 }
             }
@@ -988,7 +1012,7 @@ fun TeamSchedulePanel(
                             enabled = !busy,
                             onClick = {
                                 pendingAction = PendingScheduleAction.None
-                                execute {
+                                executeTracked {
                                     val (result, bookingGapWarning) = deleteWorkingHoursCheckingBookingGap(
                                         db = db,
                                         professional = activePending.professionalId,
@@ -1034,7 +1058,7 @@ fun TeamSchedulePanel(
                             enabled = !busy,
                             onClick = {
                                 pendingAction = PendingScheduleAction.None
-                                execute {
+                                executeTracked {
                                     val (_, bookingGapWarning) = deleteWorkingHoursCheckingBookingGap(
                                         db = db,
                                         professional = activePending.professionalId,
@@ -1104,7 +1128,7 @@ fun TeamSchedulePanel(
                             savingDraftFailureSeq = executionState?.failureSeq ?: 0
                             savingDraftSignature = expectedDraftSignature
                             savingReplacingToken = expectedReplacingToken
-                            execute {
+                            executeTracked {
                                 val (_, bookingGapWarning) = runWithSavingDraftSignature(
                                     expectedSignature = expectedReplacingToken ?: expectedDraftSignature,
                                     currentSignature = { if (expectedReplacingToken != null) savingReplacingToken else savingDraftSignature },
@@ -1156,7 +1180,7 @@ fun TeamSchedulePanel(
                                     }
                             savingBlockFailureSeq = executionState?.failureSeq ?: 0
                             savingBlockSignature = expectedBlockSignature
-                            execute {
+                            executeTracked {
                                 try {
                                     finishDespiteRotation {
                                         saveTimeBlockCheckingConflicts(

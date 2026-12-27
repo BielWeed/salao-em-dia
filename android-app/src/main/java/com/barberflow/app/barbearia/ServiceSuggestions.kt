@@ -6,8 +6,6 @@ data class ServiceSuggestion(
     val durationMinutes: Int,
 )
 
-private val COLLAPSE_WHITESPACE = Regex("[\\s\\u00A0\\u2007\\u202F]+")
-
 private val SALON_SERVICE_SUGGESTIONS: List<ServiceSuggestion> = listOf(
     ServiceSuggestion("Corte feminino", 60),
     ServiceSuggestion("Corte masculino", 30),
@@ -32,15 +30,13 @@ private val SALON_SERVICE_SUGGESTIONS: List<ServiceSuggestion> = listOf(
     ServiceSuggestion("Limpeza de pele", 60),
 )
 
-private fun normalizeSuggestionKey(value: String): String =
-    normalizeSearchText(value).replace(COLLAPSE_WHITESPACE, " ").trim()
-
 /**
  * Devolve sugestões fixas de serviços de salão na ordem padrão, escondendo qualquer sugestão cujo nome
- * já exista em [existingNames] (comparação sem acento, sem maiúsculas e tolerante a espaços extras).
+ * já exista em [existingNames] (comparação sem acento, sem maiúsculas e tolerante a espaços extras
+ * e marcas invisíveis).
  */
 fun salonServiceSuggestions(existingNames: List<String> = emptyList()): List<ServiceSuggestion> {
     if (existingNames.isEmpty()) return SALON_SERVICE_SUGGESTIONS
-    val existingKeys = existingNames.mapTo(HashSet(existingNames.size)) { normalizeSuggestionKey(it) }
-    return SALON_SERVICE_SUGGESTIONS.filter { normalizeSuggestionKey(it.name) !in existingKeys }
+    val existingKeys = existingNames.mapTo(HashSet(existingNames.size)) { normalizeCatalogName(it) }
+    return SALON_SERVICE_SUGGESTIONS.filter { normalizeCatalogName(it.name) !in existingKeys }
 }
