@@ -564,10 +564,34 @@ class MessagingSettings internal constructor(
         now: Long,
         generation: Long? = null,
     ): OperationalQuotaResult = synchronized(operationalLock) {
+        checkNotNull(claimOperationalReplyOutcomeLocked(conversationId, now, generation, requireActive = false))
+    }
+
+    /**
+     * Como [claimOperationalReplyOutcome], mas confere `operational`, `paused` (gravado, sem liberar pausa horária)
+     * e `connected` sob [operationalLock] antes de avaliar ou commitar cota. Devolve `null` sem `.commit()` se inativo.
+     */
+    internal fun claimOperationalReplyOutcomeIfActive(
+        conversationId: String,
+        now: Long,
+        generation: Long? = null,
+    ): OperationalQuotaResult? = synchronized(operationalLock) {
+        claimOperationalReplyOutcomeLocked(conversationId, now, generation, requireActive = true)
+    }
+
+    private fun claimOperationalReplyOutcomeLocked(
+        conversationId: String,
+        now: Long,
+        generation: Long?,
+        requireActive: Boolean,
+    ): OperationalQuotaResult? {
+        if (requireActive && (!preferences.getBoolean("operational", false) || preferences.getBoolean("paused", true) || !connected)) {
+            return null
+        }
         val evaluated = evaluateOperationalQuota(conversationId, now, generation)
         when (evaluated.result) {
             OperationalQuotaResult.GLOBAL_HOURLY_LIMIT -> {
-                if (isPausedByOtherReason()) return@synchronized OperationalQuotaResult.GLOBAL_HOURLY_LIMIT
+                if (isPausedByOtherReason()) return OperationalQuotaResult.GLOBAL_HOURLY_LIMIT
                 val currentTime = this.now()
                 val resumeAt = computeHourlyLimitResumeAt(clockNow = currentTime, claimNow = now)
                 check(
@@ -581,14 +605,14 @@ class MessagingSettings internal constructor(
                         .putString(KEY_ALERT_SIGNAL, "$SIGNAL_HOURLY_PREFIX$resumeAt")
                         .commit(),
                 )
-                return@synchronized OperationalQuotaResult.GLOBAL_HOURLY_LIMIT
+                return OperationalQuotaResult.GLOBAL_HOURLY_LIMIT
             }
             OperationalQuotaResult.CONVERSATION_MINUTE_LIMIT,
             OperationalQuotaResult.CONVERSATION_HOURLY_LIMIT -> {
                 writeConversationPauseReason(conversationId, evaluated.result, generation)
-                return@synchronized evaluated.result
+                return evaluated.result
             }
-            OperationalQuotaResult.REJECTED -> return@synchronized OperationalQuotaResult.REJECTED
+            OperationalQuotaResult.REJECTED -> return OperationalQuotaResult.REJECTED
             OperationalQuotaResult.ALLOWED -> Unit
         }
         val editor = preferences.edit()
@@ -599,7 +623,7 @@ class MessagingSettings internal constructor(
             editor.remove(it).remove(it.replace(KEY_CHAT_MIN_WINDOW_PREFIX, KEY_CHAT_MIN_COUNT_PREFIX))
         }
         if (!preferences.contains(evaluated.minKey) && minuteWindows.size - expiredMinute.size >= 2048) {
-            return@synchronized OperationalQuotaResult.REJECTED
+            return OperationalQuotaResult.REJECTED
         }
         val chatHourWindows = all.filterKeys { it.startsWith(KEY_CHAT_HOUR_WINDOW_PREFIX) }
         val expiredChatHour = chatHourWindows.filterValues { it is Long && now >= it && now - it >= HOUR_WINDOW_MS }.keys
@@ -608,7 +632,7 @@ class MessagingSettings internal constructor(
             editor.remove(key).remove("$KEY_CHAT_HOUR_COUNT_PREFIX$digest").remove("$KEY_CHAT_GEN_PREFIX$digest")
         }
         if (!preferences.contains(evaluated.chatHourKey) && chatHourWindows.size - expiredChatHour.size >= 2048) {
-            return@synchronized OperationalQuotaResult.REJECTED
+            return OperationalQuotaResult.REJECTED
         }
         editor.putLong(evaluated.minKey, if (evaluated.inMinWindow) evaluated.minStart else now)
             .putInt(evaluated.minCountKey, evaluated.minCount + 1)
@@ -619,7 +643,7 @@ class MessagingSettings internal constructor(
             .remove(evaluated.pauseReasonKey)
         if (generation != null) editor.putLong(evaluated.genKey, generation)
         check(editor.commit())
-        OperationalQuotaResult.ALLOWED
+        return OperationalQuotaResult.ALLOWED
     }
 
     /**
