@@ -117,6 +117,7 @@ import com.barberflow.app.data.eligibleProfessionals
 import com.barberflow.app.data.replaceServicesForProfessional
 import com.barberflow.app.data.saveProfessionalWithServices
 import com.barberflow.app.data.saveServiceWithProfessionals
+import com.barberflow.app.messaging.safeTake
 import com.barberflow.app.newRobotLinkGap
 import com.barberflow.app.savedOrWarn
 import com.barberflow.app.ui.AoLadoOuEmbaixo
@@ -229,7 +230,7 @@ internal suspend fun insertNewProfessionalIfAbsent(
 internal const val MAX_CATALOG_NAME_LENGTH = 120
 private val CATALOG_NAME_LINE_BREAKS = Regex("[\r\n\t\u0085\u2028\u2029]+")
 
-/** Troca quebras de linha e tabulação por um espaço e limita o nome sem partir par substituto (emoji) ao meio. */
+/** Troca quebras de linha e tabulação por um espaço e limita o nome sem partir grafemas (emojis, ZWJ, bandeiras, acentos) ao meio. */
 internal fun limitCatalogName(raw: String, maxChars: Int = MAX_CATALOG_NAME_LENGTH): String {
     if (maxChars <= 0) return ""
     val singleLine = if (raw.any { it == '\n' || it == '\r' || it == '\t' || it == '\u0085' || it == '\u2028' || it == '\u2029' }) {
@@ -237,12 +238,7 @@ internal fun limitCatalogName(raw: String, maxChars: Int = MAX_CATALOG_NAME_LENG
     } else {
         raw
     }
-    if (singleLine.length <= maxChars) return singleLine
-    var cut = maxChars
-    while (cut > 0 && singleLine[cut - 1].isHighSurrogate()) {
-        cut -= 1
-    }
-    return singleLine.substring(0, cut)
+    return safeTake(singleLine, maxChars)
 }
 
 private fun hasUnsavedServiceEdits(

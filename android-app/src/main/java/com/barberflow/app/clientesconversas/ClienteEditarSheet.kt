@@ -62,6 +62,7 @@ import com.barberflow.app.LocalPendingNotificationNavigation
 import com.barberflow.app.barbearia.clientPhoneErrorText
 import com.barberflow.app.barbearia.findDuplicateClientByPhone
 import com.barberflow.app.barbearia.formatDuplicatePhoneWarning
+import com.barberflow.app.barbearia.hasCatalogNameText
 import com.barberflow.app.barbearia.isValidClientPhone
 import com.barberflow.app.barbearia.limitClientPhone
 import com.barberflow.app.data.AppDatabase
@@ -220,7 +221,8 @@ internal fun ClienteEditarSheet(
         }
         val telefoneInalterado = cliente != null && telefone.trim() == telefoneInicial.trim()
         val telefoneLimpo = if (telefoneInalterado) telefone.trim() else limitClientPhone(telefone).trim()
-        val nomeOk = nomeLimpo.isNotEmpty()
+        val nomeOk = hasCatalogNameText(nomeLimpo) ||
+            (cliente != null && nome.trim() == nomeInicial.trim() && nomeLimpo.isNotEmpty())
         val telefoneOk = telefoneInalterado || isValidClientPhone(telefoneLimpo)
         erroNome = !nomeOk
         erroTelefone = !telefoneOk
@@ -324,7 +326,7 @@ internal fun ClienteEditarSheet(
                     salvandoAlvoId = null
                     val sanitized = limitCatalogName(it)
                     nome = sanitized
-                    if (erroNome && sanitized.isNotBlank()) erroNome = false
+                    if (erroNome && hasCatalogNameText(sanitized)) erroNome = false
                     erro = null
                 },
                 readOnly = host.busy,
