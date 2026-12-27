@@ -104,15 +104,17 @@ internal fun AvisoDesfazer(
     // Um toque que o host recusou (ou que falhou na escrita do banco) deixa a faixa no ar: quando a fila esvazia ou
     // reabilitarDesfazer muda, o botão volta a valer sem reiniciar os 10 s da faixa.
     LaunchedEffect(ocupado, reabilitarDesfazer) { if (!ocupado) usado = false }
-    LaunchedEffect(mensagem) {
-        val espera = acessibilidade?.calculateRecommendedTimeoutMillis(
-            AVISO_DESFAZER_MS,
-            containsIcons = false,
-            containsText = true,
-            containsControls = true,
-        ) ?: AVISO_DESFAZER_MS
-        esperar(espera)
-        sumir()
+    LaunchedEffect(mensagem, ocupado) {
+        if (!ocupado) {
+            val espera = acessibilidade?.calculateRecommendedTimeoutMillis(
+                AVISO_DESFAZER_MS,
+                containsIcons = false,
+                containsText = true,
+                containsControls = true,
+            ) ?: AVISO_DESFAZER_MS
+            esperar(espera)
+            sumir()
+        }
     }
     Surface(
         modifier = modifier,
