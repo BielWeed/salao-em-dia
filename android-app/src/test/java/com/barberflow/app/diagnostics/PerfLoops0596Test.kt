@@ -21,14 +21,18 @@ import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PACKAGE
 import com.barberflow.app.instalacao.lerEstadoRoboGuia
 import com.barberflow.app.instalacao.readInstallationHealth
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.RobotWatchState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -81,7 +85,7 @@ class PerfLoops0596Test {
         val snapshot = DiagnosticReport.capture(db, safety)
         assertEquals(DiagnosticOutboxCounts(0, 0, 0, 0, 0, 0), counts)
         assertEquals(snapshot.outbox, counts)
-        assertFalse(db.inTransaction())
+        // Ausencia de withTransaction em captureOutboxCounts e garantida pelo contrato estatico abaixo.
     }
 
     @Test
@@ -122,7 +126,6 @@ class PerfLoops0596Test {
         assertEquals(snapshot.outbox, counts)
         assertFalse(snapshot.toJson().contains("unknown_secret_state"))
         assertFalse(snapshot.toJson().contains("injected"))
-        assertFalse(db.inTransaction())
     }
 
     @Test
@@ -154,7 +157,10 @@ class PerfLoops0596Test {
         shadowOf(context.getSystemService(PowerManager::class.java))
             .setIgnoringBatteryOptimizations(context.packageName, true)
 
+        val controller = ActivationRuntime.get(context)
+        assertFalse("pre-condicao: controller ainda nao inicializado", controller.view().initialized)
         val health = readInstallationHealth(context, db)
+        assertFalse("readInstallationHealth nao deve inicializar ActivationRuntime", controller.view().initialized)
         assertFalse(health.failed)
         assertEquals(false, health.batteryRestricted)
         assertEquals(1, health.dismissedConfirmations)
@@ -168,25 +174,60 @@ class PerfLoops0596Test {
     fun `outbox invalidationTrackerFlow emits initial state and reacts to enqueue`() = runBlocking {
         val emitted = Collections.synchronizedList(mutableListOf<Set<String>>())
         val firstArrived = CompletableDeferred<Unit>()
-        val secondArrived = CompletableDeferred<Unit>()
+        val outboxInvalidated = CompletableDeferred<Unit>()
         val collector = launch(Dispatchers.IO) {
             db.invalidationTrackerFlow("outbox", emitInitialState = true).collect { tables ->
-                emitted += tables
-                if (emitted.size == 1) firstArrived.complete(Unit)
-                if (emitted.size >= 2) secondArrived.complete(Unit)
+                val count = synchronized(emitted) {
+                    emitted += tables
+                    emitted.size
+                }
+                if (count == 1) {
+                    firstArrived.complete(Unit)
+                } else if (tables.any { it.equals("outbox", ignoreCase = true) }) {
+                    outboxInvalidated.complete(Unit)
+                }
             }
         }
         try {
             withTimeout(5_000L) {
                 firstArrived.await()
-                db.dao().enqueue(OutboxEntity("inv-1", "chat-1", "msg", "dedupe-inv-1", "UNCERTAIN"))
-                secondArrived.await()
+                // Room 2.6.1 emite o estado inicial (trySend) antes de limpar ignoreInvalidation;
+                // enfileira com nova chave ate fechar essa janela, sem depender de sleep fixo.
+                var attempt = 0
+                while (!outboxInvalidated.isCompleted) {
+                    attempt += 1
+                    db.dao().enqueue(
+                        OutboxEntity("inv-$attempt", "chat-1", "msg", "dedupe-inv-$attempt", "UNCERTAIN"),
+                    )
+                    if (!outboxInvalidated.isCompleted) {
+                        withTimeoutOrNull(100L) { outboxInvalidated.await() }
+                    }
+                }
             }
             assertTrue("deve emitir estado inicial", emitted.isNotEmpty())
             assertTrue(
                 "invalidação deve citar tabela outbox: $emitted",
-                emitted.last().any { it.equals("outbox", ignoreCase = true) },
+                synchronized(emitted) { emitted.drop(1).any { set -> set.any { it.equals("outbox", ignoreCase = true) } } },
             )
+        } finally {
+            collector.cancel()
+            collector.join()
+        }
+    }
+
+    @Test
+    fun `RobotWatchState emits listenerConnectedChanges even when persisted value is unchanged`() = runBlocking {
+        val state = RobotWatchState(context)
+        assertTrue(state.setLastKnownConnected(true, commit = true))
+
+        val received = CompletableDeferred<Boolean>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            received.complete(RobotWatchState.listenerConnectedChanges.first())
+        }
+        try {
+            // Simula reconexao rapida em que SharedPreferencesImpl ja guarda true (no-op para listener de prefs).
+            assertTrue(state.setLastKnownConnected(true, commit = true))
+            assertEquals(true, withTimeout(2_000L) { received.await() })
         } finally {
             collector.cancel()
             collector.join()
@@ -251,6 +292,8 @@ class PerfLoops0596Test {
         assertTrue(snapshot.avisosLigados)
 
         val sources = recorded.map { it.first }.toSet()
+        // Nota: settings.paused e settings.operationalEnabled reutilizam as SharedPreferences obtidas no construtor
+        // de MessagingSettings; seu isolamento em Dispatchers.IO e validado em CacaK3eTest/CacaK4iTest.
         assertTrue("esperava chamada de NotificationManager: $sources", sources.any { it == "systemService:${Context.NOTIFICATION_SERVICE}" })
         assertTrue("esperava chamada de ContentResolver: $sources", sources.contains("contentResolver"))
         assertTrue("esperava chamada de PackageManager: $sources", sources.contains("packageManager"))
@@ -278,9 +321,18 @@ class PerfLoops0596Test {
         val funcionamento = File(moduleDir, "src/main/java/com/barberflow/app/instalacao/FuncionamentoScreen.kt").readText().replace("\r\n", "\n")
         val instalacaoComponents = File(moduleDir, "src/main/java/com/barberflow/app/instalacao/InstalacaoComponents.kt").readText().replace("\r\n", "\n")
         val diagnostic = File(moduleDir, "src/main/java/com/barberflow/app/diagnostics/DiagnosticReport.kt").readText().replace("\r\n", "\n")
+        val robotWatchState = File(moduleDir, "src/main/java/com/barberflow/app/messaging/RobotWatchState.kt").readText().replace("\r\n", "\n")
 
         assertFalse("OperationalApp não deve manter onboardingStatusTick", operational.contains("onboardingStatusTick"))
         assertFalse("OperationalApp não deve manter polling de 1500ms no onboarding", operational.contains("delay(1500)"))
+        assertTrue(
+            "OperationalApp deve coletar RobotWatchState.listenerConnectedChanges",
+            operational.contains("RobotWatchState.listenerConnectedChanges.collect"),
+        )
+        assertFalse(
+            "RobotWatchState companion object não pode ser private (acessado por OperationalApp)",
+            robotWatchState.contains("private companion object"),
+        )
         assertEquals(
             "os 10 flows raiz do Room devem usar collectAsStateWithLifecycle STARTED",
             10,
@@ -290,6 +342,20 @@ class PerfLoops0596Test {
         assertTrue(
             "FuncionamentoScreen deve observar outbox via invalidationTrackerFlow",
             funcionamento.contains("""db.invalidationTrackerFlow("outbox", emitInitialState = true)"""),
+        )
+        assertTrue(
+            "FuncionamentoScreen deve usar retryWhen para não encerrar o observer após exceção transitória",
+            funcionamento.contains(".retryWhen {"),
+        )
+        assertFalse(
+            "FuncionamentoScreen não deve encerrar o observer de outbox com .catch",
+            funcionamento.contains(".catch {"),
+        )
+        assertTrue(
+            "FuncionamentoScreen deve ouvir diagnostic, diagnostic_at e op_dismissed_confirmations",
+            listOf("\"diagnostic\"", "\"diagnostic_at\"", "\"op_dismissed_confirmations\"")
+                .all { funcionamento.contains(it) } &&
+                funcionamento.contains("Channel<Unit>(Channel.CONFLATED)"),
         )
         assertTrue(
             "readInstallationHealth deve usar DiagnosticReport.captureOutboxCounts(db)",

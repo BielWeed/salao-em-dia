@@ -2,6 +2,10 @@ package com.barberflow.app.messaging
 
 import android.content.Context
 import android.os.Looper
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 
 /**
  * O que o vigia, o aviso e o contador de "parou sem avisar" precisam lembrar entre execuções (o processo pode morrer
@@ -23,14 +27,20 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         }
 
     /** Grava [lastKnownConnected] sob [LAST_CONNECTED_LOCK], usando `commit()` quando solicitado (fora da Main thread ou em encerramento). */
-    fun setLastKnownConnected(value: Boolean, commit: Boolean): Boolean = synchronized(LAST_CONNECTED_LOCK) {
-        val editor = preferences.edit().putBoolean(KEY_LAST_CONNECTED, value)
-        if (commit) {
-            editor.commit()
-        } else {
-            editor.apply()
-            true
+    fun setLastKnownConnected(value: Boolean, commit: Boolean): Boolean {
+        val saved = synchronized(LAST_CONNECTED_LOCK) {
+            val editor = preferences.edit().putBoolean(KEY_LAST_CONNECTED, value)
+            if (commit) {
+                editor.commit()
+            } else {
+                editor.apply()
+                true
+            }
         }
+        // Emite mesmo quando SharedPreferencesImpl da no-op (ex.: reconexao rapida antes do Runnable
+        // persistir false). Fora de LAST_CONNECTED_LOCK, sem I/O e sem bloquear a Main thread.
+        if (saved) listenerConnectedEvents.tryEmit(value)
+        return saved
     }
 
     /** Quantas execuções seguidas do vigia encontraram o ouvinte desconectado (já com a permissão concedida). */
@@ -637,7 +647,13 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         cutoff
     }
 
-    private companion object {
+    companion object {
+        private val listenerConnectedEvents = MutableSharedFlow<Boolean>(
+            extraBufferCapacity = 1,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+        /** Emite cada gravacao bem-sucedida de [lastKnownConnected], mesmo quando o valor em disco nao muda. */
+        val listenerConnectedChanges: SharedFlow<Boolean> = listenerConnectedEvents.asSharedFlow()
         val BLIND_LOCK = Any()
         val CUTOFF_LOCK = Any()
         val STRIKES_LOCK = Any()

@@ -1,5 +1,7 @@
 package com.barberflow.app.instalacao
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -35,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -76,14 +79,23 @@ import com.barberflow.app.ui.updateScreenAfterSave
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.retryWhen
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val FUNCIONAMENTO_MESSAGING_KEYS = setOf(
+    "diagnostic",
+    "diagnostic_at",
+    "op_dismissed_confirmations",
+)
 
 /**
  * Tela Funcionamento no visual aprovado da Bateria:
@@ -151,20 +163,43 @@ internal fun FuncionamentoPanel(
         diagnosticNowMs = System.currentTimeMillis()
     }
 
-    LaunchedEffect(db, owner, settings, refreshTick) {
+    val refreshSignal = remember { Channel<Unit>(Channel.CONFLATED) }
+    DisposableEffect(context, refreshSignal) {
+        val appContext = context.applicationContext ?: context
+        val messagingPrefs = appContext.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key in FUNCIONAMENTO_MESSAGING_KEYS) {
+                refreshSignal.trySend(Unit)
+            }
+        }
+        messagingPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { messagingPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    LaunchedEffect(db, owner, settings, refreshTick, refreshSignal) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            db.invalidationTrackerFlow("outbox", emitInitialState = true)
-                .flowOn(Dispatchers.IO)
-                .conflate()
-                .catch { error ->
-                    if (error is CancellationException) throw error
-                    if (error !is Exception) throw error
-                    Log.w("FuncionamentoScreen", "não consegui observar outbox: ${error.javaClass.simpleName}")
-                    emit(emptySet())
-                }
-                .collect {
-                    refreshFuncionamentoState()
-                }
+            launch {
+                db.invalidationTrackerFlow("outbox", emitInitialState = true)
+                    .flowOn(Dispatchers.IO)
+                    .conflate()
+                    .retryWhen { cause, _ ->
+                        if (cause is CancellationException) throw cause
+                        if (cause !is Exception) throw cause
+                        Log.w("FuncionamentoScreen", "não consegui observar outbox: ${cause.javaClass.simpleName}")
+                        refreshSignal.trySend(Unit)
+                        delay(1_000L)
+                        true
+                    }
+                    .collect {
+                        refreshSignal.trySend(Unit)
+                    }
+            }
+            // Garante atualização imediata na entrada/retomada de RESUMED (coalescida com invalidações simultâneas).
+            refreshSignal.trySend(Unit)
+            while (true) {
+                refreshSignal.receive()
+                refreshFuncionamentoState()
+            }
         }
     }
 

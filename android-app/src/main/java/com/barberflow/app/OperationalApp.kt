@@ -612,6 +612,11 @@ internal fun OperationalApp(
         }
         LaunchedEffect(context, lifecycleOwner, onboardingProgress, checkOnboardingSignal) {
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                launch {
+                    RobotWatchState.listenerConnectedChanges.collect { connected ->
+                        if (connected) checkOnboardingSignal.trySend(Unit)
+                    }
+                }
                 checkOnboardingSignal.trySend(Unit)
                 while (!onboardingCompleted) {
                     checkOnboardingSignal.receive()
