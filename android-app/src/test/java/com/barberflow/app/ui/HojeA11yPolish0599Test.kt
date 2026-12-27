@@ -260,6 +260,8 @@ class HojeA11yPolish0599Test : ClientesHarness() {
             "qui. 17/09" to "quinta-feira, 17 de setembro",
             "sex. 18/09" to "sexta-feira, 18 de setembro",
             "sáb. 19/09" to "sábado, 19 de setembro",
+            "SÁB. 19/09" to "sábado, 19 de setembro",
+            "sáb.\u00A019/09" to "sábado, 19 de setembro",
             "dom. 20/09" to "domingo, 20 de setembro",
         )
         for ((input, expected) in cases) {
@@ -278,6 +280,7 @@ class HojeA11yPolish0599Test : ClientesHarness() {
                 busy = false,
                 onUseStyle = {},
                 onDismiss = {},
+                hoje = LocalDate.of(2026, 9, 16),
             )
         }
         if (texts().any { it == "Mostrar tudo" }) {

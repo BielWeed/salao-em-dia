@@ -72,6 +72,7 @@ import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.delay
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.regex.Pattern
 
 private val WhatsAppHeaderGreen = Color(0xFF075E54)
 private val WhatsAppAvatarBackground = Color(0xFF128C7E)
@@ -118,6 +119,7 @@ internal fun ExemploConversaDialog(
     businessName: String = "",
     pixKey: String = "",
     zone: ZoneId = ZoneId.systemDefault(),
+    hoje: LocalDate = LocalDate.now(zone),
 ) {
     val styleOptions = remember { stylePresetOptions() }
     val normalizedInitial = remember(initialStylePresetId) {
@@ -125,7 +127,6 @@ internal fun ExemploConversaDialog(
     }
     var selectedPresetId by rememberSaveable { mutableStateOf(normalizedInitial) }
 
-    val hoje = remember(zone) { LocalDate.now(zone) }
     val baloes = remember(selectedPresetId, hoje, businessName, pixKey, zone) {
         exemploConversa(
             estilo = selectedPresetId,
@@ -469,10 +470,10 @@ internal fun ExemploConversaDialog(
     }
 }
 
-private val EXEMPLO_WEEKDAY_ABBR_REGEX = Regex(
-    """\b(seg|ter|qua|qui|sex|s[aá]b|dom)\.\s+(?=(?:0?[1-9]|[12]\d|3[01])/(?:0?[1-9]|1[0-2])\b)""",
-    RegexOption.IGNORE_CASE,
-)
+private val EXEMPLO_WEEKDAY_ABBR_REGEX = Pattern.compile(
+    """\b(seg|ter|qua|qui|sex|s[aá]b|dom)\.[\s\u00A0]+(?=(?:0?[1-9]|[12]\d|3[01])/(?:0?[1-9]|1[0-2])\b)""",
+    Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE,
+).toRegex()
 
 private fun fullWeekdayPtBr(abbr: String): String? = when (abbr.lowercase()) {
     "seg" -> "segunda-feira"
