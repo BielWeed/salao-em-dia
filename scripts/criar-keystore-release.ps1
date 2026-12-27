@@ -3,6 +3,16 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+function Assert-NotReparsePoint([string]$PathToCheck) {
+  if ([IO.File]::Exists($PathToCheck) -or [IO.Directory]::Exists($PathToCheck)) {
+    $attrs = [IO.File]::GetAttributes($PathToCheck)
+    if (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+      Write-Host "O caminho $PathToCheck e uma juncao ou link simbolico (reparse point). Informe uma pasta real."
+      exit 1
+    }
+  }
+}
+
 if ([string]::IsNullOrWhiteSpace($Pasta)) {
   Write-Host 'Informe um caminho valido para -Pasta.'
   exit 1
@@ -12,6 +22,7 @@ if (Test-Path -LiteralPath $Pasta -PathType Leaf) {
   Write-Host "O caminho $Pasta ja existe e e um arquivo, nao uma pasta."
   exit 1
 }
+Assert-NotReparsePoint $Pasta
 
 function Find-Keytool {
   $candidatos = @()
@@ -139,6 +150,7 @@ $keystoreCriado = $false
 $propsCriado = $false
 $stageDir = $null
 try {
+  Assert-NotReparsePoint $Pasta
   $keytoolTarget = $keystore
   if ($pastaExistia) {
     $stageDir = Join-Path $Pasta ('.tmp-ks-' + [guid]::NewGuid().ToString('N'))

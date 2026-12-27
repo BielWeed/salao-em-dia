@@ -15,14 +15,34 @@ function Invoke-Gradle([string[]]$Arguments) {
   if ($LASTEXITCODE -ne 0) { throw "Gradle failed with exit code $LASTEXITCODE" }
 }
 
+function Test-Python3([string]$CommandPath, [string[]]$PrefixArgs = @()) {
+  $prevEap = $ErrorActionPreference
+  try {
+    $ErrorActionPreference = 'Continue'
+    $global:LASTEXITCODE = 1
+    & $CommandPath @PrefixArgs -c 'import sys; raise SystemExit(0 if sys.version_info[0]==3 else 1)' *> $null
+    return ($LASTEXITCODE -eq 0)
+  } catch {
+    return $false
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+}
+
 function Invoke-ContractsTests {
   $contractsDir = Join-Path $Root 'contracts\tests'
-  $py = Get-Command python,python3 -ErrorAction SilentlyContinue |
-    Where-Object { $_.Source -notlike '*\Microsoft\WindowsApps\*' } |
-    Select-Object -First 1
+  $py = $null
+  $candidates = Get-Command python,python3 -All -ErrorAction SilentlyContinue |
+    Where-Object { $_.Source -and ($_.Source -notlike '*\Microsoft\WindowsApps\*') }
+  foreach ($cmd in $candidates) {
+    if (Test-Python3 -CommandPath $cmd.Source) {
+      $py = $cmd.Source
+      break
+    }
+  }
   if ($py) {
-    & $py.Source -B -m unittest discover -s $contractsDir -v
-  } elseif (Get-Command py -ErrorAction SilentlyContinue) {
+    & $py -B -m unittest discover -s $contractsDir -v
+  } elseif ((Get-Command py -ErrorAction SilentlyContinue) -and (Test-Python3 -CommandPath 'py' -PrefixArgs @('-3'))) {
     & py -3 -B -m unittest discover -s $contractsDir -v
   } else {
     throw 'Python was not found. Install Python 3 to run contract tests.'
