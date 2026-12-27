@@ -53,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -85,6 +86,7 @@ import com.barberflow.app.history.AUTO_REFRESH_INTERVAL_MS
 import com.barberflow.app.history.BookingChoiceModel
 import com.barberflow.app.history.DEFAULT_REMINDER_LEAD_MINUTES
 import com.barberflow.app.history.HistoryEventModel
+import com.barberflow.app.history.HistoryScreenModel
 import com.barberflow.app.history.MAX_REMINDER_LEAD_MINUTES
 import com.barberflow.app.history.MIN_REMINDER_LEAD_MINUTES
 import com.barberflow.app.history.ReminderCardModel
@@ -111,11 +113,33 @@ import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.theme.BarberColors
 import com.barberflow.app.ui.updateScreenAfterSave
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.withContext
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
+
+private data class HistoryRawSnapshot(
+    val appointments: List<AppointmentEntity>,
+    val reminders: List<ReminderEntity>,
+    val audit: List<AuditEventEntity>,
+    val clients: List<ClientEntity>,
+    val zone: ZoneId,
+    val emittedAtEpochMs: Long,
+)
+
+private val EmptyHistoryScreenModel = HistoryScreenModel(
+    reminders = emptyList(),
+    hasMoreReminders = false,
+    futureBookings = emptyList(),
+    visibleBookings = emptyList(),
+    hasMoreBookings = false,
+    events = emptyList(),
+    hasMoreEvents = false,
+)
 
 private val ChipShape = RoundedCornerShape(12.dp)
 private val ActionButtonShape = RoundedCornerShape(12.dp)
@@ -167,10 +191,7 @@ internal fun OperationsHistoryPanel(
     val store = remember(db) { ReminderStore(db) }
 
     var appointments by remember { mutableStateOf(emptyList<AppointmentEntity>()) }
-    var reminders by remember { mutableStateOf(emptyList<ReminderEntity>()) }
-    var audit by remember { mutableStateOf(emptyList<AuditEventEntity>()) }
-    var clients by remember { mutableStateOf(emptyList<ClientEntity>()) }
-    var zone by remember { mutableStateOf(ZoneId.of("America/Sao_Paulo")) }
+    var model by remember { mutableStateOf<HistoryScreenModel?>(null) }
 
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
@@ -194,6 +215,7 @@ internal fun OperationsHistoryPanel(
     LaunchedEffect(db, dataFlows, retryTrigger) {
         loading = true
         failed = false
+        model = null
         now = System.currentTimeMillis()
         try {
             combine(
@@ -203,16 +225,34 @@ internal fun OperationsHistoryPanel(
                 dataFlows.clients(),
                 dataFlows.settings(),
             ) { bookings, pending, history, people, settings ->
-                appointments = bookings
-                reminders = pending
-                audit = history
-                clients = people
-                zone = runCatching { ZoneId.of(settings?.timezone ?: "America/Sao_Paulo") }
-                    .getOrDefault(ZoneId.of("America/Sao_Paulo"))
-            }.collect {
-                loading = false
-                now = System.currentTimeMillis()
+                HistoryRawSnapshot(
+                    appointments = bookings,
+                    reminders = pending,
+                    audit = history,
+                    clients = people,
+                    zone = runCatching { ZoneId.of(settings?.timezone ?: "America/Sao_Paulo") }
+                        .getOrDefault(ZoneId.of("America/Sao_Paulo")),
+                    emittedAtEpochMs = System.currentTimeMillis(),
+                )
             }
+                .combine(snapshotFlow { now }) { raw, tickNow ->
+                    raw to maxOf(raw.emittedAtEpochMs, tickNow)
+                }
+                .collectLatest { (raw, effectiveNow) ->
+                    val computed = withContext(Dispatchers.Default) {
+                        buildHistoryScreenModel(
+                            appointments = raw.appointments,
+                            reminders = raw.reminders,
+                            audit = raw.audit,
+                            clients = raw.clients,
+                            nowEpochMs = effectiveNow,
+                            zone = raw.zone,
+                        )
+                    }
+                    appointments = raw.appointments
+                    model = computed
+                    loading = false
+                }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -283,21 +323,12 @@ internal fun OperationsHistoryPanel(
         createFeedbackIsError = isError
     }
 
-    val model = remember(appointments, reminders, audit, clients, now, zone) {
-        buildHistoryScreenModel(
-            appointments = appointments,
-            reminders = reminders,
-            audit = audit,
-            clients = clients,
-            nowEpochMs = now,
-            zone = zone,
-        )
-    }
+    val currentModel = model ?: EmptyHistoryScreenModel
     val editable = !loading && !busy && !failed
     // A janela some no primeiro toque; o segundo não pode dar por feito o lembrete de outro cliente, que ficou embaixo.
     val janela = rememberLugarDaLinha(if (cancelId != null || chooseBooking) 1 else 0)
-    val selectedBooking = remember(model.futureBookings, selectedBookingId) {
-        model.futureBookings.find { it.appointmentId == selectedBookingId }
+    val selectedBooking = remember(currentModel.futureBookings, selectedBookingId) {
+        currentModel.futureBookings.find { it.appointmentId == selectedBookingId }
     }
     val effectiveLeadMinutes = remember(useCustomLead, customLeadInput, leadMinutes) {
         if (useCustomLead) parseCustomReminderLeadMinutes(customLeadInput) else leadMinutes
@@ -361,7 +392,7 @@ internal fun OperationsHistoryPanel(
                     modifier = Modifier.semantics { heading() },
                 )
 
-                if (model.reminders.isEmpty()) {
+                if (currentModel.reminders.isEmpty()) {
                     Text(
                         text = "Nenhum lembrete agora.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -369,7 +400,7 @@ internal fun OperationsHistoryPanel(
                     )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        model.reminders.forEachIndexed { index, reminder ->
+                        currentModel.reminders.forEachIndexed { index, reminder ->
                             key(reminder.id) {
                                 val lugar = rememberLugarDaLinha(index)
                                 ReminderItemCard(
@@ -391,7 +422,7 @@ internal fun OperationsHistoryPanel(
                             }
                         }
                     }
-                    if (model.hasMoreReminders) {
+                    if (currentModel.hasMoreReminders) {
                         Text(
                             text = "Mostrando os 100 primeiros lembretes. Para ver todos, exporte em Instalação › Cópia de segurança.",
                             style = MaterialTheme.typography.bodySmall,
@@ -410,7 +441,7 @@ internal fun OperationsHistoryPanel(
                     modifier = Modifier.semantics { heading() },
                 )
 
-                if (model.visibleBookings.isEmpty()) {
+                if (currentModel.visibleBookings.isEmpty()) {
                     Text(
                         text = "Marque um horário futuro para criar um lembrete.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -420,11 +451,11 @@ internal fun OperationsHistoryPanel(
 
                 BookingPickerButton(
                     selected = selectedBooking,
-                    enabled = editable && model.visibleBookings.isNotEmpty(),
+                    enabled = editable && currentModel.visibleBookings.isNotEmpty(),
                     onClick = { chooseBooking = true },
                 )
 
-                if (model.hasMoreBookings) {
+                if (currentModel.hasMoreBookings) {
                     Text(
                         text = "Mostrando os primeiros 100 horários futuros.",
                         style = MaterialTheme.typography.bodySmall,
@@ -539,8 +570,8 @@ internal fun OperationsHistoryPanel(
             CollapsibleHistoryCard(
                 expanded = historyExpanded,
                 loading = loading,
-                events = model.events,
-                hasMoreEvents = model.hasMoreEvents,
+                events = currentModel.events,
+                hasMoreEvents = currentModel.hasMoreEvents,
                 onToggle = { historyExpanded = !historyExpanded },
             )
         }
@@ -550,9 +581,9 @@ internal fun OperationsHistoryPanel(
 
     if (!failed && chooseBooking) {
         BookingPickerDialog(
-            bookings = model.visibleBookings,
+            bookings = currentModel.visibleBookings,
             selectedId = selectedBookingId,
-            hasMore = model.hasMoreBookings,
+            hasMore = currentModel.hasMoreBookings,
             onSelect = { id ->
                 selectedBookingId = id
                 createFeedback = ""

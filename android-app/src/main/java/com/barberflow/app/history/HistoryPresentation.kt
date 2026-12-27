@@ -7,6 +7,7 @@ import com.barberflow.app.data.ReminderEntity
 import com.barberflow.app.data.reminderClientIdFromRequestKey
 import java.security.MessageDigest
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -179,8 +180,12 @@ internal fun translateAuditKind(kind: String): String {
 
 /** Formata a data/hora curta do histórico no padrão "16/12 14:32" (ou "16/12/2025 14:32" em outro ano). */
 internal fun formatHistoryDateTime(epochMs: Long, zone: ZoneId, nowEpochMs: Long = epochMs): String {
-    val target = Instant.ofEpochMilli(epochMs).atZone(zone)
     val todayYear = Instant.ofEpochMilli(nowEpochMs).atZone(zone).year
+    return formatHistoryDateTimeForYear(epochMs, zone, todayYear)
+}
+
+private fun formatHistoryDateTimeForYear(epochMs: Long, zone: ZoneId, todayYear: Int): String {
+    val target = Instant.ofEpochMilli(epochMs).atZone(zone)
     val formatter = if (target.year == todayYear) HISTORY_DATE_TIME_FORMATTER else HISTORY_DATE_TIME_YEAR_FORMATTER
     return target.format(formatter)
 }
@@ -191,12 +196,28 @@ internal fun formatClockTime(epochMs: Long, zone: ZoneId): String =
 
 /** Formata o dia relativo ao momento atual ("Hoje", "Amanhã", "Ontem", "16/12" ou "05/01/2027" em outro ano). */
 internal fun formatRelativeDay(epochMs: Long, nowEpochMs: Long, zone: ZoneId): String {
-    val targetDate = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate()
     val today = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
+    return formatRelativeDayForDates(
+        epochMs = epochMs,
+        today = today,
+        tomorrow = today.plusDays(1),
+        yesterday = today.minusDays(1),
+        zone = zone,
+    )
+}
+
+private fun formatRelativeDayForDates(
+    epochMs: Long,
+    today: LocalDate,
+    tomorrow: LocalDate,
+    yesterday: LocalDate,
+    zone: ZoneId,
+): String {
+    val targetDate = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate()
     return when (targetDate) {
         today -> "Hoje"
-        today.plusDays(1) -> "Amanhã"
-        today.minusDays(1) -> "Ontem"
+        tomorrow -> "Amanhã"
+        yesterday -> "Ontem"
         else -> targetDate.format(if (targetDate.year == today.year) DAY_MONTH_FORMATTER else DAY_MONTH_YEAR_FORMATTER)
     }
 }
@@ -210,21 +231,77 @@ internal fun buildHistoryScreenModel(
     nowEpochMs: Long,
     zone: ZoneId,
 ): HistoryScreenModel {
-    val appointmentsById = appointments.associateBy { it.id }
-    val clientsById = clients.associateBy { it.id }
+    val visibleReminders = reminders.take(MAX_VISIBLE_HISTORY_ITEMS)
+    val visibleEvents = audit
+        .sortedByDescending { it.occurredAt }
+        .take(MAX_VISIBLE_HISTORY_ITEMS)
+
+    val neededAppointmentIds = HashSet<String>(visibleReminders.size + visibleEvents.size)
+    for (reminder in visibleReminders) {
+        neededAppointmentIds.add(reminder.appointmentId)
+    }
+    for (event in visibleEvents) {
+        if (event.clientId.isNullOrBlank()) {
+            event.appointmentId?.let { neededAppointmentIds.add(it) }
+        }
+    }
+
+    val appointmentsById = if (neededAppointmentIds.isEmpty()) {
+        emptyMap()
+    } else {
+        HashMap<String, AppointmentEntity>(neededAppointmentIds.size * 2)
+    }
+    val futureCandidates = ArrayList<AppointmentEntity>()
+    val neededClientIds = HashSet<String>()
+
+    for (booking in appointments) {
+        if (booking.id in neededAppointmentIds) {
+            (appointmentsById as MutableMap<String, AppointmentEntity>)[booking.id] = booking
+        }
+        if (booking.status == "CONFIRMED" && booking.startsAtEpochMs > nowEpochMs) {
+            futureCandidates.add(booking)
+            neededClientIds.add(booking.clientId)
+        }
+    }
+
+    for (reminder in visibleReminders) {
+        val booking = appointmentsById[reminder.appointmentId] ?: continue
+        val reminderClientId = reminderClientIdFromRequestKey(reminder.requestKey)
+        neededClientIds.add(reminderClientId ?: booking.clientId)
+    }
+    for (event in visibleEvents) {
+        val eventClientId = event.clientId?.takeIf { it.isNotBlank() }
+            ?: event.appointmentId?.let { appointmentsById[it]?.clientId }
+        if (eventClientId != null) {
+            neededClientIds.add(eventClientId)
+        }
+    }
+
+    val clientNamesById = if (neededClientIds.isEmpty()) {
+        emptyMap()
+    } else {
+        HashMap<String, String>(neededClientIds.size * 2).apply {
+            for (client in clients) {
+                if (client.id in neededClientIds) {
+                    put(client.id, client.name.trim().takeIf { it.isNotEmpty() } ?: DEFAULT_CLIENT_NAME)
+                }
+            }
+        }
+    }
 
     fun clientNameForId(clientId: String): String =
-        clientsById[clientId]?.name?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_CLIENT_NAME
+        clientNamesById[clientId] ?: DEFAULT_CLIENT_NAME
 
-    fun clientNameFor(appointment: AppointmentEntity): String =
-        clientNameForId(appointment.clientId)
+    val today = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
+    val tomorrow = today.plusDays(1)
+    val yesterday = today.minusDays(1)
+    val todayYear = today.year
 
-    val futureBookings = appointments
-        .filter { it.status == "CONFIRMED" && it.startsAtEpochMs > nowEpochMs }
+    val futureBookings = futureCandidates
         .sortedBy { it.startsAtEpochMs }
         .map { booking ->
-            val clientName = clientNameFor(booking)
-            val dayLabel = formatRelativeDay(booking.startsAtEpochMs, nowEpochMs, zone)
+            val clientName = clientNameForId(booking.clientId)
+            val dayLabel = formatRelativeDayForDates(booking.startsAtEpochMs, today, tomorrow, yesterday, zone)
             val timeLabel = formatClockTime(booking.startsAtEpochMs, zone)
             BookingChoiceModel(
                 appointmentId = booking.id,
@@ -235,17 +312,17 @@ internal fun buildHistoryScreenModel(
             )
         }
 
-    val reminderModels = reminders.take(MAX_VISIBLE_HISTORY_ITEMS).map { reminder ->
+    val reminderModels = visibleReminders.map { reminder ->
         val booking = appointmentsById[reminder.appointmentId]
         val reminderClientId = reminderClientIdFromRequestKey(reminder.requestKey)
         val clientName = when {
             booking == null -> UNAVAILABLE_BOOKING_LABEL
             reminderClientId != null -> clientNameForId(reminderClientId)
-            else -> clientNameFor(booking)
+            else -> clientNameForId(booking.clientId)
         }
         val effectiveStartsAt = reminder.appointmentStartsAtEpochMs.takeIf { it > 0L } ?: booking?.startsAtEpochMs
         val appointmentLabel = effectiveStartsAt?.let { startsAt ->
-            val day = formatRelativeDay(startsAt, nowEpochMs, zone)
+            val day = formatRelativeDayForDates(startsAt, today, tomorrow, yesterday, zone)
             val time = formatClockTime(startsAt, zone)
             "Horário: $day às $time"
         }
@@ -260,7 +337,7 @@ internal fun buildHistoryScreenModel(
         ReminderCardModel(
             id = reminder.id,
             timeLabel = formatClockTime(reminder.dueAtEpochMs, zone),
-            dayLabel = formatRelativeDay(reminder.dueAtEpochMs, nowEpochMs, zone),
+            dayLabel = formatRelativeDayForDates(reminder.dueAtEpochMs, today, tomorrow, yesterday, zone),
             clientName = clientName,
             appointmentLabel = appointmentLabel,
             statusLabel = statusLabel,
@@ -269,20 +346,17 @@ internal fun buildHistoryScreenModel(
         )
     }
 
-    val eventModels = audit
-        .sortedByDescending { it.occurredAt }
-        .take(MAX_VISIBLE_HISTORY_ITEMS)
-        .map { event ->
-            val clientName = (event.clientId?.takeIf { it.isNotBlank() }
-                ?: event.appointmentId?.let { appointmentsById[it]?.clientId })
-                ?.let(::clientNameForId)
-            HistoryEventModel(
-                id = event.id,
-                title = translateAuditKind(event.kind),
-                clientName = clientName,
-                dateTimeLabel = formatHistoryDateTime(event.occurredAt, zone, nowEpochMs),
-            )
-        }
+    val eventModels = visibleEvents.map { event ->
+        val clientName = (event.clientId?.takeIf { it.isNotBlank() }
+            ?: event.appointmentId?.let { appointmentsById[it]?.clientId })
+            ?.let(::clientNameForId)
+        HistoryEventModel(
+            id = event.id,
+            title = translateAuditKind(event.kind),
+            clientName = clientName,
+            dateTimeLabel = formatHistoryDateTimeForYear(event.occurredAt, zone, todayYear),
+        )
+    }
 
     return HistoryScreenModel(
         reminders = reminderModels,
