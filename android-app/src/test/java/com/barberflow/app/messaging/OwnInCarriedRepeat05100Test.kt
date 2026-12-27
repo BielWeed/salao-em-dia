@@ -13,7 +13,6 @@ import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import java.time.Instant
-import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,7 +23,9 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -480,14 +481,12 @@ class OwnInCarriedRepeat05100Test {
         val e3 = event("c12-e3", "2", time = t)
         val s1Started = CompletableDeferred<Unit>()
         val releaseS1 = CompletableDeferred<Unit>()
-        val seen = CopyOnWriteArrayList<QueuedOperationalWork>()
         val retryDone = CompletableDeferred<QueuedOperationalWork>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val dispatcher = OperationalEventDispatcher(
             scope = scope,
             now = { clock },
             processAttempt = { work ->
-                seen.add(work)
                 when {
                     work.notificationKey == "k-1" -> {
                         s1Started.complete(Unit)
@@ -671,6 +670,54 @@ class OwnInCarriedRepeat05100Test {
             val work = withTimeout(10_000L) { delivered.await() }
             assertEquals(listOf(own), work.carriedOwnEvents)
             assertEquals(inbounds25.mapTo(HashSet()) { it.eventKey }, work.carriedOwnPrecedence[own.eventKey])
+        } finally {
+            releaseBlocker.complete(Unit)
+            dispatcher.stopAndJoin()
+            scope.cancel()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `dispatcher shares immutable precedence set across consecutive echoes at same timestamp`() = runBlocking {
+        val t = clock - 1_000L
+        val e1 = event("c16-e1", "msg 1", time = t)
+        val own1 = event("c16-own-1", "eco 1", own = true, time = t)
+        val own2 = event("c16-own-2", "eco 2", own = true, time = t)
+        val e2 = event("c16-e2", "msg 2", time = t)
+        val own3 = event("c16-own-3", "eco 3", own = true, time = t)
+        val blockerStarted = CompletableDeferred<Unit>()
+        val releaseBlocker = CompletableDeferred<Unit>()
+        val delivered = CompletableDeferred<QueuedOperationalWork>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dispatcher = OperationalEventDispatcher(
+            scope = scope,
+            now = { clock },
+            processAttempt = { work ->
+                when (work.notificationKey) {
+                    "k-blk" -> {
+                        blockerStarted.complete(Unit)
+                        releaseBlocker.await()
+                    }
+                    "k-end" -> delivered.complete(work)
+                }
+                null
+            },
+        )
+        try {
+            assertTrue(dispatcher.enqueue(batch(event("blk", "oi", time = t), conv = otherChat, label = "Outro"), "k-blk"))
+            withTimeout(10_000L) { blockerStarted.await() }
+            assertTrue(dispatcher.enqueue(batch(e1, own1, own2, e2, own3), "k-src"))
+            assertTrue(dispatcher.enqueue(batch(event("c16-next", "1", time = t)), "k-end"))
+            releaseBlocker.complete(Unit)
+
+            val work = withTimeout(10_000L) { delivered.await() }
+            val p1 = work.carriedOwnPrecedence[own1.eventKey]
+            val p2 = work.carriedOwnPrecedence[own2.eventKey]
+            val p3 = work.carriedOwnPrecedence[own3.eventKey]
+            assertEquals(setOf(e1.eventKey), p1)
+            assertSame("ecos seguidos no mesmo timestamp devem compartilhar o mesmo Set imutável", p1, p2)
+            assertEquals(setOf(e1.eventKey, e2.eventKey), p3)
+            assertNotSame("novo inbound deve gerar novo snapshot de precedência", p1, p3)
         } finally {
             releaseBlocker.complete(Unit)
             dispatcher.stopAndJoin()

@@ -622,7 +622,8 @@ internal class OperationalEventDispatcher(
 
     /**
      * Captura, por eco próprio, quais chaves inbound do MESMO timestamp o precediam no snapshot de origem.
-     * `hasOwnBetween` só consulta o conjunto em empate de timestamp, mantendo memória mínima quando não há empate.
+     * `hasOwnBetween` só consulta o conjunto em empate de timestamp, mantendo memória mínima quando não há empate,
+     * e ecos seguidos sem novo inbound compartilham a mesma instância imutável de [Set].
      */
     private fun extractOwnPrecedence(events: List<OperationalEvent>): Map<String, Set<String>> {
         if (events.none { it.own }) return emptyMap()
@@ -630,6 +631,7 @@ internal class OperationalEventDispatcher(
         val result = HashMap<String, Set<String>>()
         val overflowed = HashSet<String>()
         val inboundAtTimestamp = LinkedHashSet<String>()
+        var cachedSnapshot: Set<String>? = null
         var hasTimestamp = false
         var currentTimestamp = 0L
         for (event in sorted) {
@@ -637,6 +639,7 @@ internal class OperationalEventDispatcher(
                 hasTimestamp = true
                 currentTimestamp = event.timestamp
                 inboundAtTimestamp.clear()
+                cachedSnapshot = null
             }
             if (event.own) {
                 if (event.eventKey.isNotBlank()) {
@@ -644,11 +647,18 @@ internal class OperationalEventDispatcher(
                         result.remove(event.eventKey)
                         overflowed.add(event.eventKey)
                     } else if (event.eventKey !in overflowed && event.eventKey !in result) {
-                        result[event.eventKey] = if (inboundAtTimestamp.isEmpty()) emptySet() else inboundAtTimestamp.toSet()
+                        val snapshot = cachedSnapshot ?: (
+                            if (inboundAtTimestamp.isEmpty()) {
+                                emptySet()
+                            } else {
+                                java.util.Collections.unmodifiableSet(inboundAtTimestamp.toSet())
+                            }
+                            ).also { cachedSnapshot = it }
+                        result[event.eventKey] = snapshot
                     }
                 }
-            } else if (event.eventKey.isNotBlank()) {
-                inboundAtTimestamp.add(event.eventKey)
+            } else if (event.eventKey.isNotBlank() && inboundAtTimestamp.add(event.eventKey)) {
+                cachedSnapshot = null
             }
         }
         return result
@@ -676,15 +686,18 @@ internal class OperationalEventDispatcher(
             target[eventKey] = incoming
             return
         }
-        val merged = LinkedHashSet<String>(existing.size + incoming.size)
+        val merged = LinkedHashSet<String>(minOf(MAX_CARRIED_OWN_EVENTS, existing.size + incoming.size))
         merged.addAll(existing)
-        merged.addAll(incoming)
-        if (merged.size > MAX_CARRIED_OWN_EVENTS) {
-            target.remove(eventKey)
-            overflowedKeys.add(eventKey)
-        } else {
-            target[eventKey] = merged
+        for (key in incoming) {
+            if (key in merged) continue
+            if (merged.size >= MAX_CARRIED_OWN_EVENTS) {
+                target.remove(eventKey)
+                overflowedKeys.add(eventKey)
+                return
+            }
+            merged.add(key)
         }
+        target[eventKey] = java.util.Collections.unmodifiableSet(merged)
     }
 
     /**
