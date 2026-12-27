@@ -167,6 +167,49 @@ class ClientesContatosA11y0599Test : ClientesScreenTestBase() {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "w640dp-h360dp-land-xhdpi")
+    fun `contatos compact footer in landscape 640x360 at 2_0x keeps resumo beside save button`() {
+        mostrar(fontScale = 2.0f) {
+            val estado = remember {
+                ContatosListaEstado(
+                    marcas = mapOf(
+                        "k-carlos" to MarcaContato(TipoEscolha.CLIENTE),
+                        "k-gelo" to MarcaContato(TipoEscolha.BLOQUEAR),
+                    ),
+                )
+            }
+            ContatosListaTela(
+                estado = estado,
+                leitura = LeituraContatos.Lidos(listOf(carlos, gelo), truncado = false),
+                clientes = emptyList(),
+                conversas = emptyList(),
+                onSalvar = {},
+                onFechar = {},
+            )
+        }
+
+        val tela = roots().first().boundsInRoot
+        val resumoTexto = textoSolto("1 cliente · 1 bloqueado")
+        val salvarBotao = clickableWithText(ContatosTextos.SALVAR_ESCOLHAS)
+        val salvarTexto = textoSolto(ContatosTextos.SALVAR_ESCOLHAS)
+
+        confereInteiro(resumoTexto, "resumo rodape compacto 640x360 2_0x")
+        confereInteiro(salvarTexto, "salvar rodape compacto 640x360 2_0x")
+        assertTrue("botao salvar precisa ter >= 48dp (${salvarBotao.heightDp()})", salvarBotao.heightDp() >= 47.5f)
+        assertTrue(
+            "em 640x360 2_0x resumo fica a esquerda do botao na mesma linha: resumo=${resumoTexto.boundsInRoot}, salvar=${salvarBotao.boundsInRoot}",
+            resumoTexto.boundsInRoot.right <= salvarBotao.boundsInRoot.left + 1f &&
+                resumoTexto.boundsInRoot.top < salvarBotao.boundsInRoot.bottom &&
+                salvarBotao.boundsInRoot.top < resumoTexto.boundsInRoot.bottom,
+        )
+        assertTrue(
+            "Salvar escolhas precisa ficar dentro da tela: ${salvarBotao.boundsInRoot} em $tela",
+            salvarBotao.boundsInRoot.right <= tela.right + 0.5f &&
+                salvarBotao.boundsInRoot.bottom <= tela.bottom + 0.5f,
+        )
+    }
+
+    @Test
     fun `clientes screen search legend and blocked legend expose polite liveRegion`() {
         semearElenco()
         abrirTela()

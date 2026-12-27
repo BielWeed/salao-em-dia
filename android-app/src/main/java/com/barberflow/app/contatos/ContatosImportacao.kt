@@ -37,7 +37,7 @@ internal enum class MotivoPulo {
     /** A conversa dele está bloqueada pelo dono: marcar Cliente não desbloqueia ninguém em silêncio. */
     CONVERSA_BLOQUEADA,
 
-    /** Bloquear pelo nome pegaria duas pessoas. */
+    /** Bloquear pelo nome pegaria mais de uma pessoa. */
     NOME_REPETIDO,
 
     /** O nome não serve para reconhecer ninguém (só número, "~", vazio): o bloqueio não pegaria. */
