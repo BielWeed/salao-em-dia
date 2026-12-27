@@ -326,7 +326,10 @@ class PersistentConversationCoordinator(
         // WhatsApp automation always operates through numbered menus (menusOnly column retained in Room).
         val menusOnly = true
         val engine = ConversationEngine(menuQuestion = text("menu_question"), menusOnly = menusOnly)
-        val timedOut = stored != null && now - stored.updatedAt > preferences.timeoutMinutes * 60_000L
+        val timedOut = stored != null &&
+            stored.updatedAt >= 0L &&
+            now >= stored.updatedAt &&
+            now - stored.updatedAt > preferences.timeoutMinutes * 60_000L
         val expired = timedOut && current.step != Step.COMPLETE
         val pendingPrompt = if (preservePendingPrompt && stored != null && !timedOut) {
             dao.pendingOutboxForConversation(conversationId)

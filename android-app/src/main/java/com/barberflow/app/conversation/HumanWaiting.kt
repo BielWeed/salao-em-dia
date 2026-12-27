@@ -108,7 +108,7 @@ object HumanWaiting {
             if (row.deduplicationKey.startsWith(WAIT_PREFIX) && counts(row)) remindersThisWait++
         }
         // Relógio recuado (última mensagem "no futuro"): na dúvida o robô não fala.
-        val windowOpen = lastAt?.let { now - it >= REMINDER_INTERVAL_MS } ?: true
+        val windowOpen = lastAt?.let { it >= 0L && now >= it && now - it >= REMINDER_INTERVAL_MS } ?: true
         return Plan(carry, carry == null && windowOpen && remindersThisWait < MAX_REMINDERS_PER_WAIT)
     }
 }

@@ -4,6 +4,7 @@ import android.app.Notification
 import android.content.ComponentName
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.os.UserHandle
 import android.os.UserManager
 import android.service.notification.NotificationListenerService
@@ -890,6 +891,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
     /** Costura de teste: relógio usado pelo sinal de vida, janela de cegueira, fila e processador. */
     internal var clock: () -> Long = System::currentTimeMillis
 
+    /** Costura de teste: relógio monotônico usado pelo backoff da releitura da bandeja e medição do pacing. */
+    @Volatile
+    internal var elapsedClock: () -> Long = SystemClock::elapsedRealtime
+
     private fun watchState(): RobotWatchState = RobotWatchState(applicationContext, now = { clock() })
 
     private fun recordAliveSignal(force: Boolean = false) {
@@ -913,7 +918,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
     @Volatile private var reconnectSweepJob: Job? = null
     // Bandeja que oscila: a releitura seguinte parte da próxima espera, senão o robô releria tudo a cada poucos segundos.
     private var nextSweepStep = 0
-    private var lastGoodSweepAt = 0L
+    private var lastGoodSweepAt = -1L
 
     private fun cancelTraySweep() {
         val job = synchronized(sweepLock) {
@@ -929,7 +934,12 @@ class WhatsAppNotificationService : NotificationListenerService() {
         val jobToStart = synchronized(sweepLock) {
             if (serviceDestroyed || !isCurrentConnectedInstance()) return
             if (reconnectSweepJob?.isCompleted == false) return
-            val sinceGoodSweep = clock() - lastGoodSweepAt
+            val nowElapsed = elapsedClock()
+            val sinceGoodSweep = if (lastGoodSweepAt >= 0L && nowElapsed >= lastGoodSweepAt) {
+                nowElapsed - lastGoodSweepAt
+            } else {
+                -1L
+            }
             // Para no penúltimo passo: sobram sempre duas tentativas.
             val lastStart = (delays.lastIndex - 1).coerceAtLeast(0)
             val firstStep = if (sinceGoodSweep in 0..SWEEP_BACKOFF_MEMORY_MS) nextSweepStep.coerceIn(0, lastStart) else 0
@@ -947,7 +957,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
                                 synchronized(sweepLock) {
                                     if (reconnectSweepJob === self) {
                                         nextSweepStep = step + 1
-                                        lastGoodSweepAt = clock()
+                                        lastGoodSweepAt = elapsedClock()
                                     }
                                 }
                                 retry.sortedBy { it.postTime }.forEach { sbn ->
@@ -1368,9 +1378,14 @@ class WhatsAppNotificationService : NotificationListenerService() {
         var expectedBinding: ConversationBinding? = null
         var pacingElapsedMs = 0L
         val pacedRunner = ReplyPacing {
-            val started = System.currentTimeMillis()
+            val started = elapsedClock()
             replyPacing.beforeSend()
-            val waited = (System.currentTimeMillis() - started).coerceIn(0L, ReplyPacing.MAX_DELAY_MS + 1_000L)
+            val nowElapsed = elapsedClock()
+            val waited = if (nowElapsed >= started) {
+                (nowElapsed - started).coerceIn(0L, ReplyPacing.MAX_DELAY_MS + 1_000L)
+            } else {
+                0L
+            }
             pacingElapsedMs = (pacingElapsedMs + waited).coerceAtMost(OperationalAndroidAdapter.MAX_PACING_EXTENSION_MS)
         }
         val adapter = OperationalAndroidAdapter(

@@ -162,7 +162,12 @@ internal object OwnerNoticeDelivery {
             waiting.name
         }
         val notUnderstoodReturnsAt = if (robotDidNotUnderstand) {
-            horaCurta(binding.pausedAt + PAUSE_AUTO_RESUME_MS, businessZone(dao))
+            val returnsAt = if (binding.pausedAt > Long.MAX_VALUE - PAUSE_AUTO_RESUME_MS) {
+                Long.MAX_VALUE
+            } else {
+                binding.pausedAt + PAUSE_AUTO_RESUME_MS
+            }
+            horaCurta(returnsAt, businessZone(dao))
         } else {
             null
         }
@@ -418,14 +423,16 @@ internal class BarberRequestThrottle(context: Context) {
 
     fun allows(conversationId: String, at: Long): Boolean {
         val last = preferences.getLong(KEY_PREFIX + conversationId, Long.MIN_VALUE)
-        // Relógio recuado: o aviso ao dono vale mais que o limite, deixa passar.
-        return last == Long.MIN_VALUE || at < last || at - last >= WINDOW_MS
+        // Relógio recuado ou marca inválida/negativa: o aviso ao dono vale mais que o limite, deixa passar.
+        return last < 0L || at < last || at - last >= WINDOW_MS
     }
 
     fun record(conversationId: String, at: Long) {
         val editor = preferences.edit()
         for ((key, value) in preferences.all) {
-            if (key.startsWith(KEY_PREFIX) && value is Long && at - value >= WINDOW_MS) editor.remove(key)
+            if (key.startsWith(KEY_PREFIX) && value is Long && (value < 0L || at < value || at - value >= WINDOW_MS)) {
+                editor.remove(key)
+            }
         }
         editor.putLong(KEY_PREFIX + conversationId, at).apply()
     }

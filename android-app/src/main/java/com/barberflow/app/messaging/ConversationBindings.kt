@@ -56,6 +56,7 @@ internal fun pauseExpired(
 ): Boolean =
     !binding.blocked &&
         binding.pausedAt > 0L &&
+        now >= binding.pausedAt &&
         now - binding.pausedAt >= PAUSE_AUTO_RESUME_MS &&
         ((binding.paused && !isUnansweredHumanLimitPause(binding, session)) || isLoopBreakerHumanWait(binding, session))
 
@@ -357,7 +358,11 @@ class ConversationBindings(
         // O WhatsApp pode entregar o horário da mensagem truncado no segundo: a geração começa 1 ms antes do segundo em que a
         // hora venceu, para não perder a mensagem do cliente mandada logo depois da virada (ex.: pausa às 10:00:00.500,
         // mensagem às 11:00:00.800 com horário 11:00:00.000).
-        val expiry = current.pausedAt + PAUSE_AUTO_RESUME_MS
+        val expiry = if (current.pausedAt > Long.MAX_VALUE - PAUSE_AUTO_RESUME_MS) {
+            Long.MAX_VALUE
+        } else {
+            current.pausedAt + PAUSE_AUTO_RESUME_MS
+        }
         val generation = ((expiry / 1000L) * 1000L - 1L).coerceAtLeast(0L)
         // Desfazer um bloqueio devolve a hora ORIGINAL da pausa com uma geração nova: a volta não recua para antes dela.
         val floor = if (current.automationSince - now > FUTURE_GENERATION_TOLERANCE_MS) 0L else current.automationSince
@@ -551,28 +556,39 @@ class ConversationBindings(
     }
 }
 
+private fun isBeyondFutureTolerance(mark: Long, now: Long): Boolean =
+    now <= Long.MAX_VALUE - FUTURE_GENERATION_TOLERANCE_MS &&
+        mark > now + FUTURE_GENERATION_TOLERANCE_MS
+
 /**
  * Next automation generation: always different from the current one (so stale work is rejected),
  * and never in the future. A generation recorded while the clock was ahead would otherwise make the
  * conversation ignore every new message until the real clock caught up.
  */
 internal fun nextGeneration(current: Long, now: Long): Long =
-    if (current - now > FUTURE_GENERATION_TOLERANCE_MS) now.coerceAtLeast(0L) else maxOf(now, current + 1)
+    if (isBeyondFutureTolerance(current, now)) {
+        now.coerceAtLeast(0L)
+    } else {
+        maxOf(now, if (current == Long.MAX_VALUE) Long.MAX_VALUE else current + 1L)
+    }
 
 // Small backward clock steps keep the generation increasing; only a generation far in the future is pulled back.
 internal const val FUTURE_GENERATION_TOLERANCE_MS = 10 * 60_000L
 
 // Marca puxada quando o relógio volta: fica 1 ms abaixo da janela de 5 min para responder mensagens novas sem reabrir antigas.
-internal fun pulledBackClockMark(now: Long): Long =
-    (now - OperationalEventAge.ARRIVAL_LIMIT_MS - 1L).coerceAtLeast(if (now > 1L) 1L else 0L)
+internal fun pulledBackClockMark(now: Long): Long = when {
+    now <= 1L -> 0L
+    now <= OperationalEventAge.ARRIVAL_LIMIT_MS + 1L -> 1L
+    else -> now - OperationalEventAge.ARRIVAL_LIMIT_MS - 1L
+}
 
 internal fun effectiveClockMark(mark: Long, now: Long): Long =
-    if (mark - now > FUTURE_GENERATION_TOLERANCE_MS) pulledBackClockMark(now) else mark
+    if (isBeyondFutureTolerance(mark, now)) pulledBackClockMark(now) else mark
 
 // Para fala do dono quando a marca veio do futuro: mantém a janela de 60 min sem afrouxar o corte de 5 min do cliente.
 internal fun effectiveOwnClockMark(mark: Long, now: Long): Long =
-    if (mark - now > FUTURE_GENERATION_TOLERANCE_MS) {
-        (now - OperationalEventAge.OWN_OBSERVABLE_MS - 1L).coerceAtLeast(0L)
+    if (isBeyondFutureTolerance(mark, now)) {
+        if (now <= OperationalEventAge.OWN_OBSERVABLE_MS + 1L) 0L else now - OperationalEventAge.OWN_OBSERVABLE_MS - 1L
     } else {
         mark
     }

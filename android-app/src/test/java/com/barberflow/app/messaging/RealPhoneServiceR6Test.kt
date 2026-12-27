@@ -3804,6 +3804,7 @@ class RealPhoneServiceR6Test {
 
             val service = controller.get()
             service.clock = { fakeClock.get() }
+            service.elapsedClock = { fakeClock.get() }
             service.databaseProvider = { memoryDb }
             service.profileSerialProvider = { 7L }
             service.replyPacing = ReplyPacing.None
