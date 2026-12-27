@@ -258,16 +258,16 @@ data class ConversationSessionEntity(
     @Query("DELETE FROM conversation_metrics") suspend fun clearConversationMetrics()
     @Query("SELECT * FROM messaging_bindings WHERE conversationId=:id") suspend fun messagingBinding(id: String): MessagingBindingEntity?
     @Query("SELECT * FROM messaging_bindings WHERE clientId=:clientId AND blocked = 0 ORDER BY conversationId") suspend fun bindingsForClient(clientId: String): List<MessagingBindingEntity>
-    @Query("SELECT * FROM messaging_bindings ORDER BY lastSeenAt DESC") fun messagingBindings(): Flow<List<MessagingBindingEntity>>
+    @Query("SELECT * FROM messaging_bindings ORDER BY lastSeenAt DESC,conversationId") fun messagingBindings(): Flow<List<MessagingBindingEntity>>
     @Upsert suspend fun saveMessagingBinding(value: MessagingBindingEntity)
     @Query("DELETE FROM conversation_sessions WHERE conversationId=:id") suspend fun deleteConversation(id: String)
     @Query("DELETE FROM messaging_bindings WHERE clientId IS NULL AND blocked = 0 AND paused = 0 AND lastSeenAt<:before") suspend fun pruneUnknownBindings(before: Long)
     @Query("SELECT COUNT(*) FROM messaging_bindings WHERE clientId IS NULL AND blocked = 0 AND paused = 0") suspend fun unknownBindingCount(): Int
     @Query("SELECT COUNT(*) FROM appointments WHERE professionalId=:professionalId AND status='CONFIRMED' AND startsAtEpochMs < :end AND endsAtEpochMs > :start")
     suspend fun overlapCount(professionalId: String, start: Long, end: Long): Int
-    @Query("SELECT COUNT(*) FROM appointments WHERE professionalId=:professionalId AND status='CONFIRMED' AND startsAtEpochMs > :now AND startsAtEpochMs < :end AND endsAtEpochMs > :start")
+    @Query("SELECT COUNT(*) FROM appointments WHERE professionalId=:professionalId AND status='CONFIRMED' AND endsAtEpochMs > :now AND startsAtEpochMs < :end AND endsAtEpochMs > :start")
     suspend fun futureConfirmedOverlappingCount(professionalId: String, now: Long, start: Long, end: Long): Int
-    @Query("SELECT * FROM appointments WHERE professionalId=:professionalId AND status='CONFIRMED' AND startsAtEpochMs > :now ORDER BY startsAtEpochMs")
+    @Query("SELECT * FROM appointments WHERE professionalId=:professionalId AND status='CONFIRMED' AND endsAtEpochMs > :now ORDER BY startsAtEpochMs,id")
     suspend fun futureConfirmedAppointmentsForProfessional(professionalId: String, now: Long): List<AppointmentEntity>
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertAppointment(value: AppointmentEntity)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertEvent(value: InboundEventEntity): Long
@@ -294,18 +294,18 @@ data class ConversationSessionEntity(
             "THEN 1 ELSE 0 END",
     )
     suspend fun hasAnyBusinessData(): Int
-    @Query("SELECT * FROM appointments ORDER BY startsAtEpochMs") fun appointments(): Flow<List<AppointmentEntity>>
-    @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY startsAtEpochMs")
+    @Query("SELECT * FROM appointments ORDER BY startsAtEpochMs,id") fun appointments(): Flow<List<AppointmentEntity>>
+    @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY startsAtEpochMs,id")
     suspend fun confirmedAppointmentsOverlapping(start: Long, end: Long): List<AppointmentEntity>
     @Query("SELECT * FROM appointments WHERE id=:id") suspend fun appointment(id: String): AppointmentEntity?
     @Query("SELECT * FROM appointments WHERE clientId=:clientId AND status='CONFIRMED' AND startsAtEpochMs>=:now ORDER BY startsAtEpochMs,id") suspend fun upcoming(clientId: String, now: Long): List<AppointmentEntity>
     @Query("SELECT COUNT(*) FROM appointments WHERE id != :exceptId AND professionalId=:professionalId AND status='CONFIRMED' AND startsAtEpochMs<:end AND endsAtEpochMs>:start") suspend fun conflicting(professionalId: String, start: Long, end: Long, exceptId: String): Int
     @Update suspend fun updateAppointment(value: AppointmentEntity)
-    @Query("SELECT * FROM services ORDER BY name") fun services(): Flow<List<ServiceEntity>>
+    @Query("SELECT * FROM services ORDER BY name,id") fun services(): Flow<List<ServiceEntity>>
     @Query("SELECT * FROM services ORDER BY name,id") suspend fun allServices(): List<ServiceEntity>
     @Query("SELECT * FROM services WHERE active=1 ORDER BY name,id") suspend fun activeServices(): List<ServiceEntity>
     @Query("SELECT * FROM professionals WHERE active=1 ORDER BY name,id") suspend fun activeProfessionals(): List<ProfessionalEntity>
-    @Query("SELECT * FROM professionals ORDER BY name") fun professionals(): Flow<List<ProfessionalEntity>>
+    @Query("SELECT * FROM professionals ORDER BY name,id") fun professionals(): Flow<List<ProfessionalEntity>>
     @Query("SELECT * FROM professionals ORDER BY name,id") suspend fun allProfessionals(): List<ProfessionalEntity>
     @Query("SELECT * FROM professional_services ORDER BY professionalId,serviceId") fun professionalServices(): Flow<List<ProfessionalServiceEntity>>
     @Query("SELECT * FROM professional_services ORDER BY professionalId,serviceId") suspend fun allProfessionalServices(): List<ProfessionalServiceEntity>
@@ -317,12 +317,12 @@ data class ConversationSessionEntity(
     @Query("DELETE FROM professional_services WHERE serviceId=:serviceId") suspend fun deleteProfessionalsForService(serviceId: String)
     @Query("DELETE FROM services WHERE id=:id") suspend fun deleteService(id: String)
     @Query("DELETE FROM professionals WHERE id=:id") suspend fun deleteProfessional(id: String)
-    @Query("SELECT * FROM clients ORDER BY name") fun clients(): Flow<List<ClientEntity>>
-    @Query("SELECT * FROM working_hours ORDER BY dayOfWeek,startMinute") fun workingHours(): Flow<List<WorkingHoursEntity>>
-    @Query("SELECT * FROM working_hours ORDER BY dayOfWeek,startMinute") suspend fun allWorkingHours(): List<WorkingHoursEntity>
-    @Query("SELECT * FROM time_blocks ORDER BY startsAtEpochMs") fun timeBlocks(): Flow<List<TimeBlockEntity>>
-    @Query("SELECT * FROM time_blocks ORDER BY startsAtEpochMs") suspend fun allTimeBlocks(): List<TimeBlockEntity>
-    @Query("SELECT * FROM time_blocks WHERE startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY startsAtEpochMs")
+    @Query("SELECT * FROM clients ORDER BY name,id") fun clients(): Flow<List<ClientEntity>>
+    @Query("SELECT * FROM working_hours ORDER BY dayOfWeek,startMinute,id") fun workingHours(): Flow<List<WorkingHoursEntity>>
+    @Query("SELECT * FROM working_hours ORDER BY dayOfWeek,startMinute,id") suspend fun allWorkingHours(): List<WorkingHoursEntity>
+    @Query("SELECT * FROM time_blocks ORDER BY startsAtEpochMs,id") fun timeBlocks(): Flow<List<TimeBlockEntity>>
+    @Query("SELECT * FROM time_blocks ORDER BY startsAtEpochMs,id") suspend fun allTimeBlocks(): List<TimeBlockEntity>
+    @Query("SELECT * FROM time_blocks WHERE startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY startsAtEpochMs,id")
     suspend fun timeBlocksOverlapping(start: Long, end: Long): List<TimeBlockEntity>
     @Query("SELECT * FROM services WHERE id=:id") suspend fun service(id: String): ServiceEntity?
     @Query("SELECT * FROM professionals WHERE id=:id") suspend fun professional(id: String): ProfessionalEntity?
@@ -339,7 +339,7 @@ data class ConversationSessionEntity(
     @Query("SELECT * FROM booking_operations WHERE id=:id") suspend fun bookingOperation(id: String): BookingOperationEntity?
     @Insert suspend fun recordOperation(value: BookingOperationEntity)
     @Query("SELECT * FROM conversation_sessions WHERE conversationId=:id") suspend fun conversation(id: String): ConversationSessionEntity?
-    @Query("SELECT * FROM conversation_sessions ORDER BY updatedAt DESC") fun conversations(): Flow<List<ConversationSessionEntity>>
+    @Query("SELECT * FROM conversation_sessions ORDER BY updatedAt DESC,conversationId") fun conversations(): Flow<List<ConversationSessionEntity>>
     @Upsert suspend fun saveConversation(value: ConversationSessionEntity)
     @Query("SELECT * FROM outbox ORDER BY rowid") suspend fun outboxMessages(): List<OutboxEntity>
     @Query("SELECT * FROM outbox WHERE conversationId=:id ORDER BY rowid DESC LIMIT MIN(MAX(:limit,0),100)") suspend fun outboxForConversation(id: String, limit: Int): List<OutboxEntity>

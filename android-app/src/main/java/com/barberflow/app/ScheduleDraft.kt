@@ -53,8 +53,8 @@ internal fun scheduleConflictMessage(kind: ScheduleConflictKind, affectedCount: 
 }
 
 /**
- * Conta agendamentos futuros `CONFIRMED` (`startsAtEpochMs > nowEpochMs`) de [professionalId]
- * que sobrepõem o bloqueio `[blockStartEpochMs, blockEndEpochMs)`.
+ * Conta agendamentos em andamento ou futuros `CONFIRMED` (`endsAtEpochMs > nowEpochMs`) de
+ * [professionalId] que sobrepõem o bloqueio `[blockStartEpochMs, blockEndEpochMs)`.
  */
 internal fun countFutureAppointmentsOverlappingBlock(
     professionalId: String,
@@ -67,15 +67,16 @@ internal fun countFutureAppointmentsOverlappingBlock(
     return appointments.count { appointment ->
         appointment.professionalId == professionalId &&
             appointment.status == SCHEDULE_STATUS_CONFIRMED &&
-            appointment.startsAtEpochMs > nowEpochMs &&
+            appointment.endsAtEpochMs > nowEpochMs &&
             appointment.startsAtEpochMs < blockEndEpochMs &&
             appointment.endsAtEpochMs > blockStartEpochMs
     }
 }
 
 /**
- * Conta agendamentos futuros `CONFIRMED` (`startsAtEpochMs > nowEpochMs`) de [professionalId]
- * que cabiam em [currentHours] e deixam de caber em [proposedHours] no fuso [zone].
+ * Conta agendamentos em andamento ou futuros `CONFIRMED` (`endsAtEpochMs > nowEpochMs`) de
+ * [professionalId] que cabiam em [currentHours] e deixam de caber em [proposedHours] no fuso
+ * [zone].
  */
 internal fun countFutureAppointmentsOutsideNewSchedule(
     professionalId: String,
@@ -95,7 +96,7 @@ internal fun countFutureAppointmentsOutsideNewSchedule(
     for (appointment in appointments) {
         if (appointment.professionalId != professionalId ||
             appointment.status != SCHEDULE_STATUS_CONFIRMED ||
-            appointment.startsAtEpochMs <= nowEpochMs
+            appointment.endsAtEpochMs <= nowEpochMs
         ) {
             continue
         }
