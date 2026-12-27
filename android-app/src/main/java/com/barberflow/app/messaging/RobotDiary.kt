@@ -126,7 +126,8 @@ internal class RobotDiary(context: Context, private val now: () -> Long = System
         lines += "Respostas medidas: ${snapshot.replies}; média ${seconds(average)}; maior ${seconds(snapshot.replyMaxMs)}; " +
             "até 30 s ${snapshot.reply30s}, até 2 min ${snapshot.reply2min}, " +
             "até 10 min ${snapshot.reply10min}, mais ${snapshot.replyMore}"
-        lines += "Vigia: ${snapshot.ticks} rodadas; ${snapshot.ticksDown} sem ouvinte; " +
+        val ticksLabel = if (snapshot.ticks == 1) "1 rodada" else "${snapshot.ticks} rodadas"
+        lines += "Vigia: $ticksLabel; ${snapshot.ticksDown} sem ouvinte; " +
             "maior atraso ${minutes(snapshot.tickLateMaxMs)}"
         lines += "Balde do Android: agora ${bucketName(snapshot.lastBucket)}" +
             if (snapshot.buckets.isEmpty()) "" else "; rodadas: ${snapshot.buckets.joinToString(", ")}"

@@ -278,7 +278,7 @@ class WatchdogParser0593Test {
         val finished = AtomicBoolean(false)
         val writerError = AtomicReference<Throwable?>(null)
         val replyRegex = Regex("""^Respostas medidas: (\d+); média ([^;]+); maior ([^;]+); até 30 s (\d+), até 2 min (\d+), até 10 min (\d+), mais (\d+)$""")
-        val tickRegex = Regex("""^Vigia: (\d+) rodadas; (\d+) sem ouvinte; maior atraso (.+)$""")
+        val tickRegex = Regex("""^Vigia: (\d+) rodadas?; (\d+) sem ouvinte; maior atraso (.+)$""")
         val bucketRegex = Regex("""^Balde do Android: agora ([^;]+)(?:; rodadas: ativo (\d+))?$""")
 
         val writer = Thread({
@@ -317,6 +317,8 @@ class WatchdogParser0593Test {
 
                 val tickMatch = requireNotNull(tickRegex.matchEntire(lines[1])) { "linha do vigia inválida: ${lines[1]}" }
                 val ticks = tickMatch.groupValues[1].toInt()
+                val expectedPrefix = if (ticks == 1) "Vigia: 1 rodada;" else "Vigia: $ticks rodadas;"
+                assertTrue("pluralização incorreta em '${lines[1]}'", lines[1].startsWith(expectedPrefix))
                 assertEquals(0, tickMatch.groupValues[2].toInt())
                 if (ticks > 0) {
                     assertEquals("6 min", tickMatch.groupValues[3])

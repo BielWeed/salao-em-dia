@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.barberflow.app.ui.AoLadoOuEmbaixo
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.theme.BarberColors
 
 internal val GuiaProgressFutureColor = Color(0xFFDDD0D5)
@@ -159,11 +161,8 @@ internal fun GuiaAllDoneBannerCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    text = title,
-                    fontSize = 17.sp,
-                    lineHeight = 22.sp,
-                    fontWeight = FontWeight.Bold,
+                GuiaCardTitleText(
+                    title = title,
                     color = BarberColors.OkText,
                 )
                 if (body != null) {
@@ -298,11 +297,8 @@ internal fun GuiaStepCard(
                                 .padding(top = 3.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text(
-                                text = title,
-                                fontSize = 17.sp,
-                                lineHeight = 22.sp,
-                                fontWeight = FontWeight.Bold,
+                            GuiaCardTitleText(
+                                title = title,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
@@ -441,6 +437,31 @@ internal fun GuiaStepCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun GuiaCardTitleText(
+    title: String,
+    color: Color,
+) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val baseStyle = MaterialTheme.typography.titleMedium.copy(
+            fontSize = 17.sp,
+            lineHeight = 22.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        val availablePx = constraints.maxWidth
+        val titleStyle = remember(title, baseStyle, availablePx, density, measurer) {
+            estiloSemPartirPalavra(title, baseStyle, availablePx, measurer)
+        }
+        Text(
+            text = title,
+            style = titleStyle,
+            color = color,
+        )
     }
 }
 

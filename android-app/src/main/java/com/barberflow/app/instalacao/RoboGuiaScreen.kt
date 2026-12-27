@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -79,12 +80,14 @@ import com.barberflow.app.messaging.setPausedByOwner
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.messaging.isAndroidSupportedForRobot
 import com.barberflow.app.ui.finishDespiteRotation
+import com.barberflow.app.ui.tryAcquireTapWindow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 private const val POLL_INTERVAL_MS = 1_500L
 
@@ -324,23 +327,33 @@ fun RoboGuiaScreen(
         }
     }
 
+    val notificationSettingsTapGuard = remember { AtomicLong(-1L) }
+    val appDetailsTapGuard = remember { AtomicLong(-1L) }
+    val storeTapGuard = remember { AtomicLong(-1L) }
+
     val abrirAcessoNotificacoes = {
-        val abriu = abrirConfiguracao(context, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        erroPasso = if (abriu) null else NOTIFICATION_SETTINGS_FALLBACK
-        passoDoErro = progresso.passoAtual
+        if (tryAcquireTapWindow(notificationSettingsTapGuard, SystemClock.elapsedRealtime())) {
+            val abriu = abrirConfiguracao(context, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            erroPasso = if (abriu) null else NOTIFICATION_SETTINGS_FALLBACK
+            passoDoErro = progresso.passoAtual
+        }
     }
     val abrirInformacoesApp = {
-        val intent = Intent(
-            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.fromParts("package", context.packageName, null),
-        )
-        val abriu = abrirConfiguracao(context, intent)
-        erroPasso = if (abriu) null else APP_DETAILS_SETTINGS_FALLBACK
-        passoDoErro = progresso.passoAtual
+        if (tryAcquireTapWindow(appDetailsTapGuard, SystemClock.elapsedRealtime())) {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null),
+            )
+            val abriu = abrirConfiguracao(context, intent)
+            erroPasso = if (abriu) null else APP_DETAILS_SETTINGS_FALLBACK
+            passoDoErro = progresso.passoAtual
+        }
     }
     val abrirLojaBusiness = {
-        val abriu = abrirLojaWhatsAppBusiness(context)
-        erroLoja = if (abriu) null else WHATSAPP_STORE_FALLBACK
+        if (tryAcquireTapWindow(storeTapGuard, SystemClock.elapsedRealtime())) {
+            val abriu = abrirLojaWhatsAppBusiness(context)
+            erroLoja = if (abriu) null else WHATSAPP_STORE_FALLBACK
+        }
     }
 
     // Avisos no celular (spec A): na instalação nova a pergunta vem junto de "Ligar o robô agora", com a frase aprovada.

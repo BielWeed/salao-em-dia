@@ -8,6 +8,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.ui.semantics.SemanticsActions
@@ -38,12 +39,14 @@ import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotWatchdog
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.messaging.robotSdkIntProvider
+import com.barberflow.app.ui.DOUBLE_TAP_GUARD_MS
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.licensing.DeviceCode
 import java.io.File
+import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
@@ -446,6 +449,7 @@ class RoboGuiaScreenTest : ShellHarness() {
 
             // Falha de novo e o WhatsApp Business aparece instalado: erro some.
             settingsActivityLauncher = { _, _ -> throw ActivityNotFoundException("sem loja") }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(DOUBLE_TAP_GUARD_MS))
             rotated.click("Instalar WhatsApp Business")
             rotated.shows(fallbackLoja)
 
