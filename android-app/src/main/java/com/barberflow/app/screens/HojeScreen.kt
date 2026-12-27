@@ -1,5 +1,6 @@
 package com.barberflow.app.screens
 
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,9 +47,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextMeasurer
@@ -88,15 +92,18 @@ import com.barberflow.app.today.formatConversationAttention
 import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.maiorPalavraPx
+import com.barberflow.app.ui.tryAcquireTapWindow
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.app.ui.shell.TabHeader
 import com.barberflow.app.ui.theme.BarberColors
+import com.barberflow.app.update.UPDATE_ALERTS_SETTINGS_UNAVAILABLE_TEXT
 import com.barberflow.app.update.UPDATE_BANNER_TITLE
 import com.barberflow.app.update.rememberAvailableUpdate
 import kotlinx.coroutines.delay
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicLong
 
 /** Trilha da barra de progresso e divisória interna sobre o cartão escuro (#2A1E26). */
 private val DarkCardTrack = Color(0xFF4A3844)
@@ -143,7 +150,29 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         )
     }
 
-    val enableAlerts = rememberEnableAlerts()
+    val context = LocalContext.current
+    var alertsSettingsUnavailable by remember(context) { mutableStateOf(false) }
+    val alertsTapGuard = remember { AtomicLong(-1L) }
+    val enableAlerts = rememberEnableAlerts(
+        onOpenSettingsFailed = { alertsSettingsUnavailable = true },
+        onAnswered = {
+            if (robot?.effectiveAlertsState == RobotAlertsState.Enabled) {
+                alertsSettingsUnavailable = false
+            }
+        },
+    )
+    val currentRobot = robot
+    val showAlertsOff = currentRobot != null &&
+        currentRobot.androidSupported &&
+        currentRobot.isActive &&
+        when (val alerts = currentRobot.effectiveAlertsState) {
+            RobotAlertsState.StopAlertsOff -> true
+            is RobotAlertsState.ChannelsOff -> alerts.includesBarberRequest
+            else -> false
+        }
+    LaunchedEffect(showAlertsOff) {
+        if (!showAlertsOff) alertsSettingsUnavailable = false
+    }
     val openAtivacao = { host.navigate(Destination.InstalacaoItem(InstallItem.ATIVACAO)) }
     // As conversas moraram na Instalação; agora ficam em Clientes. O cartão "Conversas esperando você" abre o filtro "Com você" (o
     // número que ele anuncia). O banner do robô desligado abre a lista inteira: em "Com você" estaria vazio, com "o robô está
@@ -207,7 +236,13 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     onOpenBarbearia = openBarbearia,
                     onOpenConversas = openClientes,
                     onOpenRoboGuia = openRoboGuia,
-                    onEnableAlerts = enableAlerts,
+                    alertsSettingsUnavailable = alertsSettingsUnavailable,
+                    onEnableAlerts = {
+                        if (tryAcquireTapWindow(alertsTapGuard, SystemClock.elapsedRealtime())) {
+                            alertsSettingsUnavailable = false
+                            enableAlerts()
+                        }
+                    },
                 )
             }
 
@@ -415,6 +450,7 @@ private fun RobotStatusBanner(
     onOpenBarbearia: () -> Unit,
     onOpenConversas: () -> Unit,
     onOpenRoboGuia: () -> Unit,
+    alertsSettingsUnavailable: Boolean,
     onEnableAlerts: () -> Unit,
 ) {
     val model = buildRobotBannerModel(status, zone, bookingGapMessage = bookingGapMessage)
@@ -510,6 +546,9 @@ private fun RobotStatusBanner(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (alertsSettingsUnavailable) {
+                            AlertsSettingsUnavailableText()
+                        }
                         TextButton(onClick = onEnableAlerts, modifier = Modifier.heightIn(min = 48.dp)) {
                             Text(text = alertsActionLabel, style = MaterialTheme.typography.labelLarge)
                         }
@@ -580,6 +619,9 @@ private fun RobotStatusBanner(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                             )
+                            if (alertsSettingsUnavailable) {
+                                AlertsSettingsUnavailableText()
+                            }
                             TextButton(
                                 onClick = onEnableAlerts,
                                 colors = ButtonDefaults.textButtonColors(
@@ -761,6 +803,18 @@ private fun RobotStatusBanner(
             }
         }
     }
+}
+
+@Composable
+private fun AlertsSettingsUnavailableText() {
+    Text(
+        text = UPDATE_ALERTS_SETTINGS_UNAVAILABLE_TEXT,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.error,
+        modifier = Modifier
+            .padding(top = 6.dp)
+            .semantics { liveRegion = LiveRegionMode.Assertive },
+    )
 }
 
 @Composable

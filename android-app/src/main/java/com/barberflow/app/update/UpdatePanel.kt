@@ -1,5 +1,6 @@
 package com.barberflow.app.update
 
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -54,11 +55,13 @@ import com.barberflow.app.instalacao.GuiaCardShape
 import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.instalacao.InstalacaoCard
 import com.barberflow.app.messaging.rememberEnableAlerts
+import com.barberflow.app.ui.tryAcquireTapWindow
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 @Composable
 fun UpdatePanel() {
@@ -72,6 +75,7 @@ fun UpdatePanel() {
     var alertsSettingsUnavailable by remember(context) {
         mutableStateOf(false)
     }
+    val alertsTapGuard = remember { AtomicLong(-1L) }
     LaunchedEffect(context) {
         val enabled = withContext(Dispatchers.IO) {
             UpdateNotification.areAlertsEnabled(context)
@@ -144,8 +148,10 @@ fun UpdatePanel() {
             showAlertsOffNotice = showUpdateAlertsOffNotice(updateAlertsEnabled),
             alertsSettingsUnavailable = alertsSettingsUnavailable,
             onEnableAlerts = {
-                alertsSettingsUnavailable = false
-                enableAlerts()
+                if (tryAcquireTapWindow(alertsTapGuard, SystemClock.elapsedRealtime())) {
+                    alertsSettingsUnavailable = false
+                    enableAlerts()
+                }
             },
         )
 
