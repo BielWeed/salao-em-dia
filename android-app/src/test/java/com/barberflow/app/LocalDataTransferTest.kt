@@ -845,7 +845,7 @@ class LocalDataTransferTest {
         val snapshotBefore = JSONObject(valid).getJSONObject("tables").toString()
 
         // 1) Versão mais nova do app.
-        val newer = JSONObject(valid).put("databaseVersion", 18).toString()
+        val newer = JSONObject(valid).put("databaseVersion", 19).toString()
         val newerError = runCatching { transfer.restoreJson(newer) }.exceptionOrNull() as? BackupValidationException
         assertNotNull(newerError)
         assertEquals(BackupValidationError.NEWER_APP_VERSION, newerError!!.error)
@@ -4622,8 +4622,8 @@ class LocalDataTransferTest {
         val beforeTables = JSONObject(base).getJSONObject("tables").toString()
 
         val tooLongCases = listOf(
-            Triple("clients", "name", "a".repeat(241)),
-            Triple("clients", "phone", "9".repeat(65)),
+            Triple("clients", "name", "a".repeat(2049)),
+            Triple("clients", "phone", "9".repeat(257)),
             Triple("services", "name", "s".repeat(241)),
             Triple("professionals", "name", "p".repeat(241)),
             Triple("time_blocks", "reason", "r".repeat(301)),
@@ -4640,14 +4640,14 @@ class LocalDataTransferTest {
         // Valores exatamente no limite são restaurados intactos.
         val atLimit = JSONObject(base)
         atLimit.getJSONObject("tables").getJSONArray("clients").getJSONObject(0)
-            .put("name", "a".repeat(240))
-            .put("phone", "9".repeat(64))
+            .put("name", "a".repeat(2048))
+            .put("phone", "9".repeat(256))
         atLimit.getJSONObject("tables").getJSONArray("services").getJSONObject(0).put("name", "s".repeat(240))
         atLimit.getJSONObject("tables").getJSONArray("professionals").getJSONObject(0).put("name", "p".repeat(240))
         atLimit.getJSONObject("tables").getJSONArray("time_blocks").getJSONObject(0).put("reason", "r".repeat(300))
         transfer.restoreJson(atLimit.toString())
-        assertEquals(240, db.dao().client("client")?.name?.length)
-        assertEquals(64, db.dao().client("client")?.phone?.length)
+        assertEquals(2048, db.dao().client("client")?.name?.length)
+        assertEquals(256, db.dao().client("client")?.phone?.length)
         assertEquals(240, db.dao().service("cut")?.name?.length)
         assertEquals(240, db.dao().professional("barber")?.name?.length)
         assertEquals(300, db.dao().timeBlocks().first().single().reason.length)

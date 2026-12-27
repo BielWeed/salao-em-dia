@@ -69,6 +69,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-tests-fatia-${{ matrix.shard }}
+          retention-days: 7
           if-no-files-found: warn
           path: |
             android-app/build/test-shard/**
@@ -122,6 +123,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-tests-fatia-nativos-${{ matrix.shard }}
+          retention-days: 7
           if-no-files-found: warn
           path: |
             android-app/build/test-shard/**
@@ -220,6 +222,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-debug-artifacts
+          retention-days: 7
           if-no-files-found: warn
           path: |
             licensing-core/build/reports/**
@@ -290,6 +293,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-play-artifacts
+          retention-days: 7
           if-no-files-found: warn
           path: |
             android-app/build/reports/**
@@ -402,5 +406,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gitleaks-results
+          retention-days: 7
           if-no-files-found: warn
           path: gitleaks-results.sarif
