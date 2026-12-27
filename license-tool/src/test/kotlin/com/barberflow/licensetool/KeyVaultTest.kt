@@ -22,6 +22,9 @@ import java.security.spec.X509EncodedKeySpec
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -162,6 +165,76 @@ class KeyVaultTest {
         val oneByteCrReg = File(oneByteCrDir, KeyVault.REGISTER_FILE).apply { writeBytes(byteArrayOf('\r'.code.toByte())) }
         KeyVault(oneByteCrDir).record(deviceCode, "lic-3", permanent, emitidoEm = fixedNow)
         assertTrue(oneByteCrReg.readText(Charsets.UTF_8).startsWith("\r2026-12-20T15:00:00Z,"))
+    }
+
+    @Test
+    fun vault_recordConcurrentWritesPreserveAllRowsAndInitialLine() {
+        val dir = File(tempFolder.root, "cofre-concorrente").apply { mkdirs() }
+        val registerFile = File(dir, KeyVault.REGISTER_FILE)
+        val initialHeaderWithoutNewline = "\uFEFF${KeyVault.CSV_HEADER}"
+        registerFile.writeBytes(initialHeaderWithoutNewline.toByteArray(Charsets.UTF_8))
+
+        val threadCount = 8
+        val writesPerThread = 5
+        val ready = CountDownLatch(threadCount)
+        val start = CountDownLatch(1)
+        val failures = ConcurrentLinkedQueue<Throwable>()
+        val fixedNow = Instant.parse("2026-12-26T18:00:00Z")
+        val expectedLicenseIds = mutableSetOf<String>()
+
+        val threads = (0 until threadCount).map { threadIndex ->
+            (0 until writesPerThread).forEach { writeIndex ->
+                expectedLicenseIds.add("lic-$threadIndex-$writeIndex")
+            }
+            Thread {
+                val vaultDir = if (threadIndex % 2 == 0) dir else File(dir, ".")
+                val vault = KeyVault(vaultDir)
+                ready.countDown()
+                if (!start.await(5, TimeUnit.SECONDS)) {
+                    failures.add(AssertionError("Timeout aguardando barreira inicial na thread $threadIndex"))
+                    return@Thread
+                }
+                for (writeIndex in 0 until writesPerThread) {
+                    try {
+                        vault.record(
+                            deviceCode = "COD-$threadIndex-$writeIndex",
+                            licenseId = "lic-$threadIndex-$writeIndex",
+                            token = "tok.$threadIndex.$writeIndex.sig",
+                            cliente = "Cliente $threadIndex-$writeIndex",
+                            emitidoEm = fixedNow,
+                        )
+                    } catch (t: Throwable) {
+                        failures.add(t)
+                    }
+                }
+            }
+        }
+
+        threads.forEach { it.start() }
+        assertTrue("threads não atingiram a barreira inicial", ready.await(5, TimeUnit.SECONDS))
+        start.countDown()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        threads.forEach { thread ->
+            val remainingMs = (deadline - System.nanoTime()) / 1_000_000L
+            if (remainingMs > 0L) thread.join(remainingMs)
+        }
+        assertTrue("threads não terminaram a tempo", threads.all { !it.isAlive })
+        assertTrue("falhas concorrentes: $failures", failures.isEmpty())
+
+        val bytes = registerFile.readBytes()
+        assertFalse("arquivo não pode conter byte NUL", bytes.contains(0.toByte()))
+        val text = String(bytes, Charsets.UTF_8)
+        assertEquals("BOM deve aparecer exatamente uma vez", 1, text.count { it == '\uFEFF' })
+        assertTrue("arquivo deve terminar com \\n", text.endsWith('\n'))
+        assertEquals("total de linhas (cabeçalho + 40 vendas)", 41, text.removeSuffix("\n").split('\n').size)
+
+        val expectedHeader = listOf("data", "cliente", "codigo_aparelho", "license_id", "codigo_ativacao", "tipo", "vence")
+        val rows = readCsv(registerFile)
+        assertEquals("cabeçalho + 40 vendas = 41 linhas", 41, rows.size)
+        assertEquals("linha inicial preservada sem colar com a primeira nova linha", expectedHeader, rows[0])
+        assertEquals("cabeçalho não pode duplicar", 1, rows.count { it == expectedHeader })
+        assertTrue("todas as linhas devem ter 7 colunas", rows.all { it.size == 7 })
+        assertEquals(expectedLicenseIds, rows.drop(1).map { it[3] }.toSet())
     }
 
     @Test

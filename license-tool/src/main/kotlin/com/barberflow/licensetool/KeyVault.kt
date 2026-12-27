@@ -17,6 +17,7 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Cofre local da chave de venda e do registro de códigos de ativação emitidos.
@@ -157,51 +158,57 @@ class KeyVault internal constructor(
         require(tipo in VALID_TYPES) { "Tipo de registro inválido." }
         VaultFileSecurity.createRestrictedDirectory(dir.toPath())
         val timestamp = emitidoEm.truncatedTo(ChronoUnit.SECONDS).toString()
+        val registerPath = registerFile.toPath().toAbsolutePath().normalize()
+        val mutex = REGISTER_LOCKS.computeIfAbsent(registerPath) { Any() }
 
-        FileChannel.open(
-            registerFile.toPath(),
-            StandardOpenOption.CREATE,
-            StandardOpenOption.READ,
-            StandardOpenOption.WRITE,
-        ).use { channel ->
-            val size = channel.size()
-            val needsHeader = size == 0L
-            val needsLeadingNewline = if (needsHeader) {
-                false
-            } else {
-                val lastByte = ByteBuffer.allocate(1)
-                val read = channel.read(lastByte, size - 1)
-                read == 1 && lastByte.get(0) != LF_BYTE && lastByte.get(0) != CR_BYTE
-            }
+        synchronized(mutex) {
+            FileChannel.open(
+                registerPath,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.READ,
+                StandardOpenOption.WRITE,
+            ).use { channel ->
+                channel.lock().use {
+                    val size = channel.size()
+                    val needsHeader = size == 0L
+                    val needsLeadingNewline = if (needsHeader) {
+                        false
+                    } else {
+                        val lastByte = ByteBuffer.allocate(1)
+                        val read = channel.read(lastByte, size - 1)
+                        read == 1 && lastByte.get(0) != LF_BYTE && lastByte.get(0) != CR_BYTE
+                    }
 
-            val payload = buildString {
-                if (needsHeader) {
-                    append(UTF8_BOM)
-                    append(CSV_HEADER)
-                    append('\n')
-                } else if (needsLeadingNewline) {
-                    append('\n')
+                    val payload = buildString {
+                        if (needsHeader) {
+                            append(UTF8_BOM)
+                            append(CSV_HEADER)
+                            append('\n')
+                        } else if (needsLeadingNewline) {
+                            append('\n')
+                        }
+                        append(csvCell(timestamp))
+                        append(',')
+                        append(csvCell(cliente.trim()))
+                        append(',')
+                        append(csvCell(deviceCode))
+                        append(',')
+                        append(csvCell(licenseId))
+                        append(',')
+                        append(csvCell(token))
+                        append(',')
+                        append(csvCell(tipo))
+                        append(',')
+                        append(csvCell(vence))
+                        append('\n')
+                    }
+
+                    channel.position(size)
+                    val buffer = ByteBuffer.wrap(payload.toByteArray(Charsets.UTF_8))
+                    while (buffer.hasRemaining()) {
+                        channel.write(buffer)
+                    }
                 }
-                append(csvCell(timestamp))
-                append(',')
-                append(csvCell(cliente.trim()))
-                append(',')
-                append(csvCell(deviceCode))
-                append(',')
-                append(csvCell(licenseId))
-                append(',')
-                append(csvCell(token))
-                append(',')
-                append(csvCell(tipo))
-                append(',')
-                append(csvCell(vence))
-                append('\n')
-            }
-
-            channel.position(size)
-            val buffer = ByteBuffer.wrap(payload.toByteArray(Charsets.UTF_8))
-            while (buffer.hasRemaining()) {
-                channel.write(buffer)
             }
         }
     }
@@ -254,6 +261,7 @@ class KeyVault internal constructor(
         const val TYPE_SEMIANNUAL = "semestral"
         private val VALID_TYPES = setOf(TYPE_PERMANENT, TYPE_TRIAL, TYPE_MONTHLY, TYPE_QUARTERLY, TYPE_SEMIANNUAL)
         private val FORMULA_TRIGGERS = charArrayOf('=', '+', '-', '@', '\t', '\r')
+        private val REGISTER_LOCKS = ConcurrentHashMap<Path, Any>()
         private const val UTF8_BOM = "\uFEFF"
         private const val LF_BYTE: Byte = 0x0A
         private const val CR_BYTE: Byte = 0x0D
