@@ -102,6 +102,27 @@ class ContatosUiPolish0598Test : ClientesScreenTestBase() {
         }
     }
 
+    private fun rolarAteBruno() {
+        repeat(8) {
+            val brunoVisivel = roots().asReversed().flatMap { it.walk().toList() }.any { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.walk().any { child ->
+                        child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Bruno Lima" }
+                    }
+            }
+            if (brunoVisivel) return
+            val rolavel = roots().last().walk().firstOrNull {
+                it.config.contains(SemanticsActions.ScrollBy) && it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
+            } ?: return
+            val eixo = rolavel.config[SemanticsProperties.VerticalScrollAxisRange]
+            val falta = eixo.maxValue() - eixo.value()
+            if (falta <= 1f) return
+            val passo = maxOf(64f * density, rolavel.size.height * 0.6f)
+            rolavel.config[SemanticsActions.ScrollBy].action?.invoke(0f, minOf(passo, falta))
+            settle()
+        }
+    }
+
     @Test
     fun `ContatosResultadoTela shows LinearProgressIndicator with polite Conferindo and Desfazendo liveRegions`() {
         val portaoPrevisao = CompletableDeferred<Unit>()
@@ -219,6 +240,7 @@ class ContatosUiPolish0598Test : ClientesScreenTestBase() {
     fun `ClientesScreen moves FabOuAvisoDesfazer above keyboard with imePadding`() {
         semearElenco()
         abrirTela(escala = 2.0f)
+        rolarAteBruno()
         bloquearBruno()
 
         WindowCompat.setDecorFitsSystemWindows(activity.window, false)
@@ -246,6 +268,7 @@ class ContatosUiPolish0598Test : ClientesScreenTestBase() {
             .map { cliente(it, "(34) 99111-0000") }
         semear(clientes = extras)
         abrirTela(escala = 2.0f)
+        rolarAteBruno()
         bloquearBruno()
 
         rolarAteOFimNaJanelaDeCima()

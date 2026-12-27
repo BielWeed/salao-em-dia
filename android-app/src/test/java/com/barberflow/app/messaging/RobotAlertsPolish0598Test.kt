@@ -37,8 +37,12 @@ class RobotAlertsPolish0598Test {
     private fun alerts() = RobotAlerts(context, now = { clock }, zone = { saoPaulo })
     private fun posted(): Notification? = shadowOf(manager).getNotification(RobotAlerts.NOTIFICATION_ID)
     private fun setChannelImportance(channelId: String, importance: Int) {
-        manager.deleteNotificationChannel(channelId)
-        manager.createNotificationChannel(NotificationChannel(channelId, channelId, importance))
+        val existing = manager.getNotificationChannel(channelId)
+        if (existing != null) {
+            existing.importance = importance
+        } else {
+            manager.createNotificationChannel(NotificationChannel(channelId, channelId, importance))
+        }
     }
 
     @Before fun configuredRobot() {
@@ -76,6 +80,7 @@ class RobotAlertsPolish0598Test {
         assertEquals(0L, watch.getLong(RobotWatchState.KEY_LAST_SOUND_AT, 0L))
 
         setChannelImportance(RobotAlerts.CHANNEL_PARADO, NotificationManager.IMPORTANCE_HIGH)
+        assertTrue(RobotAlerts.isChannelAudible(context, RobotAlerts.CHANNEL_PARADO))
         alerts.clear()
         clock += 10 * minute
 
