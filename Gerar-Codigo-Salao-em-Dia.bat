@@ -36,6 +36,7 @@ goto :java_ok
 :java_path
 where java >nul 2>&1
 if errorlevel 1 goto :java_missing
+set "JAVA_HOME="
 set "JAVA_EXE=java"
 goto :java_ok
 
