@@ -46,6 +46,9 @@ internal sealed interface QuandoLigar {
     /** A hora de voltar já passou: ao ligar, o robô responde de novo. */
     object JaVoltaAoRobo : QuandoLigar
 
+    /** A leitura das conversas ainda não entregou a primeira emissão: nada a afirmar nem sugerir erro. */
+    object Carregando : QuandoLigar
+
     /** A leitura das conversas falhou (02d): a pessoa pode ter pedido o barbeiro, e o detalhe diz que não conferiu. */
     object NaoConferido : QuandoLigar
 
@@ -63,6 +66,9 @@ internal sealed interface ConversaEstado {
 
     /** Cliente sem conversa ainda (trazido dos contatos ou cadastrado à mão). */
     object AindaNaoEscreveu : ConversaEstado
+
+    /** A leitura das conversas ainda não terminou: há conversa, mas o estado vindo da sessão ainda não chegou. */
+    object Carregando : ConversaEstado
 
     /** A leitura das conversas falhou (02d): há conversa, mas o que o robô faz com ela não foi lido. Nada a afirmar. */
     object NaoConferido : ConversaEstado
@@ -106,12 +112,14 @@ internal fun estadoDaConversa(
     roboGeralLigado: Boolean,
     pedidoVoltaSozinho: Boolean = PEDIDO_BARBEIRO_VOLTA_SOZINHO,
     conversasLidas: Boolean = true,
+    conversasCarregando: Boolean = false,
 ): ConversaEstado {
     if (binding == null) return ConversaEstado.AindaNaoEscreveu
-    val estado = if (conversasLidas || binding.blocked) {
-        estadoComRoboLigado(binding, session, shared, now, pedidoVoltaSozinho)
-    } else {
-        ConversaEstado.NaoConferido
+    val estado = when {
+        binding.blocked -> estadoComRoboLigado(binding, session, shared, now, pedidoVoltaSozinho)
+        !conversasLidas -> ConversaEstado.NaoConferido
+        conversasCarregando -> ConversaEstado.Carregando
+        else -> estadoComRoboLigado(binding, session, shared, now, pedidoVoltaSozinho)
     }
     if (roboGeralLigado) return estado
     return when (estado) {
@@ -173,6 +181,7 @@ private fun quandoLigar(
     is ConversaEstado.PediuBarbeiro -> QuandoLigar.ContinuaComVoce(estado.voltaEm)
     is ConversaEstado.NaoEntendeu -> QuandoLigar.ContinuaComVoce(estado.voltaEm)
     ConversaEstado.RoboResponde -> if (pauseExpired(binding, now, session)) QuandoLigar.JaVoltaAoRobo else QuandoLigar.Nada
+    ConversaEstado.Carregando -> QuandoLigar.Carregando
     ConversaEstado.NaoConferido -> QuandoLigar.NaoConferido
     else -> QuandoLigar.Nada
 }
@@ -188,7 +197,8 @@ internal val ConversaEstado.icone: ConversaIcone?
         is ConversaEstado.NaoEntendeu -> ConversaIcone.INTERROGACAO
         ConversaEstado.DuasConversas -> ConversaIcone.BALOES
         ConversaEstado.Bloqueado, ConversaEstado.BloqueadoSemEscrever -> ConversaIcone.PROIBIDO
-        ConversaEstado.RoboResponde, ConversaEstado.AindaNaoEscreveu, ConversaEstado.NaoConferido,
+        ConversaEstado.RoboResponde, ConversaEstado.AindaNaoEscreveu, ConversaEstado.Carregando,
+        ConversaEstado.NaoConferido,
         is ConversaEstado.RoboDesligadoParaTodos,
         -> null
     }
@@ -246,6 +256,7 @@ internal fun ConversaEstado.RoboDesligadoParaTodos.linhaQuandoLigar(
             q.ate?.let { ClientesTextos.quandoLigarContinuaAte(nome, horaCurta(it, zone), quando) }
                 ?: ClientesTextos.quandoLigarContinuaAteDevolver(nome, quando)
         QuandoLigar.JaVoltaAoRobo -> ClientesTextos.quandoLigarJaVolta(nome, quando)
+        QuandoLigar.Carregando -> "Carregando…"
         QuandoLigar.NaoConferido -> ClientesTextos.conversaNaoConferida(nome)
         QuandoLigar.Nada -> null
     }

@@ -318,15 +318,17 @@ fun TeamSchedulePanel(
             readFailedAttempt = attempt
         }
     }
-    val (hoursOrNull, blocks) = key(db, readRetry) {
+    val (hoursOrNull, blocksOrNull) = key(db, readRetry) {
         val attempt = readRetry
         val onError = { recordReadError(attempt) }
         val hoursState: List<WorkingHoursEntity>? by remember { safeDatabaseFlow({ db.dao().workingHours() }, onError) }.collectAsState(initial = null)
-        val blocksState by remember { safeDatabaseFlow({ db.dao().timeBlocks() }, onError) }.collectAsState(emptyList())
+        val blocksState: List<TimeBlockEntity>? by remember { safeDatabaseFlow({ db.dao().timeBlocks() }, onError) }.collectAsState(initial = null)
         hoursState to blocksState
     }
     val hoursLoaded = hoursOrNull != null
     val hours = hoursOrNull.orEmpty()
+    val blocksLoaded = blocksOrNull != null
+    val blocks = blocksOrNull.orEmpty()
     var selected by rememberSaveable(initialProfessionalId) { mutableStateOf(initialProfessionalId.orEmpty()) }
     var chooser by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
@@ -756,7 +758,11 @@ fun TeamSchedulePanel(
         }) { Text(if (editing == null) "Salvar jornada" else "Salvar alteração") }
         if (editing != null) TextButton(enabled = !busy, onClick = { resetWorkingDraft(); pendingAction = PendingScheduleAction.None }) { Text("Cancelar edição") }
         val ownHours = hours.filter { it.professionalId == selected }
-        if (!readError && ownHours.isEmpty()) Text("Nenhum expediente cadastrado para este profissional.")
+        if (!readError && !hoursLoaded) {
+            Text("Carregando…")
+        } else if (!readError && ownHours.isEmpty()) {
+            Text("Nenhum expediente cadastrado para este profissional.")
+        }
         ownHours.groupBy { it.dayOfWeek }.forEach { (day, rows) ->
             key(day) {
                 Card(modifier = Modifier.fillMaxWidth()) {
@@ -916,7 +922,11 @@ fun TeamSchedulePanel(
             }
         }) { Text("Salvar bloqueio") }
         val ownBlocks = blocks.filter { it.professionalId == selected }
-        if (!readError && ownBlocks.isEmpty()) Text("Nenhuma folga ou bloqueio cadastrado.")
+        if (!readError && !blocksLoaded) {
+            Text("Carregando…")
+        } else if (!readError && ownBlocks.isEmpty()) {
+            Text("Nenhuma folga ou bloqueio cadastrado.")
+        }
         ownBlocks.forEach { block ->
             key(block.id) {
                 Card(Modifier.fillMaxWidth()) {

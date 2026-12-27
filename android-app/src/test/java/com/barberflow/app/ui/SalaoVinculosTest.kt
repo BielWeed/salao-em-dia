@@ -397,7 +397,7 @@ class SalaoVinculosTest : ShellHarness() {
             },
         )
         clicar("+ Adicionar")
-        mostra("Novo serviço", "Nenhum profissional cadastrado ainda.")
+        mostra("Novo serviço", "Carregando…")
         chegou.complete(Unit)
         mostra("Bia")
         espera("a equipe precisa vir marcada") { caixa("Ana") == ToggleableState.On }

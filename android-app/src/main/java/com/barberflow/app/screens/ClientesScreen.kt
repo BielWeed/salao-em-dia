@@ -38,6 +38,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -361,8 +362,11 @@ internal fun ClientesTela(
     SincronizarNomesAoEntrar(db = db, fonte = fonteDeContatos, fluxo = fluxoContatos)
 
     val carregando = !(data.clientsLoaded && data.messagingBindingsLoaded)
+    val conversasErro = data.conversationsFailed
+    val conversasCarregadas = data.conversationsLoaded && !conversasErro
+    val conversasCarregando = !carregando && !data.conversationsLoaded && !conversasErro
     // 02d: se a leitura das conversas falhou, o cartão de erro fica no alto e a lista continua, sem afirmar nada que venha delas.
-    val baseClientes = remember(data.clients, data.messagingBindings, data.conversations, data.appointments, data.zone, nowEpochMs, data.conversationsFailed) {
+    val baseClientes = remember(data.clients, data.messagingBindings, data.conversations, data.appointments, data.zone, nowEpochMs, conversasErro, conversasCarregando) {
         prepararClientesBase(
             clients = data.clients,
             bindings = data.messagingBindings,
@@ -370,7 +374,8 @@ internal fun ClientesTela(
             appointments = data.appointments,
             now = nowEpochMs,
             zone = data.zone,
-            erro = data.conversationsFailed,
+            erro = conversasErro,
+            conversasCarregando = conversasCarregando,
         )
     }
     val modelo = remember(baseClientes, filtro, query) {
@@ -387,12 +392,14 @@ internal fun ClientesTela(
         }
     }
     // Quem pediu o barbeiro e está parado esperando: cartão no topo. Um cliente pode ter mais de uma conversa.
-    val waiting = remember(data.messagingBindings, data.conversations, data.clients, nowEpochMs, data.conversationsFailed) {
-        // Com a leitura falhada, o que sobrou na memória é velho: o cartão não se sustenta.
-        if (data.conversationsFailed) emptyList() else waitingForBarber(data.messagingBindings, data.conversations, data.clients, nowEpochMs)
+    val waiting = remember(data.messagingBindings, data.conversations, data.clients, nowEpochMs, carregando, conversasCarregadas) {
+        // Sem clientes/vínculos/conversas lidos (carregando ou erro), não dá para afirmar quem está esperando.
+        if (carregando || !conversasCarregadas) emptyList() else waitingForBarber(data.messagingBindings, data.conversations, data.clients, nowEpochMs)
     }
 
-    val roboEstado = remember(robot, modelo.atendendoAgora) { roboGeralEstado(robot, modelo.atendendoAgora) }
+    val roboEstado = remember(robot, modelo.atendendoAgora, carregando, conversasCarregadas) {
+        roboGeralEstado(robot, if (carregando || !conversasCarregadas) 0 else modelo.atendendoAgora)
+    }
     // O mesmo estado do cartão do topo manda no texto da ficha e da aba vazia: os três nunca se contradizem.
     val roboAgora = roboEstado.agora()
 
@@ -470,7 +477,7 @@ internal fun ClientesTela(
             item(key = "header") {
                 Box(lateral) {
                     TabHeader(
-                        overline = modelo.cadastradosTexto,
+                        overline = if (carregando) "" else modelo.cadastradosTexto,
                         title = "Clientes",
                         onOpenInstalacao = host::openInstalacao,
                     )
@@ -486,6 +493,11 @@ internal fun ClientesTela(
                     onConfirmando = { confirmandoDesligar = it },
                     modifier = lateral.padding(top = 4.dp),
                 )
+            }
+            if (carregando) {
+                item(key = "carregando") {
+                    CarregandoIndicador(lateral.padding(top = 12.dp))
+                }
             }
             if (waiting.isNotEmpty()) {
                 item(key = "waiting-for-barber", contentType = "waiting") {
@@ -512,7 +524,7 @@ internal fun ClientesTela(
                     )
                 }
             }
-            if (modelo.vazio != VazioClientes.TODOS) {
+            if (!carregando && modelo.vazio != VazioClientes.TODOS) {
                 item(key = "search") {
                     ClientSearchBar(
                         query = query,
@@ -526,7 +538,7 @@ internal fun ClientesTela(
                     )
                 }
             }
-            if (modelo.mostraFiltros) {
+            if (!carregando && modelo.mostraFiltros) {
                 item(key = "filtros", contentType = "filtros") {
                     ClientesFiltros(
                         filtro = filtro,
@@ -542,10 +554,17 @@ internal fun ClientesTela(
                 }
             }
             // Com a leitura das conversas falhada (02d) a lista só aparece se há quem mostrar; vazio ali não se afirma.
-            val mostraLista = modelo.vazio == null ||
-                (modelo.vazio == VazioClientes.ERRO && (modelo.linhas.isNotEmpty() || modelo.queEscreveram.isNotEmpty()))
-            val legenda = modelo.resultados
-                ?: ClientesTextos.BLOQUEADOS_LEGENDA.takeIf { filtro == FiltroClientes.BLOQUEADOS && mostraLista }
+            val comVoceCarregando = !carregando && conversasCarregando && filtro == FiltroClientes.COM_VOCE
+            val mostraLista = !carregando && !comVoceCarregando && (
+                modelo.vazio == null ||
+                    (modelo.vazio == VazioClientes.ERRO && (modelo.linhas.isNotEmpty() || modelo.queEscreveram.isNotEmpty()))
+                )
+            val legenda = if (carregando) {
+                null
+            } else {
+                modelo.resultados
+                    ?: ClientesTextos.BLOQUEADOS_LEGENDA.takeIf { filtro == FiltroClientes.BLOQUEADOS && mostraLista }
+            }
             if (legenda != null) {
                 item(key = "legenda") {
                     Text(
@@ -556,7 +575,11 @@ internal fun ClientesTela(
                     )
                 }
             }
-            if (modelo.vazio != null && !carregando) {
+            if (comVoceCarregando) {
+                item(key = "carregando-com-voce") {
+                    CarregandoIndicador(lateral.padding(top = 12.dp))
+                }
+            } else if (modelo.vazio != null && !carregando) {
                 item(key = "vazio-${modelo.vazio}") {
                     when (modelo.vazio) {
                         VazioClientes.TODOS -> ClientesVazioTodos(
@@ -648,7 +671,7 @@ internal fun ClientesTela(
         // O botão flutuante some na tela de "Nenhum cliente ainda" (o "Cadastrar à mão" já está no meio) e dá lugar à faixa
         // Desfazer. O botão compartilhado já traz 24 dp à direita e 16 embaixo; o offset devolve isso para a faixa caber
         // com a mesma margem dos dois lados.
-        if (modelo.vazio != VazioClientes.TODOS || aviso != null) {
+        if ((!carregando && modelo.vazio != VazioClientes.TODOS) || aviso != null) {
             FabOuAvisoDesfazer(
                 aviso = aviso,
                 avisoId = avisoId,
@@ -705,7 +728,7 @@ internal fun ClientesTela(
 
     if (detalheChave != null && linhaDoDetalhe != null) {
         val linha = linhaDoDetalhe
-        val detalhe = remember(linha, data.clients, data.messagingBindings, data.conversations, data.appointments, nowEpochMs, data.zone, roboAgora, data.conversationsFailed) {
+        val detalhe = remember(linha, data.clients, data.messagingBindings, data.conversations, data.appointments, nowEpochMs, data.zone, roboAgora, conversasErro, conversasCarregando) {
             montarDetalhe(
                 linha = linha,
                 clients = data.clients,
@@ -715,7 +738,8 @@ internal fun ClientesTela(
                 now = nowEpochMs,
                 zone = data.zone,
                 robo = roboAgora,
-                conversasLidas = !data.conversationsFailed,
+                conversasLidas = !conversasErro,
+                conversasCarregando = conversasCarregando,
             )
         }
         val candidatos = remember(data.clients, data.messagingBindings) { candidatosDeCliente(data.clients, data.messagingBindings) }
@@ -741,7 +765,7 @@ internal fun ClientesTela(
                 // Esta tela não liga o "Bloquear antes de escrever" da folha: sem o gancho o botão não aparece.
                 onBloquearAntes = null,
                 dadosCarregados = data.clientsLoaded && data.messagingBindingsLoaded,
-                sessoesCarregadas = data.conversationsLoaded && !data.conversationsFailed,
+                sessoesCarregadas = conversasCarregadas,
             )
         }
     }
@@ -1177,6 +1201,21 @@ private fun WaitingForBarberRow(
             Identity(Modifier.weight(1f))
             ReturnButton(Modifier)
         }
+    }
+}
+
+@Composable
+private fun CarregandoIndicador(modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text(
+            text = "Carregando…",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

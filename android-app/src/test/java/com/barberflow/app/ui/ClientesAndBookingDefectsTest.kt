@@ -2538,7 +2538,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             )
 
             // Enquanto workingHoursLoaded ainda é false, a reconciliação não limpa o horário pré-preenchido.
-            activity.shows("Horários livres de Rafael", "Sem horários livres neste dia.")
+            activity.shows("Horários livres de Rafael", "Carregando…")
             Thread.sleep(300)
             settle()
 

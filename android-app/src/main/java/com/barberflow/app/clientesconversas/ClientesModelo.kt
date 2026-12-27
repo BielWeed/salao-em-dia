@@ -152,6 +152,7 @@ internal class ClientesBase internal constructor(
     private val totalComVoce: Int,
     private val totalBloqueados: Int,
     private val erro: Boolean,
+    private val conversasCarregando: Boolean = false,
     private val zone: ZoneId,
     private val clientesDaLista: List<ClientEntity>,
     private val pessoasClientes: Map<String, PessoaBase>,
@@ -232,9 +233,11 @@ internal class ClientesBase internal constructor(
             }
         }
 
+        val semConversas = erro || conversasCarregando
         val semLinhas = linhas.isEmpty() && queEscreveram.isEmpty()
         val vazio = when {
             erro -> VazioClientes.ERRO
+            conversasCarregando && filtro == FiltroClientes.COM_VOCE -> null
             !semLinhas -> null
             buscando -> VazioClientes.SEM_RESULTADO
             else -> when (filtro) {
@@ -247,7 +250,7 @@ internal class ClientesBase internal constructor(
             cadastrados = cadastrados,
             cadastradosTexto = cadastradosTexto,
             atendendoAgora = atendendoAgora,
-            comVoce = if (erro) null else totalComVoce,
+            comVoce = if (semConversas) null else totalComVoce,
             bloqueados = if (erro) null else totalBloqueados,
             mostraFiltros = erro || cadastrados > 0 || totalBloqueados > 0,
             queEscreveram = queEscreveram,
@@ -255,7 +258,7 @@ internal class ClientesBase internal constructor(
             linhas = linhas,
             vazio = vazio,
             // Com você depende das conversas: sem a leitura delas, "0 resultados" afirmaria um vazio que ninguém conferiu.
-            resultados = if (buscando && !(erro && filtro == FiltroClientes.COM_VOCE)) {
+            resultados = if (buscando && !(semConversas && filtro == FiltroClientes.COM_VOCE)) {
                 ClientesTextos.resultadosEm(linhas.size + queEscreveram.size, nomeDoFiltro(filtro))
             } else {
                 null
@@ -280,7 +283,9 @@ internal fun prepararClientesBase(
     now: Long,
     zone: ZoneId,
     erro: Boolean = false,
+    conversasCarregando: Boolean = false,
 ): ClientesBase {
+    val semSessaoLida = !erro && conversasCarregando
     val clientePorId = clients.associateBy { it.id }
     val sessaoPorConversa = sessions.associateBy { it.conversationId }
     val compartilhados = sharedClientIds(bindings)
@@ -291,7 +296,15 @@ internal fun prepararClientesBase(
     val estadoDaConversaPorId = HashMap<String, ConversaEstado>(bindings.size * 2)
     for (b in bindings) {
         estadoDaConversaPorId[b.conversationId] =
-            estadoDaConversa(b, sessaoPorConversa[b.conversationId], compartilhados, now, roboGeralLigado = true, conversasLidas = !erro)
+            estadoDaConversa(
+                b,
+                sessaoPorConversa[b.conversationId],
+                compartilhados,
+                now,
+                roboGeralLigado = true,
+                conversasLidas = !erro,
+                conversasCarregando = semSessaoLida,
+            )
     }
 
     val atendendoAgora = bindings.count { b ->
@@ -398,6 +411,7 @@ internal fun prepararClientesBase(
         totalComVoce = totalComVoce,
         totalBloqueados = totalBloqueados,
         erro = erro,
+        conversasCarregando = semSessaoLida,
         zone = zone,
         clientesDaLista = clientesDaLista,
         pessoasClientes = pessoasClientes,
@@ -418,6 +432,7 @@ internal fun montarClientes(
     filtro: FiltroClientes = FiltroClientes.TODOS,
     busca: String = "",
     erro: Boolean = false,
+    conversasCarregando: Boolean = false,
 ): ClientesModelo = prepararClientesBase(
     clients = clients,
     bindings = bindings,
@@ -426,6 +441,7 @@ internal fun montarClientes(
     now = now,
     zone = zone,
     erro = erro,
+    conversasCarregando = conversasCarregando,
 ).montar(filtro = filtro, busca = busca)
 
 private fun nomeDoFiltro(filtro: FiltroClientes): String = when (filtro) {

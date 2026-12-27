@@ -162,6 +162,71 @@ private const val SERVICE_DELETED_ERROR_MESSAGE =
     "Este serviço foi apagado. Feche e confira a lista."
 private const val PROFESSIONAL_DELETED_ERROR_MESSAGE =
     "Este profissional foi apagado. Volte e confira a lista."
+private const val NEW_SERVICE_ID_CONFLICT_MESSAGE =
+    "Um serviço já foi salvo com este envio. Confira a lista ou toque em adicionar novamente."
+private const val NEW_PROFESSIONAL_ID_CONFLICT_MESSAGE =
+    "Um profissional já foi salvo com este envio. Confira a lista ou toque em adicionar novamente."
+
+internal sealed interface NewEntityInsertResult {
+    data object Saved : NewEntityInsertResult
+    data object AlreadyMatches : NewEntityInsertResult
+    data object IdConflict : NewEntityInsertResult
+}
+
+internal suspend fun insertNewServiceIfAbsent(
+    db: AppDatabase,
+    service: ServiceEntity,
+    professionalIds: Collection<String>,
+): Pair<NewEntityInsertResult, String?> = db.withTransaction {
+    val dao = db.dao()
+    val existingById = dao.service(service.id)
+    if (existingById != null) {
+        val validProIds = dao.allProfessionals().asSequence().map { it.id }.toHashSet()
+        val expectedProIds = professionalIds.asSequence().filter { it in validProIds }.toHashSet()
+        val storedProIds = dao.professionalServicesForService(service.id).mapTo(HashSet()) { it.professionalId }
+        val samePayload = existingById.name == service.name &&
+            existingById.durationMinutes == service.durationMinutes &&
+            existingById.priceCents == service.priceCents &&
+            storedProIds == expectedProIds
+        return@withTransaction (if (samePayload) NewEntityInsertResult.AlreadyMatches else NewEntityInsertResult.IdConflict) to null
+    }
+    if (hasDuplicateServiceName(service.name, dao.allServices(), excludingId = null)) {
+        throw FeedbackNotice(DUPLICATE_SERVICE_NAME_MESSAGE)
+    }
+    val linkGapBefore = currentRobotLinkGap(db)
+    saveServiceWithProfessionals(
+        db = db,
+        service = service,
+        professionalIds = professionalIds,
+    )
+    NewEntityInsertResult.Saved to newRobotLinkGap(db, linkGapBefore)
+}
+
+internal suspend fun insertNewProfessionalIfAbsent(
+    db: AppDatabase,
+    professional: ProfessionalEntity,
+    serviceIds: Collection<String>,
+): NewEntityInsertResult = db.withTransaction {
+    val dao = db.dao()
+    val existingById = dao.professional(professional.id)
+    if (existingById != null) {
+        val validServiceIds = dao.allServices().asSequence().map { it.id }.toHashSet()
+        val expectedServiceIds = serviceIds.asSequence().filter { it in validServiceIds }.toHashSet()
+        val storedServiceIds = dao.professionalServicesForProfessional(professional.id).mapTo(HashSet()) { it.serviceId }
+        val samePayload = existingById.name == professional.name &&
+            storedServiceIds == expectedServiceIds
+        return@withTransaction if (samePayload) NewEntityInsertResult.AlreadyMatches else NewEntityInsertResult.IdConflict
+    }
+    if (hasDuplicateProfessionalName(professional.name, dao.allProfessionals())) {
+        throw FeedbackNotice(DUPLICATE_PROFESSIONAL_NAME_MESSAGE)
+    }
+    saveProfessionalWithServices(
+        db = db,
+        professional = professional,
+        serviceIds = serviceIds,
+    )
+    NewEntityInsertResult.Saved
+}
 internal const val MAX_CATALOG_NAME_LENGTH = 120
 private val CATALOG_NAME_LINE_BREAKS = Regex("[\r\n\t\u0085\u2028\u2029]+")
 
@@ -348,6 +413,8 @@ internal fun BarbeariaScreen(
     var confirmDeactivateServiceCount by rememberSaveable { mutableIntStateOf(0) }
     var confirmDiscardServiceSheet by rememberSaveable { mutableStateOf(false) }
     // Serviço que ESTA tela mandou gravar: se girar no meio, fecha a folha quando o dado gravado chegar do banco.
+    // ID do serviço novo mantido entre rotação e repetição de toque; renova ao abrir a folha ou concluir a criação.
+    var pendingNewServiceId by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
     var savingServiceId by rememberSaveable { mutableStateOf<String?>(null) }
     var savingServiceIsNew by rememberSaveable { mutableStateOf(false) }
     var savingServiceName by rememberSaveable { mutableStateOf("") }
@@ -367,6 +434,8 @@ internal fun BarbeariaScreen(
     var newProNameError by rememberSaveable { mutableStateOf<String?>(null) }
     var newProSaveError by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmDiscardNewProSheet by rememberSaveable { mutableStateOf(false) }
+    // ID do profissional novo mantido entre rotação e repetição de toque; renova ao abrir a folha ou concluir a criação.
+    var pendingNewProId by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
     var savingNewProId by rememberSaveable { mutableStateOf<String?>(null) }
     var savingNewProFailureSeq by rememberSaveable { mutableIntStateOf(0) }
 
@@ -586,6 +655,7 @@ internal fun BarbeariaScreen(
                 professionals.mapTo(HashSet()) { it.id }.apply { retainAll(decodeIdSet(savingServiceProfessionalIdsJson)) }
             )
         if (matches) {
+            if (savingServiceIsNew) pendingNewServiceId = UUID.randomUUID().toString()
             savingServiceId = null
             savingServiceUnchanged = false
             savingServiceInFlight = false
@@ -612,6 +682,7 @@ internal fun BarbeariaScreen(
         val pendingId = savingNewProId ?: return@LaunchedEffect
         if (!data.professionalsLoaded || !newProSheetOpen || host.busy) return@LaunchedEffect
         if (professionals.any { it.id == pendingId }) {
+            pendingNewProId = UUID.randomUUID().toString()
             savingNewProId = null
             newProSheetOpen = false
             newProName = ""
@@ -847,6 +918,23 @@ internal fun BarbeariaScreen(
         }
     }
 
+    fun clearSavingServiceAfterEdit() {
+        if (savingServiceId != null && (savingServiceIsNew || editingServiceId == null)) {
+            pendingNewServiceId = UUID.randomUUID().toString()
+        }
+        savingServiceId = null
+        savingServiceUnchanged = false
+        savingServiceInFlight = false
+        togglingServiceId = null
+    }
+
+    fun clearSavingNewProAfterEdit() {
+        if (savingNewProId != null) {
+            pendingNewProId = UUID.randomUUID().toString()
+        }
+        savingNewProId = null
+    }
+
     fun closeProfessionalDetail() {
         selectedProfessionalId = null
         editProServicesDirty = false
@@ -1037,6 +1125,7 @@ internal fun BarbeariaScreen(
                 onAction = {
                     editingServiceId = null
                     selectedSuggestionName = null
+                    pendingNewServiceId = UUID.randomUUID().toString()
                     savingServiceId = null
                     savingServiceUnchanged = false
                     serviceName = ""
@@ -1055,7 +1144,9 @@ internal fun BarbeariaScreen(
                 },
             )
 
-            if (services.isEmpty()) {
+            if (!data.servicesLoaded) {
+                EmptySectionCard(message = "Carregando…")
+            } else if (services.isEmpty()) {
                 EmptySectionCard(
                     message = "Nenhum serviço ainda. Toque em + Adicionar e escolha um dos mais comuns.",
                 )
@@ -1118,6 +1209,7 @@ internal fun BarbeariaScreen(
                     newProName = ""
                     newProServiceIdsJson = encodeIdSet(services.map { it.id })
                     newProServicesDirty = false
+                    pendingNewProId = UUID.randomUUID().toString()
                     savingNewProId = null
                     newProNameError = null
                     newProSaveError = null
@@ -1133,7 +1225,9 @@ internal fun BarbeariaScreen(
             val activeServiceIds = remember(services) {
                 services.filter { it.active }.mapTo(HashSet()) { it.id }
             }
-            if (professionals.isEmpty()) {
+            if (!data.professionalsLoaded) {
+                EmptySectionCard(message = "Carregando…")
+            } else if (professionals.isEmpty()) {
                 EmptySectionCard(
                     message = "Nenhum profissional cadastrado ainda. Toque em + Adicionar para começar.",
                 )
@@ -1346,10 +1440,7 @@ internal fun BarbeariaScreen(
                             selectedName = selectedSuggestionName,
                             enabled = !host.busy,
                             onSelect = { suggestion ->
-                                savingServiceId = null
-                                savingServiceUnchanged = false
-                                savingServiceInFlight = false
-                                togglingServiceId = null
+                                clearSavingServiceAfterEdit()
                                 selectedSuggestionName = suggestion.name
                                 serviceName = suggestion.name
                                 serviceDuration = suggestion.durationMinutes.toString()
@@ -1366,10 +1457,7 @@ internal fun BarbeariaScreen(
                 OutlinedTextField(
                     value = serviceName,
                     onValueChange = {
-                        savingServiceId = null
-                        savingServiceUnchanged = false
-                        savingServiceInFlight = false
-                        togglingServiceId = null
+                        clearSavingServiceAfterEdit()
                         serviceName = limitCatalogName(it)
                         selectedSuggestionName = null
                         if (serviceNameError != null) serviceNameError = null
@@ -1398,10 +1486,7 @@ internal fun BarbeariaScreen(
                 OutlinedTextField(
                     value = serviceDuration,
                     onValueChange = {
-                        savingServiceId = null
-                        savingServiceUnchanged = false
-                        savingServiceInFlight = false
-                        togglingServiceId = null
+                        clearSavingServiceAfterEdit()
                         serviceDuration = it
                         if (serviceDurationError && parseDurationMinutes(it) != null) serviceDurationError = false
                         serviceSheetError = null
@@ -1429,10 +1514,7 @@ internal fun BarbeariaScreen(
                 OutlinedTextField(
                     value = servicePrice,
                     onValueChange = {
-                        savingServiceId = null
-                        savingServiceUnchanged = false
-                        savingServiceInFlight = false
-                        togglingServiceId = null
+                        clearSavingServiceAfterEdit()
                         servicePrice = it
                         if (servicePriceError != null) {
                             servicePriceError = servicePriceErrorMessage(it)
@@ -1461,8 +1543,8 @@ internal fun BarbeariaScreen(
                 )
 
                 val selectedServiceProIds = remember(serviceProfessionalIdsJson) { decodeIdSet(serviceProfessionalIdsJson) }
-                // Novo serviço espera a equipe chegar; editando espera também os vínculos, senão salvar apagaria quem faz o serviço.
-                val linksReady = data.professionalsLoaded && (editingServiceId == null || data.professionalServicesLoaded)
+                // Novo serviço espera serviços e equipe chegarem (para fechar se já gravou e não apagar vínculos ao editar).
+                val linksReady = data.servicesLoaded && data.professionalsLoaded && (editingServiceId == null || data.professionalServicesLoaded)
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -1470,7 +1552,13 @@ internal fun BarbeariaScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    if (professionals.isEmpty()) {
+                    if (!data.professionalsLoaded) {
+                        Text(
+                            text = "Carregando…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else if (professionals.isEmpty()) {
                         Text(
                             text = "Nenhum profissional cadastrado ainda.",
                             style = MaterialTheme.typography.bodySmall,
@@ -1485,10 +1573,7 @@ internal fun BarbeariaScreen(
                                 checked = checked,
                                 enabled = !host.busy && linksReady,
                                 onCheckedChange = { isChecked ->
-                                    savingServiceId = null
-                                    savingServiceUnchanged = false
-                                    savingServiceInFlight = false
-                                    togglingServiceId = null
+                                    clearSavingServiceAfterEdit()
                                     val updated = if (isChecked) selectedServiceProIds + person.id else selectedServiceProIds - person.id
                                     serviceProfessionalIdsJson = encodeIdSet(updated)
                                     serviceProfessionalsDirty = true
@@ -1584,7 +1669,7 @@ internal fun BarbeariaScreen(
                         serviceSheetNotice = null
                         if (nameError == null && parsedDuration != null && parsedCents != null && priceError == null) {
                             val existingId = editingServiceId
-                            val targetId = existingId ?: UUID.randomUUID().toString()
+                            val targetId = existingId ?: pendingNewServiceId
                             val selectedProIds = decodeIdSet(serviceProfessionalIdsJson)
                             val currentService = existingId?.let { id -> services.find { it.id == id } }
                             val unchangedExistingService = existingId != null &&
@@ -1614,43 +1699,59 @@ internal fun BarbeariaScreen(
                                     serviceSheetError = it
                                 }) {
                                     // Sobrevive ao giro enquanto grava; na tela recriada, savingServiceId fecha a folha quando o serviço chegar.
-                                    val (futureCount, newLinkGap) = finishDespiteRotation {
-                                        db.withTransaction {
-                                            // Editar não pode reativar um serviço que o dono desativou nem recriar um já apagado.
-                                            val previous = existingId?.let { dao.service(it) }
-                                            if (existingId != null && previous == null) {
-                                                throw FeedbackNotice(SERVICE_DELETED_ERROR_MESSAGE)
-                                            }
-                                            if (hasDuplicateServiceName(trimmedName, dao.allServices(), excludingId = existingId)) {
-                                                throw FeedbackNotice(DUPLICATE_SERVICE_NAME_MESSAGE)
-                                            }
-                                            val active = previous?.active ?: true
-                                            // Sem exigir preço anterior > 0: em 35 → 0 → 40 os horários guardados a 35 continuam a 35 e o aviso vale.
-                                            val nowEpochMs = barbeariaNowEpochMs()
-                                            val frozenCount = if (previous != null && previous.priceCents != parsedCents) {
-                                                countFutureFrozenPriceAppointmentsForService(
-                                                    serviceId = targetId,
-                                                    appointments = dao.futureConfirmedAppointments(nowEpochMs),
-                                                    nowEpochMs = nowEpochMs,
-                                                    newPriceCents = parsedCents,
-                                                )
-                                            } else {
-                                                0
-                                            }
-                                            val linkGapBefore = currentRobotLinkGap(db)
-                                            saveServiceWithProfessionals(
+                                    val (insertResult, futureCount, newLinkGap) = finishDespiteRotation {
+                                        if (existingId == null) {
+                                            val (resultStatus, gap) = insertNewServiceIfAbsent(
                                                 db = db,
-                                                service = ServiceEntity(targetId, trimmedName, parsedDuration, parsedCents, active),
+                                                service = ServiceEntity(targetId, trimmedName, parsedDuration, parsedCents, active = true),
                                                 professionalIds = selectedProIds,
                                             )
-                                            frozenCount to newRobotLinkGap(db, linkGapBefore)
+                                            Triple(resultStatus, 0, gap)
+                                        } else {
+                                            db.withTransaction {
+                                                // Editar não pode reativar um serviço que o dono desativou nem recriar um já apagado.
+                                                val previous = dao.service(existingId)
+                                                    ?: throw FeedbackNotice(SERVICE_DELETED_ERROR_MESSAGE)
+                                                if (hasDuplicateServiceName(trimmedName, dao.allServices(), excludingId = existingId)) {
+                                                    throw FeedbackNotice(DUPLICATE_SERVICE_NAME_MESSAGE)
+                                                }
+                                                val active = previous.active
+                                                // Sem exigir preço anterior > 0: em 35 → 0 → 40 os horários guardados a 35 continuam a 35 e o aviso vale.
+                                                val nowEpochMs = barbeariaNowEpochMs()
+                                                val frozenCount = if (previous.priceCents != parsedCents) {
+                                                    countFutureFrozenPriceAppointmentsForService(
+                                                        serviceId = targetId,
+                                                        appointments = dao.futureConfirmedAppointments(nowEpochMs),
+                                                        nowEpochMs = nowEpochMs,
+                                                        newPriceCents = parsedCents,
+                                                    )
+                                                } else {
+                                                    0
+                                                }
+                                                val linkGapBefore = currentRobotLinkGap(db)
+                                                saveServiceWithProfessionals(
+                                                    db = db,
+                                                    service = ServiceEntity(targetId, trimmedName, parsedDuration, parsedCents, active),
+                                                    professionalIds = selectedProIds,
+                                                )
+                                                Triple(NewEntityInsertResult.Saved, frozenCount, newRobotLinkGap(db, linkGapBefore))
+                                            }
                                         }
+                                    }
+                                    if (insertResult == NewEntityInsertResult.IdConflict) {
+                                        updateScreenAfterSave {
+                                            if (pendingNewServiceId == targetId) {
+                                                pendingNewServiceId = UUID.randomUUID().toString()
+                                            }
+                                        }
+                                        throw FeedbackNotice(NEW_SERVICE_ID_CONFLICT_MESSAGE)
                                     }
                                     linkGap = newLinkGap
                                     if (futureCount > 0) {
                                         priceChangeNotice = servicePriceChangedWithFutureAppointmentsMessage(futureCount)
                                     }
                                     updateScreenAfterSave {
+                                        if (existingId == null) pendingNewServiceId = UUID.randomUUID().toString()
                                         savingServiceInFlight = false
                                         savingServiceUnchanged = false
                                         togglingServiceId = null
@@ -1786,7 +1887,7 @@ internal fun BarbeariaScreen(
                 OutlinedTextField(
                     value = newProName,
                     onValueChange = {
-                        savingNewProId = null
+                        clearSavingNewProAfterEdit()
                         newProName = limitCatalogName(it)
                         if (newProNameError != null) newProNameError = null
                         newProSaveError = null
@@ -1811,8 +1912,8 @@ internal fun BarbeariaScreen(
                 )
 
                 val selectedNewProServiceIds = remember(newProServiceIdsJson) { decodeIdSet(newProServiceIdsJson) }
-                // Novo profissional espera a lista de serviços chegar para não gravar com zero vínculos em leitura lenta.
-                val newProLinksReady = data.servicesLoaded
+                // Novo profissional espera serviços e equipe chegarem (para não gravar com zero vínculos nem antes de fechar se já gravou).
+                val newProLinksReady = data.servicesLoaded && data.professionalsLoaded
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -1820,7 +1921,13 @@ internal fun BarbeariaScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    if (services.isEmpty()) {
+                    if (!data.servicesLoaded) {
+                        Text(
+                            text = "Carregando…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else if (services.isEmpty()) {
                         Text(
                             text = "Nenhum serviço cadastrado ainda.",
                             style = MaterialTheme.typography.bodySmall,
@@ -1835,7 +1942,7 @@ internal fun BarbeariaScreen(
                                 checked = checked,
                                 enabled = !host.busy && newProLinksReady,
                                 onCheckedChange = { isChecked ->
-                                    savingNewProId = null
+                                    clearSavingNewProAfterEdit()
                                     val updated = if (isChecked) selectedNewProServiceIds + service.id else selectedNewProServiceIds - service.id
                                     newProServiceIdsJson = encodeIdSet(updated)
                                     newProServicesDirty = true
@@ -1874,7 +1981,7 @@ internal fun BarbeariaScreen(
                         newProSaveError = null
                         if (error == null) {
                             val selectedServiceIds = decodeIdSet(newProServiceIdsJson)
-                            val targetId = UUID.randomUUID().toString()
+                            val targetId = pendingNewProId
                             savingNewProFailureSeq = executionState?.failureSeq ?: 0
                             savingNewProId = targetId
                             host.execute {
@@ -1883,19 +1990,23 @@ internal fun BarbeariaScreen(
                                     newProSaveError = it
                                 }) {
                                     // Sobrevive ao giro enquanto grava; na tela recriada, savingNewProId fecha a folha quando o profissional chegar.
-                                    finishDespiteRotation {
-                                        db.withTransaction {
-                                            if (hasDuplicateProfessionalName(trimmed, dao.allProfessionals())) {
-                                                throw FeedbackNotice(DUPLICATE_PROFESSIONAL_NAME_MESSAGE)
+                                    val insertResult = finishDespiteRotation {
+                                        insertNewProfessionalIfAbsent(
+                                            db = db,
+                                            professional = ProfessionalEntity(targetId, trimmed, active = true),
+                                            serviceIds = selectedServiceIds,
+                                        )
+                                    }
+                                    if (insertResult == NewEntityInsertResult.IdConflict) {
+                                        updateScreenAfterSave {
+                                            if (pendingNewProId == targetId) {
+                                                pendingNewProId = UUID.randomUUID().toString()
                                             }
-                                            saveProfessionalWithServices(
-                                                db = db,
-                                                professional = ProfessionalEntity(targetId, trimmed, active = true),
-                                                serviceIds = selectedServiceIds,
-                                            )
                                         }
+                                        throw FeedbackNotice(NEW_PROFESSIONAL_ID_CONFLICT_MESSAGE)
                                     }
                                     updateScreenAfterSave {
+                                        pendingNewProId = UUID.randomUUID().toString()
                                         savingNewProId = null
                                         newProSheetOpen = false
                                         newProName = ""
@@ -2245,7 +2356,13 @@ private fun ProfessionalDetailView(
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.semantics { heading() },
                     )
-                    if (data.services.isEmpty()) {
+                    if (!data.servicesLoaded) {
+                        Text(
+                            text = "Carregando…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else if (data.services.isEmpty()) {
                         Text(
                             text = "Nenhum serviço cadastrado ainda.",
                             style = MaterialTheme.typography.bodySmall,
@@ -2257,7 +2374,7 @@ private fun ProfessionalDetailView(
                                 label = service.name,
                                 badge = if (!service.active) "Inativo" else null,
                                 checked = service.id in selectedServiceIds,
-                                enabled = !host.busy && data.professionalServicesLoaded,
+                                enabled = !host.busy && data.servicesLoaded && data.professionalServicesLoaded,
                                 onCheckedChange = { checked -> onToggleService(service.id, checked) },
                             )
                         }
@@ -2269,7 +2386,7 @@ private fun ProfessionalDetailView(
                             )
                         }
                         Button(
-                            enabled = !host.busy && data.professionalServicesLoaded,
+                            enabled = !host.busy && data.servicesLoaded && data.professionalServicesLoaded,
                             onClick = onSaveServices,
                             shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

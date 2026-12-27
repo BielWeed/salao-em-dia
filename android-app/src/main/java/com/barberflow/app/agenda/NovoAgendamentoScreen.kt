@@ -821,6 +821,7 @@ internal fun NovoAgendamentoScreen(
                     ClientPickerSection(
                         totalClients = selectableClients.size,
                         filteredClients = filteredClients,
+                        clientsLoaded = data.clientsLoaded,
                         searchQuery = clientSearch,
                         showAll = showAllClients,
                         enabled = !host.busy,
@@ -865,7 +866,9 @@ internal fun NovoAgendamentoScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AgendaSectionLabel("Serviço")
-                if (activeServices.isEmpty()) {
+                if (!data.servicesLoaded) {
+                    EmptySelectionHint("Carregando…")
+                } else if (activeServices.isEmpty()) {
                     EmptySelectionHint("Nenhum serviço ativo cadastrado. Cadastre em Salão.")
                 } else if (visibleServices.isEmpty()) {
                     EmptySelectionHint("Este profissional não faz nenhum serviço ativo. Ajuste em Salão › Equipe.")
@@ -950,7 +953,9 @@ internal fun NovoAgendamentoScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AgendaSectionLabel("Com quem")
-                if (activeProfessionals.isEmpty()) {
+                if (!data.professionalsLoaded) {
+                    EmptySelectionHint("Carregando…")
+                } else if (activeProfessionals.isEmpty()) {
                     EmptySelectionHint("Nenhum profissional ativo cadastrado. Cadastre em Salão.")
                 } else if (!filterServicesByProfessional && selectedService != null && eligibleProfessionalsForService.isEmpty()) {
                     EmptySelectionHint("Ninguém da equipe faz este serviço. Ajuste em Salão › Serviços.")
@@ -1083,20 +1088,25 @@ internal fun NovoAgendamentoScreen(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        TimeSlotGrid(
-                            slots = availableSlots,
-                            selectedTime = selectedLocalTime,
-                            enabled = !host.busy,
-                            onSelectTime = { slot ->
-                                if (host.busy) return@TimeSlotGrid
-                                selectedTimeText = slot.format(TIME_FORMATTER)
-                                encaixeError = null
-                                reserveError = null
-                                savingAppointmentId = null
-                            },
-                            emptyMessage = "Sem horários livres neste dia. Escolha outra data ou outro profissional.",
-                            hideEmptyState = selectedEncaixe != null,
-                        )
+                        val slotsDataLoaded = data.workingHoursLoaded && data.timeBlocksLoaded && data.appointmentsLoaded
+                        if (!slotsDataLoaded) {
+                            EmptySelectionHint("Carregando…")
+                        } else {
+                            TimeSlotGrid(
+                                slots = availableSlots,
+                                selectedTime = selectedLocalTime,
+                                enabled = !host.busy,
+                                onSelectTime = { slot ->
+                                    if (host.busy) return@TimeSlotGrid
+                                    selectedTimeText = slot.format(TIME_FORMATTER)
+                                    encaixeError = null
+                                    reserveError = null
+                                    savingAppointmentId = null
+                                },
+                                emptyMessage = "Sem horários livres neste dia. Escolha outra data ou outro profissional.",
+                                hideEmptyState = selectedEncaixe != null,
+                            )
+                        }
                         if (permitirEncaixe) {
                             EncaixeSlotControls(
                                 selectedEncaixe = selectedEncaixe,
@@ -1576,6 +1586,7 @@ private fun SelectedClientCard(
 private fun ClientPickerSection(
     totalClients: Int,
     filteredClients: List<ClientEntity>,
+    clientsLoaded: Boolean = true,
     searchQuery: String,
     showAll: Boolean,
     enabled: Boolean,
@@ -1695,6 +1706,8 @@ private fun ClientPickerSection(
             }
         } else if (totalClients > 0) {
             EmptySelectionHint("Nenhum cliente encontrado para \"$searchQuery\".")
+        } else if (!clientsLoaded) {
+            EmptySelectionHint("Carregando…")
         } else {
             EmptySelectionHint("Nenhum cliente cadastrado ainda.")
         }

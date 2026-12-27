@@ -197,6 +197,7 @@ internal fun montarDetalhe(
     zone: ZoneId,
     robo: RoboAgora,
     conversasLidas: Boolean = true,
+    conversasCarregando: Boolean = false,
 ): ClienteDetalheModelo {
     // Com um passo faltando ele também não responde nem volta sozinho para ninguém: o mesmo desenho do desligado (04e), com outro título.
     val roboGeralLigado = robo == RoboAgora.RESPONDE || robo == RoboAgora.CONFERINDO
@@ -209,7 +210,13 @@ internal fun montarDetalhe(
     val bloqueadas = minhas.filter { it.blocked }
     val estados = minhas.associate {
         it.conversationId to estadoDaConversa(
-            it, sessaoPorId[it.conversationId], compartilhados, now, roboGeralLigado, conversasLidas = conversasLidas,
+            it,
+            sessaoPorId[it.conversationId],
+            compartilhados,
+            now,
+            roboGeralLigado,
+            conversasLidas = conversasLidas,
+            conversasCarregando = conversasCarregando,
         )
     }
 
@@ -376,6 +383,9 @@ private fun status(estado: ConversaEstado, naoECliente: Boolean, primeiroNome: S
                 if (faltaPasso || robo == RoboAgora.DESLIGADO) ClientesTextos.STATUS_AINDA_NAO_PARADO_TEXTO else ClientesTextos.STATUS_AINDA_NAO_TEXTO,
                 null,
             )
+        ConversaEstado.Carregando -> StatusDetalhe(
+            null, PontoStatus.CLARO, "Carregando…", "Conferindo a conversa no aparelho.", null,
+        )
         ConversaEstado.NaoConferido -> StatusDetalhe(
             null, PontoStatus.CLARO, ClientesTextos.STATUS_NAO_CONFERIDO_TITULO, ClientesTextos.STATUS_NAO_CONFERIDO_TEXTO, null,
         )
