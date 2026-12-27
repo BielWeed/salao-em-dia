@@ -38,7 +38,9 @@ garantir_1_dispositivo() {
 
 # Narra em pt-BR em BACKGROUND (o & do chamador evita que o ciclo espere o áudio).
 dizer() {
-  "$POWERSHELL" -NoProfile -ExecutionPolicy Bypass -File "$_ROOT/scripts/adb/speak.ps1" -Text "$1" >/dev/null 2>&1 &
+  local texto="${1:-}"
+  [[ -n "$texto" ]] || { echo "ERRO: informe o texto — uso: dizer <texto>." >&2; return 1; }
+  "$POWERSHELL" -NoProfile -ExecutionPolicy Bypass -File "$_ROOT/scripts/adb/speak.ps1" -Text "$texto" >/dev/null 2>&1 &
 }
 
 # Passo VER: screenshot + dump + extração numerada + foco. Ecoa o caminho do PNG.
@@ -61,7 +63,9 @@ tocar_idx() {
 
 # centro "(x1,y1)-(x2,y2)" -> "cx cy" (para input tap direto)
 centro() {
-  echo "$1" | perl -ne 'if (/\((-?\d+),(-?\d+)\)-\((-?\d+),(-?\d+)\)/){printf "%d %d\n",($1+$3)/2,($2+$4)/2}'
+  local bounds="${1:-}"
+  [[ -n "$bounds" ]] || { echo "ERRO: informe os bounds — uso: centro \"(x1,y1)-(x2,y2)\"." >&2; return 1; }
+  echo "$bounds" | perl -ne 'if (/\((-?\d+),(-?\d+)\)-\((-?\d+),(-?\d+)\)/){printf "%d %d\n",($1+$3)/2,($2+$4)/2}'
 }
 
 # tocar X Y — entrada única de input tap (facilita auditoria).

@@ -10,12 +10,14 @@ contratos() {
     case "$cand" in
       */Microsoft/WindowsApps/*) continue ;;
     esac
-    py="$cand"
-    break
+    if "$cand" -c 'import sys; raise SystemExit(0 if sys.version_info[0] == 3 else 1)' >/dev/null 2>&1; then
+      py="$cand"
+      break
+    fi
   done < <(type -aP python python3 2>/dev/null || true)
   if [[ -n "$py" ]]; then
     "$py" -B -m unittest discover -s "$ROOT_DIR/contracts/tests" -v
-  elif command -v py >/dev/null 2>&1; then
+  elif command -v py >/dev/null 2>&1 && py -3 -c 'import sys; raise SystemExit(0 if sys.version_info[0] == 3 else 1)' >/dev/null 2>&1; then
     py -3 -B -m unittest discover -s "$ROOT_DIR/contracts/tests" -v
   else
     die "Python was not found. Install Python 3 to run contract tests."

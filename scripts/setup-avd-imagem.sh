@@ -18,6 +18,13 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ ! -f "$SDKMANAGER" ]]; then
+  if [[ -d "$SDK/cmdline-tools/latest" ]]; then
+    rmdir "$SDK/cmdline-tools/latest" 2>/dev/null || true
+  fi
+  if [[ -e "$SDK/cmdline-tools/latest" ]]; then
+    echo "[setup] ERRO: $SDK/cmdline-tools/latest já existe e está incompleto (sem $SDKMANAGER). Remova ou mova-o antes de tentar novamente." >&2
+    exit 1
+  fi
   TMP_WORK="$(mktemp -d)"
   echo "[setup] baixando cmdline-tools (~156 MB) via curl..."
   curl -fL --retry 3 -sS -o "$TMP_WORK/ct.zip" "https://dl.google.com/android/repository/commandlinetools-win-15859902_latest.zip"
@@ -33,7 +40,7 @@ if [[ ! -f "$SDKMANAGER" ]]; then
   mkdir -p "$SDK/cmdline-tools"
   rm -rf "$SDK/cmdline-tools/.tmp-latest"
   mv "$TMP_WORK/ct/cmdline-tools" "$SDK/cmdline-tools/.tmp-latest"
-  mv "$SDK/cmdline-tools/.tmp-latest" "$SDK/cmdline-tools/latest"
+  mv -T "$SDK/cmdline-tools/.tmp-latest" "$SDK/cmdline-tools/latest"
   echo "[setup] cmdline-tools instalado em $SDK/cmdline-tools/latest"
 else
   echo "[setup] cmdline-tools já existe — pulando download."
@@ -54,5 +61,7 @@ echo "[setup] instalando system-image do AVD existente (android-34 google_apis x
 "$SDKMANAGER" "system-images;android-34;google_apis;x86_64"
 
 echo "[setup] OK. Verificação:"
-ls "$SDK/system-images/android-34/google_apis/x86_64" 2>/dev/null | head -5
+if [[ -d "$SDK/system-images/android-34/google_apis/x86_64" ]]; then
+  ls "$SDK/system-images/android-34/google_apis/x86_64" 2>/dev/null | head -n 5 || true
+fi
 "$SDK/cmdline-tools/latest/bin/avdmanager.bat" list avd 2>/dev/null || true

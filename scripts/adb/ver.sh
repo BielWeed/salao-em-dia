@@ -8,7 +8,14 @@ garantir_1_dispositivo
 tag="${1:-$(date +%H%M%S)}"; mkdir -p "$DIR_VER"
 
 # 1) Screenshot (exec-out evita corrupção de binário por CRLF no Git Bash)
-adbc exec-out screencap -p > "$DIR_VER/$tag.png"
+tmp_png="$(mktemp "$DIR_VER/.screencap.XXXXXX")"
+trap 'rm -f "${tmp_png:-}"' EXIT
+if ! adbc exec-out screencap -p > "$tmp_png" || [[ ! -s "$tmp_png" ]]; then
+  echo "ERRO: falha ao capturar screenshot (adb falhou ou PNG vazio)." >&2
+  exit 1
+fi
+mv -f "$tmp_png" "$DIR_VER/$tag.png"
+tmp_png=""
 
 # 2) Dump de UI com retentativas (falha com "null root node" em animação — padrão conhecido)
 rm -f "$DIR_VER/$tag.xml" "$DIR_VER/$tag.idx" "$DIR_VER/$tag.txt"
