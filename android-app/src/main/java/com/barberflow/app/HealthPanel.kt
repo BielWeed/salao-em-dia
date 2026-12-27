@@ -129,6 +129,10 @@ fun HealthPanel(
     var loading by remember { mutableStateOf(false) }
     var feedback by rememberSaveable { mutableStateOf("") }
     var feedbackIsError by rememberSaveable { mutableStateOf(false) }
+    fun clearFeedback() {
+        feedback = ""
+        feedbackIsError = false
+    }
     var refresh by rememberSaveable { mutableIntStateOf(0) }
     var lastRefreshedRefresh by rememberSaveable { mutableStateOf<Int?>(null) }
     var lastRefreshedExternalKey by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -197,6 +201,7 @@ fun HealthPanel(
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         try {
             if (uri != null && !hostBusy) {
+                clearFeedback()
                 acknowledgeRunner {
                     runInsideOverlay(
                         onError = { message ->
@@ -303,6 +308,7 @@ fun HealthPanel(
                             modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
                                 if (loading || hostBusy) return@OutlinedButton
+                                clearFeedback()
                                 acknowledgeRunner {
                                     runInsideOverlay(
                                         onError = { message ->
