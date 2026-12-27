@@ -1,7 +1,10 @@
 package com.barberflow.app.screens
 
+import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
+import android.os.PowerManager
 import android.widget.Toast
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.BorderStroke
@@ -34,6 +37,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,6 +65,7 @@ import com.barberflow.app.SettingsPanel
 import com.barberflow.app.activation.ActivationPanel
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ConversationPreferencesEntity
+import com.barberflow.app.diagnostics.DiagnosticOutboxCounts
 import com.barberflow.app.instalacao.ChecklistItemRow
 import com.barberflow.app.instalacao.CopiaPanel
 import com.barberflow.app.instalacao.EtapaInstalacao
@@ -79,13 +84,13 @@ import com.barberflow.app.instalacao.etapasPendentes
 import com.barberflow.app.instalacao.evaluateRobotSwitch
 import com.barberflow.app.instalacao.funcionamentoRowPresentation
 import com.barberflow.app.instalacao.hasBrazilianTimezoneMismatch
-import com.barberflow.app.instalacao.readInstallationHealth
 import com.barberflow.app.instalacao.rotuloBotao
 import com.barberflow.app.instalacao.shouldShowSummaryCard
 import com.barberflow.app.instalacao.startSettingsActivitySafely
 import com.barberflow.app.instalacao.summarizeInstallation
 import com.barberflow.app.mensagens.isUnpayableSavedPhone
 import com.barberflow.app.mensagens.mayBeMissing55
+import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotStatus
 import com.barberflow.app.messaging.desligarRobo
 import com.barberflow.app.messaging.ligarRobo
@@ -103,16 +108,97 @@ import com.barberflow.app.ui.shell.SubHeader
 import com.barberflow.app.ui.theme.BarberColors
 import com.barberflow.app.update.UpdatePanel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 
 internal const val PRIVACY_POLICY_URL = "https://bielweed.github.io/privacidade/"
 private const val PRIVACY_POLICY_FALLBACK_MESSAGE = "Abra no navegador: bielweed.github.io/privacidade"
 internal const val PIX_KEY_CHECK_ERROR_MESSAGE = "Não foi possível conferir a chave Pix. Toque aqui para verificar."
+/** Mesmo arquivo e chave de [MessagingSettings] (`MessagingSettings.kt:194` e `:1029`, privada lá). */
+private const val MESSAGING_SAFETY_PREFS = "messaging_safety"
+private const val MESSAGING_DISMISSED_CONFIRMATIONS_KEY = "op_dismissed_confirmations"
+internal const val OUTBOX_FLOW_RETRY_DELAY_MS = 1_000L
+
+internal data class DeviceHealthSnapshot(
+    val batteryRestricted: Boolean?,
+    val dismissedConfirmations: Int,
+)
+
+private data class OutboxHealthState(
+    val counts: DiagnosticOutboxCounts? = null,
+    val failed: Boolean = false,
+    val loaded: Boolean = false,
+)
+
+private data class DeviceHealthState(
+    val batteryRestricted: Boolean? = null,
+    val dismissedConfirmations: Int = 0,
+    val failed: Boolean = false,
+    val loaded: Boolean = false,
+)
+
+internal fun readDeviceHealthSnapshot(context: Context): DeviceHealthSnapshot {
+    val powerManager = context.getSystemService(PowerManager::class.java)
+    val unrestrictedBattery = powerManager?.isIgnoringBatteryOptimizations(context.packageName)
+    val dismissed = MessagingSettings(context).dismissedConfirmationWarnings.size
+    return DeviceHealthSnapshot(
+        batteryRestricted = unrestrictedBattery?.not(),
+        dismissedConfirmations = dismissed,
+    )
+}
+
+internal fun combineInstallationHealth(
+    outboxLoaded: Boolean,
+    outbox: DiagnosticOutboxCounts?,
+    outboxFailed: Boolean,
+    deviceLoaded: Boolean,
+    batteryRestricted: Boolean?,
+    dismissedConfirmations: Int,
+    deviceFailed: Boolean,
+): InstallationHealth = when {
+    outboxFailed || deviceFailed -> InstallationHealth(
+        outbox = null,
+        batteryRestricted = null,
+        failed = true,
+    )
+    !outboxLoaded || !deviceLoaded -> InstallationHealth()
+    else -> InstallationHealth(
+        outbox = outbox,
+        batteryRestricted = batteryRestricted,
+        failed = false,
+        dismissedConfirmations = dismissedConfirmations,
+    )
+}
+
+internal fun <T> outboxCountsResilientFlow(
+    sourceFactory: () -> Flow<T>,
+    retryDelayMs: Long = OUTBOX_FLOW_RETRY_DELAY_MS,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    onFailure: () -> Unit,
+): Flow<T> = flow {
+    emitAll(sourceFactory())
+}
+    .flowOn(ioDispatcher)
+    .retryWhen { cause, _ ->
+        if (cause is CancellationException) throw cause
+        if (cause !is Exception) throw cause
+        onFailure()
+        delay(retryDelayMs)
+        true
+    }
 
 internal fun pixKeyWarningFlow(source: Flow<ConversationPreferencesEntity?>): Flow<String?> = source
     .map {
@@ -166,24 +252,93 @@ internal fun InstalacaoScreen(
     }
     val robot = toggledRobot ?: polledRobot
 
-    var health by remember(db) { mutableStateOf(InstallationHealth()) }
+    var outboxState by remember(db) { mutableStateOf(OutboxHealthState()) }
+    var deviceState by remember(db, context) { mutableStateOf(DeviceHealthState()) }
+    val health = remember(outboxState, deviceState) {
+        combineInstallationHealth(
+            outboxLoaded = outboxState.loaded,
+            outbox = outboxState.counts,
+            outboxFailed = outboxState.failed,
+            deviceLoaded = deviceState.loaded,
+            batteryRestricted = deviceState.batteryRestricted,
+            dismissedConfirmations = deviceState.dismissedConfirmations,
+            deviceFailed = deviceState.failed,
+        )
+    }
     var healthRefresh by remember { mutableIntStateOf(0) }
+    val deviceRefresh = remember(db, context) { Channel<Unit>(Channel.CONFLATED) }
     var deviceZone by remember { mutableStateOf(ZoneId.systemDefault()) }
     var timezoneCheckAt by remember { mutableStateOf(Instant.now()) }
 
-    LaunchedEffect(db, owner, healthRefresh) {
+    DisposableEffect(context, deviceRefresh) {
+        val appContext = context.applicationContext ?: context
+        val registered: Pair<SharedPreferences, SharedPreferences.OnSharedPreferenceChangeListener>? = try {
+            val prefs = appContext.getSharedPreferences(MESSAGING_SAFETY_PREFS, Context.MODE_PRIVATE)
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == null || key == MESSAGING_DISMISSED_CONFIRMATIONS_KEY) {
+                    deviceRefresh.trySend(Unit)
+                }
+            }
+            prefs.registerOnSharedPreferenceChangeListener(listener)
+            prefs to listener
+        } catch (_: Exception) {
+            null
+        }
+        onDispose {
+            registered?.let { (prefs, listener) ->
+                try {
+                    prefs.unregisterOnSharedPreferenceChangeListener(listener)
+                } catch (_: Exception) {
+                    // Contexto já encerrado; nada a desregistrar.
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(healthRefresh, deviceRefresh) {
+        if (healthRefresh > 0) deviceRefresh.trySend(Unit)
+    }
+
+    LaunchedEffect(db, owner, context, deviceRefresh) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                deviceZone = ZoneId.systemDefault()
-                timezoneCheckAt = Instant.now()
-                health = try {
-                    readInstallationHealth(context, db)
+            deviceZone = ZoneId.systemDefault()
+            timezoneCheckAt = Instant.now()
+            suspend fun refreshDeviceHealth() {
+                deviceState = try {
+                    val snapshot = withContext(Dispatchers.IO) { readDeviceHealthSnapshot(context) }
+                    DeviceHealthState(
+                        batteryRestricted = snapshot.batteryRestricted,
+                        dismissedConfirmations = snapshot.dismissedConfirmations,
+                        failed = false,
+                        loaded = true,
+                    )
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    InstallationHealth(outbox = null, batteryRestricted = null, failed = true)
+                    DeviceHealthState(
+                        batteryRestricted = null,
+                        dismissedConfirmations = 0,
+                        failed = true,
+                        loaded = true,
+                    )
                 }
-                delay(3_000L)
+            }
+            launch {
+                outboxCountsResilientFlow(
+                    sourceFactory = { db.dao().outboxCountsFlow() },
+                    onFailure = {
+                        outboxState = OutboxHealthState(counts = null, failed = true, loaded = true)
+                    },
+                ).collect { counts ->
+                    outboxState = OutboxHealthState(counts = counts, failed = false, loaded = true)
+                }
+            }
+            launch {
+                deviceRefresh.tryReceive()
+                refreshDeviceHealth()
+                for (ignored in deviceRefresh) {
+                    refreshDeviceHealth()
+                }
             }
         }
     }

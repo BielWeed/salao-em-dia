@@ -12,6 +12,7 @@ import java.util.Locale
 import java.util.UUID
 import com.barberflow.app.conversation.ConversationMenuEntity
 import com.barberflow.app.conversation.ConversationMenuDao
+import com.barberflow.app.diagnostics.DiagnosticOutboxCounts
 import com.barberflow.app.domain.ProfessionalServiceLink
 import com.barberflow.app.domain.eligibleProfessionals as domainEligibleProfessionals
 import com.barberflow.app.domain.eligibleServicesForProfessional as domainEligibleServicesForProfessional
@@ -423,6 +424,17 @@ data class ConversationSessionEntity(
     @Query("UPDATE outbox SET state='PENDING', nextAttemptAt=:next WHERE id=:id AND state='UNCERTAIN' AND attempts<3") suspend fun retryOutbox(id: String, next: Long): Int
     @Query("UPDATE outbox SET state=:state WHERE id=:id AND state='UNCERTAIN'") suspend fun finishOutbox(id: String, state: String)
     @Query("UPDATE outbox SET state='FAILED', nextAttemptAt=-1 WHERE state='UNCERTAIN'") suspend fun acknowledgeUncertainOutbox(): Int
+    @Query(
+        "SELECT " +
+            "COALESCE(SUM(CASE WHEN state='PENDING' THEN 1 ELSE 0 END), 0) AS pending, " +
+            "COALESCE(SUM(CASE WHEN state='SENT' THEN 1 ELSE 0 END), 0) AS sent, " +
+            "COALESCE(SUM(CASE WHEN state='FAILED' THEN 1 ELSE 0 END), 0) AS failed, " +
+            "COALESCE(SUM(CASE WHEN state='UNCERTAIN' THEN 1 ELSE 0 END), 0) AS uncertain, " +
+            "COALESCE(SUM(CASE WHEN state='CANCELLED' THEN 1 ELSE 0 END), 0) AS cancelled, " +
+            "COALESCE(SUM(CASE WHEN state NOT IN ('PENDING','SENT','FAILED','UNCERTAIN','CANCELLED') THEN 1 ELSE 0 END), 0) AS unknown " +
+            "FROM outbox",
+    )
+    fun outboxCountsFlow(): Flow<DiagnosticOutboxCounts>
 }
 
 @Database(entities=[AppointmentEntity::class, InboundEventEntity::class, OutboxEntity::class, BotSettingsEntity::class,
