@@ -93,8 +93,15 @@ class RoboCardAvatar0591Test : ClientesHarness() {
         val mw = textoSolto("MW")
         confereInteiro(mw, "ClienteLinha Avatar MW 2.0x")
         val layout = layoutMedido(mw)
+        val maiorLinha = layout.getLineRight(0) - layout.getLineLeft(0)
         assertEquals("MW no avatar deve ficar em 1 linha", 1, layout.lineCount)
-        assertFalse("MW não pode transbordar na largura", layout.didOverflowWidth)
+        // didOverflowWidth é falso positivo em Text(String) no Compose 1.7.6 (vide BotoesInteirosTest:336).
+        assertFalse("MW não pode ter reticências", layout.isLineEllipsized(0))
+        assertEquals("MW inteiro na linha 0", 2, layout.getLineEnd(0))
+        assertTrue(
+            "MW não pode transbordar na largura desenhada: $maiorLinha",
+            maiorLinha <= minOf(layout.size.width, mw.size.width) + 1f && maiorLinha <= 32f * density + 1f,
+        )
         assertFalse("MW não pode transbordar na altura", layout.didOverflowHeight)
         assertTrue(
             "MW deve caber na largura útil do avatar de 40dp: ${layout.size.width}px",
@@ -140,8 +147,15 @@ class RoboCardAvatar0591Test : ClientesHarness() {
             val mw = textoSolto("MW")
             confereInteiro(mw, "Avatar ${diametroDp}dp MW 2.0x")
             val layout = layoutMedido(mw)
+            val maiorLinha = layout.getLineRight(0) - layout.getLineLeft(0)
             assertEquals("MW em ${diametroDp}dp deve ficar em 1 linha", 1, layout.lineCount)
-            assertFalse("MW em ${diametroDp}dp não pode transbordar largura", layout.didOverflowWidth)
+            // didOverflowWidth é falso positivo em Text(String) no Compose 1.7.6 (vide BotoesInteirosTest:336).
+            assertFalse("MW em ${diametroDp}dp não pode ter reticências", layout.isLineEllipsized(0))
+            assertEquals("MW inteiro na linha 0 em ${diametroDp}dp", 2, layout.getLineEnd(0))
+            assertTrue(
+                "MW em ${diametroDp}dp não pode transbordar largura desenhada: $maiorLinha",
+                maiorLinha <= minOf(layout.size.width, mw.size.width) + 1f && maiorLinha <= (diametroDp - 8) * density + 1f,
+            )
             assertFalse("MW em ${diametroDp}dp não pode transbordar altura", layout.didOverflowHeight)
             assertTrue(
                 "MW deve caber na largura útil de ${diametroDp}dp: ${layout.size.width}px",
