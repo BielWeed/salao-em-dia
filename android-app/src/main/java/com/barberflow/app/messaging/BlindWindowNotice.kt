@@ -80,7 +80,8 @@ internal class BlindWindowNotice(
     /**
      * Reagenda a postagem que ficou pendente no disco (processo morto no atraso de 1 s ou falha na entrega).
      * Preferência antiga sem a marca de pendência conta como já postada e nunca repete.
-     * Descarta pendência cuja janela tem mais de 24 h. Nunca lança.
+     * Descarta pendência (ou nomes já entregues) com mais de 24 h ou no futuro além de [FUTURE_GENERATION_TOLERANCE_MS].
+     * Nunca lança.
      */
     fun retryPending(): Boolean = synchronized(LOCK) {
         try {
@@ -92,7 +93,7 @@ internal class BlindWindowNotice(
             val storedRecordedAt = preferences.getLong(KEY_PENDING_RECORDED_AT, 0L)
             // Instalações antigas sem pending_recorded_at usam window_from como fallback.
             val referenceAt = if (storedRecordedAt > 0L) storedRecordedAt else windowFrom
-            if (windowFrom <= 0L || referenceAt <= 0L || now() - referenceAt > PENDING_MAX_AGE_MS) {
+            if (windowFrom <= 0L || isExpiredReference(referenceAt, now())) {
                 cancelScheduledPostLocked()
                 persistExpiredClear()
                 return@synchronized false
@@ -332,10 +333,15 @@ internal class BlindWindowNotice(
         val postedAt = preferences.getLong(KEY_POSTED_AT, 0L)
         val windowFrom = preferences.getLong(KEY_WINDOW_FROM, 0L)
         val referenceAt = if (postedAt > 0L) postedAt else windowFrom
-        if (referenceAt <= 0L || now() - referenceAt > PENDING_MAX_AGE_MS) {
+        if (isExpiredReference(referenceAt, now())) {
             persistExpiredClear()
         }
     }
+
+    private fun isExpiredReference(referenceAt: Long, currentTime: Long): Boolean =
+        referenceAt <= 0L ||
+            currentTime - referenceAt > PENDING_MAX_AGE_MS ||
+            referenceAt - currentTime > FUTURE_GENERATION_TOLERANCE_MS
 
     private fun persistExpiredClear() {
         val editor = preferences.edit()

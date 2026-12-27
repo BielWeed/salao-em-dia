@@ -20,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Aviso no celular quando um cliente pede para falar com o barbeiro (plano aprovado 18/12/2026).
@@ -268,20 +269,29 @@ class ReturnToRobotReceiver : BroadcastReceiver() {
         val app = context.applicationContext ?: context
         // goAsync mantém o receptor vivo enquanto o trabalho de fundo termina (limite curto: a devolução é uma gravação
         // pequena). Fora de uma entrega real do Android (chamada direta nos testes) ele devolve null.
-        val pending = goAsync()
-        background(
-            Runnable {
-                try {
-                    runBlocking { withTimeout(TIMEOUT_MS) { handle(app, conversationId) } }
-                } catch (cancelled: CancellationException) {
-                    Log.w(TAG, "devolução ao robô demorou demais; nada foi feito")
-                } catch (error: Exception) {
-                    Log.w(TAG, "devolução ao robô não concluída: ${error.javaClass.simpleName}")
-                } finally {
-                    pending?.finish()
-                }
-            },
-        )
+        val finished = AtomicBoolean(false)
+        var pending: PendingResult? = null
+        var dispatched = false
+        try {
+            pending = goAsync()
+            val pendingResult = pending
+            background(
+                Runnable {
+                    try {
+                        runBlocking { withTimeout(TIMEOUT_MS) { handle(app, conversationId) } }
+                    } catch (cancelled: CancellationException) {
+                        Log.w(TAG, "devolução ao robô demorou demais; nada foi feito")
+                    } catch (error: Exception) {
+                        Log.w(TAG, "devolução ao robô não concluída: ${error.javaClass.simpleName}")
+                    } finally {
+                        if (finished.compareAndSet(false, true)) pendingResult?.finish()
+                    }
+                },
+            )
+            dispatched = true
+        } finally {
+            if (!dispatched && finished.compareAndSet(false, true)) pending?.finish()
+        }
     }
 
     private suspend fun handle(context: Context, conversationId: String) {

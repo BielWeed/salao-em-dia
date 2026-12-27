@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -40,19 +41,32 @@ internal fun currentAlertsAction(context: Context, alertsEnabled: Boolean): Aler
     return alertsActionFor(sdk, alertsEnabled, granted, RobotWatchState(context).permissionRequests, rationale)
 }
 
-/** Abre a tela "Notificações" deste app nas configurações do celular. `false` se o aparelho não tem essa tela. */
+/**
+ * Abre a tela "Notificações" deste app nas configurações do celular, caindo para "Informações do app" se a tela direta
+ * não existir ou for bloqueada. `false` se nenhuma das duas telas abrir.
+ */
 internal fun openAppNotificationSettings(context: Context): Boolean {
-    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    return try {
-        context.startActivity(intent)
-        true
-    } catch (_: ActivityNotFoundException) {
-        false
-    } catch (_: SecurityException) {
-        false
+    val packageName = context.packageName
+    val intents = listOf(
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
+    for (intent in intents) {
+        try {
+            context.startActivity(intent)
+            return true
+        } catch (_: ActivityNotFoundException) {
+            // tenta o próximo
+        } catch (_: SecurityException) {
+            // tenta o próximo
+        }
     }
+    return false
 }
 
 /**
