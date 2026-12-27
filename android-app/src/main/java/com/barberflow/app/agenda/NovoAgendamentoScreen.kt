@@ -1334,6 +1334,7 @@ internal fun NovoAgendamentoScreen(
                         modifier = Modifier.semantics { heading() },
                     )
                     val saveLabel = if (duplicateNewClient != null) "Salvar mesmo assim" else "Salvar cliente"
+                    // readOnly (e não enabled = false) trava edição durante a gravação sem tirar o foco nem fechar o teclado.
                     OutlinedTextField(
                         value = newClientName,
                         onValueChange = {
@@ -1342,7 +1343,7 @@ internal fun NovoAgendamentoScreen(
                             newClientName = limitCatalogName(it)
                             newClientSaveError = null
                         },
-                        enabled = !host.busy,
+                        readOnly = host.busy,
                         label = { Text("Nome do cliente") },
                         singleLine = true,
                         supportingText = if (!hasCatalogNameText(newClientName)) {
@@ -1365,7 +1366,7 @@ internal fun NovoAgendamentoScreen(
                             if (newClientPhoneError && isValidClientPhone(limitado)) newClientPhoneError = false
                             newClientSaveError = null
                         },
-                        enabled = !host.busy,
+                        readOnly = host.busy,
                         label = { Text("Telefone") },
                         placeholder = { Text("(34) 99999-9999") },
                         singleLine = true,

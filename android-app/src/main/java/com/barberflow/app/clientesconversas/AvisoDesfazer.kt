@@ -2,6 +2,7 @@ package com.barberflow.app.clientesconversas
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -22,13 +23,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import kotlinx.coroutines.delay
 
 /** Quanto a faixa fica no ar, no mínimo (um toque de dedo hesitante e um leitor de tela precisam de tempo). */
@@ -120,15 +124,25 @@ internal fun AvisoDesfazer(
             modifier = Modifier.heightIn(min = 52.dp).padding(start = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = mensagem,
-                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
-                color = cores.onSecondary,
+            val estiloBase = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp)
+            val densidade = LocalDensity.current
+            val medidor = rememberTextMeasurer()
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(vertical = 16.dp)
-                    .semantics { liveRegion = LiveRegionMode.Polite },
-            )
+                    .padding(vertical = 16.dp),
+            ) {
+                val larguraPx = constraints.maxWidth
+                val estilo = remember(mensagem, estiloBase, larguraPx, densidade, medidor) {
+                    estiloSemPartirPalavra(mensagem, estiloBase, larguraPx, medidor)
+                }
+                Text(
+                    text = mensagem,
+                    style = estilo,
+                    color = cores.onSecondary,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
             Box(
                 modifier = Modifier
                     .sizeIn(minWidth = 48.dp, minHeight = 48.dp)

@@ -1227,7 +1227,7 @@ class NovoAgendamentoBusyBackTest {
     }
 
     @Test
-    fun `new client dialog disables name and phone fields while saving and after rotation`() {
+    fun `new client dialog keeps name and phone fields read-only while saving and after rotation`() {
         runBlocking {
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
             db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L, active = true))
@@ -1255,28 +1255,40 @@ class NovoAgendamentoBusyBackTest {
             activity.click("Salvar cliente")
             Thread.sleep(100)
 
-            assertTrue(
-                "campo Nome do cliente precisa ficar desabilitado durante a gravação",
+            assertFalse(
+                "campo Nome do cliente segue habilitado (readOnly) durante a gravação",
                 activity.findTextFieldByLabel("Nome do cliente").config.contains(SemanticsProperties.Disabled),
             )
-            assertTrue(
-                "campo Telefone precisa ficar desabilitado durante a gravação",
+            assertFalse(
+                "campo Telefone segue habilitado (readOnly) durante a gravação",
                 activity.findTextFieldByLabel("Telefone").config.contains(SemanticsProperties.Disabled),
             )
             assertFalse(
                 "campo Nome do cliente não pode aceitar SetText durante a gravação",
                 activity.findTextFieldByLabel("Nome do cliente").config.contains(SemanticsActions.SetText),
             )
+            assertFalse(
+                "campo Telefone não pode aceitar SetText durante a gravação",
+                activity.findTextFieldByLabel("Telefone").config.contains(SemanticsActions.SetText),
+            )
 
             rotated = recreateActivity()
             rotated.shows("Novo cliente", "Salvar cliente")
-            assertTrue(
-                "campo Nome do cliente precisa seguir desabilitado após giro durante a gravação",
+            assertFalse(
+                "campo Nome do cliente segue habilitado (readOnly) após giro durante a gravação",
                 rotated.findTextFieldByLabel("Nome do cliente").config.contains(SemanticsProperties.Disabled),
             )
-            assertTrue(
-                "campo Telefone precisa seguir desabilitado após giro durante a gravação",
+            assertFalse(
+                "campo Telefone segue habilitado (readOnly) após giro durante a gravação",
                 rotated.findTextFieldByLabel("Telefone").config.contains(SemanticsProperties.Disabled),
+            )
+            assertFalse(
+                "campo Nome do cliente não pode aceitar SetText após giro durante a gravação",
+                rotated.findTextFieldByLabel("Nome do cliente").config.contains(SemanticsActions.SetText),
+            )
+            assertFalse(
+                "campo Telefone não pode aceitar SetText após giro durante a gravação",
+                rotated.findTextFieldByLabel("Telefone").config.contains(SemanticsActions.SetText),
             )
             assertTrue(
                 "botão Salvar cliente precisa seguir desabilitado após giro durante a gravação",

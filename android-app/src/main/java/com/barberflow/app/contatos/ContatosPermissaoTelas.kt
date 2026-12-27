@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -38,24 +39,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.ladosLivres
 import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import com.barberflow.app.ui.safeBottomBarPadding
@@ -302,12 +307,21 @@ private fun MoldeDaTela(
 
 @Composable
 private fun Titulo(texto: String, modifier: Modifier = Modifier) {
-    Text(
-        text = texto,
-        style = MaterialTheme.typography.headlineMedium.copy(fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold),
-        color = MaterialTheme.colorScheme.onSurface,
-        modifier = modifier.fillMaxWidth().semantics { heading() },
-    )
+    val estiloBase = MaterialTheme.typography.headlineMedium.copy(fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
+    val densidade = LocalDensity.current
+    val medidor = rememberTextMeasurer()
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val larguraPx = constraints.maxWidth
+        val estilo = remember(texto, estiloBase, larguraPx, densidade, medidor) {
+            estiloSemPartirPalavra(texto, estiloBase, larguraPx, medidor)
+        }
+        Text(
+            text = texto,
+            style = estilo,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.fillMaxWidth().semantics { heading() },
+        )
+    }
 }
 
 @Composable

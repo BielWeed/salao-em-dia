@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -159,11 +161,34 @@ internal fun ContatosResultadoTela(
     // O Desfazer que um giro deixou rodando pode acabar com a pergunta aberta de novo: não há mais o que perguntar.
     val ocupado = estaOcupado()
     val feito = recibo.desfeito
-    Column(modifier.fillMaxSize().background(cores.background).statusBarsPadding()) {
+    val telaBaixa = LocalConfiguration.current.screenHeightDp < 480
+    val rodapeBotoes: @Composable () -> Unit = {
+        ListaBotaoPrincipal(texto = ContatosTextos.VER_CLIENTES, onClick = { if (!estaOcupado()) onVerClientes() }, habilitado = !ocupado)
+        if (feito == null && recibo.temOQueDesfazer) {
+            ListaBotaoDeTexto(texto = ContatosTextos.DESFAZER_IMPORTACAO, onClick = { perguntar() }, habilitado = !ocupado)
+        }
+    }
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(cores.background)
+            .statusBarsPadding()
+            .then(if (telaBaixa) Modifier.safeBottomBarPadding() else Modifier),
+    ) {
         Row(Modifier.fillMaxWidth().ladosLivres().padding(start = 12.dp, end = 24.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { sair() }, enabled = !ocupado, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Filled.Close, contentDescription = ContatosTextos.FECHAR, tint = cores.onSurface)
             }
+        }
+        if (ocupado) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription = ContatosTextos.DESFAZENDO
+                    },
+            )
         }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth().ladosLivres(),
@@ -191,15 +216,28 @@ internal fun ContatosResultadoTela(
                     Avisos(recibo.temOQueDesfazer)
                 }
             }
+            if (telaBaixa) {
+                item(key = "rodape") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        HorizontalDivider(
+                            color = cores.outlineVariant,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                        rodapeBotoes()
+                    }
+                }
+            }
         }
-        HorizontalDivider(color = cores.outlineVariant)
-        Column(
-            Modifier.fillMaxWidth().background(cores.surface).ladosLivres().safeBottomBarPadding().padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            ListaBotaoPrincipal(texto = ContatosTextos.VER_CLIENTES, onClick = { if (!estaOcupado()) onVerClientes() }, habilitado = !ocupado)
-            if (feito == null && recibo.temOQueDesfazer) {
-                ListaBotaoDeTexto(texto = ContatosTextos.DESFAZER_IMPORTACAO, onClick = { perguntar() }, habilitado = !ocupado)
+        if (!telaBaixa) {
+            HorizontalDivider(color = cores.outlineVariant)
+            Column(
+                Modifier.fillMaxWidth().background(cores.surface).ladosLivres().safeBottomBarPadding().padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                rodapeBotoes()
             }
         }
     }

@@ -469,10 +469,15 @@ internal fun ClientesTela(
         // baixo do nome — senão, num celular de 360dp, o nome virava "…" e não dava para saber de quem é cada botão.
         val stackWaitingButton = rowWidth.value < 112f + 230f * fontScale.coerceAtLeast(1f)
 
+        val folgaInferior = if (aviso != null) {
+            maxOf(CLIENTS_LIST_BOTTOM_PADDING, with(densidade) { alturaDoPePx.toDp() } + 32.dp)
+        } else {
+            maxOf(CLIENTS_LIST_BOTTOM_PADDING, with(densidade) { alturaDoPePx.toDp() } + 16.dp)
+        }
         val lateral = Modifier.padding(horizontal = CLIENTS_LIST_HORIZONTAL_PADDING)
         LazyColumn(
             modifier = Modifier.fillMaxSize().imePadding(),
-            contentPadding = PaddingValues(top = 8.dp, bottom = CLIENTS_LIST_BOTTOM_PADDING),
+            contentPadding = PaddingValues(top = 8.dp, bottom = folgaInferior),
         ) {
             item(key = "header") {
                 Box(lateral) {
@@ -720,6 +725,7 @@ internal fun ClientesTela(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .imePadding()
                     .padding(start = CLIENTS_LIST_HORIZONTAL_PADDING, end = CLIENTS_LIST_HORIZONTAL_PADDING, bottom = 16.dp)
                     .onSizeChanged { alturaDoPePx = it.height },
             )
