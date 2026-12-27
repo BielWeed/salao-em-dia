@@ -466,6 +466,10 @@ internal fun launchActivationAttempt(
     onFinally: () -> Unit = {},
 ): Job {
     val enteredNonCancellable = AtomicBoolean(false)
+    if (!scope.isActive) {
+        ActivationUiAttemptState.clear(attemptId)
+        return Job().apply { cancel() }
+    }
     val job = try {
         scope.launch(start = start) {
             try {
@@ -509,6 +513,9 @@ internal fun launchActivationAttempt(
         if (cause != null && !enteredNonCancellable.get()) {
             ActivationUiAttemptState.clear(attemptId)
         }
+    }
+    if (job.isCancelled && !enteredNonCancellable.get()) {
+        ActivationUiAttemptState.clear(attemptId)
     }
     return job
 }

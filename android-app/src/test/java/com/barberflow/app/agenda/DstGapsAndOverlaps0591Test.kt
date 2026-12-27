@@ -202,11 +202,11 @@ class DstGapsAndOverlaps0591Test {
         // Fronteira exata 00:00..01:00 (01:00 == dateTimeAfter) para em 05:00Z sem bloquear 01:00..01:59 EDT.
         assertEquals(ms("2026-11-01T04:00:00Z") to ms("2026-11-01T05:00:00Z"), scheduleBlockRange(nyFallBack, ny, false, 0, 60))
 
-        // Mesmo comportamento em Havana (overlap 00:00..00:59 em 2026-11-01).
-        val havFallBack = LocalDate.of(2026, 11, 1)
-        assertEquals(ms("2026-11-01T04:00:00Z") to ms("2026-11-01T05:30:00Z"), scheduleBlockRange(havFallBack, havana, false, 0, 30))
-        assertEquals(ms("2026-11-01T04:00:00Z") to ms("2026-11-01T06:00:00Z"), scheduleBlockRange(havFallBack, havana, false, 0, 60))
-        assertEquals(ms("2026-11-01T03:00:00Z") to ms("2026-11-01T04:00:00Z"), scheduleBlockRange(LocalDate.of(2026, 10, 31), havana, false, 23 * 60, 24 * 60))
+        // Mesmo comportamento em Havana (overlap 00:00..00:59 em 2025-11-02; Cuba cancelou o fall-back de 2026-11-01).
+        val havFallBack = LocalDate.of(2025, 11, 2)
+        assertEquals(ms("2025-11-02T04:00:00Z") to ms("2025-11-02T05:30:00Z"), scheduleBlockRange(havFallBack, havana, false, 0, 30))
+        assertEquals(ms("2025-11-02T04:00:00Z") to ms("2025-11-02T06:00:00Z"), scheduleBlockRange(havFallBack, havana, false, 0, 60))
+        assertEquals(ms("2025-11-02T03:00:00Z") to ms("2025-11-02T04:00:00Z"), scheduleBlockRange(LocalDate.of(2025, 11, 1), havana, false, 23 * 60, 24 * 60))
     }
 
     @Test

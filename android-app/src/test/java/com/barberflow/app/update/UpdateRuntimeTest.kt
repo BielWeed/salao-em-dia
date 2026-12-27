@@ -174,6 +174,7 @@ class UpdateRuntimeTest {
 
     @Test(timeout = 30_000)
     fun `install cancelled keeps cached apk and retries install without refetching manifest`() {
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
         UpdateRuntime.ensureStartupCleanup(app)
         val (cachedApk, sha) = writeCachedApk(versionCode = 6)
         val update = sampleUpdate(versionCode = 6, sha256 = sha)
@@ -206,6 +207,7 @@ class UpdateRuntimeTest {
 
     @Test(timeout = 30_000)
     fun `startUpdate enters Preparing synchronously and ignores concurrent checkForUpdates without parallel work`() {
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
         val apkBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 7, 8, 9)
         val expectedSha = MessageDigest.getInstance("SHA-256").digest(apkBytes).toLowerHex()
         val update = sampleUpdate(versionCode = 6, sha256 = expectedSha)
@@ -1032,6 +1034,7 @@ class UpdateRuntimeTest {
 
     @Test(timeout = 30_000)
     fun `verifying does not overwrite terminal Failed installer event delivered before apkInstaller returns`() {
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
         val (cachedApk, sha) = writeCachedApk(versionCode = 6)
         val update = sampleUpdate(versionCode = 6, sha256 = sha)
         assertTrue(cachedApk.exists())
@@ -1052,6 +1055,7 @@ class UpdateRuntimeTest {
 
     @Test(timeout = 30_000)
     fun `verifying does not overwrite terminal Succeeded installer event delivered before apkInstaller returns`() {
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
         val (_, sha) = writeCachedApk(versionCode = 6)
         val update = sampleUpdate(versionCode = 6, sha256 = sha)
         UpdateRuntime.apkValidator = { _, _, _ -> ApkValidationResult.Valid }
@@ -1068,6 +1072,7 @@ class UpdateRuntimeTest {
 
     @Test(timeout = 30_000)
     fun `verifying does not transition to AwaitingConfirmation when activeSessionId is missing`() {
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
         val (_, sha) = writeCachedApk(versionCode = 6)
         val update = sampleUpdate(versionCode = 6, sha256 = sha)
         UpdateRuntime.apkValidator = { _, _, _ -> ApkValidationResult.Valid }
@@ -1080,6 +1085,7 @@ class UpdateRuntimeTest {
 
     @Test(timeout = 30_000)
     fun `onSecondaryAction launches stored confirmation outside scopeLock`() {
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
         val update = sampleUpdate(versionCode = 6)
         UpdateRuntime.onResumeInUpdatePanel(app)
         UpdateRuntime.setAwaitingInstallForTest(update, sessionId = 95)

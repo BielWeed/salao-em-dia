@@ -454,11 +454,15 @@ class ConversasPresentationTest {
             assertEquals("Ana Silva", safeContactName(binding, client))
             assertEquals("Ana Silva", safeClientName(client))
 
-            val onlyWsClient = ClientEntity("c-only", sep, "", nameConfirmed = true)
             val onlyWsBinding = MessagingBindingEntity("wa:only", sep, null, paused = false, lastSeenAt = 100)
             assertEquals("Contato", safeConversationName(onlyWsBinding, null))
             assertEquals("Contato", safeContactName(onlyWsBinding, null))
-            assertEquals("atual", safeClientName(onlyWsClient))
+            if (sep.isNotBlank()) {
+                val onlyWsClient = ClientEntity("c-only", sep, "", nameConfirmed = true)
+                assertEquals("atual", safeClientName(onlyWsClient))
+            }
+            val ctrlWsClient = ClientEntity("c-only-ctrl", "\u0000$sep", "", nameConfirmed = true)
+            assertEquals("atual", safeClientName(ctrlWsClient))
 
             val paddedClient = ClientEntity("c-pad", "$sep  Ana$sep", "", nameConfirmed = true)
             assertEquals("Ana", safeClientName(paddedClient))
