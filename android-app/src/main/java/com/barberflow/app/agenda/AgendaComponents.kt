@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -225,6 +227,9 @@ internal fun timeSlotColumns(availableWidthDp: Float, fontScale: Float): Int {
     return fit.coerceIn(1, 4)
 }
 
+private const val TIME_SLOT_GRID_VIRTUALIZATION_THRESHOLD = 48
+private val TIME_SLOT_GRID_MAX_HEIGHT = 360.dp
+
 @Composable
 internal fun TimeSlotGrid(
     slots: List<LocalTime>,
@@ -255,50 +260,91 @@ internal fun TimeSlotGrid(
     val fontScale = LocalDensity.current.fontScale
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val columns = timeSlotColumns(maxWidth.value, fontScale)
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            slots.chunked(columns).forEach { rowSlots ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    rowSlots.forEach { slot ->
-                        val isSelected = slot == selectedTime
-                        Surface(
-                            onClick = { onSelectTime(slot) },
-                            enabled = enabled,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .semantics { selected = isSelected },
-                            shape = MaterialTheme.shapes.small,
-                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                            border = if (isSelected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = slot.format(TIME_FORMATTER),
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = 15.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    ),
-                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    }
-                    repeat(columns - rowSlots.size) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
+        val rows = remember(slots, columns) { slots.chunked(columns) }
+        if (slots.size > TIME_SLOT_GRID_VIRTUALIZATION_THRESHOLD) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = TIME_SLOT_GRID_MAX_HEIGHT),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                itemsIndexed(
+                    items = rows,
+                    key = { index, row -> "${index}:${row.first().toSecondOfDay()}" },
+                    contentType = { _, _ -> "time-slot-row" },
+                ) { _, rowSlots ->
+                    TimeSlotGridRow(
+                        rowSlots = rowSlots,
+                        columns = columns,
+                        selectedTime = selectedTime,
+                        enabled = enabled,
+                        onSelectTime = onSelectTime,
+                    )
                 }
             }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rows.forEach { rowSlots ->
+                    TimeSlotGridRow(
+                        rowSlots = rowSlots,
+                        columns = columns,
+                        selectedTime = selectedTime,
+                        enabled = enabled,
+                        onSelectTime = onSelectTime,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimeSlotGridRow(
+    rowSlots: List<LocalTime>,
+    columns: Int,
+    selectedTime: LocalTime?,
+    enabled: Boolean,
+    onSelectTime: (LocalTime) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        rowSlots.forEach { slot ->
+            val isSelected = slot == selectedTime
+            Surface(
+                onClick = { onSelectTime(slot) },
+                enabled = enabled,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .semantics { selected = isSelected },
+                shape = MaterialTheme.shapes.small,
+                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                border = if (isSelected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = slot.format(TIME_FORMATTER),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 15.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        ),
+                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+        repeat(columns - rowSlots.size) {
+            Spacer(modifier = Modifier.weight(1f))
         }
     }
 }

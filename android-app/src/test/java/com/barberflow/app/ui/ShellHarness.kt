@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.node.RootForTest
@@ -22,6 +23,7 @@ import androidx.compose.ui.unit.Density
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.OperationalApp
+import com.barberflow.app.OperationalDataFlows
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
@@ -68,20 +70,28 @@ class ShellTestActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val db = requireNotNull(database)
+        val flows = dataFlows
         val scale = fontScale
         setContent {
             val currentDensity = LocalDensity.current
             val currentConfig = LocalConfiguration.current
+            val renderApp: @Composable () -> Unit = {
+                if (flows != null) {
+                    OperationalApp(db, initialState = initial, dataFlows = flows)
+                } else {
+                    OperationalApp(db, initialState = initial)
+                }
+            }
             if (scale != null && currentDensity.fontScale != scale) {
                 val scaledConfig = Configuration(currentConfig).apply { this.fontScale = scale }
                 CompositionLocalProvider(
                     LocalConfiguration provides scaledConfig,
                     LocalDensity provides Density(currentDensity.density, scale),
                 ) {
-                    BarberTheme { OperationalApp(db, initialState = initial) }
+                    BarberTheme { renderApp() }
                 }
             } else {
-                BarberTheme { OperationalApp(db, initialState = initial) }
+                BarberTheme { renderApp() }
             }
         }
     }
@@ -89,6 +99,7 @@ class ShellTestActivity : ComponentActivity() {
         var database: AppDatabase? = null
         var initial: AppNavigationState? = null
         var fontScale: Float? = null
+        var dataFlows: OperationalDataFlows? = null
     }
 }
 
@@ -113,6 +124,7 @@ abstract class ShellHarness {
         ShellTestActivity.database = db
         ShellTestActivity.initial = null
         ShellTestActivity.fontScale = null
+        ShellTestActivity.dataFlows = null
         finishOnboarding(true)
     }
 
@@ -120,6 +132,7 @@ abstract class ShellHarness {
         controller?.let { runCatching { it.pause().stop().destroy() } }
         ShellTestActivity.database = null
         ShellTestActivity.fontScale = null
+        ShellTestActivity.dataFlows = null
         db.close()
         confereTrava()
     }
@@ -136,6 +149,11 @@ abstract class ShellHarness {
         controller = started
         settle()
         return started.get()
+    }
+
+    internal fun launchWithFlows(state: AppNavigationState?, dataFlows: OperationalDataFlows): ShellTestActivity {
+        ShellTestActivity.dataFlows = dataFlows
+        return launch(state)
     }
 
     /**

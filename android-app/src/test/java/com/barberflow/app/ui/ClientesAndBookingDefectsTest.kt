@@ -2491,4 +2491,84 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             encerrarFlowLocal(dbLocal)
         }
     }
+
+    @Test
+    fun `prefilled time is cleared once workingHoursLoaded becomes true with no working hours for the selected professional`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 2, 3)
+        val fakeNow = LocalDateTime.of(monday, LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()
+        val releaseWorkingHours = CompletableDeferred<Unit>()
+        val firstWorkingHoursDelivered = CompletableDeferred<Unit>()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            val onlyBrunoHours = WorkingHoursEntity("w2", "p2", 1, 9 * 60, 18 * 60)
+            runBlocking {
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveProfessional(ProfessionalEntity("p2", "Bruno"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 15, 5_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p2", "s1"))
+                // Somente p2 tem jornada: p1 fica com 0 jornadas mesmo após workingHoursLoaded virar true.
+                db.dao().saveWorkingHours(onlyBrunoHours)
+            }
+            val flows = OperationalDataFlows(
+                services = { db.dao().services() },
+                professionals = { db.dao().professionals() },
+                clients = { db.dao().clients() },
+                appointments = { db.dao().appointments() },
+                workingHours = {
+                    flow {
+                        releaseWorkingHours.await()
+                        emit(listOf(onlyBrunoHours))
+                        firstWorkingHoursDelivered.complete(Unit)
+                        emitAll(db.dao().workingHours())
+                    }
+                },
+                timeBlocks = { db.dao().timeBlocks() },
+                messagingBindings = { db.dao().messagingBindings() },
+                settings = { db.dao().settings() },
+                professionalServices = { db.dao().professionalServices() },
+                conversations = { db.dao().conversations() },
+            )
+            val activity = launchWithFlows(
+                AppNavigationState().navigate(
+                    Destination.NovoAgendamento(date = monday.toString(), time = "14:45", professionalId = "p1"),
+                ),
+                flows,
+            )
+
+            // Enquanto workingHoursLoaded ainda é false, a reconciliação não limpa o horário pré-preenchido.
+            activity.shows("Horários livres de Rafael", "Sem horários livres neste dia.")
+            Thread.sleep(300)
+            settle()
+
+            // Ao carregar workingHours sem nenhuma jornada para p1, awaitingPrefillHours desliga e limpa 14:45.
+            releaseWorkingHours.complete(Unit)
+            var tries = 0
+            while (!firstWorkingHoursDelivered.isCompleted && tries++ < 80) {
+                Thread.sleep(25)
+                settle()
+            }
+            assertTrue("o fluxo de workingHours não entregou a primeira emissão", firstWorkingHoursDelivered.isCompleted)
+            repeat(6) {
+                Thread.sleep(50)
+                settle()
+            }
+
+            // Quando a jornada de p1 chega depois, 14:45 aparece desmarcado e "14:45 às 15:00" não volta sozinho.
+            runBlocking { db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60)) }
+            activity.shows("14:45")
+            assertFalse(
+                "horário fantasma '14:45 às 15:00' deveria ter sido limpo; textos: ${texts(activity)}",
+                texts(activity).any { "14:45 às 15:00" in it },
+            )
+            val selected1445 = roots(activity).first().walk().firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.Selected) == true &&
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "14:45" }
+            }
+            assertNull("slot '14:45' não pode ficar selecionado após ter sido limpo", selected1445)
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
 }

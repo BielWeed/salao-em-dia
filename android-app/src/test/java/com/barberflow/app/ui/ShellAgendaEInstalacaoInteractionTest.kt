@@ -5,6 +5,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.OperationalDataFlows
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.DataMaintenanceLock
@@ -28,6 +29,8 @@ import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -378,12 +381,34 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
             db.dao().saveService(ServiceEntity("s1", "Corte", 15, 5_000L))
             db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
         }
-        val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = "2031-02-03", time = "14:45", professionalId = "p1")))
+        val releaseWorkingHours = CompletableDeferred<Unit>()
+        val flows = OperationalDataFlows(
+            services = { db.dao().services() },
+            professionals = { db.dao().professionals() },
+            clients = { db.dao().clients() },
+            appointments = { db.dao().appointments() },
+            workingHours = {
+                flow {
+                    releaseWorkingHours.await()
+                    emitAll(db.dao().workingHours())
+                }
+            },
+            timeBlocks = { db.dao().timeBlocks() },
+            messagingBindings = { db.dao().messagingBindings() },
+            settings = { db.dao().settings() },
+            professionalServices = { db.dao().professionalServices() },
+            conversations = { db.dao().conversations() },
+        )
+        val activity = launchWithFlows(
+            AppNavigationState().navigate(Destination.NovoAgendamento(date = "2031-02-03", time = "14:45", professionalId = "p1")),
+            flows,
+        )
         activity.shows("Horários livres de Rafael")
-        Thread.sleep(300); settle() // tempo para o efeito de reconciliar rodar, ainda sem expediente
+        Thread.sleep(300); settle() // tempo para o efeito de reconciliar rodar enquanto workingHoursLoaded ainda é false
         runBlocking { db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60)) }
-        // o expediente chegou: o horário trazido pelo toque (14:45) tem de continuar escolhido
-        activity.shows("14:45 às 15:00")
+        releaseWorkingHours.complete(Unit)
+        // o expediente chegou de verdade: o horário trazido pelo toque (14:45) tem de continuar escolhido
+        activity.shows("14:45", "14:45 às 15:00")
     }
 
     @Test fun `an appointment opens the cancel and reschedule actions from the host`() {

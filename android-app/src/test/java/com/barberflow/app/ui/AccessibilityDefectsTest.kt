@@ -17,6 +17,7 @@ import com.barberflow.app.agenda.PAST_SLOT_ERROR_MESSAGE
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
@@ -712,5 +713,93 @@ class AccessibilityDefectsTest : ShellHarness() {
         val futureTexts = futureRow.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
         assertTrue("título 'Ativar o aparelho' deve seguir disponível no nó mesclado; textos=$futureTexts", "Ativar o aparelho" in futureTexts)
         assertFalse("número decorativo '4' não deve aparecer no nó mesclado; textos=$futureTexts", "4" in futureTexts)
+    }
+
+    @Test
+    fun `client avatar initials are hidden from TalkBack in ClientPickerRow, SelectedClientCard and WaitingForBarberRow`() {
+        val waitingChatId = "wa:" + "3".repeat(56) + "00a11y01"
+        val now = System.currentTimeMillis()
+        runBlocking {
+            db.dao().saveClient(ClientEntity("c1", "Maria Silva", "34991234567"))
+            db.dao().saveClient(ClientEntity("c2", "Joana Costa", "(34) 99765-4321"))
+            db.dao().saveMessagingBinding(
+                MessagingBindingEntity(
+                    waitingChatId,
+                    "Joana Costa",
+                    "c2",
+                    paused = false,
+                    lastSeenAt = now - 120_000L,
+                    blocked = false,
+                ),
+            )
+            db.dao().saveConversation(
+                ConversationSessionEntity(
+                    waitingChatId,
+                    "c2",
+                    "HUMAN",
+                    null,
+                    null,
+                    null,
+                    null,
+                    false,
+                    now - 120_000L,
+                    "k-conv-wait-a11y",
+                ),
+            )
+        }
+
+        fun assertNoExactText(activity: ShellTestActivity, forbidden: String, where: String) {
+            val allTexts = (roots(activity) + unmergedRoots(activity))
+                .flatMap { it.walk().toList() }
+                .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+            assertFalse(
+                "$where não deve expor iniciais decorativas '$forbidden' ao TalkBack; textos=$allTexts",
+                forbidden in allTexts,
+            )
+        }
+
+        // 1) ClientesScreen -> WaitingForBarberRow (verifica isolado do ClienteLinha abaixo do cartão)
+        val clientes = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
+        clientes.shows("Esperando atendimento (1)", "Joana Costa", "Devolver ao robô")
+        val waitingHeading = roots(clientes).first().walk().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Esperando atendimento (1)" }
+        }
+        val returnButton = roots(clientes).first().walk().firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Devolver ao robô" }
+        }
+        assertNotNull("esperava cabeçalho 'Esperando atendimento (1)'", waitingHeading)
+        assertNotNull("esperava botão 'Devolver ao robô'", returnButton)
+
+        val standaloneWaitingInitials = roots(clientes).first().walk().filter { node ->
+            !node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } == listOf("JC")
+        }.toList()
+        assertTrue(
+            "WaitingForBarberRow não deve expor nó isolado 'JC' na árvore mesclada; encontrados=${standaloneWaitingInitials.size}",
+            standaloneWaitingInitials.isEmpty(),
+        )
+        val cardTop = waitingHeading!!.boundsInRoot.top
+        val cardBottom = returnButton!!.boundsInRoot.bottom
+        val unmergedWaitingInitials = unmergedRoots(clientes).first().walk().filter { node ->
+            val centerY = node.boundsInRoot.center.y
+            centerY in cardTop..cardBottom &&
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "JC" }
+        }.toList()
+        assertTrue(
+            "WaitingForBarberRow não deve expor 'JC' na árvore não mesclada; faixa=$cardTop..$cardBottom, encontrados=${unmergedWaitingInitials.size}",
+            unmergedWaitingInitials.isEmpty(),
+        )
+
+        // 2) NovoAgendamentoScreen -> ClientPickerRow
+        val novo = relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = "2031-02-03")))
+        novo.shows("Maria Silva", "Joana Costa")
+        assertNoExactText(novo, "MS", "ClientPickerRow")
+        assertNoExactText(novo, "JC", "ClientPickerRow")
+
+        // 3) NovoAgendamentoScreen -> SelectedClientCard
+        novo.click("Maria Silva")
+        novo.shows("Trocar", "Maria Silva")
+        assertNoExactText(novo, "MS", "SelectedClientCard")
     }
 }

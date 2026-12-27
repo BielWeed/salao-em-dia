@@ -12,7 +12,9 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
@@ -204,6 +206,68 @@ class LongListsVirtualizationTest : ShellHarness() {
             // O seletor lista os outros 799 clientes (o atual não entra): o último está no índice 798.
             clientes.scrollLazyColumnToIndex(totalClients - 2, root = pickerRoot)
             clientes.shows("Cliente 800")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `TimeSlotGrid virtualizes 1440 slots inside NovoAgendamentoScreen and scrolling reaches 23_59`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 2, 3)
+        val fakeNow = LocalDateTime.of(monday.minusDays(1), LocalTime.of(23, 59)).atZone(zone).toInstant().toEpochMilli()
+        val slotRegex = Regex("^\\d{2}:\\d{2}$")
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.withTransaction {
+                    db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
+                    db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                    db.dao().saveService(ServiceEntity("s1", "Ajuste", 1, 1_000L))
+                    db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+                    db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", monday.dayOfWeek.value, 0, 24 * 60))
+                }
+            }
+
+            val novo = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+            novo.shows("Horários livres de Rafael", "00:00")
+
+            val lazyList = roots(novo).first().walk().firstOrNull { node ->
+                node.config.contains(SemanticsProperties.VerticalScrollAxisRange) &&
+                    node.config.contains(SemanticsActions.ScrollToIndex)
+            } ?: error("nenhum LazyColumn de horários encontrado; textos: ${texts(novo)}")
+
+            val initialSlots = lazyList.allTexts().filter { slotRegex.matches(it) }
+            assertTrue(
+                "TimeSlotGrid deve virtualizar 1440 slots em vez de compor todos; compostos=${initialSlots.size}",
+                initialSlots.isNotEmpty() && initialSlots.size < 100,
+            )
+            assertTrue("00:00 precisa estar visível inicialmente", "00:00" in initialSlots)
+            assertFalse("23:59 não deveria estar composto antes de rolar", "23:59" in initialSlots)
+
+            val rowCount = lazyList.config.getOrNull(SemanticsProperties.CollectionInfo)?.rowCount ?: -1
+            val lastRowIndex = if (rowCount > 0) rowCount - 1 else (1440 / 4 - 1)
+            novo.scrollLazyColumnToIndex(lastRowIndex)
+            novo.shows("23:59")
+
+            val scrolledLazyList = roots(novo).first().walk().firstOrNull { node ->
+                node.config.contains(SemanticsProperties.VerticalScrollAxisRange) &&
+                    node.config.contains(SemanticsActions.ScrollToIndex)
+            } ?: error("LazyColumn de horários sumiu após rolar")
+            val afterScrollSlots = scrolledLazyList.allTexts().filter { slotRegex.matches(it) }
+            assertTrue(
+                "mesmo após rolar até o fim, apenas a janela visível deve estar composta; compostos=${afterScrollSlots.size}",
+                afterScrollSlots.isNotEmpty() && afterScrollSlots.size < 100,
+            )
+            assertTrue("23:59 precisa estar composto após rolar até o fim", "23:59" in afterScrollSlots)
+            assertFalse("00:00 não deveria continuar composto no fim da lista", "00:00" in afterScrollSlots)
+
+            novo.click("23:59")
+            val selected2359 = roots(novo).first().walk().firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.Selected) == true &&
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "23:59" }
+            }
+            assertTrue("slot 23:59 precisa ficar selecionado após o toque", selected2359 != null)
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }

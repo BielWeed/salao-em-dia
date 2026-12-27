@@ -69,6 +69,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -429,19 +430,22 @@ internal fun NovoAgendamentoScreen(
     val selectedProfessionalHasHours = selectedProfessional != null &&
         data.workingHours.any { it.professionalId == selectedProfessional.id }
     // Preserva o horário trazido pelo toque inicial (args.time + args.professionalId) enquanto o expediente
-    // desse profissional ainda não chegou pela primeira vez; depois disso, se ficar sem expediente, limpa selectedTimeText.
+    // ainda não carregou pela primeira vez; quando workingHoursLoaded vira true (mesmo sem nenhuma jornada
+    // para esse profissional), desliga awaitingPrefillHours para que selectedTimeText seja limpo se inválido.
     var awaitingPrefillHours by rememberSaveable {
         mutableStateOf(initialPrefilledTime.isNotEmpty() && !args.professionalId.isNullOrBlank())
     }
     LaunchedEffect(
         catalogLoaded,
+        data.workingHoursLoaded,
         selectedProfessional?.id,
         selectedProfessionalHasHours,
         selectedTimeText,
     ) {
         if (!awaitingPrefillHours) return@LaunchedEffect
         val differentProfessional = catalogLoaded && selectedProfessional?.id != args.professionalId
-        if (selectedProfessionalHasHours || selectedTimeText != initialPrefilledTime || differentProfessional) {
+        val hoursResolved = data.workingHoursLoaded && selectedProfessional != null
+        if (selectedProfessionalHasHours || hoursResolved || selectedTimeText != initialPrefilledTime || differentProfessional) {
             awaitingPrefillHours = false
         }
     }
@@ -1511,6 +1515,7 @@ private fun SelectedClientCard(
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
             }
             Spacer(Modifier.width(12.dp))
@@ -1736,6 +1741,7 @@ private fun ClientPickerRow(
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.clearAndSetSemantics {},
             )
         }
         Spacer(Modifier.width(12.dp))
