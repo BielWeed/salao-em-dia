@@ -16,66 +16,111 @@ import java.security.MessageDigest
 
 internal const val MAX_OUTBOUND_BODY_LENGTH = 4000
 
-private fun isExtendOrTagCodePoint(cp: Int): Boolean {
-    val type = Character.getType(cp)
-    return type == Character.NON_SPACING_MARK.toInt() ||
-        type == Character.COMBINING_SPACING_MARK.toInt() ||
-        type == Character.ENCLOSING_MARK.toInt() ||
-        cp in 0xFE00..0xFE0F ||
-        cp in 0xE0100..0xE01EF ||
-        cp == 0x20E3 ||
-        cp in 0xE0020..0xE007F
-}
-
-private fun isEmojiSkinToneModifier(cp: Int): Boolean = cp in 0x1F3FB..0x1F3FF
-
-private fun isRegionalIndicator(cp: Int): Boolean = cp in 0x1F1E6..0x1F1FF
-
-private fun countPrecedingRegionalIndicators(text: String, index: Int): Int {
-    var count = 0
-    var cursor = index
-    while (cursor > 0) {
-        val prev = Character.codePointBefore(text, cursor)
-        if (!isRegionalIndicator(prev)) break
-        count += 1
-        cursor -= Character.charCount(prev)
-    }
-    return count
-}
-
 /**
- * Calcula o maior índice UTF-16 <= [maxUtf16] que não parte um grafema visível ao meio
- * (pares substitutos, marcas combinantes/NFD, seletores de variação, keycaps, tags,
- * modificadores Fitzpatrick, sequências ZWJ e bandeiras Regional Indicator).
- * Implementação pura em Kotlin (evita `java.text.BreakIterator`, cuja versão do JDK 17
- * parte sequências ZWJ, bandeiras e tons de pele).
+ * Calcula o maior índice UTF-16 <= [maxUtf16] que não parte um cluster de grafema visível ao meio
+ * (pares substitutos, marcas combinantes/NFD, ZWNJ, seletores de variação, keycaps, tags,
+ * modificadores Fitzpatrick, sequências ZWJ só entre pictogramas e pares de Regional Indicator).
+ * Varredura linear O(min(N, max)) baseada nas regras UAX #29 (GB3/GB4/GB9/GB11/GB12/GB13),
+ * em Kotlin puro (evita `java.text.BreakIterator`, cuja versão do JDK 17 parte sequências ZWJ,
+ * bandeiras e tons de pele).
  */
 internal fun graphemeCutIndex(text: String, maxUtf16: Int): Int {
-    if (maxUtf16 <= 0) return 0
-    if (maxUtf16 >= text.length) return text.length
-    var cut = maxUtf16
-    if (Character.isLowSurrogate(text[cut]) && Character.isHighSurrogate(text[cut - 1])) {
-        cut -= 1
+    if (maxUtf16 <= 0 || text.isEmpty()) return 0
+    var end = if (text.length <= maxUtf16) {
+        text.length
+    } else {
+        var clusterEnd = 0
+        while (clusterEnd < text.length) {
+            val nextEnd = nextGraphemeClusterEnd(text, clusterEnd)
+            if (nextEnd > maxUtf16) break
+            clusterEnd = nextEnd
+        }
+        clusterEnd
     }
-    while (cut > 0 && Character.isHighSurrogate(text[cut - 1])) {
-        cut -= 1
+    while (end > 0 && text[end - 1].isHighSurrogate()) {
+        end -= 1
     }
-    while (cut > 0) {
-        val nextCp = Character.codePointAt(text, cut)
-        val prevCp = Character.codePointBefore(text, cut)
-        val shouldStepBack = isExtendOrTagCodePoint(nextCp) ||
-            isEmojiSkinToneModifier(nextCp) ||
-            nextCp == 0x200D ||
-            prevCp == 0x200D ||
-            (isRegionalIndicator(nextCp) && countPrecedingRegionalIndicators(text, cut) % 2 == 1)
-        if (!shouldStepBack) break
-        cut -= Character.charCount(prevCp)
-    }
-    while (cut > 0 && Character.isHighSurrogate(text[cut - 1])) {
-        cut -= 1
-    }
-    return cut
+    return end
 }
+
+private fun nextGraphemeClusterEnd(text: String, start: Int): Int {
+    val firstCp = Character.codePointAt(text, start)
+    var end = start + Character.charCount(firstCp)
+    if (firstCp == '\r'.code) {
+        return if (end < text.length && text[end] == '\n') end + 1 else end
+    }
+    if (isControlOrNewline(firstCp)) {
+        return end
+    }
+    if (isRegionalIndicator(firstCp) && end < text.length) {
+        val secondCp = Character.codePointAt(text, end)
+        if (isRegionalIndicator(secondCp)) {
+            end += Character.charCount(secondCp)
+        }
+    }
+    var canJoinAfterZwj = isZwjJoinablePictograph(firstCp)
+    while (end < text.length) {
+        val cp = Character.codePointAt(text, end)
+        when {
+            isGraphemeExtender(cp) -> end += Character.charCount(cp)
+            cp == 0x200D -> {
+                end += 1
+                if (canJoinAfterZwj && end < text.length) {
+                    val joined = Character.codePointAt(text, end)
+                    if (isZwjJoinablePictograph(joined)) {
+                        end += Character.charCount(joined)
+                    } else {
+                        canJoinAfterZwj = false
+                    }
+                } else {
+                    canJoinAfterZwj = false
+                }
+            }
+            else -> break
+        }
+    }
+    return end
+}
+
+private fun isControlOrNewline(codePoint: Int): Boolean =
+    codePoint == '\n'.code ||
+        when (Character.getType(codePoint)) {
+            Character.CONTROL.toInt(),
+            Character.LINE_SEPARATOR.toInt(),
+            Character.PARAGRAPH_SEPARATOR.toInt(),
+            -> true
+            else -> false
+        }
+
+private fun isRegionalIndicator(codePoint: Int): Boolean =
+    codePoint in 0x1F1E6..0x1F1FF
+
+private fun isZwjJoinablePictograph(codePoint: Int): Boolean =
+    (codePoint in 0x1F000..0x1FAFF && !isRegionalIndicator(codePoint) && codePoint !in 0x1F3FB..0x1F3FF) ||
+        codePoint in 0x2600..0x27BF ||
+        codePoint in 0x2B00..0x2BFF ||
+        codePoint in 0x2194..0x21AA ||
+        codePoint in 0x2300..0x23FF ||
+        codePoint in 0x25A0..0x25FF ||
+        codePoint == 0x2934 ||
+        codePoint == 0x2935 ||
+        codePoint == 0x3030 ||
+        codePoint == 0x303D ||
+        codePoint == 0x3297 ||
+        codePoint == 0x3299
+
+private fun isGraphemeExtender(codePoint: Int): Boolean =
+    when (Character.getType(codePoint)) {
+        Character.NON_SPACING_MARK.toInt(),
+        Character.COMBINING_SPACING_MARK.toInt(),
+        Character.ENCLOSING_MARK.toInt(),
+        -> true
+        else -> codePoint == 0x200C ||
+            codePoint in 0xFE00..0xFE0F ||
+            codePoint in 0xE0100..0xE01EF ||
+            codePoint in 0x1F3FB..0x1F3FF ||
+            codePoint in 0xE0020..0xE007F
+    }
 
 /**
  * Corta [text] para no máximo [maxChars] unidades UTF-16 terminando com "…" quando excede o limite,
@@ -83,7 +128,7 @@ internal fun graphemeCutIndex(text: String, maxUtf16: Int): Int {
  */
 internal fun truncateWithEllipsis(text: String, maxChars: Int): String {
     if (maxChars <= 0) return ""
-    if (text.length <= maxChars) return text
+    if (text.length <= maxChars) return safeTake(text, maxChars)
     if (maxChars == 1) return "…"
     val cut = graphemeCutIndex(text, maxChars - 1)
     return text.substring(0, cut) + "…"

@@ -5,6 +5,7 @@ import com.barberflow.app.data.normalizeBusinessName
 import com.barberflow.app.messaging.graphemeCutIndex
 import com.barberflow.app.messaging.safeTake
 import com.barberflow.app.messaging.truncateWithEllipsis
+import com.barberflow.app.screens.limitCatalogName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -149,9 +150,10 @@ class WhatsAppSanitizacao0595Test {
             assertEquals(sample.length, graphemeCutIndex("${sample}z", sample.length))
             assertEquals(0, graphemeCutIndex(sample, sample.length - 1))
         }
-        assertEquals(0, graphemeCutIndex("\u200Da", 1))
+        // Alinhado ao UAX #29 (GB9 + GB11) e a BusinessNameScreenTest: ZWJ cola no anterior, mas nao liga letras.
+        assertEquals(1, graphemeCutIndex("\u200Da", 1))
         assertEquals(0, graphemeCutIndex("a\u200Db", 1))
-        assertEquals(0, graphemeCutIndex("a\u200Db", 2))
+        assertEquals(2, graphemeCutIndex("a\u200Db", 2))
     }
 
     @Test
@@ -196,6 +198,72 @@ class WhatsAppSanitizacao0595Test {
         assertEquals("x$flagBr…", truncateWithEllipsis("x$flagsBrUs", 6))
         assertEquals("x…", truncateWithEllipsis("x$thumbsUpMedium", 4))
         assertEquals("x…", truncateWithEllipsis("xe\u0301", 2))
+    }
+
+    @Test
+    fun `normalizeBusinessName mantem paridade com safeTake para ZWJ nao pictograma e surrogate orfao`() {
+        val repeatedZwj = "Salão" + "\u200Da".repeat(30)
+        val expectedRepeatedZwj = "Salão" + "\u200Da".repeat(26) + "\u200D"
+        assertEquals(expectedRepeatedZwj, normalizeBusinessName(repeatedZwj))
+        assertEquals(safeTake(repeatedZwj, BUSINESS_NAME_MAX_LENGTH), normalizeBusinessName(repeatedZwj))
+
+        val orphanAtLimit = "a".repeat(58) + "\uD83D"
+        assertEquals("a".repeat(58), normalizeBusinessName(orphanAtLimit))
+        assertEquals(safeTake(orphanAtLimit, BUSINESS_NAME_MAX_LENGTH), normalizeBusinessName(orphanAtLimit))
+
+        val zwjBeforeFlag = "a".repeat(56) + "\u200D$flagBr"
+        assertEquals("a".repeat(56) + "\u200D", normalizeBusinessName(zwjBeforeFlag))
+        assertEquals(safeTake(zwjBeforeFlag, BUSINESS_NAME_MAX_LENGTH), normalizeBusinessName(zwjBeforeFlag))
+    }
+
+    @Test
+    fun `graphemeCutIndex safeTake e truncateWithEllipsis seguem UAX 29 para ZWNJ ZWJ RIs controles e surrogate orfao`() {
+        // ZWNJ (U+200C) acompanha o cluster anterior (GB9)
+        assertEquals(0, graphemeCutIndex("e\u200C", 1))
+        assertEquals(1, graphemeCutIndex("ae\u200C", 2))
+        assertEquals("a".repeat(58), safeTake("a".repeat(58) + "e\u200C", 59))
+        assertEquals("a".repeat(57) + "e\u200C", safeTake("a".repeat(57) + "e\u200C", 59))
+
+        // ZWJ apos nao pictograma nao junta bandeira ou texto (GB9 + GB11)
+        assertEquals(2, graphemeCutIndex("a\u200D$flagBr", 2))
+        assertEquals("a\u200D", safeTake("a\u200D$flagBr", 5))
+        assertEquals("a\u200D$flagBr", safeTake("a\u200D$flagBr", 6))
+        assertEquals("a".repeat(56) + "\u200D", safeTake("a".repeat(56) + "\u200D$flagBr", 59))
+
+        // High surrogate orfao e removido mesmo quando text.length <= max
+        assertEquals(0, graphemeCutIndex("\uD83D", 1))
+        assertEquals(0, graphemeCutIndex("\uD83D\uD83D", 2))
+        assertEquals(1, graphemeCutIndex("a\uD83D", 2))
+        assertEquals(1, graphemeCutIndex("a\uD83D", 10))
+        assertEquals("a", safeTake("a\uD83D", 10))
+        assertEquals("a", safeTake("a\uD83D", 2))
+        assertEquals("a", truncateWithEllipsis("a\uD83D", 5))
+        assertEquals("a", truncateWithEllipsis("a\uD83D", 2))
+
+        // 3 Regional Indicators seguidos e ZWJ apos RI (GB12/GB13 + GB11)
+        assertEquals(4, graphemeCutIndex("$flagBr\uD83C\uDDE6", 5))
+        assertEquals(6, graphemeCutIndex("$flagBr\uD83C\uDDE6", 6))
+        assertEquals(1, graphemeCutIndex("a$flagBr\u200D\uD83D\uDC68", 5))
+        assertEquals(6, graphemeCutIndex("a$flagBr\u200D\uD83D\uDC68", 6))
+        assertEquals(6, graphemeCutIndex("a$flagBr\u200D\uD83D\uDC68", 7))
+        assertEquals(8, graphemeCutIndex("a$flagBr\u200D\uD83D\uDC68", 8))
+
+        // CR+LF intacto e controle nao estende marca combinante (GB3/GB4)
+        assertEquals(1, graphemeCutIndex("a\r\nb", 2))
+        assertEquals(3, graphemeCutIndex("a\r\nb", 3))
+        assertEquals(4, graphemeCutIndex("a\r\nb", 4))
+        assertEquals(1, graphemeCutIndex("\n\u0301", 1))
+        assertEquals(1, graphemeCutIndex("\r\u0301", 1))
+        assertEquals(2, graphemeCutIndex("\r\n\u0301", 2))
+        assertEquals(1, graphemeCutIndex("\u0007\u0301", 1))
+    }
+
+    @Test
+    fun `limitCatalogName respeita ZWNJ e limpa surrogate orfao no limite 120`() {
+        assertEquals("a".repeat(119), limitCatalogName("a".repeat(119) + "e\u200C"))
+        assertEquals("a".repeat(119), limitCatalogName("a".repeat(119) + "\uD83D"))
+        assertEquals("a".repeat(118) + "e\u200C", limitCatalogName("a".repeat(118) + "e\u200C"))
+        assertEquals("a".repeat(117) + "\u200D", limitCatalogName("a".repeat(117) + "\u200D$flagBr"))
     }
 
     @Test

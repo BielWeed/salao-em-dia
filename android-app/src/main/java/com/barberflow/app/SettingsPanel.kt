@@ -73,6 +73,7 @@ import com.barberflow.app.mensagens.mayBeMissing55
 import com.barberflow.app.mensagens.normalizePixKey
 import com.barberflow.app.mensagens.presetSelectionFor
 import com.barberflow.app.mensagens.stylePresetOptions
+import com.barberflow.app.messaging.safeTake
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.operationalExecute
@@ -496,7 +497,7 @@ fun SettingsPanel(
                         onValueChange = {
                             businessNameTouched = true
                             // Corta no limite UTF-16 sem partir cluster de grafema (ZWJ, bandeira, tom de pele, acento, \uFE0F).
-                            businessName = takeGraphemeClustersUpTo(it, BUSINESS_NAME_MAX_LENGTH)
+                            businessName = safeTake(it, BUSINESS_NAME_MAX_LENGTH)
                             businessNameFeedback = ""
                         },
                         label = { Text("Nome do salão") },
@@ -1209,106 +1210,3 @@ private fun UnsavedChangesHint() {
         color = MaterialTheme.colorScheme.onPrimaryContainer,
     )
 }
-
-/**
- * Corta [text] em fronteiras de cluster de grafema até o teto [maxUtf16Length] de unidades UTF-16,
- * preservando pares substitutos, marcas combinantes, seletores de variação, tons de pele, tags,
- * sequências com ZWJ e pares de Regional Indicator em Kotlin puro.
- */
-internal fun takeGraphemeClustersUpTo(text: String, maxUtf16Length: Int): String {
-    if (maxUtf16Length <= 0 || text.isEmpty()) return ""
-    var end = if (text.length <= maxUtf16Length) {
-        text.length
-    } else {
-        var clusterEnd = 0
-        while (clusterEnd < text.length) {
-            val nextEnd = nextGraphemeClusterEnd(text, clusterEnd)
-            if (nextEnd > maxUtf16Length) break
-            clusterEnd = nextEnd
-        }
-        clusterEnd
-    }
-    while (end > 0 && text[end - 1].isHighSurrogate()) {
-        end -= 1
-    }
-    return text.substring(0, end)
-}
-
-private fun nextGraphemeClusterEnd(text: String, start: Int): Int {
-    val firstCp = Character.codePointAt(text, start)
-    var end = start + Character.charCount(firstCp)
-    if (firstCp == '\r'.code) {
-        return if (end < text.length && text[end] == '\n') end + 1 else end
-    }
-    if (isControlOrNewline(firstCp)) {
-        return end
-    }
-    if (isRegionalIndicator(firstCp) && end < text.length) {
-        val secondCp = Character.codePointAt(text, end)
-        if (isRegionalIndicator(secondCp)) {
-            end += Character.charCount(secondCp)
-        }
-    }
-    var canJoinAfterZwj = isZwjJoinablePictograph(firstCp)
-    while (end < text.length) {
-        val cp = Character.codePointAt(text, end)
-        when {
-            isGraphemeExtender(cp) -> end += Character.charCount(cp)
-            cp == 0x200D -> {
-                end += 1
-                if (canJoinAfterZwj && end < text.length) {
-                    val joined = Character.codePointAt(text, end)
-                    if (isZwjJoinablePictograph(joined)) {
-                        end += Character.charCount(joined)
-                    } else {
-                        canJoinAfterZwj = false
-                    }
-                } else {
-                    canJoinAfterZwj = false
-                }
-            }
-            else -> break
-        }
-    }
-    return end
-}
-
-private fun isControlOrNewline(codePoint: Int): Boolean =
-    codePoint == '\n'.code ||
-        when (Character.getType(codePoint)) {
-            Character.CONTROL.toInt(),
-            Character.LINE_SEPARATOR.toInt(),
-            Character.PARAGRAPH_SEPARATOR.toInt(),
-            -> true
-            else -> false
-        }
-
-private fun isRegionalIndicator(codePoint: Int): Boolean =
-    codePoint in 0x1F1E6..0x1F1FF
-
-private fun isZwjJoinablePictograph(codePoint: Int): Boolean =
-    (codePoint in 0x1F000..0x1FAFF && !isRegionalIndicator(codePoint) && codePoint !in 0x1F3FB..0x1F3FF) ||
-        codePoint in 0x2600..0x27BF ||
-        codePoint in 0x2B00..0x2BFF ||
-        codePoint in 0x2194..0x21AA ||
-        codePoint in 0x2300..0x23FF ||
-        codePoint in 0x25A0..0x25FF ||
-        codePoint == 0x2934 ||
-        codePoint == 0x2935 ||
-        codePoint == 0x3030 ||
-        codePoint == 0x303D ||
-        codePoint == 0x3297 ||
-        codePoint == 0x3299
-
-private fun isGraphemeExtender(codePoint: Int): Boolean =
-    when (Character.getType(codePoint)) {
-        Character.NON_SPACING_MARK.toInt(),
-        Character.COMBINING_SPACING_MARK.toInt(),
-        Character.ENCLOSING_MARK.toInt(),
-        -> true
-        else -> codePoint == 0x200C ||
-            codePoint in 0xFE00..0xFE0F ||
-            codePoint in 0xE0100..0xE01EF ||
-            codePoint in 0x1F3FB..0x1F3FF ||
-            codePoint in 0xE0020..0xE007F
-    }

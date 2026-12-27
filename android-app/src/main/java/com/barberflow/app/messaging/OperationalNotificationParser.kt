@@ -62,8 +62,7 @@ private val SPEAKS_OF_MESSAGE = Regex("""\b(?:mensage\w*|message|mensaje)""")
 
 /** Corta [text] para no máximo [maxChars] unidades UTF-16 sem partir grafemas visíveis (emojis, ZWJ, bandeiras, acentos combinantes). */
 internal fun safeTake(text: String, maxChars: Int): String {
-    if (maxChars <= 0) return ""
-    if (text.length <= maxChars) return text
+    if (maxChars <= 0 || text.isEmpty()) return ""
     return text.substring(0, graphemeCutIndex(text, maxChars))
 }
 
