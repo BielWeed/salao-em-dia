@@ -23,6 +23,7 @@ import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.data.initializeStoreTimezoneIfEmpty
 import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PACKAGE
@@ -446,9 +447,13 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             assertFalse("horário válido 03:00 deve habilitar confirmação", prefilled.isDisabled("Confirmar agendamento"))
 
             // 2) NovoAgendamentoScreen: confirmação manual via "Outro horário" (abre em 02:30) recusa com erro de encaixe.
+            val start0300 = LocalDateTime.of(dstDay, LocalTime.of(3, 0)).atZone(ny).toInstant().toEpochMilli()
             runBlocking {
                 db.dao().deleteWorkingHours("w-dst-1")
                 db.dao().saveWorkingHours(WorkingHoursEntity("w-dst-2", "p1", dstDay.dayOfWeek.value, 2 * 60 + 30, 4 * 60))
+                // Bloqueia 03:00..03:30 (agora parte válida de 02:30..04:00 após o ajuste de gap DST) para manter a grade vazia
+                // e abrir o seletor no fallback 02:30 (firstStartMinute).
+                db.dao().saveTimeBlock(TimeBlockEntity("b-dst-0300", "p1", start0300, start0330, "Pausa"))
                 db.dao().insertAppointment(
                     AppointmentEntity("a1", "c1", "p1", "s1", start0330, start0330 + 30 * 60_000L, "CONFIRMED"),
                 )

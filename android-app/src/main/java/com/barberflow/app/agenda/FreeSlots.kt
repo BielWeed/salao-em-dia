@@ -5,6 +5,7 @@ import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 
@@ -54,24 +55,26 @@ private fun mergeMinuteRanges(hours: List<WorkingHoursEntity>): List<Pair<Int, I
     return mergedMinutes
 }
 
+private fun localDateTimeToEpochMsResolvingGap(local: LocalDateTime, zone: ZoneId): Long {
+    val transition = zone.rules.getTransition(local)
+    return if (transition != null && transition.isGap) {
+        transition.instant.toEpochMilli()
+    } else {
+        local.atZone(zone).toInstant().toEpochMilli()
+    }
+}
+
 private fun minuteRangesToMergedEpochRanges(
     mergedMinutes: List<Pair<Int, Int>>,
     date: LocalDate,
     zone: ZoneId,
     nextDayMergedMinutes: List<Pair<Int, Int>> = emptyList(),
 ): List<Pair<Long, Long>> {
+    val dayStartLocal = date.atStartOfDay()
     val epochRanges = mergedMinutes
         .mapNotNull { (startMinute, endMinute) ->
-            val from = date.atStartOfDay()
-                .plusMinutes(startMinute.toLong())
-                .atZone(zone)
-                .toInstant()
-                .toEpochMilli()
-            val until = date.atStartOfDay()
-                .plusMinutes(endMinute.toLong())
-                .atZone(zone)
-                .toInstant()
-                .toEpochMilli()
+            val from = localDateTimeToEpochMsResolvingGap(dayStartLocal.plusMinutes(startMinute.toLong()), zone)
+            val until = localDateTimeToEpochMsResolvingGap(dayStartLocal.plusMinutes(endMinute.toLong()), zone)
             if (until > from) from to until else null
         }
         .sortedWith(compareBy<Pair<Long, Long>>({ it.first }, { it.second }))
@@ -100,11 +103,10 @@ private fun minuteRangesToMergedEpochRanges(
         val nextDayStartEpochMs = nextDate.atStartOfDay(zone).toInstant().toEpochMilli()
         val lastEpoch = mergedEpoch.last()
         if (lastEpoch.second == nextDayStartEpochMs) {
-            val extendedUntil = nextDate.atStartOfDay()
-                .plusMinutes(firstNextMinutes.second.toLong())
-                .atZone(zone)
-                .toInstant()
-                .toEpochMilli()
+            val extendedUntil = localDateTimeToEpochMsResolvingGap(
+                nextDate.atStartOfDay().plusMinutes(firstNextMinutes.second.toLong()),
+                zone,
+            )
             if (extendedUntil > lastEpoch.second) {
                 mergedEpoch[mergedEpoch.lastIndex] = lastEpoch.first to extendedUntil
             }

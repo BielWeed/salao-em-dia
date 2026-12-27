@@ -118,7 +118,7 @@ internal sealed interface AgendaTimelineRow {
         val time: LocalTime,
         val endTime: LocalTime,
         val professionalId: String,
-        val bookingTime: LocalTime = time,
+        val bookingTime: LocalTime? = time,
         val endsAtNextDayMidnight: Boolean = (endTime == LocalTime.MIDNIGHT),
         override val sortEpochMs: Long = Long.MAX_VALUE,
     ) : AgendaTimelineRow {
@@ -140,7 +140,7 @@ internal sealed interface AgendaTimelineRow {
             result = 31 * result + time.hashCode()
             result = 31 * result + endTime.hashCode()
             result = 31 * result + professionalId.hashCode()
-            result = 31 * result + bookingTime.hashCode()
+            result = 31 * result + (bookingTime?.hashCode() ?: 0)
             result = 31 * result + endsAtNextDayMidnight.hashCode()
             return result
         }
@@ -732,12 +732,22 @@ internal fun buildDayTimeline(
                     if (!permitirEncaixe && firstGridSlot == null) {
                         null
                     } else {
+                        val bookingTime = resolveGapBookingTime(
+                            date = date,
+                            startTime = startTime,
+                            gapStartMs = gapStartMs,
+                            gapEndMs = gapEndMs,
+                            shortestDurationMs = shortestDurationMs,
+                            nextDayStartEpochMs = nextDayStartEpochMs,
+                            zone = zone,
+                            firstGridSlot = firstGridSlot,
+                        )
                         AgendaTimelineRow.FreeSlot(
                             date = date,
                             time = startTime,
                             endTime = endTime,
                             professionalId = focusedProfessionalId,
-                            bookingTime = firstGridSlot ?: startTime,
+                            bookingTime = bookingTime,
                             endsAtNextDayMidnight = endsAtNextDayMidnight,
                             sortEpochMs = gapStartMs,
                         )
@@ -756,6 +766,30 @@ internal fun buildDayTimeline(
             { (it as? AgendaTimelineRow.Booked)?.item?.id.orEmpty() },
         ),
     )
+}
+
+private fun resolveGapBookingTime(
+    date: LocalDate,
+    startTime: LocalTime,
+    gapStartMs: Long,
+    gapEndMs: Long,
+    shortestDurationMs: Long,
+    nextDayStartEpochMs: Long,
+    zone: ZoneId,
+    firstGridSlot: LocalTime?,
+): LocalTime? {
+    if (firstGridSlot != null) return firstGridSlot
+    if (unambiguousEpochMs(date, startTime, zone) != null) return startTime
+    val rem = Math.floorMod(gapStartMs, 60_000L)
+    var candidateMs = if (rem == 0L) gapStartMs + 60_000L else gapStartMs + (60_000L - rem)
+    while (candidateMs < nextDayStartEpochMs && gapEndMs - candidateMs >= shortestDurationMs) {
+        val candidateLocal = Instant.ofEpochMilli(candidateMs).atZone(zone).toLocalDateTime()
+        if (candidateLocal.toLocalDate() == date && zone.rules.getValidOffsets(candidateLocal).size == 1) {
+            return candidateLocal.toLocalTime()
+        }
+        candidateMs += 60_000L
+    }
+    return null
 }
 
 /** Horários livres para Novo agendamento (recusa serviço/profissional inativo ou sem vínculo). */

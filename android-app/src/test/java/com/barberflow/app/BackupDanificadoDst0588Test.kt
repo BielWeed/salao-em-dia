@@ -529,7 +529,7 @@ class BackupDanificadoDst0588Test {
         assertEquals(listOf(t0000Edt, t0130Edt, t0100Est, t0130Est), rowsB.map { it.sortEpochMs })
         assertEquals("appt-early", (rowsB[0] as AgendaTimelineRow.Booked).item.id)
         assertEquals(
-            AgendaTimelineRow.FreeSlot(dstDate, LocalTime.of(1, 30), LocalTime.of(1, 0), pro.id),
+            AgendaTimelineRow.FreeSlot(dstDate, LocalTime.of(1, 30), LocalTime.of(1, 0), pro.id, bookingTime = null),
             rowsB[1],
         )
         assertEquals(t0130Edt, rowsB[1].sortEpochMs)

@@ -484,7 +484,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                                     host.navigate(
                                         Destination.NovoAgendamento(
                                             date = row.date.toString(),
-                                            time = row.bookingTime.format(TIME_FORMATTER),
+                                            time = row.bookingTime?.format(TIME_FORMATTER),
                                             professionalId = row.professionalId,
                                         ),
                                     )

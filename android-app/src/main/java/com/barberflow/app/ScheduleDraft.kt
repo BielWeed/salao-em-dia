@@ -144,8 +144,21 @@ data class ScheduleDraft(val days: Set<Int>, val start: Int, val end: Int, val b
 fun scheduleBlockRange(date: LocalDate, zone: ZoneId, allDay: Boolean, start: Int, end: Int): Pair<Long, Long> {
     if (allDay) return date.atStartOfDay(zone).toInstant().toEpochMilli() to date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
     requireSchedule(start in 0..1439 && end in 1..1440 && start < end) { "O fim do bloqueio deve ser depois do início." }
-    fun atMinute(value: Int) = date.atStartOfDay().plusMinutes(value.toLong()).atZone(zone).toInstant().toEpochMilli()
-    val range = atMinute(start) to atMinute(end)
+    fun atMinute(value: Int, isEnd: Boolean): Long {
+        val local = date.atStartOfDay().plusMinutes(value.toLong())
+        val transition = zone.rules.getTransition(local)
+        if (transition != null && transition.isGap) {
+            return transition.instant.toEpochMilli()
+        }
+        val zoned = local.atZone(zone)
+        val resolved = if (isEnd && transition != null && transition.isOverlap && local.isAfter(transition.dateTimeAfter)) {
+            zoned.withLaterOffsetAtOverlap()
+        } else {
+            zoned
+        }
+        return resolved.toInstant().toEpochMilli()
+    }
+    val range = atMinute(start, isEnd = false) to atMinute(end, isEnd = true)
     requireSchedule(range.second > range.first) { "Horário indisponível nesse fuso." }
     return range
 }
