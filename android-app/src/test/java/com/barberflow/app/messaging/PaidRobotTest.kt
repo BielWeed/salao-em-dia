@@ -61,6 +61,7 @@ class PaidRobotTest {
     private val originalEnabled = KeepAlive.enabled
     private val originalStarter = KeepAlive.starter
     private val originalBackground = RobotWatchdog.background
+    private val originalWatchdogClock = RobotWatchdog.clock
 
     private lateinit var keys: TestKeys
     private lateinit var device: UUID
@@ -89,9 +90,10 @@ class PaidRobotTest {
         context.getSharedPreferences(TrialReminder.PREFS_FILE, Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences(PaidReminder.PREFS_FILE, Context.MODE_PRIVATE).edit().clear().commit()
         KeepAlive.resetPendingForTest()
-        MessagingSettings(context).apply { setListenerConnected(true); operationalEnabled = true; paused = false }
+        MessagingSettings(context, now = { now.toEpochMilli() }).apply { setListenerConnected(true); operationalEnabled = true; paused = false }
         robotLicenseProvider = ::readLicenseFromActivation
         RobotWatchdog.background = { it.run() }
+        RobotWatchdog.clock = { now.toEpochMilli() }
         KeepAlive.enabled = { true }
         KeepAlive.starter = { _, _ -> }
         AppStartup.listenerRebinder = { }
@@ -106,6 +108,8 @@ class PaidRobotTest {
         KeepAlive.enabled = originalEnabled
         KeepAlive.starter = originalStarter
         RobotWatchdog.background = originalBackground
+        RobotWatchdog.clock = originalWatchdogClock
+        RoboLigadoService.setRunningForTest(false)
         MessagingSettings(context).setListenerConnected(false)
         Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
     }

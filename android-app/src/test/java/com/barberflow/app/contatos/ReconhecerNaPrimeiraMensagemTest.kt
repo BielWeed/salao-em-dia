@@ -89,7 +89,7 @@ class ReconhecerNaPrimeiraMensagemTest {
     }
 
     @After fun tearDown() {
-        FonteDeContatos.atual = null
+        FonteDeContatos.atual = fonteDoApp
         db.close()
     }
 

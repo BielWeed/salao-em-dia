@@ -492,7 +492,7 @@ class BarberWaitingRepliesTest {
 
     @Test fun `a confirmation is not sent when the conversation was paused by the owner meanwhile`() = runBlocking {
         t = clock
-        proc(pacing = ReplyPacing { bindings.pause(chat) }).process(batch(event("ask", "atendente", clock)))
+        proc(pacing = ReplyPacing { bindings.pause(chat, now = clock) }).process(batch(event("ask", "atendente", clock)))
         assertTrue(sent().isEmpty())
         assertEquals("HUMAN", db.dao().conversation(chat)?.step)
     }

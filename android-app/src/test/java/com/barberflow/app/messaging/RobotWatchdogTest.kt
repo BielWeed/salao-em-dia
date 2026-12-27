@@ -88,6 +88,7 @@ class RobotWatchdogTest {
         RobotWatchdog.background = originalBackground
         RobotWatchdog.clock = originalClock
         RobotWatchdogReceiver.resetTickInFlightForTest()
+        RoboLigadoService.setRunningForTest(false)
         MessagingSettings(context).setListenerConnected(false)
         grantListener(false)
     }

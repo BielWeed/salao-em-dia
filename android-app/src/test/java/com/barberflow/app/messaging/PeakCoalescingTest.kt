@@ -543,7 +543,7 @@ class PeakCoalescingTest {
     }
 
     @Test fun `carried own event is recorded as seen when the conversation is already with the owner`() = runBlocking {
-        bindings.pause(chat)
+        bindings.pause(chat, now = clock)
         val human = event("owner-while-paused", "já vi", own = true, time = clock - 2)
         assertNull(processorAt(clock).process(batch(event("m2", "oi", time = clock - 1)), carriedOwnEvents = listOf(human)))
         assertTrue(hasInboundEvent("owner-while-paused"))

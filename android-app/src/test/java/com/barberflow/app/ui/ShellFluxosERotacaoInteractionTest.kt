@@ -32,10 +32,12 @@ import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -53,6 +55,24 @@ import java.time.Duration
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34])
 class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
+    private var originalEnabledListeners: String? = null
+
+    @Before fun saveNotificationListeners() {
+        originalEnabledListeners = Settings.Secure.getString(
+            ApplicationProvider.getApplicationContext<Context>().contentResolver,
+            "enabled_notification_listeners",
+        )
+    }
+
+    @After fun restoreRuntimeAndListeners() {
+        ActivationRuntime.resetForTest()
+        Settings.Secure.putString(
+            ApplicationProvider.getApplicationContext<Context>().contentResolver,
+            "enabled_notification_listeners",
+            originalEnabledListeners,
+        )
+    }
+
     @Test fun `Configurar tudo opens the first pending step, shows remaining count, links next steps, and hides when ready`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         var keysDir: File? = null

@@ -1815,7 +1815,7 @@ class OperationalMessageProcessorTest {
             val resumedAt1001 = Instant.parse("2026-09-16T13:01:00Z").toEpochMilli() // 10:01 America/Sao_Paulo
             val clientAt1002 = Instant.parse("2026-09-16T13:02:00Z").toEpochMilli() // 10:02 America/Sao_Paulo
 
-            assertTrue(bindings.pause(chat))
+            assertTrue(bindings.pause(chat, now = clock))
             assertTrue(bindings.resume(chat, resumedAt1001))
             assertFalse(bindings.get(chat)!!.paused)
             assertEquals(resumedAt1001, bindings.get(chat)!!.automationSince)

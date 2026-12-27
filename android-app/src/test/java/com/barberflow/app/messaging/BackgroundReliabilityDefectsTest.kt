@@ -104,6 +104,7 @@ class BackgroundReliabilityDefectsTest {
         ).forEach { context.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit() }
         BlindWindowNotice(context).clear()
         KeepAlive.resetPendingForTest()
+        RoboLigadoService.setRunningForTest(false)
         RobotAlerts.resetBootAlertClearedForTest()
         BlindWindowNotice.background = { it.run() }
         KeepAlive.enabled = { true }
@@ -133,6 +134,7 @@ class BackgroundReliabilityDefectsTest {
         RoboLigadoService.foregroundStarter = originalServiceForeground
         RoboLigadoService.background = originalServiceBackground
         RoboLigadoService.stopper = originalServiceStopper
+        RoboLigadoService.setRunningForTest(false)
         RobotWatchdog.background = originalWatchdogBackground
         RobotWatchdog.clock = originalWatchdogClock
         RobotWatchdog.cancel(context)
@@ -518,25 +520,28 @@ class BackgroundReliabilityDefectsTest {
             keepAliveStoppedForLicense = false
         }
         RoboLigadoService.setRunningForTest(false)
+        try {
+            // Serviço morto pelo sistema/OEM: reinicia mesmo com keepAliveStartRefused == false.
+            RobotWatchdog.run(context)
+            assertEquals("serviço morto deve ser reiniciado na rodada do vigia", 1, starts.size)
 
-        // Serviço morto pelo sistema/OEM: reinicia mesmo com keepAliveStartRefused == false.
-        RobotWatchdog.run(context)
-        assertEquals("serviço morto deve ser reiniciado na rodada do vigia", 1, starts.size)
+            // Enquanto o início ainda está pendente, não dispara duplicata.
+            RobotWatchdog.run(context)
+            assertEquals("com início pendente não duplica KeepAlive.start", 1, starts.size)
 
-        // Enquanto o início ainda está pendente, não dispara duplicata.
-        RobotWatchdog.run(context)
-        assertEquals("com início pendente não duplica KeepAlive.start", 1, starts.size)
+            // Quando o serviço entrou em primeiro plano (token atendido + isRunning = true), não reinicia.
+            KeepAlive.startHandled(starts.single().getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
+            RoboLigadoService.setRunningForTest(true)
+            RobotWatchdog.run(context)
+            assertEquals("com serviço vivo não chama KeepAlive.start", 1, starts.size)
 
-        // Quando o serviço entrou em primeiro plano (token atendido + isRunning = true), não reinicia.
-        KeepAlive.startHandled(starts.single().getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
-        RoboLigadoService.setRunningForTest(true)
-        RobotWatchdog.run(context)
-        assertEquals("com serviço vivo não chama KeepAlive.start", 1, starts.size)
-
-        // Se morrer de novo sem aviso, a próxima rodada reinicia.
-        RoboLigadoService.setRunningForTest(false)
-        RobotWatchdog.run(context)
-        assertEquals("nova queda do serviço reinicia na rodada seguinte", 2, starts.size)
+            // Se morrer de novo sem aviso, a próxima rodada reinicia.
+            RoboLigadoService.setRunningForTest(false)
+            RobotWatchdog.run(context)
+            assertEquals("nova queda do serviço reinicia na rodada seguinte", 2, starts.size)
+        } finally {
+            RoboLigadoService.setRunningForTest(false)
+        }
     }
 
     // ---------- Bug 3: Tokens únicos contra corrida de START_STICKY ----------

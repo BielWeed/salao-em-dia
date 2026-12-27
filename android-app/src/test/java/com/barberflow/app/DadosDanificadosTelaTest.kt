@@ -88,6 +88,7 @@ class DadosDanificadosTelaTest {
     /** Uma entrada por reabertura pedida: se a marca ainda estava no disco naquele momento. */
     private val reaberturas = java.util.Collections.synchronizedList(mutableListOf<Boolean>())
     private val renomearOriginal = BancoDanificado.renomear
+    private val reabrirOriginal = BancoDanificado.reabrirApp
 
     @Before fun preparar() {
         // Sem isto a barra de progresso anima sem fim e o relógio do Robolectric não devolve o controle com um trabalho em curso.
@@ -101,6 +102,7 @@ class DadosDanificadosTelaTest {
         shadowOf(Looper.getMainLooper()).idle()
         DadosDanificadosTestActivity.conteudo = null
         BancoDanificado.renomear = renomearOriginal
+        BancoDanificado.reabrirApp = reabrirOriginal
         aberto?.close()
     }
 

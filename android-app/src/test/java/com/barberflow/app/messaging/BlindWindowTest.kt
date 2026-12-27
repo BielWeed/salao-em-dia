@@ -99,7 +99,7 @@ class BlindWindowTest {
         settings: MessagingSettings? = settings(),
         watchState: RobotWatchState? = watchState(),
         onBlindOverdue: suspend (String, String, Long) -> Unit = { id, name, until ->
-            BlindWindowNotice(context).record(until, id, name)
+            BlindWindowNotice(context, now = { clock }).record(until, id, name)
         },
     ) = OperationalMessageProcessor(
         db = db,
@@ -259,7 +259,7 @@ class BlindWindowTest {
         // Mesmo aparelho com janela antiga: limpeza da restauração apaga janela e aviso.
         watchState().blindFrom = clock - 50 * minute
         watchState().blindUntil = clock
-        assertTrue(BlindWindowNotice(context).record(clock, chatAna, "Ana"))
+        assertTrue(BlindWindowNotice(context, now = { clock }).record(clock, chatAna, "Ana"))
         flushNotice()
         assertNotNull(notice())
         val channel = requireNotNull(manager.getNotificationChannel(BlindWindowNotice.CHANNEL_ID))
@@ -812,7 +812,7 @@ class BlindWindowTest {
 
         // Sem WhatsApp Business instalado -> fallback abre MainActivity.
         val window1 = baseClock + 100 * minute
-        assertTrue(BlindWindowNotice(context).record(window1, chatAna, "Ana"))
+        assertTrue(BlindWindowNotice(context, now = { clock }).record(window1, chatAna, "Ana"))
         flushNotice()
         val fallbackOpen = shadowOf(requireNotNull(notice()?.contentIntent))
         assertTrue(fallbackOpen.isActivityIntent)
@@ -827,7 +827,7 @@ class BlindWindowTest {
             w4bComponent,
             IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) },
         )
-        assertTrue(BlindWindowNotice(context).record(window1, chatJoao, "João"))
+        assertTrue(BlindWindowNotice(context, now = { clock }).record(window1, chatJoao, "João"))
         flushNotice()
         val w4bOpen = shadowOf(requireNotNull(notice()?.contentIntent))
         assertEquals(
@@ -862,7 +862,7 @@ class BlindWindowTest {
 
         // Nova janela reinicia a lista de nomes.
         val window2 = window1 + 120 * minute
-        assertTrue(BlindWindowNotice(context).record(window2, chatPedro, "Pedro"))
+        assertTrue(BlindWindowNotice(context, now = { clock }).record(window2, chatPedro, "Pedro"))
         flushNotice()
         assertEquals("1 cliente ficou sem resposta", requireNotNull(notice()).title())
         assertEquals(
@@ -876,7 +876,7 @@ class BlindWindowTest {
         manager.createNotificationChannel(
             NotificationChannel(BlindWindowNotice.CHANNEL_ID, "bloqueado", NotificationManager.IMPORTANCE_NONE),
         )
-        assertFalse(BlindWindowNotice(context).record(window2 + 1_000L, chatAna, "Ana"))
+        assertFalse(BlindWindowNotice(context, now = { clock }).record(window2 + 1_000L, chatAna, "Ana"))
         flushNotice()
         assertNull(notice())
     }
@@ -901,7 +901,7 @@ class BlindWindowTest {
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100L))
             }
             assertTrue(
-                BlindWindowNotice(context) { id, notification ->
+                BlindWindowNotice(context, now = { clock }) { id, notification ->
                     posted += id to notification
                 }.record(windowUntil, entry.first, entry.second),
             )
@@ -1279,7 +1279,7 @@ class BlindWindowTest {
         var attempts = 0
         var shouldFail = true
         val delivered = mutableListOf<Notification>()
-        fun makeNotice() = BlindWindowNotice(context) { _, notification ->
+        fun makeNotice() = BlindWindowNotice(context, now = { clock }) { _, notification ->
             attempts++
             if (shouldFail) throw SecurityException("sistema recusou a postagem")
             delivered += notification
