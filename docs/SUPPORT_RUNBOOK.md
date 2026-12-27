@@ -12,7 +12,7 @@ Verifique botão global/conversa, acesso a notificações no sistema, pacote con
 
 ## Bot recebe, mas não responde
 
-Verifique se a notificação do WhatsApp trouxe a ação `RemoteInput` (o botão do Android para responder direto pela notificação), se a conversa não está em atendimento humano, se a ativação local do aparelho está válida, e se não houve bloqueio pelo limite de envio por minuto (`rate limit`), pausa automática após falhas seguidas (`circuit breaker`) ou pendências na fila de saída (`outbox`). Variação do WhatsApp/fabricante pode tornar o recurso indisponível; não habilite Acessibilidade (`Accessibility`) como atalho.
+Verifique se a notificação do WhatsApp trouxe a ação `RemoteInput` (o botão do Android para responder direto pela notificação), se a conversa não está em atendimento humano, se a ativação local do aparelho está válida, e se não houve bloqueio pelo limite de envio por minuto ou por hora (`rate limit`), pausa automática após falhas seguidas (`circuit breaker`) ou pendências na fila de saída (`outbox`). Variação do WhatsApp/fabricante pode tornar o recurso indisponível; não habilite Acessibilidade (`Accessibility`) como atalho.
 
 ## Duplicação ou loop
 
