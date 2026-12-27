@@ -37,7 +37,11 @@ internal class TrialReminder(
     private val preferences = this.context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
 
     /** `true` só quando o aviso foi entregue de verdade agora. */
-    fun notifyIfDue(view: ActivationView, now: Instant): Boolean = synchronized(LOCK) {
+    fun notifyIfDue(
+        view: ActivationView,
+        now: Instant,
+        stillValid: () -> Boolean = { true },
+    ): Boolean = synchronized(LOCK) {
         try {
             if (!view.trialActive) return@synchronized false
             if (view.clockJumpPending) return@synchronized false
@@ -45,12 +49,15 @@ internal class TrialReminder(
             val licenseId = view.trialLicenseId?.toString() ?: return@synchronized false
             if (!isTrialEndingSoon(endsAt, now)) return@synchronized false
             if (preferences.getString(KEY_NOTIFIED_LICENSE, null) == licenseId) return@synchronized false
+            if (!stillValid()) return@synchronized false
             val resolvedZone = zone()
             // O canal toca alto: de madrugada espera a próxima rodada depois das 9h (revisão Opus 19/12).
             if (!isReminderHour(now, resolvedZone)) return@synchronized false
             if (!RobotAlerts.canPost(context)) return@synchronized false
             RobotAlerts(context).ensureChannels()
             if (RobotAlerts.isChannelBlocked(context, RobotAlerts.CHANNEL_PARADO)) return@synchronized false
+            // Revalida após consultar fuso e canais: a licença pode ter mudado sem esperar esta trava.
+            if (!stillValid()) return@synchronized false
             deliver(build(endsAt, resolvedZone))
             // Só grava depois de entregar: uma falha do sistema não deixa o teste sem o seu único lembrete.
             preferences.edit().putString(KEY_NOTIFIED_LICENSE, licenseId).commit()
@@ -61,8 +68,32 @@ internal class TrialReminder(
         }
     }
 
-    /** Tira o lembrete da bandeja (o aparelho foi ativado para sempre). Nunca lança. */
-    fun cancel() = synchronized(LOCK) {
+    /** Tira o lembrete da bandeja (o aparelho foi ativado para sempre) e invalida entregas concorrentes em voo. Nunca lança. */
+    fun cancel(): Unit = synchronized(LOCK) {
+        invalidateLocked()
+        cancelLocked()
+    }
+
+    /**
+     * Tira da bandeja um lembrete gravado para uma licença anterior à ativa agora (ex.: processo morreu
+     * entre gravar o teste prorrogado e limpar a bandeja). Não incrementa a geração para não suprimir
+     * uma entrega legítima concorrente da licença atual; nunca lança.
+     */
+    internal fun cancelIfNotFor(activeLicenseId: () -> String?): Unit = synchronized(LOCK) {
+        try {
+            val notified = preferences.getString(KEY_NOTIFIED_LICENSE, null)
+            if (notified != null) {
+                val currentId = activeLicenseId()
+                if (currentId != null && notified != currentId) {
+                    cancelLocked()
+                }
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "não consegui reconciliar o lembrete do teste grátis: ${error.javaClass.simpleName}")
+        }
+    }
+
+    private fun cancelLocked() {
         try {
             context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         } catch (error: Exception) {
@@ -106,6 +137,18 @@ internal class TrialReminder(
     companion object {
         private const val TAG = "TrialReminder"
         private val LOCK = Any()
+        private var generation = 0L
+
+        /**
+         * Época monotônica em memória para detectar [cancel] concorrente entre a leitura da licença
+         * e a postagem sob [LOCK], sem fazer E/S ou adquirir travas da ativação dentro de [LOCK].
+         */
+        internal fun currentGeneration(): Long = synchronized(LOCK) { generation }
+
+        private fun invalidateLocked() {
+            generation++
+        }
+
         /** Livre: 7101 aviso de parada, 7102 robô ligado, 7104 atualização, 7105 pedido de atendimento, 7106 agenda do robô. */
         const val NOTIFICATION_ID = 7109
         private const val REQUEST_OPEN_ACTIVATION = 7109

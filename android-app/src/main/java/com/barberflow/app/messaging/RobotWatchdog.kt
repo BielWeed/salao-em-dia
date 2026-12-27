@@ -19,6 +19,7 @@ import com.barberflow.app.update.UpdateBackgroundCheck
 import com.barberflow.app.update.UpdateNotification
 import com.barberflow.app.update.UpdateRuntime
 import java.time.ZoneId
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
@@ -368,20 +369,51 @@ internal object RobotWatchdog {
         reconcilePlanReminders(app, view)
     }
 
+    private fun isTransientReadError(view: ActivationView): Boolean =
+        view.problem == ActivationProblem.NO_DEVICE_ID ||
+            (view.problem == ActivationProblem.STORAGE && !view.storageCorrupted)
+
+    private fun isSameActiveTrial(current: ActivationView, expectedLicenseId: UUID?): Boolean =
+        expectedLicenseId != null &&
+            current.initialized &&
+            current.trialActive &&
+            !current.clockJumpPending &&
+            current.trialLicenseId == expectedLicenseId
+
+    private fun isSameActivePaid(current: ActivationView, expectedLicenseId: UUID?): Boolean =
+        expectedLicenseId != null &&
+            current.initialized &&
+            current.paidActive &&
+            !current.clockJumpPending &&
+            current.licenseId == expectedLicenseId
+
     /**
      * Tira da bandeja o lembrete de plano inativo ou vencido (sem apagar em falha transitória de leitura,
-     * para não perder o aviso único já marcado enquanto o disco se recupera).
+     * para não perder o aviso único já marcado enquanto o disco se recupera). Em renovação (`PAID -> PAID`
+     * ou `TRIAL -> TRIAL`), remove também eventual aviso deixado pela licença anterior conferindo a vista
+     * viva sob trava para não apagar um aviso recém-entregue da licença atual.
      */
     private fun reconcilePlanReminders(app: Context, view: ActivationView) {
-        if (!view.initialized) return
-        val transientReadError = view.problem == ActivationProblem.NO_DEVICE_ID ||
-            (view.problem == ActivationProblem.STORAGE && !view.storageCorrupted)
-        if (transientReadError) return
+        if (!view.initialized || isTransientReadError(view)) return
+        val activation = if (view.trialActive || view.paidActive) ActivationRuntime.get(app) else null
         if (!view.trialActive) {
             try {
                 TrialReminder(app).cancel()
             } catch (error: RuntimeException) {
                 Log.w(TAG, "não consegui cancelar lembrete do teste no vigia: ${error.javaClass.simpleName}")
+            }
+        } else if (activation != null) {
+            try {
+                TrialReminder(app).cancelIfNotFor {
+                    val current = activation.view()
+                    if (current.initialized && !isTransientReadError(current) && current.trialActive) {
+                        current.trialLicenseId?.toString()
+                    } else {
+                        null
+                    }
+                }
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "não consegui reconciliar lembrete do teste no vigia: ${error.javaClass.simpleName}")
             }
         }
         if (!view.paidActive) {
@@ -389,6 +421,19 @@ internal object RobotWatchdog {
                 PaidReminder(app).cancel()
             } catch (error: RuntimeException) {
                 Log.w(TAG, "não consegui cancelar lembrete do plano pago no vigia: ${error.javaClass.simpleName}")
+            }
+        } else if (activation != null) {
+            try {
+                PaidReminder(app).cancelIfNotFor {
+                    val current = activation.view()
+                    if (current.initialized && !isTransientReadError(current) && current.paidActive) {
+                        current.licenseId?.toString()
+                    } else {
+                        null
+                    }
+                }
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "não consegui reconciliar lembrete do plano pago no vigia: ${error.javaClass.simpleName}")
             }
         }
     }
@@ -398,11 +443,20 @@ internal object RobotWatchdog {
             val activation = ActivationRuntime.get(app)
             activation.initialize()
             activation.checkpointClock()
+            // Captura as gerações antes do retrato da licença: qualquer cancel() concorrente invalida a entrega.
+            val trialGeneration = TrialReminder.currentGeneration()
+            val paidGeneration = PaidReminder.currentGeneration()
             val view = activation.view()
             val effectiveNow = activation.effectiveNow()
             val storeZone = { businessZone(app) }
-            TrialReminder(app, zone = storeZone).notifyIfDue(view, effectiveNow)
-            PaidReminder(app, zone = storeZone).notifyIfDue(view, effectiveNow)
+            TrialReminder(app, zone = storeZone).notifyIfDue(view, effectiveNow) {
+                TrialReminder.currentGeneration() == trialGeneration &&
+                    isSameActiveTrial(activation.view(), view.trialLicenseId)
+            }
+            PaidReminder(app, zone = storeZone).notifyIfDue(view, effectiveNow) {
+                PaidReminder.currentGeneration() == paidGeneration &&
+                    isSameActivePaid(activation.view(), view.licenseId)
+            }
             view
         }
     } catch (error: Exception) {
