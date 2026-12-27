@@ -1876,6 +1876,68 @@ class UpdateManifestToolTest {
         assertEquals(1, attempts)
     }
 
+    @Test
+    fun validatorAndPublisher_rejectIssuedAtZeroAndClockAtDayMs() {
+        val dir = File(tempFolder.root, "cofre-issued-at-zero")
+        val vault = UpdateKeyVault(dir)
+        val publicBase64 = vault.create()
+        val privateKey = vault.loadPrivateKey()
+
+        fun sign(issuedAt: Long): String {
+            val payload = """{"packageName":"com.barberflow.app","versionCode":6,"versionName":"0.5.0","issuedAt":$issuedAt,"expiresAt":2000,"downloadUrl":"https://updates.example.com/app.apk","sha256":"${"a".repeat(64)}"}"""
+                .toByteArray(Charsets.UTF_8)
+            val sig = Signature.getInstance("SHA256withECDSA").run {
+                initSign(privateKey)
+                update(payload)
+                sign()
+            }
+            return """{"payload":"${Base64.getEncoder().encodeToString(payload)}","signature":"${Base64.getEncoder().encodeToString(sig)}"}"""
+        }
+
+        val zeroErr = assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestValidator.verifyEnvelope(sign(0L), "com.barberflow.app", publicBase64, 1_000L)
+        }
+        assertTrue(zeroErr.message!!.contains("Janela de validade"))
+        assertEquals(
+            1L,
+            UpdateManifestValidator.verifyEnvelope(sign(1L), "com.barberflow.app", publicBase64, 1_000L).issuedAt,
+        )
+
+        val apk = writeFakeApk(File(tempFolder.root, "android-app-release.apk"))
+        val meta = writeAgpMetadata(File(tempFolder.root, "output-metadata.json"), versionCode = 6, versionName = "0.5.0")
+        val outFile = File(tempFolder.root, "manifest-epoch.json")
+        val boundaryClockErr = assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestPublisher(vault, clock = { Instant.ofEpochMilli(UpdateManifestValidator.DAY_MS) }).publish(
+                UpdateManifestRequest(
+                    apkFile = apk,
+                    metadataFile = meta,
+                    downloadUrl = releaseUrl,
+                    outputFile = outFile,
+                    validityDays = 2,
+                    firstPublication = true,
+                ),
+            )
+        }
+        assertTrue(boundaryClockErr.message!!.contains("Relógio do sistema inválido"))
+        assertFalse(outFile.exists())
+
+        val published = UpdateManifestPublisher(
+            vault,
+            clock = { Instant.ofEpochMilli(UpdateManifestValidator.DAY_MS + 1L) },
+        ).publish(
+            UpdateManifestRequest(
+                apkFile = apk,
+                metadataFile = meta,
+                downloadUrl = releaseUrl,
+                outputFile = outFile,
+                validityDays = 2,
+                firstPublication = true,
+            ),
+        )
+        assertEquals(1L, published.payload.issuedAt)
+        assertTrue(outFile.isFile)
+    }
+
     private fun writeRawManifest(file: File, payloadJson: String): File {
         val payloadB64 = Base64.getEncoder().encodeToString(payloadJson.toByteArray(Charsets.UTF_8))
         val sigB64 = Base64.getEncoder().encodeToString(ByteArray(64) { 1 })

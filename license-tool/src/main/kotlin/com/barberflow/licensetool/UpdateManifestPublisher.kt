@@ -373,7 +373,7 @@ object UpdateManifestValidator {
         val issuedAt = data.strictLong("issuedAt")
         val expiresAt = data.strictLong("expiresAt")
         require(
-            issuedAt >= 0L &&
+            issuedAt > 0L &&
                 expiresAt > issuedAt &&
                 expiresAt - issuedAt <= MAX_VALIDITY_MS,
         ) { "Janela de validade do manifesto inválida (máximo $MAX_VALIDITY_DAYS dias)." }
@@ -641,7 +641,7 @@ class UpdateManifestPublisher(
         }
 
         val nowMs = clock().toEpochMilli()
-        require(nowMs >= UpdateManifestValidator.DAY_MS) { "Relógio do sistema inválido." }
+        require(nowMs > UpdateManifestValidator.DAY_MS) { "Relógio do sistema inválido." }
         val issuedAt = nowMs - UpdateManifestValidator.DAY_MS
         val expiresAt = issuedAt + request.validityDays.toLong() * UpdateManifestValidator.DAY_MS
 

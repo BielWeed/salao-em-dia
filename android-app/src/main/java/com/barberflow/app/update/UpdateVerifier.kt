@@ -103,7 +103,7 @@ class UpdateVerifier(private val config: UpdateConfiguration) {
         val name = data.strictString("versionName").also { require(VERSION_NAME_REGEX.matches(it)) }
         val issued = data.strictLong("issuedAt")
         val expires = data.strictLong("expiresAt")
-        require(issued >= 0 && expires > issued && expires - issued <= MAX_VALIDITY_MS)
+        require(issued > 0 && expires > issued && expires - issued <= MAX_VALIDITY_MS)
         val url = data.strictString("downloadUrl")
         UpdateConfiguration.secureUri(url)
         val sha = data.strictString("sha256").also { require(SHA256_HEX_REGEX.matches(it)) }

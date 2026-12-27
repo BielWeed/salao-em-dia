@@ -2489,7 +2489,7 @@ object UpdateRuntime {
                     val keepForResume = event.confirmIntent != null &&
                         (!isPanelResumed || !event.launchedFromReceiver)
                     pendingConfirmForResume = keepForResume
-                    pendingConfirmFromReceiverPause = false
+                    pendingConfirmFromReceiverPause = keepForResume && event.attemptedReceiverLaunch
                     pendingReceiverLaunchEpoch = if (event.confirmIntent != null && !keepForResume) {
                         panelLifecycleEpoch
                     } else {

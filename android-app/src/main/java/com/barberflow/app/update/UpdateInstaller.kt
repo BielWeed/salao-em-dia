@@ -128,6 +128,7 @@ sealed interface InstallCallbackEvent {
         override val sessionId: Int,
         val confirmIntent: Intent? = null,
         val launchedFromReceiver: Boolean = false,
+        val attemptedReceiverLaunch: Boolean = launchedFromReceiver,
     ) : InstallCallbackEvent
 
     data class Succeeded(override val sessionId: Int) : InstallCallbackEvent
@@ -192,6 +193,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                             sessionId = sessionId,
                             confirmIntent = storedIntent,
                             launchedFromReceiver = false,
+                            attemptedReceiverLaunch = false,
                         ),
                     )
                     return
@@ -207,6 +209,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                             sessionId = sessionId,
                             confirmIntent = storedIntent,
                             launchedFromReceiver = stillForeground,
+                            attemptedReceiverLaunch = true,
                         ),
                     )
                 } catch (_: ActivityNotFoundException) {
@@ -220,6 +223,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                             sessionId = sessionId,
                             confirmIntent = storedIntent,
                             launchedFromReceiver = false,
+                            attemptedReceiverLaunch = false,
                         ),
                     )
                 }

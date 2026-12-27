@@ -63,7 +63,7 @@ class UpdateDownloader(
             ?: throw UpdateDownloadException(UpdateDownloadFailure.HASH_MISMATCH, "Invalid expected SHA-256")
         var currentUri = validateDownloadUri(update.downloadUrl, maxLength = MAX_INITIAL_URL_LENGTH)
 
-        if (!updatesDir.exists() && !updatesDir.mkdirs()) {
+        if (!updatesDir.isDirectory && !updatesDir.mkdirs() && !updatesDir.isDirectory) {
             throw UpdateDownloadException(UpdateDownloadFailure.STORAGE_ERROR, "Could not create updates directory")
         }
 
@@ -85,6 +85,7 @@ class UpdateDownloader(
                     connection.requestMethod = "GET"
                     connection.useCaches = false
                     connection.setRequestProperty("Accept", "application/octet-stream")
+                    connection.setRequestProperty("Accept-Encoding", "identity")
                     connection.setRequestProperty("User-Agent", USER_AGENT)
 
                     val code = connection.responseCode
