@@ -406,8 +406,8 @@ fun SettingsPanel(
     val hasUnsavedChanges = hasUnsavedBusinessName || hasUnsavedPreset || hasUnsavedPayment || hasUnsavedTimeout
 
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-    BackHandler(enabled = hasUnsavedChanges && !allowExitWithoutSaving) {
-        confirmDiscardExit = true
+    BackHandler(enabled = (busy || hasUnsavedChanges) && !allowExitWithoutSaving) {
+        if (!busy) confirmDiscardExit = true
     }
     LaunchedEffect(allowExitWithoutSaving) {
         if (allowExitWithoutSaving) {
@@ -1136,7 +1136,7 @@ fun SettingsPanel(
                     enabled = !busy,
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     onClick = {
-                        if (!confirmDiscardExit) return@TextButton
+                        if (!confirmDiscardExit || busy) return@TextButton
                         confirmDiscardExit = false
                         if (onBack != null) {
                             onBack()

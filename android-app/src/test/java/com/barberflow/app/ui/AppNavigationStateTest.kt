@@ -201,6 +201,8 @@ class AppNavigationStateTest {
             Destination.Instalacao,
             Destination.InstalacaoItem(InstallItem.COPIA),
             Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO),
+            Destination.InstalacaoItem(InstallItem.MENSAGENS),
+            Destination.InstalacaoItem(InstallItem.HISTORICO),
             tab(MainTab.CLIENTES),
         )
         for (destination in blockedDestinations) {
@@ -212,8 +214,6 @@ class AppNavigationStateTest {
             tab(MainTab.AGENDA),
             tab(MainTab.BARBEARIA),
             Destination.InstalacaoItem(InstallItem.ATIVACAO),
-            Destination.InstalacaoItem(InstallItem.MENSAGENS),
-            Destination.InstalacaoItem(InstallItem.HISTORICO),
             Destination.InstalacaoItem(InstallItem.ATUALIZACOES),
             Destination.InstalacaoItem(InstallItem.AJUDA),
             Destination.Bateria,

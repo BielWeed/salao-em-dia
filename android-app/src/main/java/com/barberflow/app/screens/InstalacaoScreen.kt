@@ -655,7 +655,9 @@ internal fun InstalacaoItemScreen(
     val effectiveBackBlocked = backBlocked || (
         host.busy && (
             item == InstallItem.COPIA ||
-                item == InstallItem.FUNCIONAMENTO
+                item == InstallItem.FUNCIONAMENTO ||
+                item == InstallItem.MENSAGENS ||
+                item == InstallItem.HISTORICO
             )
         )
     val safeOnBack: () -> Unit = { if (!effectiveBackBlocked) onBack() }
