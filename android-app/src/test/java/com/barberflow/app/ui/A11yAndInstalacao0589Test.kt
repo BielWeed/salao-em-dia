@@ -283,7 +283,7 @@ class A11yAndInstalacao0589Test : ClientesHarness() {
             }.isEnabled(),
         )
         assertFalse(
-            "cartão resumo deve estar desabilitado com busy=true",
+            "seção onFix da linha do robô deve estar desabilitada com busy=true",
             nodeWithText("Ative o aparelho para poder ligar").isEnabled(),
         )
         assertFalse(
