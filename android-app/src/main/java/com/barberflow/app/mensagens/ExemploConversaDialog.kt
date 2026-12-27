@@ -213,7 +213,7 @@ internal fun ExemploConversaDialog(
                                 border = FilterChipDefaults.filterChipBorder(
                                     enabled = true,
                                     selected = selected,
-                                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                    borderColor = MaterialTheme.colorScheme.outline,
                                     selectedBorderColor = BarberColors.ChipSelected,
                                 ),
                             )

@@ -98,7 +98,6 @@ import com.barberflow.app.history.parseCustomReminderLeadMinutes
 import com.barberflow.app.history.reminderCreateFeedback
 import com.barberflow.app.history.reminderRequestKey
 import com.barberflow.app.instalacao.GuiaAllDoneBannerBackground
-import com.barberflow.app.instalacao.GuiaAllDoneBannerBorder
 import com.barberflow.app.instalacao.GuiaCardDoneBackground
 import com.barberflow.app.instalacao.GuiaCardFutureBackground
 import com.barberflow.app.instalacao.GuiaCardShape
@@ -662,7 +661,7 @@ private fun HistoryErrorCard(
                 enabled = enabled,
                 modifier = Modifier.heightIn(min = 48.dp),
                 shape = ActionButtonShape,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
             ) {
                 Text("Tentar de novo", style = MaterialTheme.typography.labelLarge)
@@ -678,7 +677,7 @@ private fun HistoryFeedbackCard(
     onDismiss: () -> Unit,
 ) {
     val background = if (isError) MaterialTheme.colorScheme.errorContainer else GuiaAllDoneBannerBackground
-    val border = if (isError) MaterialTheme.colorScheme.error.copy(alpha = 0.35f) else GuiaAllDoneBannerBorder
+    val border = if (isError) MaterialTheme.colorScheme.error else BarberColors.Ok
     val textColor = if (isError) MaterialTheme.colorScheme.onErrorContainer else BarberColors.OkText
 
     Surface(
@@ -1126,7 +1125,7 @@ private fun LeadTimeChip(
         color = if (isSelected) BarberColors.ChipSelected else MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             width = 1.dp,
-            color = if (isSelected) BarberColors.ChipSelected else MaterialTheme.colorScheme.outlineVariant,
+            color = if (isSelected) BarberColors.ChipSelected else MaterialTheme.colorScheme.outline,
         ),
     ) {
         Row(
@@ -1318,7 +1317,7 @@ private fun BookingPickerDialog(
                         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                         border = BorderStroke(
                             width = 1.dp,
-                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                         ),
                     ) {
                         Row(

@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -122,6 +123,11 @@ fun SettingsPanel(
     var loading by remember(db) { mutableStateOf(true) }
     // Já mostrou os dados uma vez: ao girar, o conteúdo fica (com os botões travados até reler), senão a tela encolhe e volta ao topo.
     var alreadyLoaded by rememberSaveable { mutableStateOf(false) }
+    var savedMetricsConsent by rememberSaveable { mutableStateOf(false) }
+    var savedMetricsStarted by rememberSaveable { mutableLongStateOf(0L) }
+    var savedMetricsCompleted by rememberSaveable { mutableLongStateOf(0L) }
+    var savedMetricsFailed by rememberSaveable { mutableLongStateOf(0L) }
+    var savedMetricsHuman by rememberSaveable { mutableLongStateOf(0L) }
     var readError by remember(db) { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var localBusy by remember { mutableStateOf(false) }
@@ -219,6 +225,12 @@ fun SettingsPanel(
             }.collect { (configuration, counters, botSettings) ->
                 preferences = configuration
                 metrics = counters
+                savedMetricsConsent = configuration.metricsConsent
+                val operational = counters.firstOrNull { it.source == "operational" }
+                savedMetricsStarted = operational?.started ?: 0L
+                savedMetricsCompleted = operational?.completed ?: 0L
+                savedMetricsFailed = operational?.failed ?: 0L
+                savedMetricsHuman = operational?.human ?: 0L
                 storeZone = resolveStoreTimeZone(botSettings?.timezone)
                 val savedBusinessName = businessNameOf(configuration.frameTitle)
                 if (businessNameBeingSaved != null && savedBusinessName == businessNameBeingSaved) {
@@ -971,12 +983,27 @@ fun SettingsPanel(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    val effectiveMetricsConsent =
+                        if (loading && alreadyLoaded) savedMetricsConsent else preferences.metricsConsent
+                    val effectiveMetricsCount =
+                        if (loading && alreadyLoaded) {
+                            ConversationMetricsEntity(
+                                source = "operational",
+                                started = savedMetricsStarted,
+                                completed = savedMetricsCompleted,
+                                failed = savedMetricsFailed,
+                                human = savedMetricsHuman,
+                            )
+                        } else {
+                            metrics.firstOrNull { it.source == "operational" }
+                                ?: ConversationMetricsEntity("operational")
+                        }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .toggleable(
-                                value = preferences.metricsConsent,
+                                value = effectiveMetricsConsent,
                                 enabled = canEdit,
                                 role = Role.Checkbox,
                                 onValueChange = { consent ->
@@ -996,7 +1023,7 @@ fun SettingsPanel(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(
-                            checked = preferences.metricsConsent,
+                            checked = effectiveMetricsConsent,
                             enabled = canEdit,
                             onCheckedChange = null,
                         )
@@ -1014,14 +1041,14 @@ fun SettingsPanel(
                             onDismiss = { metricsFeedback = "" },
                         )
                     }
-                    if (!preferences.metricsConsent) {
+                    if (!effectiveMetricsConsent) {
                         Text(
                             text = "Desativadas. Nenhuma contagem está sendo registrada.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
-                        val count = metrics.firstOrNull { it.source == "operational" } ?: ConversationMetricsEntity("operational")
+                        val count = effectiveMetricsCount
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),

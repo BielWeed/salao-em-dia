@@ -193,8 +193,14 @@ internal fun MensagensStatusBanner(
     onDismiss: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val dismissible = onDismiss != null
     val background = if (isError) MaterialTheme.colorScheme.errorContainer else GuiaAllDoneBannerBackground
-    val border = if (isError) MaterialTheme.colorScheme.error.copy(alpha = 0.25f) else GuiaAllDoneBannerBorder
+    val border = when {
+        isError && dismissible -> MaterialTheme.colorScheme.error
+        isError -> MaterialTheme.colorScheme.error.copy(alpha = 0.25f)
+        dismissible -> BarberColors.Ok
+        else -> GuiaAllDoneBannerBorder
+    }
     val contentColor = if (isError) MaterialTheme.colorScheme.onErrorContainer else BarberColors.OkText
     val regionMode = if (isError) LiveRegionMode.Assertive else LiveRegionMode.Polite
 
