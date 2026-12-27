@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -1029,7 +1030,7 @@ private fun BotaoDetalhe(rotulo: String, icone: ImageVector?, estilo: Estilo, ha
     Surface(
         onClick = onClick,
         enabled = habilitado,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { role = Role.Button },
         shape = RoundedCornerShape(24.dp),
         color = fundo,
         contentColor = tom,

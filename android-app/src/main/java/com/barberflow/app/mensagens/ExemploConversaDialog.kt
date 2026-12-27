@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.barberflow.app.instalacao.GuiaButtonShape
 import com.barberflow.app.ui.TelaCheiaDialog
+import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.delay
 import java.time.LocalDate
@@ -340,12 +341,18 @@ internal fun ExemploConversaDialog(
                                 .clearAndSetSemantics {},
                             contentAlignment = Alignment.Center,
                         ) {
+                            val initialsStyle = rememberAvatarInitialsStyle(
+                                iniciais = "S",
+                                estiloBase = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
+                                diametro = 40.dp,
+                            )
                             Text(
                                 text = "S",
                                 modifier = Modifier.clearAndSetSemantics {},
+                                style = initialsStyle,
                                 color = Color.White,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                         Spacer(Modifier.width(10.dp))

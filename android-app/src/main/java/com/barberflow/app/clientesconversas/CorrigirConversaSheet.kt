@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -250,7 +251,7 @@ internal fun EscolherClienteConteudo(
             Surface(
                 onClick = onConfirmar,
                 enabled = confirmarHabilitado,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(top = 12.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(top = 12.dp).semantics { role = Role.Button },
                 shape = RoundedCornerShape(16.dp),
                 color = if (confirmarHabilitado) cores.primary else cores.surfaceVariant,
                 contentColor = if (confirmarHabilitado) cores.onPrimary else cores.onSurfaceVariant.copy(alpha = 0.8f),

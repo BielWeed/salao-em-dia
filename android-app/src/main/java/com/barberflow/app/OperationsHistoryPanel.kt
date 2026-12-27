@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -60,7 +62,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -684,7 +686,11 @@ private fun HistoryFeedbackCard(
         onClick = onDismiss,
         modifier = Modifier
             .fillMaxWidth()
-            .semantics { liveRegion = LiveRegionMode.Polite },
+            .heightIn(min = 48.dp)
+            .semantics {
+                role = Role.Button
+                liveRegion = if (isError) LiveRegionMode.Assertive else LiveRegionMode.Polite
+            },
         shape = GuiaCardShape,
         color = background,
         border = BorderStroke(1.dp, border),
@@ -786,8 +792,6 @@ private fun ReminderItemCard(
                         text = reminder.clientName,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = if (reminder.canAct) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     reminder.appointmentLabel?.let { label ->
                         Text(
@@ -851,8 +855,6 @@ private fun ReminderItemCard(
                             text = reminder.clientName,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = if (reminder.canAct) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
                         )
                         reminder.appointmentLabel?.let { label ->
                             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -958,7 +960,8 @@ private fun BookingPickerButton(
         enabled = enabled,
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp),
+            .heightIn(min = 56.dp)
+            .semantics { role = Role.Button },
         shape = GuiaCardShape,
         color = MaterialTheme.colorScheme.background,
         border = BorderStroke(
@@ -999,8 +1002,6 @@ private fun BookingPickerButton(
                         text = selected.summaryLabel,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -1050,7 +1051,9 @@ private fun LeadTimeChipGrid(
         val compact = forceCompact || !fitsTwoColumns
         if (compact) {
             FlowRow(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1073,7 +1076,9 @@ private fun LeadTimeChipGrid(
             }
         } else {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 ReminderLeadOption.entries.chunked(2).forEach { rowOptions ->
@@ -1116,11 +1121,14 @@ private fun LeadTimeChip(
     allowWrap: Boolean = false,
 ) {
     Surface(
-        onClick = onClick,
-        enabled = enabled,
         modifier = modifier
             .heightIn(min = 48.dp)
-            .semantics { selected = isSelected },
+            .selectable(
+                selected = isSelected,
+                enabled = enabled,
+                role = Role.RadioButton,
+                onClick = onClick,
+            ),
         shape = ChipShape,
         color = if (isSelected) BarberColors.ChipSelected else MaterialTheme.colorScheme.surface,
         border = BorderStroke(
@@ -1308,11 +1316,10 @@ private fun BookingPickerDialog(
                 bookings.forEach { choice ->
                     val isSelected = choice.appointmentId == selectedId
                     Surface(
-                        onClick = { onSelect(choice.appointmentId) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .semantics { selected = isSelected },
+                            .selectable(selected = isSelected, role = Role.RadioButton) { onSelect(choice.appointmentId) },
                         shape = ChipShape,
                         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                         border = BorderStroke(
@@ -1335,8 +1342,6 @@ private fun BookingPickerDialog(
                                     text = choice.clientName,
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = "${choice.dayLabel} às ${choice.timeLabel}",

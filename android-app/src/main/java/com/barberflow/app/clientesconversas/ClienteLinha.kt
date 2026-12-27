@@ -136,9 +136,9 @@ internal fun ClienteLinha(
                         maxLines = when {
                             cortaEmUmaLinha -> 1
                             ehTelefone -> Int.MAX_VALUE
-                            else -> 2
+                            else -> if (densidade.fontScale > 1f) Int.MAX_VALUE else 2
                         },
-                        overflow = if (ehTelefone) TextOverflow.Clip else TextOverflow.Ellipsis,
+                        overflow = if (ehTelefone || (!cortaEmUmaLinha && densidade.fontScale > 1f)) TextOverflow.Clip else TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     if (!dataEmbaixo && data != null) {

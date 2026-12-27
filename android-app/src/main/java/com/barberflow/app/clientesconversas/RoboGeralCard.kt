@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -439,7 +440,7 @@ private fun BotaoPilula(rotulo: String, preenchido: Boolean, onClick: () -> Unit
     val cores = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp),
+        modifier = modifier.heightIn(min = 48.dp).semantics { role = Role.Button },
         shape = RoundedCornerShape(24.dp),
         color = if (preenchido) cores.primary else cores.surface,
         contentColor = if (preenchido) cores.onPrimary else cores.onSurface,
