@@ -191,7 +191,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
                 "1 confirmação gravada na agenda não foi enviada — confira no WhatsApp",
                 "Último aviso do robô",
                 warning,
-                "O robô respondeu a última mensagem.",
+                "O robô respondeu à última mensagem.",
                 "Já conferi",
             )
 
@@ -199,7 +199,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
             activity.shows("Avisos de confirmação marcados como conferidos. Nada foi reenviado.")
             activity.doesNotShow(warning, "Já conferi")
             assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
-            activity.shows("O robô respondeu a última mensagem.")
+            activity.shows("O robô respondeu à última mensagem.")
         } finally {
             settings.clearLocalData()
         }

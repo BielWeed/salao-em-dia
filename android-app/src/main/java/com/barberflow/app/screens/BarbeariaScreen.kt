@@ -128,6 +128,7 @@ import com.barberflow.app.ui.askOnScreen
 import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.ladosLivres
+import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.shell.BarbeariaSection
@@ -2426,10 +2427,18 @@ private fun ProfessionalRow(
             color = if (professional.active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.surfaceVariant,
         ) {
             Box(contentAlignment = Alignment.Center) {
+                val initial = remember(professional.name) { nameInitials(professional.name, maxChars = 1) }
+                val initialStyle = rememberAvatarInitialsStyle(
+                    iniciais = initial,
+                    estiloBase = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    diametro = 40.dp,
+                )
                 Text(
-                    text = nameInitials(professional.name, maxChars = 1),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    text = initial,
+                    style = initialStyle,
                     color = if (professional.active) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.clearAndSetSemantics {},
                 )
             }

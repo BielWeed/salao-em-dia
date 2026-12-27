@@ -302,7 +302,7 @@ class SalaoInteractionTest : ShellHarness() {
             db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
 
             assertEquals(
-                "Essa profissional não faz esse serviço. Escolha outro.",
+                "Esse profissional não faz esse serviço. Escolha outro.",
                 manualReserveFailureMessage(db, professionalId = "p1", serviceId = "s2"),
             )
             assertEquals(

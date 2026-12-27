@@ -19,7 +19,7 @@ class FriendlyRobotDiagnosticTest {
     @Test
     fun `translates operational send and failure diagnostics to plain language`() {
         assertEquals(
-            "O robô respondeu a última mensagem.",
+            "O robô respondeu à última mensagem.",
             friendlyRobotDiagnostic("Resposta encaminhada à ação Android; entrega não confirmada."),
         )
         assertEquals(

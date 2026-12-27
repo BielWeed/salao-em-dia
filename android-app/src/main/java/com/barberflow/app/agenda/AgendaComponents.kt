@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -71,9 +70,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -190,7 +191,9 @@ internal fun BookingDaySelectorRow(
             Surface(
                 onClick = onOpenDatePicker,
                 enabled = enabled,
-                modifier = Modifier.heightIn(min = 48.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .semantics { role = Role.Button },
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -268,11 +271,11 @@ internal fun TimeSlotGrid(
                     .heightIn(max = TIME_SLOT_GRID_MAX_HEIGHT),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                itemsIndexed(
+                items(
                     items = rows,
-                    key = { index, row -> "${index}:${row.first().toSecondOfDay()}" },
-                    contentType = { _, _ -> "time-slot-row" },
-                ) { _, rowSlots ->
+                    key = { row -> row.first().toSecondOfDay() },
+                    contentType = { "time-slot-row" },
+                ) { rowSlots ->
                     TimeSlotGridRow(
                         rowSlots = rowSlots,
                         columns = columns,
@@ -321,7 +324,10 @@ private fun TimeSlotGridRow(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
-                    .semantics { selected = isSelected },
+                    .semantics {
+                        role = Role.Button
+                        selected = isSelected
+                    },
                 shape = MaterialTheme.shapes.small,
                 color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
                 border = if (isSelected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -522,7 +528,10 @@ internal fun AppointmentCard(
                 enabled = enabled,
                 modifier = Modifier
                     .weight(1f)
-                    .semantics { contentDescription = clickableDescription },
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = clickableDescription
+                    },
                 shape = MaterialTheme.shapes.medium,
                 color = containerColor,
                 border = border,
@@ -641,7 +650,10 @@ internal fun EncaixeSlotControls(
                 enabled = enabled,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
-                    .semantics { selected = true },
+                    .semantics {
+                        role = Role.Button
+                        selected = true
+                    },
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.primary,
             ) {

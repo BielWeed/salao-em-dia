@@ -1400,7 +1400,7 @@ class ScreenDefectsTest : ShellHarness() {
             locker.join(10_000)
             locker = null
 
-            activity.shows(warning, "O robô respondeu a última mensagem.")
+            activity.shows(warning, "O robô respondeu à última mensagem.")
             confereTrava()
         } finally {
             holdLock.countDown()

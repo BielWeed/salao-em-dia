@@ -616,7 +616,7 @@ fun friendlyRobotDiagnostic(raw: String): String = when (raw.trim()) {
     "Notificação sem metadados seguros; nenhum agendamento processado." ->
         "Chegou uma mensagem que o robô não conseguiu identificar com segurança, então ele não respondeu."
     "Resposta encaminhada à ação Android; entrega não confirmada." ->
-        "O robô respondeu a última mensagem."
+        "O robô respondeu à última mensagem."
     "Resposta não concluída; confira a conversa. Nenhum reenvio incerto será feito." ->
         "O robô tentou responder e não conseguiu. Confira a conversa no WhatsApp."
     "Automação pausada após três falhas. Confira notificações e conversas." ->

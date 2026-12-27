@@ -50,9 +50,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -322,6 +322,7 @@ internal fun TrocarClienteStep(
                                 },
                                 maxLines = 1,
                                 softWrap = false,
+                                modifier = Modifier.clearAndSetSemantics {},
                             )
                         }
                         Spacer(Modifier.width(12.dp))
@@ -336,7 +337,7 @@ internal fun TrocarClienteStep(
                                         } else {
                                             MaterialTheme.colorScheme.onSurface
                                         },
-                                        maxLines = if (LocalDensity.current.fontScale > 1f) 2 else 1,
+                                        maxLines = 3,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     if (formattedPhone.isNotEmpty()) {

@@ -171,7 +171,7 @@ internal suspend fun manualReserveFailureMessage(
         dao.service(serviceId)?.active == true &&
         !performs(professionalId, serviceId, dao.professionalServicesForProfessional(professionalId))
     return if (missingServiceLink) {
-        "Essa profissional não faz esse serviço. Escolha outro."
+        "Esse profissional não faz esse serviço. Escolha outro."
     } else {
         "Horário indisponível. Confira expediente e conflitos."
     }

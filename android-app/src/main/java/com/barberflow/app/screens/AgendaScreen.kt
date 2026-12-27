@@ -60,6 +60,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -368,7 +369,8 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                         onClick = { showDatePicker = true },
                         modifier = Modifier
                             .width(48.dp)
-                            .height(68.dp),
+                            .height(68.dp)
+                            .semantics { role = Role.Button },
                         shape = MaterialTheme.shapes.small,
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
