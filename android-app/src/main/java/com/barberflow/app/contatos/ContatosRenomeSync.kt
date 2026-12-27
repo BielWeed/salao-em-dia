@@ -160,8 +160,20 @@ internal class ContatosRenomeSync(
             }
             val indice = IndiceContatos(lidos.contatos)
             db.withTransaction {
-                val atualizados = aprenderClientes(indice)
-                ResultadoRenomeSync.Concluido(atualizados, aprenderMarcadores(indice, lidos.truncado))
+                val todosClientes = clientes.allClients().toMutableList()
+                val todasConversas = clientes.allMessagingBindings()
+                val (atualizados, catalogo) = aprenderClientes(indice, todosClientes, todasConversas)
+                ResultadoRenomeSync.Concluido(
+                    atualizados,
+                    aprenderMarcadores(
+                        indice = indice,
+                        listaCortada = lidos.truncado,
+                        todosClientes = todosClientes,
+                        todasConversas = todasConversas,
+                        catalogoInicial = catalogo,
+                        clientesAtualizados = atualizados,
+                    ),
+                )
             }
         } catch (cancelado: CancellationException) {
             throw cancelado
@@ -178,18 +190,25 @@ internal class ContatosRenomeSync(
                 origem?.nomeNoWhatsApp != null && origem.chaveHash != null
             }
 
-    private suspend fun catalogo() = Catalogo(clientes.allClients(), clientes.allMessagingBindings())
-
-    private suspend fun aprenderClientes(indice: IndiceContatos): Int {
+    private suspend fun aprenderClientes(
+        indice: IndiceContatos,
+        todosClientes: MutableList<ClientEntity>,
+        todasConversas: List<MessagingBindingEntity>,
+    ): Pair<Int, Catalogo?> {
+        val candidatos = todosClientes
+            .mapNotNull { cliente ->
+                val origem = decodeOrigem(cliente.source) as? OrigemCliente.Contatos
+                if (origem?.nomeNoWhatsApp != null && origem.chaveHash != null) cliente to origem else null
+            }
+            .sortedWith(compareBy<Pair<ClientEntity, OrigemCliente.Contatos>>({ it.first.name }, { it.first.id }))
+        if (candidatos.isEmpty()) return Pair(0, null)
         var atualizados = 0
-        val candidatos = clientes.clientsFromContacts().filter { cliente ->
-            val origem = decodeOrigem(cliente.source) as? OrigemCliente.Contatos
-            origem?.nomeNoWhatsApp != null && origem.chaveHash != null
+        val catalogo = Catalogo(todosClientes, todasConversas)
+        val conversasPorCliente = todasConversas.groupBy { it.clientId }
+        val indicePorId = HashMap<String, Int>(todosClientes.size).also { mapa ->
+            todosClientes.forEachIndexed { index, cliente -> mapa[cliente.id] = index }
         }
-        if (candidatos.isEmpty()) return 0
-        val catalogo = catalogo()
-        for (cliente in candidatos) {
-            val origem = decodeOrigem(cliente.source) as OrigemCliente.Contatos
+        for ((cliente, origem) in candidatos) {
             val nomeAntigo = requireNotNull(origem.nomeNoWhatsApp)
             // A chave do contato é a identidade: contato apagado, ou com a chave trocada, não é achado e nada acontece.
             val contato = indice.contatoPorHash(requireNotNull(origem.chaveHash)) ?: continue
@@ -199,19 +218,34 @@ internal class ContatosRenomeSync(
             if (chaveNova == chaveDe(nomeAntigo)) continue
             if (indice.nomeRepetido(chaveNova) || catalogo.usadoPorOutro(chaveNova, cliente.id, null)) continue
             // Quem já tem conversa de verdade já foi reconhecido (o robô limpa o nome pendente nessa hora): não se mexe.
-            // (A consulta só roda para quem de fato foi renomeado.)
-            if (clientes.bindingsOfClientAll(cliente.id).any { !isContactPreBlock(it) }) continue
+            if (conversasPorCliente[cliente.id].orEmpty().any { !isContactPreBlock(it) }) continue
             val novaOrigem = origem.copy(nomeNoWhatsApp = nomeNovo, apelido = nomeAntigo)
-            if (clientes.updateClientSource(cliente.id, encodeOrigem(novaOrigem)) == 1) atualizados++
+            val novaCodificada = encodeOrigem(novaOrigem)
+            if (clientes.updateClientSource(cliente.id, novaCodificada) == 1) {
+                indicePorId[cliente.id]?.let { idx -> todosClientes[idx] = cliente.copy(source = novaCodificada) }
+                atualizados++
+            }
         }
-        return atualizados
+        return Pair(atualizados, catalogo)
     }
 
-    private suspend fun aprenderMarcadores(indice: IndiceContatos, listaCortada: Boolean): Int {
+    private suspend fun aprenderMarcadores(
+        indice: IndiceContatos,
+        listaCortada: Boolean,
+        todosClientes: List<ClientEntity>,
+        todasConversas: List<MessagingBindingEntity>,
+        catalogoInicial: Catalogo?,
+        clientesAtualizados: Int,
+    ): Int {
         var atualizados = 0
-        val marcadores = clientes.contactPreBlocks()
+        val marcadores = todasConversas.filter(::isContactPreBlock).sortedBy { it.conversationId }
         if (marcadores.isEmpty()) return 0
-        val catalogo = catalogo()
+        val catalogo = if (catalogoInicial != null && clientesAtualizados == 0) {
+            catalogoInicial
+        } else {
+            Catalogo(todosClientes, todasConversas)
+        }
+        val clientesPorId = todosClientes.associateBy { it.id }
         for (marcador in marcadores) {
             val marcadorAtual = dao.messagingBinding(marcador.conversationId)?.takeIf(::isContactPreBlock) ?: continue
             val chaveDoRotulo = chaveDe(marcadorAtual.displayLabel)
@@ -230,7 +264,7 @@ internal class ContatosRenomeSync(
             } else {
                 if (listaCortada || indice.hashColidiu(marcadorAtual.conversationId)) continue
                 val clientId = marcadorAtual.clientId ?: continue
-                val cliente = dao.client(clientId) ?: continue
+                val cliente = clientesPorId[clientId] ?: continue
                 if (cliente.phone.isBlank()) continue
                 val encontrados = indice.comTelefone(cliente.phone)
                 contato = encontrados.singleOrNull()
