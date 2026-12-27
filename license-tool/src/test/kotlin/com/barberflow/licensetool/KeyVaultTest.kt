@@ -553,7 +553,7 @@ class KeyVaultTest {
     }
 
     @Test
-    fun cli_unexpectedExceptionPrintsOnlySimpleNameWithoutLeakingPath() {
+    fun cli_unexpectedExceptionPrintsGenericMessageWithoutLeakingClassOrPath() {
         val secretFile = File(tempFolder.root, "caminho-secreto-cliente.txt").apply {
             writeText("nao-e-pasta", Charsets.UTF_8)
         }
@@ -567,7 +567,8 @@ class KeyVaultTest {
         assertEquals(1, code)
         assertEquals("", out.toString(Charsets.UTF_8))
         val errText = err.toString(Charsets.UTF_8)
-        assertTrue("deve exibir simpleName do erro inesperado: $errText", errText.contains("(FileAlreadyExistsException)"))
+        assertEquals("Ocorreu um erro inesperado ao executar a ferramenta.", errText.trim())
+        assertFalse("não pode vazar nome de classe Java: $errText", errText.contains("FileAlreadyExistsException"))
         assertFalse("não pode vazar caminho/mensagem crua: $errText", errText.contains("caminho-secreto-cliente"))
     }
 

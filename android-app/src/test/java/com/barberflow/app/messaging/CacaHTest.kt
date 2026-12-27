@@ -21,7 +21,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
-import org.junit.Ignore
 import org.junit.Test
 import org.robolectric.Shadows.shadowOf
 
@@ -29,7 +28,7 @@ import org.robolectric.Shadows.shadowOf
  * Caca H (20/12/2026): sete achados da terceira leitura do Gemini no robo do Barber Flow, cada um conferido por um teste que roda
  * de ponta a ponta pelo OperationalMessageProcessor. Relogio `t` da base.
  *
- * Aqui ficam so os que REPRODUZEM (H2 a H7), todos @Ignore ate a correcao. O H1 (pausa sem prazo ganha 1 hora com a fala da dona numa
+ * Aqui ficam os cenarios H2 a H7 (e extras da rodada), ja corrigidos e ativos. O H1 (pausa sem prazo ganha 1 hora com a fala da dona numa
  * notificacao viva) NAO e defeito: a caca G4 decidiu esse desenho de proposito (ver CacaGTest G4 e CacaETest E3).
  */
 class CacaHTest : BarberWaitingTestBase() {

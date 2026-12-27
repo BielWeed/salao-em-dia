@@ -450,9 +450,8 @@ internal fun runCli(
     } catch (e: IllegalStateException) {
         err.println(e.message ?: "Não foi possível concluir a operação.")
         1
-    } catch (e: Exception) {
-        val kind = e.javaClass.simpleName.ifBlank { "Exception" }
-        err.println("Ocorreu um erro inesperado ao executar a ferramenta ($kind).")
+    } catch (_: Exception) {
+        err.println("Ocorreu um erro inesperado ao executar a ferramenta.")
         1
     }
 }

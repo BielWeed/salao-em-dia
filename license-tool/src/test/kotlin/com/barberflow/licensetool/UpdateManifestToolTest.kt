@@ -1670,6 +1670,23 @@ class UpdateManifestToolTest {
     }
 
     @Test
+    fun publisher_readOutputMetadataRejectsInvalidJsonWithoutLeakingParserDetails() {
+        val dir = File(tempFolder.root, "cofre-metadata-json-invalido")
+        UpdateKeyVault(dir).create()
+        val releaseDir = File(tempFolder.root, "release-metadata-json-invalido").apply { mkdirs() }
+        val apk = writeFakeApk(File(releaseDir, "android-app-release.apk"))
+        val metadata = File(releaseDir, "output-metadata.json").apply {
+            writeText("[]", Charsets.UTF_8)
+        }
+        val publisher = UpdateManifestPublisher(UpdateKeyVault(dir), clock = { fixedNow })
+
+        val err = assertThrows(IllegalArgumentException::class.java) {
+            publisher.readOutputMetadata(metadata, apk)
+        }
+        assertEquals("Arquivo output-metadata.json inválido.", err.message)
+    }
+
+    @Test
     fun validator_rejectsInvalidUtf8InSignedAndReferencePayloads() {
         val dir = File(tempFolder.root, "cofre-utf8-estrito")
         val vault = UpdateKeyVault(dir)

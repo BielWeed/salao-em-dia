@@ -528,7 +528,7 @@ class UpdateManifestPublisher(
         val root = try {
             SimpleJson.parseObject(raw)
         } catch (e: Exception) {
-            throw IllegalArgumentException("Arquivo output-metadata.json inválido: ${e.message}", e)
+            throw IllegalArgumentException("Arquivo output-metadata.json inválido.", e)
         }
 
         val applicationId = root.strictString("applicationId")
