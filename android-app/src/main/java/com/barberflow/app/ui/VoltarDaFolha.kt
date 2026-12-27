@@ -23,6 +23,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -43,10 +44,11 @@ internal val FolhaSemVoltarProprio = ModalBottomSheetProperties(shouldDismissOnB
  * No `modifier` externo, `InsetsPaddingModifier` reduz apenas `constraints.maxHeight` e desloca o quadro em `top`:
  * a folha baixa permanece no mesmo `y` (`top + (H - top - h) = H - h`) e a folha alta para abaixo do recorte/barra.
  */
-@Composable
-internal fun Modifier.topoLivreDaFolha(): Modifier = windowInsetsPadding(
-    WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top),
-)
+internal fun Modifier.topoLivreDaFolha(): Modifier = composed {
+    windowInsetsPadding(
+        WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top),
+    )
+}
 
 /**
  * Coordena o fechamento de uma folha (tocar fora, arrastar e voltar do celular) com gravações em andamento.
