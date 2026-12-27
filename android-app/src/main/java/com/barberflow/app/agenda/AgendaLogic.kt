@@ -180,6 +180,19 @@ internal fun weekPageForDate(date: LocalDate): Int {
 internal fun weekMondayForPage(page: Int): LocalDate =
     AGENDA_WEEK_ANCHOR.plusWeeks(page.coerceIn(0, AGENDA_WEEK_PAGE_COUNT - 1).toLong())
 
+private fun formatGapEndForDisplay(
+    date: LocalDate,
+    endEpochMs: Long,
+    zone: ZoneId,
+    dayAfterNextStartEpochMs: Long,
+): Pair<LocalTime, Boolean> =
+    if (endEpochMs >= dayAfterNextStartEpochMs) {
+        LocalTime.MIDNIGHT to true
+    } else {
+        Instant.ofEpochMilli(endEpochMs).atZone(zone).toLocalTime() to
+            isNextDayMidnight(date, endEpochMs, zone)
+    }
+
 /**
  * Calcula os intervalos livres reais `[start, end)` de [professionalId] em [date] (no fuso [zone]):
  * janelas de expediente do profissional naquele dia (mesmo cálculo de `freeSlots`) menos folgas/bloqueios
@@ -195,21 +208,32 @@ internal fun freeGaps(
     timeBlocks: List<TimeBlockEntity>,
     appointments: List<AppointmentEntity>,
     minDurationMs: Long,
-): List<FreeSlotRange> = freeGapEpochRanges(
-    date = date,
-    professionalId = professionalId,
-    zone = zone,
-    nowEpochMs = nowEpochMs,
-    workingHours = workingHours,
-    timeBlocks = timeBlocks,
-    appointments = appointments,
-    minDurationMs = minDurationMs,
-).map { (startMs, endMs) ->
-    FreeSlotRange(
-        start = Instant.ofEpochMilli(startMs).atZone(zone).toLocalTime(),
-        end = Instant.ofEpochMilli(endMs).atZone(zone).toLocalTime(),
-        endsAtNextDayMidnight = isNextDayMidnight(date, endMs, zone),
+): List<FreeSlotRange> {
+    val ranges = freeGapEpochRanges(
+        date = date,
+        professionalId = professionalId,
+        zone = zone,
+        nowEpochMs = nowEpochMs,
+        workingHours = workingHours,
+        timeBlocks = timeBlocks,
+        appointments = appointments,
+        minDurationMs = minDurationMs,
     )
+    if (ranges.isEmpty()) return emptyList()
+    val dayAfterNextStartEpochMs = date.plusDays(2).atStartOfDay(zone).toInstant().toEpochMilli()
+    return ranges.map { (startMs, endMs) ->
+        val (endTime, endsAtNextDayMidnight) = formatGapEndForDisplay(
+            date = date,
+            endEpochMs = endMs,
+            zone = zone,
+            dayAfterNextStartEpochMs = dayAfterNextStartEpochMs,
+        )
+        FreeSlotRange(
+            start = Instant.ofEpochMilli(startMs).atZone(zone).toLocalTime(),
+            end = endTime,
+            endsAtNextDayMidnight = endsAtNextDayMidnight,
+        )
+    }
 }
 
 private fun freeGapEpochRanges(
@@ -227,6 +251,7 @@ private fun freeGapEpochRanges(
     val mergedWindows = mergedWorkingHourEpochRanges(workingHours, professionalId, date, zone)
     if (mergedWindows.isEmpty()) return emptyList()
 
+    val nextDayStartEpochMs = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
     return freeGapEpochRangesFromWindows(
         mergedWindows = mergedWindows,
         professionalId = professionalId,
@@ -234,6 +259,7 @@ private fun freeGapEpochRanges(
         timeBlocks = timeBlocks,
         appointments = appointments,
         minDurationMs = minDurationMs,
+        nextDayStartEpochMs = nextDayStartEpochMs,
     )
 }
 
@@ -244,11 +270,13 @@ private fun freeGapEpochRangesFromWindows(
     timeBlocks: List<TimeBlockEntity>,
     appointments: List<AppointmentEntity>,
     minDurationMs: Long,
+    nextDayStartEpochMs: Long,
 ): List<Pair<Long, Long>> {
     val dayStart = mergedWindows.first().first
     val dayEnd = mergedWindows.last().second
     val remainderMs = Math.floorMod(nowEpochMs, 60_000L)
     val cutoffMs = nowEpochMs + (60_000L - remainderMs)
+    if (cutoffMs >= nextDayStartEpochMs) return emptyList()
 
     val busy = buildList {
         for (block in timeBlocks) {
@@ -274,7 +302,9 @@ private fun freeGapEpochRangesFromWindows(
 
     val gaps = mutableListOf<Pair<Long, Long>>()
     for ((from, until) in mergedWindows) {
+        if (from >= nextDayStartEpochMs) break
         var cursor = maxOf(from, cutoffMs)
+        if (cursor >= nextDayStartEpochMs) break
         if (until - cursor < minDurationMs) continue
 
         for ((busyStart, busyEnd) in busy) {
@@ -287,9 +317,9 @@ private fun freeGapEpochRangesFromWindows(
                 }
             }
             cursor = maxOf(cursor, busyEnd)
-            if (cursor >= until) break
+            if (cursor >= until || cursor >= nextDayStartEpochMs) break
         }
-        if (until - cursor >= minDurationMs) {
+        if (cursor < nextDayStartEpochMs && until - cursor >= minDurationMs) {
             gaps.add(cursor to until)
         }
     }
@@ -622,16 +652,19 @@ internal fun buildDayTimeline(
         shortestDurationMs != null
     ) {
         val dayOfWeek = date.dayOfWeek.value
-        val dayWorkingHours = workingHours.filter {
-            it.professionalId == focusedProfessionalId && it.dayOfWeek == dayOfWeek
+        val nextDayOfWeek = date.plusDays(1).dayOfWeek.value
+        val relevantWorkingHours = workingHours.filter {
+            it.professionalId == focusedProfessionalId &&
+                (it.dayOfWeek == dayOfWeek || it.dayOfWeek == nextDayOfWeek)
         }
-        val dayWindows = mergedWorkingHourEpochRanges(dayWorkingHours, focusedProfessionalId, date, zone)
+        val dayWindows = mergedWorkingHourEpochRanges(relevantWorkingHours, focusedProfessionalId, date, zone)
         if (dayWindows.isEmpty()) {
             emptyList()
         } else {
             val dayStart = dayWindows.first().first
             val dayEnd = dayWindows.last().second
-            // Filtra bloqueios e agendamentos do dia uma única vez antes de checar as grades de cada duração.
+            val nextDayStartEpochMs = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            // Filtra bloqueios e agendamentos do dia (e eventual madrugada de D+1) uma única vez antes de checar as grades de cada duração.
             val dayBlocks = blocks.filter { block ->
                 block.professionalId == focusedProfessionalId &&
                     block.startsAtEpochMs < dayEnd &&
@@ -650,6 +683,7 @@ internal fun buildDayTimeline(
                 timeBlocks = dayBlocks,
                 appointments = dayConfirmedAppointments,
                 minDurationMs = shortestDurationMs,
+                nextDayStartEpochMs = nextDayStartEpochMs,
             )
             if (gaps.isEmpty()) {
                 emptyList()
@@ -657,7 +691,7 @@ internal fun buildDayTimeline(
                 val maxGapMs = gaps.maxOf { (gapStartMs, gapEndMs) -> gapEndMs - gapStartMs }
                 val firstGridSlotByGap = arrayOfNulls<LocalTime>(gaps.size)
                 val firstGridEpochByGap = LongArray(gaps.size) { Long.MAX_VALUE }
-                val index = FreeSlotsIndex(dayWorkingHours, dayBlocks, dayConfirmedAppointments)
+                val index = FreeSlotsIndex(relevantWorkingHours, dayBlocks, dayConfirmedAppointments)
                 val durationsToScan = if (permitirEncaixe) listOf(shortestDurationMs) else distinctDurationsMs
                 for (durationMs in durationsToScan) {
                     if (durationMs > maxGapMs) continue
@@ -685,9 +719,15 @@ internal fun buildDayTimeline(
                         }
                     }
                 }
+                val dayAfterNextStartEpochMs = date.plusDays(2).atStartOfDay(zone).toInstant().toEpochMilli()
                 gaps.mapIndexedNotNull { i, (gapStartMs, gapEndMs) ->
                     val startTime = Instant.ofEpochMilli(gapStartMs).atZone(zone).toLocalTime()
-                    val endTime = Instant.ofEpochMilli(gapEndMs).atZone(zone).toLocalTime()
+                    val (endTime, endsAtNextDayMidnight) = formatGapEndForDisplay(
+                        date = date,
+                        endEpochMs = gapEndMs,
+                        zone = zone,
+                        dayAfterNextStartEpochMs = dayAfterNextStartEpochMs,
+                    )
                     val firstGridSlot = firstGridSlotByGap[i]
                     if (!permitirEncaixe && firstGridSlot == null) {
                         null
@@ -698,7 +738,7 @@ internal fun buildDayTimeline(
                             endTime = endTime,
                             professionalId = focusedProfessionalId,
                             bookingTime = firstGridSlot ?: startTime,
-                            endsAtNextDayMidnight = isNextDayMidnight(date, gapEndMs, zone),
+                            endsAtNextDayMidnight = endsAtNextDayMidnight,
                             sortEpochMs = gapStartMs,
                         )
                     }

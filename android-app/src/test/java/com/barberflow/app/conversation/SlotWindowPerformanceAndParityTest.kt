@@ -467,4 +467,162 @@ class SlotWindowPerformanceAndParityTest {
             db.close()
         }
     }
+
+    @Test
+    fun `overnight shift completes dateMenu to timeMenu to confirm without no_slots_warning loop`() = runBlocking {
+        val db = newDb()
+        try {
+            val dao = db.dao()
+            dao.saveSettings(BotSettingsEntity(paused = false, timezone = saoPaulo.id))
+            dao.saveClient(ClientEntity("client", "Maria", "", source = null, nameConfirmed = true))
+            dao.saveService(ServiceEntity("night", "Corte Noturno", 60, 5000))
+            dao.saveProfessional(ProfessionalEntity("pro-1", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("pro-1", "night"))
+            dao.saveWorkingHours(WorkingHoursEntity("wed-late", "pro-1", today.dayOfWeek.value, 23 * 60 + 30, 24 * 60))
+            dao.saveWorkingHours(WorkingHoursEntity("thu-early", "pro-1", today.plusDays(1).dayOfWeek.value, 0, 30))
+
+            val evening = epochMs(today, LocalTime.of(20, 0))
+            send(db, "oi", "ov-flow", evening)
+            send(db, "1", "ov-flow", evening) // Agendar
+            send(db, "1", "ov-flow", evening) // Corte Noturno (60 min)
+            val dates = send(db, "1", "ov-flow", evening) // João
+            assertEquals(Step.DATE, dates.session.step)
+            assertTrue("Hoje deve aparecer:\n${dates.reply}", dates.reply!!.contains("1️⃣ Hoje 16/09"))
+            assertFalse("Amanhã só tem 30 min e não pode aparecer:\n${dates.reply}", dates.reply!!.contains("17/09"))
+
+            val times = send(db, "1", "ov-flow", evening)
+            assertEquals(Step.TIME, times.session.step)
+            assertFalse("Não deve cair no loop no_slots_warning:\n${times.reply}", times.reply!!.contains("Sem horários livres nesse dia"))
+            assertTrue("23:30 deve aparecer como opção 1:\n${times.reply}", times.reply!!.contains("1️⃣ 23:30"))
+
+            val review = send(db, "1", "ov-flow", evening)
+            assertEquals(Step.REVIEW, review.session.step)
+            assertFalse("Não deve voltar com aviso de sem horários:\n${review.reply}", review.reply!!.contains("Sem horários livres nesse dia"))
+            assertTrue(review.reply!!.contains("*Hora:* 23:30"))
+
+            val confirmed = send(db, "1", "ov-flow", evening)
+            assertEquals(Step.COMPLETE, confirmed.session.step)
+            val booking = requireNotNull(dao.appointment(requireNotNull(confirmed.bookingId)))
+            assertEquals("pro-1", booking.professionalId)
+            assertEquals(epochMs(today, LocalTime.of(23, 30)), booking.startsAtEpochMs)
+            assertEquals(epochMs(today.plusDays(1), LocalTime.of(0, 30)), booking.endsAtEpochMs)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `any professional picks barber whose shift crosses midnight when other barber stops at 24_00`() = runBlocking {
+        val db = newDb()
+        try {
+            val dao = db.dao()
+            dao.saveSettings(BotSettingsEntity(paused = false, timezone = saoPaulo.id))
+            dao.saveClient(ClientEntity("client", "Maria", "", source = null, nameConfirmed = true))
+            dao.saveService(ServiceEntity("night", "Corte Noturno", 60, 5000))
+            dao.saveProfessional(ProfessionalEntity("pro-a", "André"))
+            dao.saveProfessional(ProfessionalEntity("pro-b", "Bruno"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("pro-a", "night"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("pro-b", "night"))
+            // André para às 24:00 (oferece 23:00, não 23:30); Bruno cruza a meia-noite (oferece 23:30).
+            dao.saveWorkingHours(WorkingHoursEntity("wed-a", "pro-a", today.dayOfWeek.value, 23 * 60, 24 * 60))
+            dao.saveWorkingHours(WorkingHoursEntity("wed-b", "pro-b", today.dayOfWeek.value, 23 * 60 + 30, 24 * 60))
+            dao.saveWorkingHours(WorkingHoursEntity("thu-b", "pro-b", today.plusDays(1).dayOfWeek.value, 0, 30))
+
+            val evening = epochMs(today, LocalTime.of(20, 0))
+            send(db, "oi", "ov-any", evening)
+            send(db, "1", "ov-any", evening) // Agendar
+            send(db, "1", "ov-any", evening) // Corte Noturno (60 min)
+            val dates = send(db, "3", "ov-any", evening) // 1=André, 2=Bruno, 3=Qualquer disponível
+            assertEquals(Step.DATE, dates.session.step)
+            assertTrue(dates.reply!!.contains("1️⃣ Hoje 16/09"))
+
+            val times = send(db, "1", "ov-any", evening)
+            assertEquals(Step.TIME, times.session.step)
+            assertTrue("23:00 de André deve aparecer:\n${times.reply}", times.reply!!.contains("1️⃣ 23:00"))
+            assertTrue("23:30 de Bruno deve aparecer:\n${times.reply}", times.reply!!.contains("2️⃣ 23:30"))
+
+            val review = send(db, "2", "ov-any", evening)
+            assertEquals(Step.REVIEW, review.session.step)
+            assertTrue(review.reply!!.contains("*Hora:* 23:30"))
+
+            val confirmed = send(db, "1", "ov-any", evening)
+            assertEquals(Step.COMPLETE, confirmed.session.step)
+            assertEquals("pro-b", confirmed.session.professional)
+            assertTrue(confirmed.reply!!.contains("Bruno"))
+            val booking = requireNotNull(dao.appointment(requireNotNull(confirmed.bookingId)))
+            assertEquals("pro-b", booking.professionalId)
+            assertEquals(epochMs(today, LocalTime.of(23, 30)), booking.startsAtEpochMs)
+            assertEquals(epochMs(today.plusDays(1), LocalTime.of(0, 30)), booking.endsAtEpochMs)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `concurrent overnight booking race at confirm and time selection returns occupied warning instead of unavailable`() = runBlocking {
+        val db = newDb()
+        try {
+            val dao = db.dao()
+            dao.saveSettings(BotSettingsEntity(paused = false, timezone = saoPaulo.id))
+            dao.saveClient(ClientEntity("client", "Maria", "", source = null, nameConfirmed = true))
+            dao.saveClient(ClientEntity("other", "Carlos", "", source = null, nameConfirmed = true))
+            dao.saveService(ServiceEntity("night", "Corte Noturno", 60, 5000))
+            dao.saveProfessional(ProfessionalEntity("pro-1", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("pro-1", "night"))
+            dao.saveWorkingHours(WorkingHoursEntity("wed-late", "pro-1", today.dayOfWeek.value, 22 * 60 + 30, 24 * 60))
+            dao.saveWorkingHours(WorkingHoursEntity("thu-early", "pro-1", today.plusDays(1).dayOfWeek.value, 0, 30))
+
+            val evening = epochMs(today, LocalTime.of(20, 0))
+            // chat-confirm chega ao REVIEW em 23:30; chat-time fica no menu TIME vendo 1=22:30 e 2=23:30.
+            send(db, "oi", "ov-confirm", evening)
+            send(db, "1", "ov-confirm", evening)
+            send(db, "1", "ov-confirm", evening)
+            send(db, "1", "ov-confirm", evening)
+            val times1 = send(db, "1", "ov-confirm", evening)
+            assertEquals(Step.TIME, times1.session.step)
+            assertTrue(times1.reply!!.contains("1️⃣ 22:30"))
+            assertTrue(times1.reply!!.contains("2️⃣ 23:30"))
+            val review = send(db, "2", "ov-confirm", evening)
+            assertEquals(Step.REVIEW, review.session.step)
+            assertTrue(review.reply!!.contains("*Hora:* 23:30"))
+
+            send(db, "oi", "ov-time", evening)
+            send(db, "1", "ov-time", evening)
+            send(db, "1", "ov-time", evening)
+            send(db, "1", "ov-time", evening)
+            val times2 = send(db, "1", "ov-time", evening)
+            assertEquals(Step.TIME, times2.session.step)
+            assertTrue(times2.reply!!.contains("2️⃣ 23:30"))
+
+            // Corrida: outro cliente reserva 23:30-00:30 antes da confirmação e antes da seleção em ov-time.
+            assertTrue(
+                BookingStore(db).reserve(
+                    AppointmentEntity(
+                        id = "race-win",
+                        clientId = "other",
+                        professionalId = "pro-1",
+                        serviceId = "night",
+                        startsAtEpochMs = epochMs(today, LocalTime.of(23, 30)),
+                        endsAtEpochMs = epochMs(today.plusDays(1), LocalTime.of(0, 30)),
+                        status = "CONFIRMED",
+                    ),
+                ),
+            )
+
+            val confirmRace = send(db, "1", "ov-confirm", evening)
+            assertEquals(Step.TIME, confirmRace.session.step)
+            assertTrue("Deve reportar ocupado no confirm:\n${confirmRace.reply}", confirmRace.reply!!.contains("Esse horário acabou de ser ocupado."))
+            assertFalse("Não pode reportar indisponível:\n${confirmRace.reply}", confirmRace.reply!!.contains("Esse horário não está mais disponível."))
+            assertTrue("22:30 deve continuar livre:\n${confirmRace.reply}", confirmRace.reply!!.contains("1️⃣ 22:30"))
+            assertFalse(confirmRace.reply!!.contains("23:30"))
+
+            val timeRace = send(db, "2", "ov-time", evening)
+            assertEquals(Step.TIME, timeRace.session.step)
+            assertTrue("Deve reportar ocupado na seleção:\n${timeRace.reply}", timeRace.reply!!.contains("Esse horário acabou de ser ocupado. Escolha outro:"))
+            assertFalse("Não pode reportar indisponível:\n${timeRace.reply}", timeRace.reply!!.contains("Esse horário não está mais disponível."))
+            assertTrue(timeRace.reply!!.contains("1️⃣ 22:30"))
+        } finally {
+            db.close()
+        }
+    }
 }

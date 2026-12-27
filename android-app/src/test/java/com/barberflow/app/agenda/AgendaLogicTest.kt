@@ -1637,4 +1637,370 @@ class AgendaLogicTest {
         assertEquals(1, items.getValue("a-neg").durationMinutes)
         assertEquals(45, items.getValue("a-ok").durationMinutes)
     }
+
+    @Test
+    fun `freeGaps and buildDayTimeline support continuous overnight shifts`() {
+        val thursday = wednesday.plusDays(1)
+        val sixtyMin = 60 * 60_000L
+        val fortyFiveMin = 45 * 60_000L
+        val nowMs = epochMs(wednesday, LocalTime.of(20, 0))
+
+        // 23:30-24:00 + 00:00-00:30 com serviço de 60 min -> lacuna única 23:30-00:30.
+        val splitHour = listOf(
+            hours("wed-late", dayOfWeek = wednesday.dayOfWeek.value, startHour = 23, startMinute = 30, endHour = 24),
+            hours("thu-early", dayOfWeek = thursday.dayOfWeek.value, startHour = 0, endHour = 0, endMinute = 30),
+        )
+        assertEquals(
+            listOf(FreeSlotRange(LocalTime.of(23, 30), LocalTime.of(0, 30), endsAtNextDayMidnight = false)),
+            freeGaps(wednesday, rafael.id, zone, nowMs, splitHour, emptyList(), emptyList(), sixtyMin),
+        )
+        for (permitirEncaixe in listOf(true, false)) {
+            val rows = buildDayTimeline(
+                dayAppointments = emptyList(),
+                date = wednesday,
+                focusedProfessionalId = rafael.id,
+                activeServiceDurationsMs = listOf(sixtyMin),
+                nowEpochMs = nowMs,
+                zone = zone,
+                workingHours = splitHour,
+                blocks = emptyList(),
+                allAppointments = emptyList(),
+                permitirEncaixe = permitirEncaixe,
+            ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
+            assertEquals(
+                listOf(
+                    AgendaTimelineRow.FreeSlot(
+                        date = wednesday,
+                        time = LocalTime.of(23, 30),
+                        endTime = LocalTime.of(0, 30),
+                        professionalId = rafael.id,
+                        bookingTime = LocalTime.of(23, 30),
+                        endsAtNextDayMidnight = false,
+                    ),
+                ),
+                rows,
+            )
+            assertEquals("00:30", formatEndTimeLabel(rows.single().endTime, rows.single().endsAtNextDayMidnight))
+        }
+
+        // 22:00-24:00 + 00:00-02:00 com 22:00-23:30 ocupado (45 min) -> FreeSlot(D, 23:30, 02:00).
+        val nightShift = listOf(
+            hours("wed-night", dayOfWeek = wednesday.dayOfWeek.value, startHour = 22, endHour = 24),
+            hours("thu-night", dayOfWeek = thursday.dayOfWeek.value, startHour = 0, endHour = 2),
+        )
+        val busyNight = appointment("a-2200", date = wednesday, start = LocalTime.of(22, 0), durationMinutes = 90L)
+        val dayItems = filterAgendaAppointments(
+            appointments = listOf(busyNight),
+            clients = listOf(joao),
+            professionals = listOf(rafael),
+            services = listOf(cut),
+            selectedDate = wednesday,
+            mode = AgendaViewMode.DAY,
+            zone = zone,
+            nowEpochMs = nowMs,
+        )
+        val nightTimeline = buildDayTimeline(
+            dayAppointments = dayItems,
+            date = wednesday,
+            focusedProfessionalId = rafael.id,
+            activeServiceDurationsMs = listOf(fortyFiveMin),
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = nightShift,
+            blocks = emptyList(),
+            allAppointments = listOf(busyNight),
+        )
+        val nightFree = nightTimeline.filterIsInstance<AgendaTimelineRow.FreeSlot>()
+        assertEquals(
+            listOf(
+                AgendaTimelineRow.FreeSlot(
+                    date = wednesday,
+                    time = LocalTime.of(23, 30),
+                    endTime = LocalTime.of(2, 0),
+                    professionalId = rafael.id,
+                    bookingTime = LocalTime.of(23, 30),
+                    endsAtNextDayMidnight = false,
+                ),
+            ),
+            nightFree,
+        )
+        assertEquals(epochMs(wednesday, LocalTime.of(23, 30)), nightFree.single().sortEpochMs)
+        assertEquals("02:00", formatEndTimeLabel(nightFree.single().endTime, nightFree.single().endsAtNextDayMidnight))
+
+        // Lacuna após meia-noite (23:30-24:00 + 00:15-01:00) não funde.
+        val gappedShift = listOf(
+            hours("wed-late", dayOfWeek = wednesday.dayOfWeek.value, startHour = 23, startMinute = 30, endHour = 24),
+            hours("thu-gap", dayOfWeek = thursday.dayOfWeek.value, startHour = 0, startMinute = 15, endHour = 1),
+        )
+        assertTrue(freeGaps(wednesday, rafael.id, zone, nowMs, gappedShift, emptyList(), emptyList(), sixtyMin).isEmpty())
+
+        // Expediente de outro profissional em D+1 não estende o dia de Rafael.
+        val otherProNextDay = listOf(
+            hours("wed-rafael", dayOfWeek = wednesday.dayOfWeek.value, startHour = 23, startMinute = 30, endHour = 24),
+            hours("thu-bruno", dayOfWeek = thursday.dayOfWeek.value, startHour = 0, endHour = 0, endMinute = 30, professionalId = bruno.id),
+        )
+        assertTrue(
+            buildDayTimeline(
+                dayAppointments = emptyList(),
+                date = wednesday,
+                focusedProfessionalId = rafael.id,
+                activeServiceDurationsMs = listOf(sixtyMin),
+                nowEpochMs = nowMs,
+                zone = zone,
+                workingHours = otherProNextDay,
+                blocks = emptyList(),
+                allAppointments = emptyList(),
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun `overnight gaps keep D+1 booked outside timeline while blocking midnight tail and never emitting D+1 starts`() {
+        val thursday = wednesday.plusDays(1)
+        val fortyFiveMin = 45 * 60_000L
+        val sixtyMin = 60 * 60_000L
+        val nowMs = epochMs(wednesday, LocalTime.of(20, 0))
+        val nightShift = listOf(
+            hours("wed-night", dayOfWeek = wednesday.dayOfWeek.value, startHour = 22, endHour = 24),
+            hours("thu-night", dayOfWeek = thursday.dayOfWeek.value, startHour = 0, endHour = 2),
+        )
+
+        // Agendamento CONFIRMED em D+1 00:00-00:30 fica fora de Booked de D, mas fecha a lacuna em 24:00 sem cauda em D+1.
+        val dPlusOneConfirmed = appointment("a-thu-0000", date = thursday, start = LocalTime.of(0, 0), durationMinutes = 30L)
+        val dayItems = filterAgendaAppointments(
+            appointments = listOf(dPlusOneConfirmed),
+            clients = listOf(joao),
+            professionals = listOf(rafael),
+            services = listOf(cut),
+            selectedDate = wednesday,
+            mode = AgendaViewMode.DAY,
+            zone = zone,
+            nowEpochMs = nowMs,
+        )
+        assertTrue(dayItems.isEmpty())
+        assertEquals(
+            listOf(FreeSlotRange(LocalTime.of(22, 0), LocalTime.MIDNIGHT, endsAtNextDayMidnight = true)),
+            freeGaps(wednesday, rafael.id, zone, nowMs, nightShift, emptyList(), listOf(dPlusOneConfirmed), fortyFiveMin),
+        )
+        val timeline = buildDayTimeline(
+            dayAppointments = dayItems,
+            date = wednesday,
+            focusedProfessionalId = rafael.id,
+            activeServiceDurationsMs = listOf(fortyFiveMin),
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = nightShift,
+            blocks = emptyList(),
+            allAppointments = listOf(dPlusOneConfirmed),
+        )
+        assertEquals(
+            listOf(
+                AgendaTimelineRow.FreeSlot(
+                    date = wednesday,
+                    time = LocalTime.of(22, 0),
+                    endTime = LocalTime.MIDNIGHT,
+                    professionalId = rafael.id,
+                    bookingTime = LocalTime.of(22, 0),
+                    endsAtNextDayMidnight = true,
+                ),
+            ),
+            timeline,
+        )
+        val slot = timeline.single() as AgendaTimelineRow.FreeSlot
+        assertEquals("24:00", formatEndTimeLabel(slot.endTime, slot.endsAtNextDayMidnight))
+
+        // CANCELLED em D+1 não bloqueia; bloqueio em D+1 00:00-00:30 fecha em 24:00 sem cauda.
+        val dPlusOneCancelled = appointment("a-thu-cancel", date = thursday, start = LocalTime.of(0, 0), durationMinutes = 30L, status = "CANCELLED")
+        assertEquals(
+            listOf(FreeSlotRange(LocalTime.of(22, 0), LocalTime.of(2, 0), endsAtNextDayMidnight = false)),
+            freeGaps(wednesday, rafael.id, zone, nowMs, nightShift, emptyList(), listOf(dPlusOneCancelled), fortyFiveMin),
+        )
+        val dPlusOneHeadBlock = TimeBlockEntity(
+            id = "blk-thu-0000",
+            professionalId = rafael.id,
+            startsAtEpochMs = epochMs(thursday, LocalTime.of(0, 0)),
+            endsAtEpochMs = epochMs(thursday, LocalTime.of(0, 30)),
+            reason = "Manutenção",
+        )
+        assertEquals(
+            listOf(FreeSlotRange(LocalTime.of(22, 0), LocalTime.MIDNIGHT, endsAtNextDayMidnight = true)),
+            freeGaps(wednesday, rafael.id, zone, nowMs, nightShift, listOf(dPlusOneHeadBlock), emptyList(), fortyFiveMin),
+        )
+
+        // Bloqueio em D+1 00:15-00:45 corta em 00:15 sem emitir cauda 00:45-02:00.
+        val dPlusOneMidBlock = TimeBlockEntity(
+            id = "blk-thu-0015",
+            professionalId = rafael.id,
+            startsAtEpochMs = epochMs(thursday, LocalTime.of(0, 15)),
+            endsAtEpochMs = epochMs(thursday, LocalTime.of(0, 45)),
+            reason = "Pausa",
+        )
+        assertEquals(
+            listOf(FreeSlotRange(LocalTime.of(22, 0), LocalTime.of(0, 15), endsAtNextDayMidnight = false)),
+            freeGaps(wednesday, rafael.id, zone, nowMs, nightShift, listOf(dPlusOneMidBlock), emptyList(), fortyFiveMin),
+        )
+
+        // now em D+1 00:15 ou agendamento cruzando até D+1 00:30 / 00:00 não emite lacuna começando em D+1.
+        val nowInNextDay = epochMs(thursday, LocalTime.of(0, 15))
+        assertTrue(freeGaps(wednesday, rafael.id, zone, nowInNextDay, nightShift, emptyList(), emptyList(), fortyFiveMin).isEmpty())
+        assertTrue(
+            buildDayTimeline(
+                dayAppointments = emptyList(),
+                date = wednesday,
+                focusedProfessionalId = rafael.id,
+                activeServiceDurationsMs = listOf(fortyFiveMin),
+                nowEpochMs = nowInNextDay,
+                zone = zone,
+                workingHours = nightShift,
+                blocks = emptyList(),
+                allAppointments = emptyList(),
+            ).isEmpty(),
+        )
+        val crossTo0030 = appointment("a-cross-0030", date = wednesday, start = LocalTime.of(22, 0), durationMinutes = 150L)
+        assertTrue(freeGaps(wednesday, rafael.id, zone, nowMs, nightShift, emptyList(), listOf(crossTo0030), fortyFiveMin).isEmpty())
+        assertTrue(
+            buildDayTimeline(
+                dayAppointments = emptyList(),
+                date = wednesday,
+                focusedProfessionalId = rafael.id,
+                activeServiceDurationsMs = listOf(fortyFiveMin),
+                nowEpochMs = nowMs,
+                zone = zone,
+                workingHours = nightShift,
+                blocks = emptyList(),
+                allAppointments = listOf(crossTo0030),
+            ).isEmpty(),
+        )
+        val endsAtMidnight = appointment("a-end-0000", date = wednesday, start = LocalTime.of(23, 0), durationMinutes = 60L)
+        assertEquals(
+            listOf(FreeSlotRange(LocalTime.of(22, 0), LocalTime.of(23, 0), endsAtNextDayMidnight = false)),
+            freeGaps(wednesday, rafael.id, zone, nowMs, nightShift, emptyList(), listOf(endsAtMidnight), fortyFiveMin),
+        )
+
+        // Com permitirEncaixe = false e serviço de 60 min, D+1 00:00-00:30 ocupado remove a sobra de 30 min em D.
+        val splitHour = listOf(
+            hours("wed-late", dayOfWeek = wednesday.dayOfWeek.value, startHour = 23, startMinute = 30, endHour = 24),
+            hours("thu-early", dayOfWeek = thursday.dayOfWeek.value, startHour = 0, endHour = 0, endMinute = 30),
+        )
+        assertTrue(
+            buildDayTimeline(
+                dayAppointments = emptyList(),
+                date = wednesday,
+                focusedProfessionalId = rafael.id,
+                activeServiceDurationsMs = listOf(sixtyMin),
+                nowEpochMs = nowMs,
+                zone = zone,
+                workingHours = splitHour,
+                blocks = emptyList(),
+                allAppointments = listOf(dPlusOneConfirmed),
+                permitirEncaixe = false,
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun `24x7 overnight timeline never formats gap end as 00_00 and preserves 02_00 when D+1 ends early`() {
+        val thursday = wednesday.plusDays(1)
+        val sixtyMin = 60 * 60_000L
+        val fiftyMin = 50 * 60_000L
+        val nowMs = epochMs(wednesday, LocalTime.of(8, 0))
+        val hours24x7 = (1..7).map { dow ->
+            hours("h-$dow", dayOfWeek = dow, startHour = 0, endHour = 24)
+        }
+
+        // 24/7: D+1 termina em D+2 00:00 -> exibe "24:00" (nunca "00:00").
+        val gaps24x7 = freeGaps(wednesday, rafael.id, zone, nowMs, hours24x7, emptyList(), emptyList(), sixtyMin)
+        assertEquals(
+            listOf(FreeSlotRange(LocalTime.of(8, 1), LocalTime.MIDNIGHT, endsAtNextDayMidnight = true)),
+            gaps24x7,
+        )
+        assertEquals("24:00", formatEndTimeLabel(gaps24x7.single().end, gaps24x7.single().endsAtNextDayMidnight))
+
+        val timeline24x7 = buildDayTimeline(
+            dayAppointments = emptyList(),
+            date = wednesday,
+            focusedProfessionalId = rafael.id,
+            activeServiceDurationsMs = listOf(sixtyMin),
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = hours24x7,
+            blocks = emptyList(),
+            allAppointments = emptyList(),
+        ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
+        assertEquals(
+            listOf(
+                AgendaTimelineRow.FreeSlot(
+                    date = wednesday,
+                    time = LocalTime.of(8, 1),
+                    endTime = LocalTime.MIDNIGHT,
+                    professionalId = rafael.id,
+                    bookingTime = LocalTime.of(9, 0),
+                    endsAtNextDayMidnight = true,
+                ),
+            ),
+            timeline24x7,
+        )
+        assertEquals("24:00", formatEndTimeLabel(timeline24x7.single().endTime, timeline24x7.single().endsAtNextDayMidnight))
+
+        // 24/7 com D 00:00-23:20 ocupado e permitirEncaixe = false (50 min):
+        // grade 23:20 cruza meia-noite até 00:10 e ainda aparece com rótulo "24:00".
+        val dayAlmostFull = appointment("a-almost-full", date = wednesday, start = LocalTime.of(0, 0), durationMinutes = 1400L)
+        val late24x7 = buildDayTimeline(
+            dayAppointments = emptyList(),
+            date = wednesday,
+            focusedProfessionalId = rafael.id,
+            activeServiceDurationsMs = listOf(fiftyMin),
+            nowEpochMs = epochMs(wednesday, LocalTime.of(0, 0)),
+            zone = zone,
+            workingHours = hours24x7,
+            blocks = emptyList(),
+            allAppointments = listOf(dayAlmostFull),
+            permitirEncaixe = false,
+        ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
+        assertEquals(
+            listOf(
+                AgendaTimelineRow.FreeSlot(
+                    date = wednesday,
+                    time = LocalTime.of(23, 20),
+                    endTime = LocalTime.MIDNIGHT,
+                    professionalId = rafael.id,
+                    bookingTime = LocalTime.of(23, 20),
+                    endsAtNextDayMidnight = true,
+                ),
+            ),
+            late24x7,
+        )
+        assertEquals("24:00", formatEndTimeLabel(late24x7.single().endTime, late24x7.single().endsAtNextDayMidnight))
+
+        // D 00:00-24:00 + D+1 00:00-02:00 preserva "02:00".
+        val endsAt0200 = listOf(
+            hours("wed-full", dayOfWeek = wednesday.dayOfWeek.value, startHour = 0, endHour = 24),
+            hours("thu-early", dayOfWeek = thursday.dayOfWeek.value, startHour = 0, endHour = 2),
+        )
+        val gap0200 = freeGaps(wednesday, rafael.id, zone, nowMs, endsAt0200, emptyList(), emptyList(), sixtyMin).single()
+        assertEquals(LocalTime.of(2, 0), gap0200.end)
+        assertFalse(gap0200.endsAtNextDayMidnight)
+        assertEquals("02:00", formatEndTimeLabel(gap0200.end, gap0200.endsAtNextDayMidnight))
+
+        // 24/7 com bloqueio em D+1 00:30-01:00 preserva "00:30".
+        val blk0030 = TimeBlockEntity(
+            id = "blk-0030",
+            professionalId = rafael.id,
+            startsAtEpochMs = epochMs(thursday, LocalTime.of(0, 30)),
+            endsAtEpochMs = epochMs(thursday, LocalTime.of(1, 0)),
+            reason = "Limpeza",
+        )
+        val gap0030 = freeGaps(wednesday, rafael.id, zone, nowMs, hours24x7, listOf(blk0030), emptyList(), sixtyMin).single()
+        assertEquals(LocalTime.of(0, 30), gap0030.end)
+        assertFalse(gap0030.endsAtNextDayMidnight)
+        assertEquals("00:30", formatEndTimeLabel(gap0030.end, gap0030.endsAtNextDayMidnight))
+
+        // DST em D+2 (America/Havana 2026-03-06 -> 07 -> 08): 24/7 também exibe "24:00".
+        val havana = ZoneId.of("America/Havana")
+        val havDay = LocalDate.of(2026, 3, 6)
+        val havGap = freeGaps(havDay, rafael.id, havana, epochMs(havDay, LocalTime.of(8, 0), havana), hours24x7, emptyList(), emptyList(), sixtyMin).single()
+        assertEquals(LocalTime.MIDNIGHT, havGap.end)
+        assertTrue(havGap.endsAtNextDayMidnight)
+        assertEquals("24:00", formatEndTimeLabel(havGap.end, havGap.endsAtNextDayMidnight))
+    }
 }

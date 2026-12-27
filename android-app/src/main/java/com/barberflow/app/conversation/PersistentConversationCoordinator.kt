@@ -2346,9 +2346,10 @@ class PersistentConversationCoordinator(
         val professionals = candidateProfessionalIds(session.professional.orEmpty(), session.service, enforceServiceLink)
         if (professionals.isEmpty()) return SlotSnapshot(emptyList(), null)
         val professionalSet = professionals.toSet()
+        val endDate = lastDate.plusDays(1)
         val daysOfWeek = buildSet {
             var current = firstDate
-            while (!current.isAfter(lastDate) && size < 7) {
+            while (!current.isAfter(endDate) && size < 7) {
                 add(current.dayOfWeek.value)
                 current = current.plusDays(1)
             }
@@ -2406,13 +2407,23 @@ class PersistentConversationCoordinator(
         val end = start + durationMs
         val zone = businessZone() ?: return SlotAvailability.UNAVAILABLE
         val date = Instant.ofEpochMilli(start).atZone(zone).toLocalDate()
+        val nextDate = date.plusDays(1)
+        val nextDayStartEpochMs = nextDate.atStartOfDay(zone).toInstant().toEpochMilli()
+        val crossesMidnight = end > nextDayStartEpochMs
         val professionals = candidateProfessionalIds(current.professional.orEmpty(), current.service, current.mode == ConversationMode.BOOK)
         val exceptId = if (current.mode == ConversationMode.RESCHEDULE) current.targetAppointmentId else null
         var occupiedByBooking = false
         for (professionalId in professionals) {
-            // Expediente partido em faixas contíguas (09-12 + 12-18) conta como uma janela só, igual à agenda e ao BookingStore.
+            val hoursD = dao.workingHoursFor(professionalId, date.dayOfWeek.value)
+            if (hoursD.isEmpty()) continue
+            val workingHours = if (crossesMidnight) {
+                hoursD + dao.workingHoursFor(professionalId, nextDate.dayOfWeek.value)
+            } else {
+                hoursD
+            }
+            // Expediente partido em faixas contíguas (09-12 + 12-18) ou cruzando meia-noite conta como uma janela só, igual à agenda e ao BookingStore.
             val fitsWorkingHours = com.barberflow.app.agenda.mergedWorkingHourEpochRanges(
-                dao.workingHoursFor(professionalId, date.dayOfWeek.value), professionalId, date, zone,
+                workingHours, professionalId, date, zone,
             ).any { (from, until) -> start >= from && end <= until }
             if (!fitsWorkingHours || dao.blocked(professionalId, start, end) > 0) continue
             val conflicts = if (exceptId != null) {

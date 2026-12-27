@@ -975,4 +975,27 @@ class FreeSlotsTest {
             freeSlots(havEve, fortyFiveMin, epochMs(LocalTime.of(20, 0), havEve, havana), havana, havHours, emptyList(), emptyList(), joao),
         )
     }
+
+    @Test
+    fun `overnight shift in America Havana with skipped-only next-day window (0, 60) does not extend`() {
+        val havana = ZoneId.of("America/Havana")
+        val havEve = LocalDate.of(2026, 3, 7)
+        val havSpringForward = LocalDate.of(2026, 3, 8)
+        val havSkipHours = listOf(
+            hours("hav-late", 22, 0, 24, 0, dayOfWeek = havEve.dayOfWeek.value),
+            hours("hav-skip", 0, 0, 1, 0, dayOfWeek = havSpringForward.dayOfWeek.value),
+        )
+        val havSkipRanges = mergedWorkingHourEpochRanges(havSkipHours, joao, havEve, havana)
+        assertEquals(1, havSkipRanges.size)
+        val (skipFrom, skipUntil) = havSkipRanges.single()
+        assertEquals(epochMs(LocalTime.of(22, 0), havEve, havana), skipFrom)
+        assertEquals(havSpringForward.atStartOfDay(havana).toInstant().toEpochMilli(), skipUntil)
+        assertEquals(epochMs(LocalTime.of(1, 0), havSpringForward, havana), skipUntil)
+        assertEquals(120 * 60_000L, skipUntil - skipFrom)
+
+        val beforeNight = epochMs(LocalTime.of(20, 0), havEve, havana)
+        val expected = listOf(LocalTime.of(22, 0), LocalTime.of(22, 45))
+        assertEquals(expected, freeSlots(havEve, fortyFiveMin, beforeNight, havana, havSkipHours, emptyList(), emptyList(), joao))
+        assertEquals(expected, FreeSlotsIndex(havSkipHours, emptyList(), emptyList()).freeSlots(havEve, fortyFiveMin, beforeNight, havana, joao))
+    }
 }
