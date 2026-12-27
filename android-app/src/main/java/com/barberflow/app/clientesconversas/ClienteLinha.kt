@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.barberflow.app.ui.estiloSemPartirPalavra
+import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import com.barberflow.app.ui.theme.BarberColors
 
 /** O desenho de cada ícone de estado (significado fixo, ver `ConversaIcone`). */
@@ -260,9 +261,14 @@ private fun Avatar(linha: ClienteLinhaModelo) {
         contentAlignment = Alignment.Center,
     ) {
         if (linha.iniciais != null) {
+            val estilo = rememberAvatarInitialsStyle(
+                iniciais = linha.iniciais,
+                estiloBase = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                diametro = 40.dp,
+            )
             Text(
                 text = linha.iniciais,
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                style = estilo,
                 color = tom,
                 maxLines = 1,
                 softWrap = false,

@@ -1,11 +1,14 @@
 package com.barberflow.app.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -129,4 +132,61 @@ internal fun estiloSemPartirPalavra(
         candidato = escalaEstilo(escala)
     }
     return candidato
+}
+
+/**
+ * Ajusta [estiloBase] para iniciais dentro de um avatar circular de [diametro] sem cortar letras em fonte grande (ex.: 2.0x).
+ * Limita a ampliação suave no círculo pequeno e reduz ainda mais com medição real quando pares largos como "MW"
+ * passariam da largura útil interna (`diametro - 8.dp`) ou da altura interna (`diametro - 4.dp`).
+ */
+@Composable
+internal fun rememberAvatarInitialsStyle(
+    iniciais: String,
+    estiloBase: TextStyle,
+    diametro: Dp,
+    maxFontScale: Float = 1.2f,
+): TextStyle {
+    val densidade = LocalDensity.current
+    val medidor = rememberTextMeasurer()
+    val larguraUtilPx = with(densidade) { (diametro - 8.dp).coerceAtLeast(16.dp).roundToPx() }
+    val alturaMaxPx = with(densidade) { (diametro - 4.dp).coerceAtLeast(16.dp).roundToPx() }
+    return remember(iniciais, estiloBase, larguraUtilPx, alturaMaxPx, densidade, medidor, maxFontScale) {
+        if (iniciais.isEmpty() || !estiloBase.fontSize.isSpecified) return@remember estiloBase
+        val fatorEscala = if (densidade.fontScale > maxFontScale && maxFontScale > 0f) {
+            maxFontScale / densidade.fontScale
+        } else {
+            1f
+        }
+        fun escalar(estilo: TextStyle, fator: Float): TextStyle = estilo.copy(
+            fontSize = estilo.fontSize * fator,
+            lineHeight = if (estilo.lineHeight.isSpecified) estilo.lineHeight * fator else estilo.lineHeight,
+        )
+        var candidato = if (fatorEscala < 1f) escalar(estiloBase, fatorEscala) else estiloBase
+        var passos = 0
+        while (passos++ < 12) {
+            val medido = medidor.measure(
+                text = iniciais,
+                style = candidato,
+                softWrap = false,
+                maxLines = 1,
+                density = densidade,
+            )
+            val cabeLargura = !medido.didOverflowWidth && medido.size.width <= larguraUtilPx
+            val cabeAltura = !medido.didOverflowHeight && medido.size.height <= alturaMaxPx
+            if (cabeLargura && cabeAltura) break
+            val razaoLargura = if (medido.size.width > larguraUtilPx && medido.size.width > 0) {
+                larguraUtilPx.toFloat() / medido.size.width.toFloat()
+            } else {
+                1f
+            }
+            val razaoAltura = if (medido.size.height > alturaMaxPx && medido.size.height > 0) {
+                alturaMaxPx.toFloat() / medido.size.height.toFloat()
+            } else {
+                1f
+            }
+            val fator = (minOf(razaoLargura, razaoAltura) * 0.96f).coerceIn(0.35f, 0.96f)
+            candidato = escalar(candidato, fator)
+        }
+        candidato
+    }
 }

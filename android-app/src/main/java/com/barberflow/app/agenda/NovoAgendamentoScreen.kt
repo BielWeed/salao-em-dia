@@ -116,6 +116,7 @@ import com.barberflow.app.ui.DicaDaBusca
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.feedbackErrorMessage
 import com.barberflow.app.ui.finishDespiteRotation
+import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import com.barberflow.app.ui.updateScreenAfterSave
 import com.barberflow.app.ui.shell.Destination
 import kotlinx.coroutines.CancellationException
@@ -1510,11 +1511,18 @@ private fun SelectedClientCard(
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
             ) {
+                val initials = remember(displayName) { clientInitials(displayName) }
+                val initialsStyle = rememberAvatarInitialsStyle(
+                    iniciais = initials,
+                    estiloBase = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    diametro = 40.dp,
+                )
                 Text(
-                    text = clientInitials(displayName),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
+                    text = initials,
+                    style = initialsStyle,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.clearAndSetSemantics {},
                 )
             }
@@ -1736,11 +1744,17 @@ private fun ClientPickerRow(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
+            val initialsStyle = rememberAvatarInitialsStyle(
+                iniciais = initials,
+                estiloBase = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                diametro = 36.dp,
+            )
             Text(
                 text = initials,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
+                style = initialsStyle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
                 modifier = Modifier.clearAndSetSemantics {},
             )
         }

@@ -370,6 +370,9 @@ private fun BotaoResolver(destino: Destination, busy: Boolean, onResolver: (Dest
 private val LINHA_TEXTO = 20.sp
 private val LINHA_MOTIVO = 20.sp
 
+/** A partir daqui os dois botões vão um embaixo do outro (o mesmo critério de `ConfirmacaoPilula`). */
+private const val ESCALA_BOTOES_EMPILHADOS = 1.3f
+
 /**
  * Tela 05b. Caixa de texto de 272 dp (cartão de 312 com 20 dp de cada lado), título 20 em negrito, texto 15, botões de 48 dp
  * lado a lado; se o rótulo não cabe na metade (letra grande), os botões ficam um sobre o outro com a largura toda.
@@ -380,6 +383,7 @@ private fun ConfirmarDesligarDialogo(onConfirmar: () -> Unit, onCancelar: () -> 
     val cores = MaterialTheme.colorScheme
     val medidor = rememberTextMeasurer()
     val estiloBotao = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    val empilhaPorLetra = LocalDensity.current.fontScale >= ESCALA_BOTOES_EMPILHADOS
     BasicAlertDialog(
         onDismissRequest = onCancelar,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -408,7 +412,8 @@ private fun ConfirmarDesligarDialogo(onConfirmar: () -> Unit, onCancelar: () -> 
                     val maiorRotulo = listOf(ClientesTextos.CANCELAR, ClientesTextos.DESLIGAR_CONFIRMAR).maxOf {
                         with(LocalDensity.current) { medidor.measure(it, estiloBotao).size.width.toDp() }
                     }
-                    val empilha = maiorRotulo > metade - 18.dp
+                    // 32 dp desconta o respiro horizontal (16 dp de cada lado) dentro da pílula.
+                    val empilha = empilhaPorLetra || maiorRotulo > metade - 32.dp
                     val cancelar: @Composable (Modifier) -> Unit = { m ->
                         BotaoPilula(ClientesTextos.CANCELAR, preenchido = false, onClick = onCancelar, modifier = m)
                     }
