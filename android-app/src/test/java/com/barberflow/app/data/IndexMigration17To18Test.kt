@@ -378,7 +378,10 @@ class IndexMigration17To18Test {
             writable,
             "SELECT * FROM outbox WHERE conversationId='chat-1' ORDER BY rowid DESC LIMIT 100",
         )
-        assertTrue("Plano outboxForConversation sem índice esperado: $outboxPlan", outboxPlan.contains("index_outbox_conversationId"))
+        assertTrue(
+            "Plano outboxForConversation sem índice esperado: $outboxPlan",
+            Regex("""\bindex_outbox_conversationId\b""").containsMatchIn(outboxPlan),
+        )
 
         val clientsPlan = queryPlanDetails(
             writable,
