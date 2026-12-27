@@ -311,4 +311,116 @@ class ContatosImportacaoColisao0589Test {
         assertEquals(ConversaDoNovo.LIGADA, criado.conversa)
         assertEquals(listOf(LinhaImportacao.Pulado("Ana Um", MotivoPulo.JA_E_CLIENTE)), recibo.linhas.filterIsInstance<LinhaImportacao.Pulado>())
     }
+
+    @Test
+    fun `collided pair both marked BLOQUEAR without real conversations gives marker to first and returns MUDOU for second without renewing`() = runBlocking {
+        val c1 = contato(1L, "k-dup", "Ana Silva", "(34) 99111-0001")
+        val c2 = contato(2L, "k-dup", "Bruno Souza", "(34) 99222-0002")
+        val agenda = listOf(c1, c2)
+        val escolhas = daTela(agenda, c1 to MarcaContato(TipoEscolha.BLOQUEAR), c2 to MarcaContato(TipoEscolha.BLOQUEAR))
+        fonte.leitura = LeituraContatos.Lidos(agenda, truncado = false)
+
+        val recibo = (importacao.gravar(escolhas) as ResultadoGravacao.Gravado).recibo
+
+        val id = preBlockId("k-dup")
+        val marcador = dao.messagingBinding(id)!!
+        assertEquals(1, recibo.bloqueados)
+        assertEquals(listOf(LinhaImportacao.Bloqueado("Ana Silva", jaEstava = false)), recibo.linhas.filterIsInstance<LinhaImportacao.Bloqueado>())
+        assertEquals(1, recibo.pulados)
+        assertEquals(listOf(LinhaImportacao.Pulado("Bruno Souza", MotivoPulo.MUDOU)), recibo.linhas.filterIsInstance<LinhaImportacao.Pulado>())
+        assertTrue(recibo.marcadoresRenovados.isEmpty())
+        assertTrue(isContactPreBlock(marcador))
+        assertEquals("Ana Silva", marcador.displayLabel)
+        assertEquals(agora, dao.inboundEventAt(marcadoEventKey(id)))
+    }
+
+    @Test
+    fun `collided pair both marked BLOQUEAR where second has real conversation blocks conversation without renewing marker or creating junto`() = runBlocking {
+        dao.saveMessagingBinding(conversa("wa:bruno", "Bruno Souza"))
+        val c1 = contato(1L, "k-dup", "Ana Silva", "(34) 99111-0001")
+        val c2 = contato(2L, "k-dup", "Bruno Souza", "(34) 99222-0002")
+        val agenda = listOf(c1, c2)
+        val escolhas = daTela(agenda, c1 to MarcaContato(TipoEscolha.BLOQUEAR), c2 to MarcaContato(TipoEscolha.BLOQUEAR))
+        fonte.leitura = LeituraContatos.Lidos(agenda, truncado = false)
+
+        val recibo = (importacao.gravar(escolhas) as ResultadoGravacao.Gravado).recibo
+
+        val id = preBlockId("k-dup")
+        val marcador = dao.messagingBinding(id)!!
+        assertEquals(2, recibo.bloqueados)
+        assertEquals(0, recibo.pulados)
+        assertTrue(dao.messagingBinding("wa:bruno")!!.blocked)
+        assertTrue(isContactPreBlock(marcador))
+        assertEquals("Ana Silva", marcador.displayLabel)
+        assertTrue(recibo.marcadoresRenovados.isEmpty())
+        assertEquals(agora, dao.inboundEventAt(marcadoEventKey(id)))
+        assertTrue(recibo.juntosCriados.isEmpty())
+        assertEquals(0, dao.inboundEventCount(juntoEventKey(id, "wa:bruno")))
+    }
+
+    @Test
+    fun `escolhas and completarTelefone on same LOOKUP_KEY handle 1L to 99L swap and 1L 2L collision with 2L vanished`() = runBlocking {
+        // Caso 1: mesmo contactId (1L) em escolhas e completarTelefone tolera troca 1L -> 99L.
+        dao.saveClient(ClientEntity("c-ana", "Ana Silva", "", "whatsapp", nameConfirmed = true))
+        val cAna = contato(1L, "k-troca", "Ana Silva", "(34) 99111-0001")
+        val itemAna = reconhecerContatos(listOf(cAna), clientes.allClients(), clientes.allMessagingBindings(), truncado = false).single()
+        dao.saveMessagingBinding(conversa("wa:ana", "Ana Silva", clientId = "c-ana"))
+        val escolhasTroca = ContatosEscolhas(
+            escolhas = listOf(EscolhaContato(itemAna, TipoEscolha.CLIENTE, cAna.numeros.single())),
+            completarTelefone = listOf(itemAna),
+        )
+        fonte.leitura = LeituraContatos.Lidos(listOf(cAna.copy(contactId = 99L)), truncado = false)
+
+        val recTroca = (importacao.gravar(escolhasTroca) as ResultadoGravacao.Gravado).recibo
+
+        assertEquals(1, recTroca.telefonesCompletados)
+        assertEquals(0, recTroca.clientesNovos)
+        assertEquals("(34) 99111-0001", dao.client("c-ana")!!.phone)
+        assertEquals(listOf(LinhaImportacao.Pulado("Ana Silva", MotivoPulo.JA_E_CLIENTE)), recTroca.linhas.filterIsInstance<LinhaImportacao.Pulado>())
+
+        // Caso 2: colisão 1L/2L (escolhas + completarTelefone) com 2L sumindo não completa c-bruno com o número de 1L.
+        dao.saveClient(ClientEntity("c-bruno", "Bruno Souza", "", "whatsapp", nameConfirmed = true))
+        dao.saveMessagingBinding(conversa("wa:bruno", "Bruno Souza", clientId = "c-bruno"))
+        val cCarlos = contato(1L, "k-dup", "Carlos Lima", "(34) 99222-0002")
+        val cBruno = contato(2L, "k-dup", "Bruno Souza", "(34) 99333-0003")
+        val listaDup = reconhecerContatos(listOf(cCarlos, cBruno), clientes.allClients(), clientes.allMessagingBindings(), truncado = false)
+        val itemCarlos = listaDup.first { it.contato.contactId == 1L }
+        val itemBruno = listaDup.first { it.contato.contactId == 2L }
+        assertTrue(itemBruno.reconhecimento is Reconhecimento.JaEClientePeloWhatsApp)
+        val escolhasDup = ContatosEscolhas(
+            escolhas = listOf(EscolhaContato(itemCarlos, TipoEscolha.CLIENTE, cCarlos.numeros.single())),
+            completarTelefone = listOf(itemBruno),
+        )
+        fonte.leitura = LeituraContatos.Lidos(listOf(cCarlos), truncado = false)
+
+        val recDup = (importacao.gravar(escolhasDup) as ResultadoGravacao.Gravado).recibo
+
+        assertEquals(1, recDup.clientesNovos)
+        assertEquals(0, recDup.telefonesCompletados)
+        assertEquals(0, recDup.pulados)
+        assertEquals("", dao.client("c-bruno")!!.phone)
+        assertEquals("(34) 99222-0002", clientes.allClients().first { it.name == "Carlos Lima" }.phone)
+
+        // Caso 3: colisão 1L/2L com 2L sumindo e 1L trocando para 99L retorna MUDOU e não completa c-eva.
+        dao.saveClient(ClientEntity("c-eva", "Eva Lima", "", "whatsapp", nameConfirmed = true))
+        dao.saveMessagingBinding(conversa("wa:eva", "Eva Lima", clientId = "c-eva"))
+        val cDavi = contato(1L, "k-dup-troca", "Davi Rocha", "(34) 99444-0004")
+        val cEva = contato(2L, "k-dup-troca", "Eva Lima", "(34) 99555-0005")
+        val listaDupTroca = reconhecerContatos(listOf(cDavi, cEva), clientes.allClients(), clientes.allMessagingBindings(), truncado = false)
+        val itemDavi = listaDupTroca.first { it.contato.contactId == 1L }
+        val itemEva = listaDupTroca.first { it.contato.contactId == 2L }
+        assertTrue(itemEva.reconhecimento is Reconhecimento.JaEClientePeloWhatsApp)
+        val escolhasDupTroca = ContatosEscolhas(
+            escolhas = listOf(EscolhaContato(itemDavi, TipoEscolha.CLIENTE, cDavi.numeros.single())),
+            completarTelefone = listOf(itemEva),
+        )
+        fonte.leitura = LeituraContatos.Lidos(listOf(cDavi.copy(contactId = 99L)), truncado = false)
+
+        val recDupTroca = (importacao.gravar(escolhasDupTroca) as ResultadoGravacao.Gravado).recibo
+
+        assertEquals(0, recDupTroca.clientesNovos)
+        assertEquals(0, recDupTroca.telefonesCompletados)
+        assertEquals(listOf(LinhaImportacao.Pulado("Davi Rocha", MotivoPulo.MUDOU)), recDupTroca.linhas.filterIsInstance<LinhaImportacao.Pulado>())
+        assertEquals("", dao.client("c-eva")!!.phone)
+    }
 }

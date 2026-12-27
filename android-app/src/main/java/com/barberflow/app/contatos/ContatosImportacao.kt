@@ -871,9 +871,21 @@ internal class ContatosImportacao(
             val reais = alcancadas.todas
             if (alcancadas.peloTelefone.isEmpty() && !rotuloServivel) return pular(nome, MotivoPulo.NOME_NAO_SERVE)
             if (reais.isEmpty()) {
+                // Limitação conhecida: preBlockId usa só contato.chave por compatibilidade com marcadores existentes;
+                // em colisão de LOOKUP_KEY, não renovamos nem sobrescrevemos o marcador do irmão.
                 val id = preBlockId(contato.chave)
-                if (atual.marcadorId != null || dao.messagingBinding(id) != null || marcadorDoNome(nome)) {
-                    renovarMarcadores(nome, listOfNotNull(atual.marcadorId, id))
+                val existingMarker = dao.messagingBinding(id)
+                val marcadorEhDeOutroContatoColidido = marcadorDeOutroContatoColidido(contato.chave, nome, existingMarker)
+                if (atual.marcadorId == null && !marcadorDoNome(nome) && marcadorEhDeOutroContatoColidido) {
+                    return pular(nome, MotivoPulo.MUDOU)
+                }
+                if (atual.marcadorId != null || existingMarker != null || marcadorDoNome(nome)) {
+                    val idsParaRenovar = if (marcadorEhDeOutroContatoColidido) {
+                        listOfNotNull(atual.marcadorId)
+                    } else {
+                        listOfNotNull(atual.marcadorId, id)
+                    }
+                    renovarMarcadores(nome, idsParaRenovar)
                     return pular(nome, MotivoPulo.TEM_MARCADOR)
                 }
                 gravarMarcador(id, rotulo, contato, variosNumeros = numerosDistintos(contato).size > 1)
@@ -895,17 +907,26 @@ internal class ContatosImportacao(
                 val jaBloqueadas = reais.filter { it.conversationId in jaBloqueadasNoInicio }.mapTo(HashSet()) { it.conversationId }
                 // Se o contato tem mais números distintos do que conversas alcançadas, quem escrever por um número ainda
                 // sem conversa chega como conversa nova com o nome: o marcador é que a bloqueia.
+                // Limitação conhecida: preBlockId usa só contato.chave por compatibilidade com marcadores existentes.
                 val id = preBlockId(contato.chave)
+                val existingMarker = dao.messagingBinding(id)
+                val marcadorEhDeOutroContatoColidido = marcadorDeOutroContatoColidido(contato.chave, nome, existingMarker)
                 val faltando = numerosSemConversaAlcancada(contato, reais)
                 val faltaOutroNumero = rotuloServivel && faltando > 0 &&
-                    atual.marcadorId == null && dao.messagingBinding(id) == null && !marcadorDoNome(nome)
+                    atual.marcadorId == null && existingMarker == null && !marcadorDoNome(nome)
                 if (faltaOutroNumero) {
                     gravarMarcador(id, rotulo, contato, variosNumeros = faltando > 1)
                 } else if (rotuloServivel) {
-                    renovarMarcadores(nome, listOfNotNull(atual.marcadorId, id))
+                    val idsParaRenovar = if (marcadorEhDeOutroContatoColidido) {
+                        listOfNotNull(atual.marcadorId)
+                    } else {
+                        listOfNotNull(atual.marcadorId, id)
+                    }
+                    renovarMarcadores(nome, idsParaRenovar)
                 }
                 // O marcador deste contato e as conversas dele são a mesma pessoa: desbloquear à mão solta os dois.
-                if (dao.messagingBinding(id)?.let { isContactPreBlock(it) } == true) {
+                val marcadorParaJunto = if (faltaOutroNumero) dao.messagingBinding(id) else existingMarker
+                if (!marcadorEhDeOutroContatoColidido && marcadorParaJunto?.let { isContactPreBlock(it) } == true) {
                     for (conversa in conversasParaJunto(contato, id, alcancadas)) {
                         if (dao.insertEvent(InboundEventEntity(juntoEventKey(id, conversa.conversationId), agoraMs)) != -1L) {
                             juntosCriados += JuntoGravado(id, conversa.conversationId, agoraMs)
@@ -921,6 +942,16 @@ internal class ContatosImportacao(
                 nomesBloqueados += chaveDoNome
             }
         }
+
+        private fun marcadorDeOutroContatoColidido(
+            chave: String,
+            nome: String,
+            existingMarker: MessagingBindingEntity?,
+        ): Boolean =
+            porChave[chave].orEmpty().size > 1 &&
+                existingMarker != null &&
+                isContactPreBlock(existingMarker) &&
+                contactNameKey(existingMarker.displayLabel) !in chavesDoMarcador(nome)
 
         private suspend fun gravarMarcador(id: String, rotulo: String, contato: ContatoCelular, variosNumeros: Boolean) {
             dao.saveMessagingBinding(
@@ -1106,6 +1137,7 @@ internal class ContatosImportacao(
                 val keyDoBloqueado = contactNameKey(bloqueado.nome)
                 val outros = comConversaAberta
                     .filter { outro ->
+                        // Limitação conhecida: compara só chave (LOOKUP_KEY) por compatibilidade com o aviso existente.
                         outro.chave != bloqueado.chave &&
                             contactNameKey(outro.nome) != keyDoBloqueado &&
                             outro.numeros.any { vistosDoBloqueado.contem(it) }
