@@ -271,7 +271,10 @@ class BlindWindowClockAndAlerts0588Test {
         flushNotice()
         assertNotNull(blindNotice())
         assertFalse(prefs.getBoolean("post_pending", true))
-        assertEquals(200, JSONArray(prefs.getString("entries", "[]")).length())
+        val rawEntries = requireNotNull(prefs.getString("entries", null))
+        assertTrue("entries gravados devem estar cifrados", rawEntries.startsWith(BlindWindowNotice.ENCRYPTED_PREFIX))
+        assertFalse("nomes não podem aparecer em texto claro", rawEntries.contains("Cliente "))
+        assertEquals(200, notice.readEntries().size)
 
         // Relógio recua para baseClock: os 200 nomes reais não podem ficar presos por dias/anos no XML.
         assertFalse(BlindWindowNotice(context, now = { baseClock }).retryPending())

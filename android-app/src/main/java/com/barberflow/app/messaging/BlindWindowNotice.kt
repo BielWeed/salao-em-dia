@@ -30,12 +30,18 @@ import org.json.JSONObject
  * - Toque abre o WhatsApp Business (`com.whatsapp.w4b`), com fallback para abrir o próprio app ([MainActivity]).
  * - Nunca lança: sem permissão, com canal bloqueado ou erro do sistema, não posta e segue.
  */
-internal class BlindWindowNotice(
+internal class BlindWindowNotice internal constructor(
     context: Context,
     private val now: () -> Long = System::currentTimeMillis,
+    private val secretBox: SecretBox,
     /** Costura de teste: troca a entrega ao sistema (para simular `SecurityException` ou capturar postagens). */
     private val notifier: ((Int, Notification) -> Unit)? = null,
 ) {
+    constructor(
+        context: Context,
+        now: () -> Long = System::currentTimeMillis,
+        notifier: ((Int, Notification) -> Unit)? = null,
+    ) : this(context, now, DEFAULT_SECRET_BOX, notifier)
     private val context: Context = context.applicationContext ?: context
     private val preferences = this.context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
 
@@ -306,11 +312,22 @@ internal class BlindWindowNotice(
         )
     }
 
-    private fun readEntries(): List<Pair<String, String>> {
+    internal fun readEntries(): List<Pair<String, String>> {
         val raw = preferences.getString(KEY_ENTRIES, null) ?: return emptyList()
         if (raw.isBlank()) return emptyList()
+        val jsonText = if (raw.startsWith(ENCRYPTED_PREFIX)) {
+            try {
+                secretBox.decrypt(raw)
+            } catch (error: Exception) {
+                Log.w(TAG, "não consegui decifrar aviso de clientes sem resposta: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
+                return emptyList()
+            }
+        } else {
+            // Legado em texto claro: leitura transparente para migração; a próxima escrita regrava cifrado.
+            raw
+        }
         return try {
-            val array = JSONArray(raw)
+            val array = JSONArray(jsonText)
             buildList(array.length()) {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: continue
@@ -319,7 +336,8 @@ internal class BlindWindowNotice(
                     if (id.isNotEmpty()) add(id to name)
                 }
             }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w(TAG, "não consegui ler aviso de clientes sem resposta: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
             emptyList()
         }
     }
@@ -364,9 +382,14 @@ internal class BlindWindowNotice(
         for ((id, name) in entries) {
             array.put(JSONObject().put("id", id).put("name", name))
         }
+        val encrypted = secretBox.encrypt(array.toString())
+        if (encrypted == null) {
+            Log.w(TAG, "aviso de clientes sem resposta não gravado: falha ao cifrar")
+            return false
+        }
         return preferences.edit()
             .putLong(KEY_WINDOW_FROM, windowFrom)
-            .putString(KEY_ENTRIES, array.toString())
+            .putString(KEY_ENTRIES, encrypted)
             .putBoolean(KEY_POST_PENDING, true)
             .putLong(KEY_PENDING_RECORDED_AT, now())
             .remove(KEY_POSTED_AT)
@@ -375,6 +398,15 @@ internal class BlindWindowNotice(
 
     companion object {
         private const val TAG = "BlindWindowNotice"
+        internal const val ENCRYPTED_PREFIX = MessagingSettings.DISMISSED_ENCRYPTED_PREFIX
+        private val DEFAULT_SECRET_BOX = AndroidKeyStoreSecretBox(
+            keyAlias = "salao_blind_window_notice_v1",
+            aad = "blind_window_notice_entries",
+            tag = TAG,
+            encryptFailureMessage = "não consegui cifrar aviso de clientes sem resposta",
+            keyStoreUnavailableMessage = "AndroidKeyStore indisponível ao cifrar aviso de clientes sem resposta",
+            prefix = ENCRYPTED_PREFIX,
+        )
         private val LOCK = Any()
         private var scheduledHandler: Handler? = null
         private var scheduledPost: Runnable? = null

@@ -36,29 +36,16 @@ internal interface SecretBox {
     fun decrypt(ciphertext: String): String
 }
 
-private object AndroidKeyStoreSecretBox : SecretBox {
-    private const val TAG = "MessagingSettings"
-    private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-    private const val KEY_ALIAS = "salao_dismissed_confirmations_v1"
-    private const val TRANSFORMATION = "AES/GCM/NoPadding"
-    private const val GCM_TAG_BITS = 128
-    private const val GCM_TAG_BYTES = 16
-    private const val GCM_IV_BYTES = 12
-    private val AAD_BYTES = "op_dismissed_confirmations".toByteArray(Charsets.UTF_8)
-    private val keyLock = Any()
-    private val secureRandom = SecureRandom()
+internal class AndroidKeyStoreSecretBox(
+    private val keyAlias: String,
+    aad: String,
+    private val tag: String,
+    private val encryptFailureMessage: String,
+    private val keyStoreUnavailableMessage: String,
+    private val prefix: String = MessagingSettings.DISMISSED_ENCRYPTED_PREFIX,
+) : SecretBox {
+    private val aadBytes = aad.toByteArray(Charsets.UTF_8)
     @Volatile private var testOnlyEphemeralKey: SecretKey? = null
-
-    // Robolectric 4.14 não inclui provedor AndroidKeyStore (chegou no 4.19); em testes JVM usa chave AES-256-GCM
-    // efêmera em memória (nunca texto claro em disco). Em APK de produção a classe RuntimeEnvironment não existe.
-    private val isRobolectricTestRuntime: Boolean by lazy {
-        Build.FINGERPRINT == "robolectric" && try {
-            Class.forName("org.robolectric.RuntimeEnvironment")
-            true
-        } catch (_: Throwable) {
-            false
-        }
-    }
 
     override fun encrypt(plaintext: String): String? {
         return try {
@@ -70,21 +57,21 @@ private object AndroidKeyStoreSecretBox : SecretBox {
             } else {
                 cipher.init(Cipher.ENCRYPT_MODE, key)
             }
-            cipher.updateAAD(AAD_BYTES)
+            cipher.updateAAD(aadBytes)
             val iv = cipher.iv
             check(iv != null && iv.size == GCM_IV_BYTES)
             val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
             val encoder = Base64.getEncoder()
-            "${MessagingSettings.DISMISSED_ENCRYPTED_PREFIX}${encoder.encodeToString(iv)}:${encoder.encodeToString(encrypted)}"
+            "${prefix}${encoder.encodeToString(iv)}:${encoder.encodeToString(encrypted)}"
         } catch (error: Exception) {
-            Log.w(TAG, "não consegui cifrar avisos de confirmação: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
+            Log.w(tag, "$encryptFailureMessage: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
             null
         }
     }
 
     override fun decrypt(ciphertext: String): String {
-        require(ciphertext.startsWith(MessagingSettings.DISMISSED_ENCRYPTED_PREFIX)) { "Prefixo inválido." }
-        val body = ciphertext.removePrefix(MessagingSettings.DISMISSED_ENCRYPTED_PREFIX)
+        require(ciphertext.startsWith(prefix)) { "Prefixo inválido." }
+        val body = ciphertext.removePrefix(prefix)
         val separator = body.indexOf(':')
         require(separator > 0 && separator < body.lastIndex && body.indexOf(':', separator + 1) == -1) {
             "Formato inválido."
@@ -97,7 +84,7 @@ private object AndroidKeyStoreSecretBox : SecretBox {
         val key = resolveKeyForDecrypt() ?: throw IllegalStateException("Chave indisponível.")
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-        cipher.updateAAD(AAD_BYTES)
+        cipher.updateAAD(aadBytes)
         return String(cipher.doFinal(encrypted), Charsets.UTF_8)
     }
 
@@ -108,7 +95,7 @@ private object AndroidKeyStoreSecretBox : SecretBox {
             if (isRobolectricTestRuntime) {
                 getOrCreateTestOnlyKey() to true
             } else {
-                Log.w(TAG, "AndroidKeyStore indisponível ao cifrar avisos: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
+                Log.w(tag, "$keyStoreUnavailableMessage: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
                 null
             }
         }
@@ -117,7 +104,7 @@ private object AndroidKeyStoreSecretBox : SecretBox {
     private fun resolveKeyForDecrypt(): SecretKey? = synchronized(keyLock) {
         try {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+            keyStore.getKey(keyAlias, null) as? SecretKey
         } catch (error: Exception) {
             if (isRobolectricTestRuntime) {
                 testOnlyEphemeralKey
@@ -129,12 +116,12 @@ private object AndroidKeyStoreSecretBox : SecretBox {
 
     private fun getOrCreateKeyStoreKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+        val existing = keyStore.getKey(keyAlias, null) as? SecretKey
         if (existing != null) return existing
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         generator.init(
             KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
+                keyAlias,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
             )
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -150,6 +137,27 @@ private object AndroidKeyStoreSecretBox : SecretBox {
         testOnlyEphemeralKey?.let { return it }
         return KeyGenerator.getInstance("AES").apply { init(256, secureRandom) }.generateKey()
             .also { testOnlyEphemeralKey = it }
+    }
+
+    companion object {
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_TAG_BITS = 128
+        private const val GCM_TAG_BYTES = 16
+        private const val GCM_IV_BYTES = 12
+        private val keyLock = Any()
+        private val secureRandom = SecureRandom()
+
+        // Robolectric 4.14 não inclui provedor AndroidKeyStore (chegou no 4.19); em testes JVM usa chave AES-256-GCM
+        // efêmera em memória (nunca texto claro em disco). Em APK de produção a classe RuntimeEnvironment não existe.
+        private val isRobolectricTestRuntime: Boolean by lazy {
+            Build.FINGERPRINT == "robolectric" && try {
+                Class.forName("org.robolectric.RuntimeEnvironment")
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
     }
 }
 
@@ -181,7 +189,7 @@ class MessagingSettings internal constructor(
     constructor(
         context: Context,
         now: () -> Long = System::currentTimeMillis,
-    ) : this(context, now, AndroidKeyStoreSecretBox)
+    ) : this(context, now, DEFAULT_SECRET_BOX)
     private val appContext = context.applicationContext
     private val preferences = appContext.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
     var paused: Boolean
@@ -1020,6 +1028,13 @@ class MessagingSettings internal constructor(
         private const val TAG = "MessagingSettings"
         private const val KEY_DISMISSED_CONFIRMATIONS = "op_dismissed_confirmations"
         internal const val DISMISSED_ENCRYPTED_PREFIX = "enc1:"
+        private val DEFAULT_SECRET_BOX = AndroidKeyStoreSecretBox(
+            keyAlias = "salao_dismissed_confirmations_v1",
+            aad = "op_dismissed_confirmations",
+            tag = TAG,
+            encryptFailureMessage = "não consegui cifrar avisos de confirmação",
+            keyStoreUnavailableMessage = "AndroidKeyStore indisponível ao cifrar avisos",
+        )
         private const val KEY_WARNED_CONFIRMATION_OUTBOX_IDS = "op_warned_confirmation_outbox_ids"
         internal const val MAX_DISMISSED_CONFIRMATION_WARNINGS = 5
         internal const val DISMISSED_WARNING_TTL_MS = 7L * 86_400_000L

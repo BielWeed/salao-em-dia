@@ -351,18 +351,20 @@ internal object RobotWatchdog {
 
     internal fun expiredByUnconfirmedClock(app: Context): Boolean = try {
         ActivationRuntime.get(app).expiredByUnconfirmedClock()
-    } catch (_: Exception) {
+    } catch (error: Exception) {
+        Log.w(TAG, "não consegui checar vencimento por relógio não confirmado: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
         false
     }
 
     /** Confirma que a ativação está válida de verdade (separa licença ativa de erro transitório de leitura). */
-    private fun licenseConfirmed(app: Context): Boolean = try {
+    internal fun licenseConfirmed(app: Context): Boolean = try {
         runBlocking {
             val activation = ActivationRuntime.get(app)
             activation.initialize()
             activation.view().automationAllowed
         }
-    } catch (_: Exception) {
+    } catch (error: Exception) {
+        Log.w(TAG, "não consegui confirmar a licença no vigia: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
         false
     }
 
@@ -418,16 +420,18 @@ internal object RobotWatchdog {
     }
 
     /** Fuso do negócio para o dia no lembrete; qualquer falha cai no padrão de São Paulo. */
-    private fun businessZone(app: Context): ZoneId = try {
+    internal fun businessZone(app: Context): ZoneId = try {
         runBlocking { resolveStoreTimeZone(AppDatabase.open(app)) }
-    } catch (_: Exception) {
+    } catch (error: Exception) {
+        Log.w(TAG, "não consegui ler fuso da loja para lembrete: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
         DEFAULT_STORE_ZONE
     }
 
     /** Fuso do negócio para o aviso de pausa da hora; falha ao ler o banco cai no fuso do aparelho. */
-    private fun alertZone(app: Context): ZoneId = try {
+    internal fun alertZone(app: Context): ZoneId = try {
         runBlocking { resolveStoreTimeZone(AppDatabase.open(app)) }
-    } catch (_: Exception) {
+    } catch (error: Exception) {
+        Log.w(TAG, "não consegui ler fuso da loja para aviso: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
         ZoneId.systemDefault()
     }
 

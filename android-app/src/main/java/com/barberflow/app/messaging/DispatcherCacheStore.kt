@@ -88,7 +88,8 @@ internal class FileDispatcherCacheStore(private val file: File) : DispatcherCach
                 }
             }
             DispatcherCacheSnapshot(firstSeenAt = firstSeen, ownConversations = ownList)
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w(TAG, "cache do dispatcher ilegível; descartado: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
             runCatching { file.delete() }
             DispatcherCacheSnapshot.EMPTY
         }
