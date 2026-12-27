@@ -41,27 +41,32 @@ internal class TrialReminder(
         view: ActivationView,
         now: Instant,
         stillValid: () -> Boolean = { true },
-    ): Boolean = synchronized(LOCK) {
-        try {
-            if (!view.trialActive) return@synchronized false
-            if (view.clockJumpPending) return@synchronized false
-            val endsAt = view.trialExpiresAt ?: return@synchronized false
-            val licenseId = view.trialLicenseId?.toString() ?: return@synchronized false
-            if (!isTrialEndingSoon(endsAt, now)) return@synchronized false
-            if (preferences.getString(KEY_NOTIFIED_LICENSE, null) == licenseId) return@synchronized false
-            if (!stillValid()) return@synchronized false
+    ): Boolean {
+        return try {
+            if (!view.trialActive) return false
+            if (view.clockJumpPending) return false
+            val endsAt = view.trialExpiresAt ?: return false
+            val licenseId = view.trialLicenseId?.toString() ?: return false
+            if (!isTrialEndingSoon(endsAt, now)) return false
+            if (preferences.getString(KEY_NOTIFIED_LICENSE, null) == licenseId) return false
+            if (!stillValid()) return false
+            // Fuso resolvido fora de LOCK (pode abrir o Room e acionar BancoDanificado.guardar -> cancel()).
             val resolvedZone = zone()
             // O canal toca alto: de madrugada espera a próxima rodada depois das 9h (revisão Opus 19/12).
-            if (!isReminderHour(now, resolvedZone)) return@synchronized false
-            if (!RobotAlerts.canPost(context)) return@synchronized false
-            RobotAlerts(context).ensureChannels()
-            if (RobotAlerts.isChannelBlocked(context, RobotAlerts.CHANNEL_PARADO)) return@synchronized false
-            // Revalida após consultar fuso e canais: a licença pode ter mudado sem esperar esta trava.
-            if (!stillValid()) return@synchronized false
-            deliver(build(endsAt, resolvedZone))
-            // Só grava depois de entregar: uma falha do sistema não deixa o teste sem o seu único lembrete.
-            preferences.edit().putString(KEY_NOTIFIED_LICENSE, licenseId).commit()
-            true
+            if (!isReminderHour(now, resolvedZone)) return false
+            if (!RobotAlerts.canPost(context)) return false
+            synchronized(LOCK) {
+                if (preferences.getString(KEY_NOTIFIED_LICENSE, null) == licenseId) return@synchronized false
+                if (!RobotAlerts.canPost(context)) return@synchronized false
+                RobotAlerts(context).ensureChannels()
+                if (RobotAlerts.isChannelBlocked(context, RobotAlerts.CHANNEL_PARADO)) return@synchronized false
+                // Revalida após consultar fuso e canais: a licença pode ter mudado sem esperar esta trava.
+                if (!stillValid()) return@synchronized false
+                deliver(build(endsAt, resolvedZone))
+                // Só grava depois de entregar: uma falha do sistema não deixa o teste sem o seu único lembrete.
+                preferences.edit().putString(KEY_NOTIFIED_LICENSE, licenseId).commit()
+                true
+            }
         } catch (error: Exception) {
             Log.w(TAG, "lembrete do fim do teste grátis não saiu: ${error.javaClass.simpleName}")
             false

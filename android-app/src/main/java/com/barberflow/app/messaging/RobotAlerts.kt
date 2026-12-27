@@ -65,8 +65,33 @@ internal class RobotAlerts(
      * Posta o aviso. Devolve `true` só se saiu de verdade; `false` se já havia o mesmo aviso, se o robô nunca foi
      * configurado, se o celular não deixa ou se o sistema falhou. Nada disso lança.
      */
-    fun raise(kind: RobotAlertKind, resumeAt: Long? = null, stillValid: (() -> Boolean)? = null): Boolean =
-        raiseWithZone(kind, resumeAt, zoneOverride = null, stillValid = stillValid)
+    fun raise(kind: RobotAlertKind, resumeAt: Long? = null, stillValid: (() -> Boolean)? = null): Boolean {
+        val resolvedZone = if (kind == RobotAlertKind.PAUSA_HORA) {
+            try {
+                if (!shouldAttemptHourlyAlert(resumeAt)) return false
+            } catch (error: Exception) {
+                Log.w(TAG, "aviso do robô não saiu: ${error.javaClass.simpleName}")
+                return false
+            }
+            // Fuso resolvido fora de `LOCK` (quem fornece pode abrir o Room e acionar BancoDanificado.guardar -> clear()).
+            safeZone(zone)
+        } else {
+            null
+        }
+        return raiseWithZone(kind, resumeAt, zoneOverride = resolvedZone, stillValid = stillValid)
+    }
+
+    private fun shouldAttemptHourlyAlert(resumeAt: Long?): Boolean {
+        if (!MessagingSettings(context).operationalEnabled) return false
+        if (resumeAt == null) return false
+        if (!canPost()) return false
+        val current = now()
+        if (resumeAt <= current) return false
+        val snapshot = state.activeAlertSnapshot()
+        if (snapshot.kind == RobotAlertKind.PAUSA_HORA.name && snapshot.resumeAt == resumeAt) return false
+        if (snapshot.kind != null && snapshot.kind != RobotAlertKind.PAUSA_HORA.name) return false
+        return true
+    }
 
     private fun raiseWithZone(
         kind: RobotAlertKind,
@@ -81,6 +106,7 @@ internal class RobotAlerts(
         try {
             if (!MessagingSettings(context).operationalEnabled) return@synchronized false
             if (kind == RobotAlertKind.PAUSA_HORA && resumeAt == null) return@synchronized false
+            if (kind == RobotAlertKind.PAUSA_HORA && zoneOverride == null) return@synchronized false
             if (!canPost()) return@synchronized false
             val current = now()
             if (kind == RobotAlertKind.PAUSA_HORA && resumeAt!! <= current) return@synchronized false
@@ -277,7 +303,7 @@ internal class RobotAlerts(
             RobotAlertKind.TESTE_VENCIDO -> { title = TITLE_STOPPED; text = TEXT_TESTE_VENCIDO }
             RobotAlertKind.PLANO_VENCIDO -> { title = TITLE_STOPPED; text = TEXT_PLANO_VENCIDO }
             RobotAlertKind.PAUSA_HORA -> {
-                val alertZone = zoneOverride ?: safeZone(zone)
+                val alertZone = zoneOverride ?: ZoneId.systemDefault()
                 title = pauseTitle(resumeAt!!, alertZone)
                 text = pauseText(resumeAt, alertZone)
             }

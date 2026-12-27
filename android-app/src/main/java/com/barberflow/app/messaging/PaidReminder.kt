@@ -42,27 +42,32 @@ internal class PaidReminder(
         view: ActivationView,
         now: Instant,
         stillValid: () -> Boolean = { true },
-    ): Boolean = synchronized(LOCK) {
-        try {
-            if (!view.paidActive) return@synchronized false
-            if (view.clockJumpPending) return@synchronized false
-            val endsAt = view.expiresAt ?: return@synchronized false
-            val licenseId = view.licenseId?.toString() ?: return@synchronized false
-            if (!isPaidEndingSoon(endsAt, now)) return@synchronized false
-            if (preferences.getString(KEY_NOTIFIED_LICENSE, null) == licenseId) return@synchronized false
-            if (!stillValid()) return@synchronized false
+    ): Boolean {
+        return try {
+            if (!view.paidActive) return false
+            if (view.clockJumpPending) return false
+            val endsAt = view.expiresAt ?: return false
+            val licenseId = view.licenseId?.toString() ?: return false
+            if (!isPaidEndingSoon(endsAt, now)) return false
+            if (preferences.getString(KEY_NOTIFIED_LICENSE, null) == licenseId) return false
+            if (!stillValid()) return false
+            // Fuso resolvido fora de LOCK (pode abrir o Room e acionar BancoDanificado.guardar -> cancel()).
             val resolvedZone = zone()
             // O canal toca alto: de madrugada espera a próxima rodada depois das 9h.
-            if (!isReminderHour(now, resolvedZone)) return@synchronized false
-            if (!RobotAlerts.canPost(context)) return@synchronized false
-            RobotAlerts(context).ensureChannels()
-            if (RobotAlerts.isChannelBlocked(context, RobotAlerts.CHANNEL_PARADO)) return@synchronized false
-            // Revalida após consultar fuso e canais: a licença pode ter mudado sem esperar esta trava.
-            if (!stillValid()) return@synchronized false
-            deliver(build(endsAt, resolvedZone))
-            // Só grava depois de entregar: uma falha do sistema não deixa o plano sem o seu único lembrete.
-            preferences.edit().putString(KEY_NOTIFIED_LICENSE, licenseId).commit()
-            true
+            if (!isReminderHour(now, resolvedZone)) return false
+            if (!RobotAlerts.canPost(context)) return false
+            synchronized(LOCK) {
+                if (preferences.getString(KEY_NOTIFIED_LICENSE, null) == licenseId) return@synchronized false
+                if (!RobotAlerts.canPost(context)) return@synchronized false
+                RobotAlerts(context).ensureChannels()
+                if (RobotAlerts.isChannelBlocked(context, RobotAlerts.CHANNEL_PARADO)) return@synchronized false
+                // Revalida após consultar fuso e canais: a licença pode ter mudado sem esperar esta trava.
+                if (!stillValid()) return@synchronized false
+                deliver(build(endsAt, resolvedZone))
+                // Só grava depois de entregar: uma falha do sistema não deixa o plano sem o seu único lembrete.
+                preferences.edit().putString(KEY_NOTIFIED_LICENSE, licenseId).commit()
+                true
+            }
         } catch (error: Exception) {
             Log.w(TAG, "lembrete do fim do plano pago não saiu: ${error.javaClass.simpleName}")
             false

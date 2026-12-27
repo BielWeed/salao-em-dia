@@ -511,18 +511,8 @@ internal object RobotWatchdog {
             // `raise` não reposta o mesmo `hourlyResumeAt` (inclusive se a dona dispensou) nem sobrescreve aviso maior.
             val hourlyResumeAt = settings.hourlyLimitResumeAt()
             if (hourlyResumeAt != null) {
-                val alertSnapshot = state.activeAlertSnapshot()
-                val preZone = if (
-                    RobotAlerts.canPost(app) && (
-                        alertSnapshot.kind == null ||
-                            (alertSnapshot.kind == RobotAlertKind.PAUSA_HORA.name && alertSnapshot.resumeAt != hourlyResumeAt)
-                        )
-                ) {
-                    alertZone(app)
-                } else {
-                    null
-                }
-                RobotAlerts(app, zone = { preZone ?: alertZone(app) }).raise(RobotAlertKind.PAUSA_HORA, hourlyResumeAt) {
+                // RobotAlerts.raise pré-verifica e resolve o fuso fora de LOCK; nunca acessa o banco segurando a trava do aviso.
+                RobotAlerts(app, zone = { alertZone(app) }).raise(RobotAlertKind.PAUSA_HORA, hourlyResumeAt) {
                     settings.alertStillApplies(RobotAlertKind.PAUSA_HORA, hourlyResumeAt)
                 }
             }
