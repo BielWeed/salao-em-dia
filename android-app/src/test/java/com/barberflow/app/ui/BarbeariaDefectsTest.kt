@@ -1569,8 +1569,9 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
         rotated.click("Hoje")
         rotated.click("Instalação")
         rotated.click("Ajuda")
-        rotated.shows("Serviços")
-        rotated.click("Serviços")
+        rotated.shows("Vamos preparar seu salão")
+        rotated.awaitContentDescription("Serviços, feito")
+        rotated.clickByContentDescription("Serviços, feito")
         rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
         rotated.click("Continuar editando")
         rotated.doesNotShow("Sair sem salvar?")
@@ -1579,12 +1580,26 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
         rotated.click("Hoje")
         rotated.click("Instalação")
         rotated.click("Ajuda")
-        rotated.shows("Serviços")
-        rotated.click("Serviços")
+        rotated.shows("Vamos preparar seu salão")
+        rotated.awaitContentDescription("Serviços, feito")
+        rotated.clickByContentDescription("Serviços, feito")
         rotated.shows("Sair sem salvar?", "Sair sem salvar")
         rotated.click("Sair sem salvar")
         rotated.shows("Salão", "Serviço 1")
         rotated.doesNotShow("Sair sem salvar?", "Salvar nome")
+    }
+
+    private fun ShellTestActivity.awaitContentDescription(description: String) {
+        fun present() = roots(this).asReversed().flatMap { it.walk().toList() }.any { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                .any { desc -> desc == description || desc.startsWith("$description, ") }
+        }
+        var tries = 0
+        while (!present() && tries++ < 200) {
+            Thread.sleep(25)
+            settle()
+        }
+        assertTrue("esperava descrição '$description' na tela; textos: ${texts(this)}", present())
     }
 
     @Test

@@ -429,9 +429,14 @@ class A11yAndInstalacao0589Test : ClientesHarness() {
             retryButton.heightDp() >= 48f,
         )
         assertTrue(
+            "Tentar de novo não pode vazar à esquerda com recuoEmbaixo negativo; bounds=${retryButton.boundsInRoot}",
+            retryButton.boundsInRoot.left >= 0f,
+        )
+        assertTrue(
             "em 320dp com fonte 2x, Tentar de novo deve descer abaixo do erro: erro=${errorNode.boundsInRoot} botao=${retryButton.boundsInRoot}",
             retryButton.boundsInRoot.top >= errorNode.boundsInRoot.bottom - 1f,
         )
         confereInteiro(textoSolto(expectedError), "erro OnboardingPanel 320dp 2.0x")
+        confereInteiro(textoSolto("Tentar de novo"), "botão Tentar de novo OnboardingPanel 320dp 2.0x")
     }
 }
