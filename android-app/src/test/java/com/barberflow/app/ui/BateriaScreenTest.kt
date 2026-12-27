@@ -440,8 +440,8 @@ class BateriaScreenTest : ShellHarness() {
                 node.config.getOrNull(SemanticsProperties.TestTag) == HEALTH_FEEDBACK_ERROR_TAG
             }
             assertNotNull("erro do HealthPanel precisa de contêiner visual de destaque", errorContainer)
-            assertEquals(
-                LiveRegionMode.Assertive,
+            assertNull(
+                "liveRegion não deve ser duplicado no contêiner Surface",
                 errorContainer!!.config.getOrNull(SemanticsProperties.LiveRegion),
             )
             val errorTextNode = errorContainer.walk().firstOrNull { node ->
@@ -449,8 +449,12 @@ class BateriaScreenTest : ShellHarness() {
                     node.config.contains(SemanticsActions.GetTextLayoutResult)
             }
             assertNotNull("texto de erro precisa estar dentro do contêiner", errorTextNode)
+            assertEquals(
+                LiveRegionMode.Assertive,
+                errorTextNode!!.config.getOrNull(SemanticsProperties.LiveRegion),
+            )
             val layoutResults = mutableListOf<TextLayoutResult>()
-            val gotLayout = errorTextNode!!.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layoutResults) == true
+            val gotLayout = errorTextNode.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layoutResults) == true
             assertTrue("esperava TextLayoutResult do erro", gotLayout && layoutResults.isNotEmpty())
             assertEquals(BarberColorScheme.onErrorContainer, layoutResults.first().layoutInput.style.color)
             assertTrue(
@@ -524,7 +528,18 @@ class BateriaScreenTest : ShellHarness() {
                 it.config.getOrNull(SemanticsProperties.TestTag) == HEALTH_FEEDBACK_ERROR_TAG
             }
             assertNotNull("erro não vazio precisa do contêiner visual de erro", errorNode)
-            assertEquals(LiveRegionMode.Assertive, errorNode!!.config.getOrNull(SemanticsProperties.LiveRegion))
+            assertNull(
+                "liveRegion não deve ser duplicado no contêiner Surface",
+                errorNode!!.config.getOrNull(SemanticsProperties.LiveRegion),
+            )
+            val errorTextNode = errorNode.walk().firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Falha de diagnóstico" }
+            }
+            assertNotNull("texto de erro precisa estar renderizado dentro do contêiner", errorTextNode)
+            assertEquals(
+                LiveRegionMode.Assertive,
+                errorTextNode!!.config.getOrNull(SemanticsProperties.LiveRegion),
+            )
 
             feedbackState.value = ""
             isErrorState.value = false

@@ -91,15 +91,14 @@ internal fun HealthPanelFeedback(
             shape = MaterialTheme.shapes.small,
             modifier = Modifier
                 .fillMaxWidth()
-                .semantics {
-                    liveRegion = LiveRegionMode.Assertive
-                    testTag = HEALTH_FEEDBACK_ERROR_TAG
-                },
+                .semantics { testTag = HEALTH_FEEDBACK_ERROR_TAG },
         ) {
             Text(
                 text = feedback,
                 style = LocalTextStyle.current.copy(color = MaterialTheme.colorScheme.onErrorContainer),
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .semantics { liveRegion = LiveRegionMode.Assertive },
             )
         }
     } else {
