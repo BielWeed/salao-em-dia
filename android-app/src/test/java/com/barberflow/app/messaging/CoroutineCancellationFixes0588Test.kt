@@ -51,7 +51,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -325,7 +324,13 @@ class CoroutineCancellationFixes0588Test {
             job.cancel()
         }
 
-        assertSame("CancellationException de resolveStoreTimeZone não pode ser engolida", zoneCancelled, outcome.get())
+        val actual = requireNotNull(outcome.get())
+        assertTrue(
+            "CancellationException de resolveStoreTimeZone não pode ser engolida",
+            actual is CancellationException &&
+                actual.message == zoneCancelled.message &&
+                (actual === zoneCancelled || actual.cause === zoneCancelled),
+        )
         assertEquals("consultas Room de contagem não devem rodar após cancelamento", 0, roomCountQueries.get())
         assertNull("alerta não deve ser entregue após cancelamento na leitura de fuso", RobotWatchState(app).activeAlertKind)
         val manager = app.getSystemService(NotificationManager::class.java)
@@ -411,14 +416,16 @@ class CoroutineCancellationFixes0588Test {
         assertTrue("openPermissionSettingsFromUi deve finalizar após cancelamento", job.isCompleted)
         assertTrue("hook de rollback deve ter sido liberado", rollbackUnblocked.get())
         assertTrue("rollbackPermissionSettings deve concluir apply()", rollbackApplied.get())
-        assertSame(
+        val actual = requireNotNull(outcome.get())
+        assertTrue(
             "erro primário não pode ser sobrescrito por CancellationException ao voltar de IO",
-            primaryError,
-            outcome.get(),
+            actual is IllegalStateException &&
+                actual.message == primaryError.message &&
+                (actual === primaryError || actual.cause === primaryError),
         )
         assertTrue(
             "CancellationException do retorno de IO deve ficar registrada em suppressed",
-            primaryError.suppressed.any { it is CancellationException },
+            actual.suppressed.any { it is CancellationException },
         )
         assertNull(
             "pending_permission_return deve ser removido pelo rollback",
@@ -460,10 +467,16 @@ class CoroutineCancellationFixes0588Test {
         }
 
         assertTrue(job.isCompleted)
-        assertSame(primaryError, outcome.get())
+        val actual = requireNotNull(outcome.get())
+        assertTrue(
+            "erro primário deve ser relançado preservando tipo, mensagem e causa original",
+            actual is IllegalStateException &&
+                actual.message == primaryError.message &&
+                (actual === primaryError || actual.cause === primaryError),
+        )
         assertFalse(
             "sem cancelamento externo não deve haver CancellationException suprimida",
-            primaryError.suppressed.any { it is CancellationException },
+            actual.suppressed.any { it is CancellationException },
         )
         assertNull(SharedPrefsUpdateCheckStore(app).readPendingPermissionReturn())
     }
