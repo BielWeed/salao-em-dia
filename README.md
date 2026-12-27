@@ -78,11 +78,13 @@ The owner's private signing key (`chave-venda.pk8`) and release keystore live ex
 
 ## Environment variables
 
-Review `.env.example` for the remaining optional environment variables (all left empty by default):
+`.env.example` defines the 3 optional project environment variables read by `android-app/build.gradle.kts` (all left empty by default):
 
-- `JAVA_HOME`, `ANDROID_HOME`: local JDK 17 and Android SDK paths.
-- `SALAO_EM_DIA_UPDATE_MANIFEST_URL`, `SALAO_EM_DIA_UPDATE_PUBLIC_KEY`: optional manual update channel (`docs/UPDATE_CHANNEL.md`, default manifest `https://raw.githubusercontent.com/BielWeed/salao-em-dia/canal-atualizacao/manifest.json`).
-- `SALAO_EM_DIA_RELEASE_DIR`: optional path to the owner's local release keystore directory (`keystore.properties`) used for signed release builds. The Gradle build refuses any path containing `BarberFlow` so a Barber Flow key can never sign Salão em Dia.
+- `SALAO_EM_DIA_RELEASE_DIR`: optional path to the owner's local release vault directory (`release.keystore`, `keystore.properties`, and for direct APK builds `chave-atualizacao.pub`; required only for release tasks such as `assembleRelease`/`bundleRelease`, never for `assembleDebug`). The Gradle build refuses any path containing `BarberFlow` so a Barber Flow key can never sign Salão em Dia.
+- `SALAO_EM_DIA_UPDATE_MANIFEST_URL`: optional manual update channel URL for direct APK builds (`docs/UPDATE_CHANNEL.md`, default manifest `https://raw.githubusercontent.com/BielWeed/salao-em-dia/canal-atualizacao/manifest.json`; ignored on Play builds `-Pdistribuicao=play`).
+- `SALAO_EM_DIA_UPDATE_PUBLIC_KEY`: optional EC P-256 SPKI base64 public key (fallback for direct APK release builds when `chave-atualizacao.pub` is not in `SALAO_EM_DIA_RELEASE_DIR`; never place a private key here).
+
+Separately, `JAVA_HOME` and `ANDROID_HOME` are optional system environment variables (not entries in `.env.example`) for local JDK 17 and Android SDK paths.
 
 No server URLs, backend secrets, or payment credentials are used by this project.
 

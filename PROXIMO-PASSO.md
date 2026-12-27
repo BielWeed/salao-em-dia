@@ -128,33 +128,36 @@ WhatsApp, e-mail ou nuvem).
 - Variáveis `SALAO_EM_DIA_*` com trava no Gradle que bloqueia qualquer caminho contendo `BarberFlow`,
   cofre padrão `Documents\SalaoEmDia-Licencas`, `scripts\criar-keystore-release.ps1` e
   `Gerar-Codigo-Salao-em-Dia.bat`.
-- Canal de atualização configurado por padrão para
-  `https://raw.githubusercontent.com/BielWeed/salao-em-dia/canal-atualizacao/manifest.json`.
+- Cofre `Documents\SalaoEmDia-Licencas` já populado: a chave de venda (`sed-venda-2026-12`, já
+  embutida em `android-app/licensing-keys.json`), a chave de atualização, `release.keystore` e
+  `keystore.properties` **já existem** — **não gere de novo**, senão os códigos de ativação já
+  vendidos e a assinatura das atualizações deixam de valer (`scripts\criar-keystore-release.ps1`
+  fica apenas como referência histórica da criação inicial ou caso excepcional em cofre novo,
+  **nunca** para sobrescrever arquivos existentes).
+- Repositório `BielWeed/salao-em-dia` no GitHub, remoto `origin` desta cópia e branch
+  `canal-atualizacao` (com o `manifest.json`) **já existem**, com canal de atualização apontado
+  por padrão para
+  `https://raw.githubusercontent.com/BielWeed/salao-em-dia/canal-atualizacao/manifest.json` (nunca
+  empurrar para o repositório do Barber Flow).
 - A chave pública de teste antiga (`bf-teste-2026-09-a`) continua **aposentada**: o build recusa
   qualquer APK que a contenha.
 
 ## O que ainda falta
 
-1. **Criar a chave de assinatura da versão (dono):** rodar
-   `.\scripts\criar-keystore-release.ps1`, que gera uma senha aleatória de 32 bytes e cria
-   `release.keystore` e `keystore.properties` em `Documents\SalaoEmDia-Licencas`.
-   A chave de venda (`sed-venda-2026-12`, já embutida em `android-app/licensing-keys.json`) e a chave de
-   atualização **já existem** nessa pasta: não gere de novo, senão os códigos já vendidos deixam de valer.
-   Depois, fazer o backup da pasta inteira no pen drive.
-2. **Criar o repositório `BielWeed/salao-em-dia` no GitHub (dono):** criar o repositório próprio do
-   Salão em Dia, configurar o `origin` desta cópia e a branch `canal-atualizacao` para hospedar o
-   `manifest.json` (nunca empurrar para o repositório do Barber Flow).
-3. **Validar o robô no WhatsApp real:** testar em aparelho físico com WhatsApp Business real o fluxo
+1. **Manter o backup da pasta `SalaoEmDia-Licencas` no pen drive (dono):** manter a cópia da
+   pasta inteira atualizada no pen drive conforme a Receita 3 (não gerar novamente
+   `release.keystore`, `keystore.properties` nem as chaves existentes).
+2. **Validar o robô no WhatsApp real:** testar em aparelho físico com WhatsApp Business real o fluxo
    completo de atendimento do salão (matriz de mensagens C3/C1, reteste D1 após fechar das recentes,
    onboarding guiado sem ADB).
-4. **Revisão jurídica e preço da venda:** decisão do dono.
-5. **Conta de desenvolvedor Google Play (US$ 25, taxa única)** para entregar pela Play Store: tira o
+3. **Revisão jurídica e preço da venda:** decisão do dono.
+4. **Conta de desenvolvedor Google Play (US$ 25, taxa única)** para entregar pela Play Store: tira o
    aviso do Play Protect e o "Acesso negado ao app". Decisão do dono em 16/12/2026: pagar em
    janeiro/2027. Contexto: desde 30/09/2026 o Brasil exige desenvolvedor cadastrado nas lojas
    participantes; para app instalado por arquivo o Google prevê a exigência em 2027
    (developer.android.com/developer-verification). A Play exige `targetSdk` 36 (já aplicado no build
    quando compilado com `-Pdistribuicao=play`).
-6. **Guia de instalação com fotos** dos avisos do Android para mandar ao salão junto com o APK.
+5. **Guia de instalação com fotos** dos avisos do Android para mandar ao salão junto com o APK.
 
 ## Ambiente de trabalho (Windows, PowerShell)
 
@@ -175,5 +178,6 @@ $env:ANDROID_HOME = 'C:/Users/Gabriel/Documents/android_RN14/android'
 - Documentos de referência: `AVISO-SALAO.md`, o desenho em
   `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md` e o plano em
   `docs/superpowers/plans/2026-12-15-ativacao-offline.md`.
-- Repositório previsto: `https://github.com/BielWeed/salao-em-dia.git`, branch de trabalho `salao`
-  (ainda sem `origin` até o dono criar o repositório).
+- Repositório: `https://github.com/BielWeed/salao-em-dia.git` (remoto `origin`, branch padrão
+  `main` e branch `canal-atualizacao` já existentes; nunca empurrar para o repositório do Barber
+  Flow).
