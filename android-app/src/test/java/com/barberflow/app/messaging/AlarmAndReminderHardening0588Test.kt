@@ -6,7 +6,9 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Bundle
 import android.os.IBinder
 import android.provider.Settings
@@ -21,7 +23,9 @@ import com.barberflow.app.update.SharedPrefsUpdateCheckStore
 import com.barberflow.app.update.UpdateBackgroundCheck
 import com.barberflow.app.update.UpdateCheckReceiver
 import com.barberflow.app.update.UpdateConfiguration
+import com.barberflow.app.update.UpdateNotification
 import com.barberflow.app.update.UpdateRuntime
+import com.barberflow.app.update.VerifiedUpdate
 import java.io.ByteArrayInputStream
 import java.net.URL
 import java.security.KeyPairGenerator
@@ -53,12 +57,13 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
- * Testes de endurecimento do lote 0.5.88-L:
+ * Testes de endurecimento dos lotes 0.5.88-L e 0.5.88-Z:
  * - #1: orçamento `maxTimeoutMs` em `UpdateBackgroundCheck.runIfDue` e repasse limitado por `RobotWatchdog.run`;
- * - #2: cancelamento de `TrialReminder`/`PaidReminder` em `stopRobotExtras` e `RobotWatchdog.run`;
+ * - #2: cancelamento de `TrialReminder`/`PaidReminder` em `stopRobotExtras` e `RobotWatchdog.run` (isolando `RuntimeException`);
  * - #5 (parte 1): `UpdateCheckReceiver.onReceive` finaliza `PendingResult` se `alarmBackground` lançar;
  * - #6: `lateMs` monotônico (`elapsedClock`) no `RobotDiary`, proteção pós-reboot e limpeza de `nextTickElapsed`;
- * - #7: `BatteryReminder.reset` limpa notificação e `last_reminded_at` sem alterar `BatteryReminder.cancel`.
+ * - #7: `BatteryReminder.reset` limpa notificação e `last_reminded_at` sem alterar `BatteryReminder.cancel`;
+ * - Play: `RobotWatchdog.onBootOrUpdate` limpa atualizador herdado quando `!selfUpdateEnabled()` sem abortar em falha.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -639,5 +644,129 @@ class AlarmAndReminderHardening0588Test {
         RobotWatchdog.onBootOrUpdate(context)
         assertEquals(0L, state.nextTickAt)
         assertEquals(0L, state.nextTickElapsed)
+    }
+
+    // ---------- Lote 0.5.88-Z: limpeza Play no boot e isolamento em reconcilePlanReminders ----------
+
+    @Test
+    fun `onBootOrUpdate clears inherited updater in play mode and survives RuntimeException`() {
+        val candidate1 = VerifiedUpdate(
+            versionCode = BuildConfig.VERSION_CODE + 1,
+            versionName = "0.6.${BuildConfig.VERSION_CODE + 1}",
+            downloadUrl = "https://updates.example.test/releases/v1.apk",
+            sha256 = "a".repeat(64),
+            expiresAt = updateClock + 30L * 86_400_000L,
+        )
+        val candidate2 = candidate1.copy(
+            versionCode = BuildConfig.VERSION_CODE + 2,
+            versionName = "0.6.${BuildConfig.VERSION_CODE + 2}",
+            downloadUrl = "https://updates.example.test/releases/v2.apk",
+        )
+
+        // 1) Com selfUpdateEnabled=true, onBootOrUpdate preserva o estado do atualizador próprio.
+        UpdateRuntime.selfUpdateEnabled = { true }
+        UpdateRuntime.configProvider = { testConfig }
+        UpdateBackgroundCheck.armAlarm(context)
+        updateStore.writePendingPermissionReturn(candidate1.versionCode, updateClock)
+        assertTrue(UpdateNotification(context).notifyIfNew(candidate1, BuildConfig.VERSION_CODE, updateClock))
+        assertEquals(1, alarms().size)
+        assertNotNull(updateStore.readPendingPermissionReturn())
+        assertNotNull(notification(UpdateNotification.NOTIFICATION_ID))
+        assertFalse(updateStore.isNotificationCleared())
+
+        MessagingSettings(context).operationalEnabled = false
+        RobotWatchdog.onBootOrUpdate(context, packageReplaced = false)
+        assertEquals("APK direto mantém alarme de atualização", 1, alarms().size)
+        assertNotNull("APK direto mantém pendência de permissão", updateStore.readPendingPermissionReturn())
+        assertNotNull("APK direto mantém aviso de atualização", notification(UpdateNotification.NOTIFICATION_ID))
+        assertFalse(updateStore.isNotificationCleared())
+
+        // 2) Em Play (selfUpdateEnabled=false) com packageReplaced=true e robô desligado, limpa tudo e marca cleared=true.
+        UpdateRuntime.selfUpdateEnabled = { false }
+        RobotWatchdog.onBootOrUpdate(context, packageReplaced = true)
+        assertTrue("alarme herdado cancelado em Play no packageReplaced", alarms().isEmpty())
+        assertNull("pendência herdada limpa em Play no packageReplaced", updateStore.readPendingPermissionReturn())
+        assertNull("aviso herdado removido em Play no packageReplaced", notification(UpdateNotification.NOTIFICATION_ID))
+        assertTrue(
+            "marca de aviso limpo deve permanecer true após forgetPendingAfterPackageReplaced",
+            updateStore.isNotificationCleared(),
+        )
+
+        // 3) Em Play no boot normal (packageReplaced=false) com robô ligado, limpa o atualizador herdado e arma o vigia.
+        UpdateRuntime.selfUpdateEnabled = { true }
+        UpdateBackgroundCheck.armAlarm(context)
+        updateStore.writePendingPermissionReturn(candidate2.versionCode, updateClock)
+        assertTrue(UpdateNotification(context).notifyIfNew(candidate2, BuildConfig.VERSION_CODE, updateClock))
+        assertEquals(1, alarms().size)
+        assertNotNull(updateStore.readPendingPermissionReturn())
+        assertNotNull(notification(UpdateNotification.NOTIFICATION_ID))
+
+        MessagingSettings(context).operationalEnabled = true
+        UpdateRuntime.selfUpdateEnabled = { false }
+        RobotWatchdog.onBootOrUpdate(context, packageReplaced = false)
+        assertTrue(
+            "alarme herdado deve sair mesmo com robô ligado",
+            alarms().none { shadowOf(it.operation).savedIntent.component?.className == UpdateCheckReceiver::class.java.name },
+        )
+        assertTrue(
+            "alarme do vigia deve continuar armado",
+            alarms().any { shadowOf(it.operation).savedIntent.component?.className == RobotWatchdogReceiver::class.java.name },
+        )
+        assertNull("pendência herdada limpa no boot", updateStore.readPendingPermissionReturn())
+        assertNull("aviso herdado removido no boot", notification(UpdateNotification.NOTIFICATION_ID))
+        assertTrue(updateStore.isNotificationCleared())
+
+        // 4) Se clearInheritedUpdaterIfDisabled lançar RuntimeException (2ª chamada a selfUpdateEnabled), boot continua.
+        RobotWatchdog.cancel(context)
+        shadowOf(alarmManager).scheduledAlarms.clear()
+        KeepAlive.resetPendingForTest()
+        val startCalls = AtomicInteger(0)
+        KeepAlive.starter = { _, _ -> startCalls.incrementAndGet() }
+        val selfUpdateCalls = AtomicInteger(0)
+        UpdateRuntime.selfUpdateEnabled = {
+            if (selfUpdateCalls.incrementAndGet() == 1) false else throw RuntimeException("falha simulada na limpeza")
+        }
+        RobotWatchdog.onBootOrUpdate(context, packageReplaced = false)
+        assertEquals("deve entrar em clearInheritedUpdaterIfDisabled", 2, selfUpdateCalls.get())
+        assertEquals("vigia continua armado após RuntimeException na limpeza", 1, alarms().size)
+        assertEquals("KeepAlive continua iniciando após RuntimeException na limpeza", 1, startCalls.get())
+    }
+
+    @Test
+    fun `reconcilePlanReminders isolates RuntimeException when canceling TrialReminder or PaidReminder`() {
+        val lifetimeView = ActivationView(true, "ABCD-EFGH", true, null, plan = ActivationPlan.LIFETIME)
+        RobotWatchdog.licenseRoundRunner = { lifetimeView }
+
+        fun contextFailingPrefs(failingPrefs: String, attempts: AtomicInteger): Context =
+            object : ContextWrapper(context) {
+                override fun getApplicationContext(): Context = this
+                override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+                    if (name == failingPrefs) {
+                        attempts.incrementAndGet()
+                        throw RuntimeException("falha simulada ao abrir preferencias")
+                    }
+                    return super.getSharedPreferences(name, mode)
+                }
+            }
+
+        // 1) Falha em TrialReminder não impede cancelar PaidReminder nem aborta RobotWatchdog.run.
+        postTrialReminder()
+        postPaidReminder()
+        val trialAttempts = AtomicInteger(0)
+        RobotWatchdog.run(contextFailingPrefs(TrialReminder.PREFS_FILE, trialAttempts), countsAsRound = false)
+        assertEquals("TrialReminder deve ter sido tentado", 1, trialAttempts.get())
+        assertNotNull("TrialReminder lançou antes de cancelar 7109", notification(TrialReminder.NOTIFICATION_ID))
+        assertNull("PaidReminder deve ser cancelado mesmo se TrialReminder falhar", notification(PaidReminder.NOTIFICATION_ID))
+
+        // 2) Simétrico: falha em PaidReminder não impede cancelar TrialReminder nem aborta RobotWatchdog.run.
+        context.getSharedPreferences(TrialReminder.PREFS_FILE, Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences(PaidReminder.PREFS_FILE, Context.MODE_PRIVATE).edit().clear().commit()
+        postTrialReminder()
+        postPaidReminder()
+        val paidAttempts = AtomicInteger(0)
+        RobotWatchdog.run(contextFailingPrefs(PaidReminder.PREFS_FILE, paidAttempts), countsAsRound = false)
+        assertEquals("PaidReminder deve ter sido tentado", 1, paidAttempts.get())
+        assertNull("TrialReminder deve ser cancelado mesmo se PaidReminder falhar", notification(TrialReminder.NOTIFICATION_ID))
+        assertNotNull("PaidReminder lançou antes de cancelar 7110", notification(PaidReminder.NOTIFICATION_ID))
     }
 }

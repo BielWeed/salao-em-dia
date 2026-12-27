@@ -17,6 +17,7 @@ import com.barberflow.app.data.resolveStoreTimeZone
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.update.UpdateBackgroundCheck
 import com.barberflow.app.update.UpdateNotification
+import com.barberflow.app.update.UpdateRuntime
 import java.time.ZoneId
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -352,8 +353,20 @@ internal object RobotWatchdog {
         val transientReadError = view.problem == ActivationProblem.NO_DEVICE_ID ||
             (view.problem == ActivationProblem.STORAGE && !view.storageCorrupted)
         if (transientReadError) return
-        if (!view.trialActive) TrialReminder(app).cancel()
-        if (!view.paidActive) PaidReminder(app).cancel()
+        if (!view.trialActive) {
+            try {
+                TrialReminder(app).cancel()
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "não consegui cancelar lembrete do teste no vigia: ${error.javaClass.simpleName}")
+            }
+        }
+        if (!view.paidActive) {
+            try {
+                PaidReminder(app).cancel()
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "não consegui cancelar lembrete do plano pago no vigia: ${error.javaClass.simpleName}")
+            }
+        }
     }
 
     private fun runLicenseRound(app: Context): ActivationView? = try {
@@ -542,6 +555,13 @@ internal object RobotWatchdog {
             }
         } catch (error: Exception) {
             Log.w(TAG, "limpeza de aviso de atualização no boot falhou: ${error.javaClass.simpleName}")
+        }
+        try {
+            if (!UpdateRuntime.selfUpdateEnabled()) {
+                UpdateRuntime.clearInheritedUpdaterIfDisabled(app)
+            }
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "limpeza do atualizador herdado no boot falhou: ${error.javaClass.simpleName}")
         }
         if (trayCleared) {
             try {

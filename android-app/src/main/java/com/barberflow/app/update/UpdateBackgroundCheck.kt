@@ -352,6 +352,8 @@ internal object UpdateBackgroundCheck {
 class UpdateCheckReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val appContext = context.applicationContext ?: context
+        // Na variante Play o manifesto remove este receptor (a limpeza roda em RobotWatchdog.onBootOrUpdate
+        // e AppEntry); o ramo abaixo permanece para chamadas diretas nos testes unitários.
         val work: () -> Unit = if (!UpdateRuntime.selfUpdateEnabled()) {
             when (intent.action) {
                 Intent.ACTION_BOOT_COMPLETED,
