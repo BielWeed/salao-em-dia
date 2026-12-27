@@ -58,6 +58,7 @@ object ActivationRuntime {
             uptime = SystemClock::elapsedRealtime,
             revokedStore = LazyRevokedLicenseStore { FileRevokedLicenseStore(File(app.noBackupFilesDir, REVOKED_FILE_NAME)) },
             clock = clock,
+            bootCount = { bootCountOrUnavailable(app) },
         )
     }
 
@@ -73,6 +74,13 @@ object ActivationRuntime {
         LazyActivationStore { throw ActivationStorageException() },
         LicenseVerifier(emptyMap()),
     ) { null }
+
+    /** Contador de reinicializações (`-1` = indisponível), igual ao critério de `StoppedWithoutWarning`. */
+    private fun bootCountOrUnavailable(app: Context): Int = try {
+        Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
+    } catch (_: Exception) {
+        -1
+    }
 
     /** `null` para ANDROID_ID ausente/vazio/genérico (E5), ou qualquer falha ao lê-lo. */
     private fun deviceIdOrNull(app: Context): UUID? = try {

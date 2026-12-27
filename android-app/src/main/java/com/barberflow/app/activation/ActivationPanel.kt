@@ -27,6 +27,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -161,6 +162,20 @@ internal fun activationDeviceCodeHint(playDistribution: Boolean): String =
 internal const val ACTIVATION_NO_DEVICE_CODE_HINT =
     "Sem o código deste aparelho, não dá para ativar agora. Feche e abra o app de novo ou reinicie o celular."
 
+internal const val DEVICE_CODE_UNAVAILABLE_ACTIVE = "Indisponível neste aparelho."
+
+internal const val CLOCK_JUMP_EXPIRED_HINT =
+    "A data do celular pulou para a frente. Confira se a data e a hora do aparelho estão certas; se estavam adiantadas, o atendimento automático volta assim que ajustar."
+
+internal const val CLOCK_JUMP_ACTIVE_HINT =
+    "A data do celular pulou para a frente. Confira se a data e a hora do aparelho estão certas."
+
+internal fun clockJumpHintMessage(view: ActivationView): String? = when {
+    !view.clockJumpPending -> null
+    view.trialExpired || view.paidExpired -> CLOCK_JUMP_EXPIRED_HINT
+    else -> CLOCK_JUMP_ACTIVE_HINT
+}
+
 internal fun hasVisibleActivationChars(text: String): Boolean =
     text.any { !(it.isWhitespace() || Character.isSpaceChar(it) || it.isISOControl() || it.category == CharCategory.FORMAT) }
 
@@ -263,15 +278,22 @@ fun ActivationPanel(
         }
         Text(activationStatusLine(state, zone))
         val deviceCode = state.deviceCode
-        state.problem
+        val displayedProblem = state.problem
             ?.takeUnless { it == ActivationProblem.NO_DEVICE_ID && deviceCode == null }
-            ?.let {
-                Text(
-                    text = activationProblemMessage(it, state.expiresAt, zone),
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
-                )
-            }
+        val problemMessage = displayedProblem?.let { activationProblemMessage(it, state.expiresAt, zone) }
+        if (problemMessage != null && problemMessage != feedback) {
+            Text(
+                text = problemMessage,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+            )
+        }
+        clockJumpHintMessage(state)?.let { hint ->
+            Text(
+                text = hint,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
 
         Text(
             "Código deste aparelho",
@@ -279,12 +301,16 @@ fun ActivationPanel(
             modifier = Modifier.semantics { heading() },
         )
         if (deviceCode == null) {
-            Text(
-                text = activationMessage(ActivationResult.NO_DEVICE_ID),
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
-            )
-            Text(ACTIVATION_NO_DEVICE_CODE_HINT)
+            if (state.activated) {
+                Text(DEVICE_CODE_UNAVAILABLE_ACTIVE)
+            } else {
+                Text(
+                    text = activationMessage(ActivationResult.NO_DEVICE_ID),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                )
+                Text(ACTIVATION_NO_DEVICE_CODE_HINT)
+            }
         } else {
             Text(deviceCode, style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace)
             FlowRow(
@@ -422,6 +448,11 @@ fun ActivationPanel(
         if (feedback.isNotBlank()) {
             Text(
                 text = feedback,
+                color = if (feedback == problemMessage && feedbackIsError) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    Color.Unspecified
+                },
                 modifier = Modifier.semantics {
                     liveRegion = if (feedbackIsError) LiveRegionMode.Assertive else LiveRegionMode.Polite
                 },

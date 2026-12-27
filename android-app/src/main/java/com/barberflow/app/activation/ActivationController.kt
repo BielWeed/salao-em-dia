@@ -197,6 +197,8 @@ class ActivationController internal constructor(
     private val uptime: (() -> Long)? = null,
     private val revokedStore: RevokedLicenseStore = MemoryRevokedLicenseStore(),
     private val clock: () -> Instant = Instant::now,
+    /** Contador de reinicializações do sistema (`< 0` = indisponível; nunca sobrescreve contador válido). */
+    private val bootCount: (() -> Int)? = null,
 ) {
     constructor(store: ActivationStore, verifier: LicenseVerifier, deviceId: () -> UUID?) :
         this(store, verifier, deviceId, MemoryActivationClockStore(), acceptReviewCode = false, clock = Instant::now)
@@ -539,6 +541,12 @@ class ActivationController internal constructor(
     private fun observe(rawNow: Instant, cap: Instant, issuedAt: Instant): Boolean =
         synchronized(clockStateLock) {
             jumpObserved = true
+            val capMs = cap.toEpochMilli()
+            if (seen.get() >= capMs) {
+                jump = null
+                jumpPending = false
+                return@synchronized true
+            }
             val wallMs = rawNow.toEpochMilli()
             val knownMs = maxOf(seen.get(), issuedAt.toEpochMilli())
             if (!confirmedLocked(wallMs, knownMs)) {
@@ -550,12 +558,23 @@ class ActivationController internal constructor(
             val updatedSeen = seen.accumulateAndGet(millis) { current, candidate ->
                 if (candidate > current) candidate else current
             }
-            if (isWithinClockJumpLimit(wallMs, maxOf(updatedSeen, issuedAt.toEpochMilli()))) {
+            if (updatedSeen >= capMs ||
+                isWithinClockJumpLimit(wallMs, maxOf(updatedSeen, issuedAt.toEpochMilli()))
+            ) {
                 jump = null
             }
             jumpPending = false
             true
         }
+
+    private fun currentBootCount(): Int? {
+        val raw = try {
+            bootCount?.invoke()
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        return if (raw >= 0) raw else null
+    }
 
     private fun confirmedLocked(wallMs: Long, knownMs: Long): Boolean {
         val up = uptime?.invoke() ?: return true
@@ -563,22 +582,27 @@ class ActivationController internal constructor(
             jump = null
             return true
         }
+        val currentBoot = currentBootCount()
         val start = jump
         if (start == null) {
-            jump = PendingClockJump(wallMs, up, 0L)
+            jump = PendingClockJump(wallMs, up, 0L, currentBoot)
             return false
         }
-        if (up < start.uptimeMs) {
+        val bootChanged = currentBoot != null && start.bootCount != null && currentBoot != start.bootCount
+        if (bootChanged || up < start.uptimeMs) {
             // Reboot: mantém o tempo já acumulado se o relógio continuou igual ou além da âncora anterior.
             val keepAccumulated = if (wallMs >= start.wallMs - JUMP_DRIFT_MS) start.accumulatedUptimeMs else 0L
-            jump = PendingClockJump(wallMs, up, keepAccumulated)
+            jump = PendingClockJump(wallMs, up, keepAccumulated, currentBoot ?: start.bootCount)
             return keepAccumulated >= JUMP_CONFIRM_MS
         }
         val upDelta = up - start.uptimeMs
         // Mudou de novo no meio da espera: conta do começo.
         if (abs((wallMs - start.wallMs) - upDelta) > JUMP_DRIFT_MS) {
-            jump = PendingClockJump(wallMs, up, 0L)
+            jump = PendingClockJump(wallMs, up, 0L, currentBoot ?: start.bootCount)
             return false
+        }
+        if (start.bootCount == null && currentBoot != null) {
+            jump = start.copy(bootCount = currentBoot)
         }
         return upDelta >= JUMP_CONFIRM_MS - start.accumulatedUptimeMs
     }
@@ -648,7 +672,11 @@ class ActivationController internal constructor(
                     targetJump = null
                 } else {
                     val up = uptime?.invoke()
-                    val snapshot = if (up != null && up > currentJump.uptimeMs) {
+                    val currentBoot = currentBootCount()
+                    val sameBoot = currentBoot == null ||
+                        currentJump.bootCount == null ||
+                        currentBoot == currentJump.bootCount
+                    val snapshot = if (sameBoot && up != null && up > currentJump.uptimeMs) {
                         val wallNow = clock().toEpochMilli()
                         val upDelta = up - currentJump.uptimeMs
                         if (abs((wallNow - currentJump.wallMs) - upDelta) <= JUMP_DRIFT_MS) {
@@ -658,7 +686,12 @@ class ActivationController internal constructor(
                                 currentJump.accumulatedUptimeMs + upDelta
                             }
                             if (nextAcc < JUMP_CONFIRM_MS) {
-                                PendingClockJump(wallNow, up, nextAcc).also { jump = it }
+                                PendingClockJump(
+                                    wallNow,
+                                    up,
+                                    nextAcc,
+                                    currentBoot ?: currentJump.bootCount,
+                                ).also { jump = it }
                             } else {
                                 currentJump
                             }

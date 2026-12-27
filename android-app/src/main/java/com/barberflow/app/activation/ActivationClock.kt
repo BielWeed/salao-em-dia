@@ -11,11 +11,13 @@ import java.time.Instant
  * [wallMs]: hora do celular no início deste trecho (ms desde 1970).
  * [uptimeMs]: `elapsedRealtime` no início deste trecho (ms desde que o celular ligou).
  * [accumulatedUptimeMs]: tempo já confirmado em trechos anteriores do mesmo salto.
+ * [bootCount]: valor de `Settings.Global.BOOT_COUNT` do trecho (`null` = indisponível ou registro antigo de 3 campos).
  */
 data class PendingClockJump(
     val wallMs: Long,
     val uptimeMs: Long,
     val accumulatedUptimeMs: Long = 0L,
+    val bootCount: Int? = null,
 )
 
 /**
@@ -98,14 +100,17 @@ class FileActivationClockStore(private val file: File) : ActivationClockStore {
                 buffer.copyOf(count)
             }
             val parts = String(bytes, Charsets.US_ASCII).trim().split(':')
-            if (parts.size != 3) return@synchronized null
+            if (parts.size != 3 && parts.size != 4) return@synchronized null
             val wallMs = parts[0].toLong()
             val uptimeMs = parts[1].toLong()
             val accumulatedUptimeMs = parts[2].toLong()
-            if (wallMs !in 1..MAX_MILLIS || uptimeMs < 0L || accumulatedUptimeMs !in 0L..MAX_MILLIS) {
+            val bootCount = if (parts.size == 4) parts[3].toInt() else null
+            if (wallMs !in 1..MAX_MILLIS || uptimeMs < 0L || accumulatedUptimeMs !in 0L..MAX_MILLIS ||
+                (bootCount != null && bootCount < 0)
+            ) {
                 null
             } else {
-                PendingClockJump(wallMs, uptimeMs, accumulatedUptimeMs)
+                PendingClockJump(wallMs, uptimeMs, accumulatedUptimeMs, bootCount)
             }
         } catch (_: Exception) {
             null
@@ -126,10 +131,18 @@ class FileActivationClockStore(private val file: File) : ActivationClockStore {
             }
             return@synchronized
         }
-        if (jump.wallMs !in 1..MAX_MILLIS || jump.uptimeMs < 0L || jump.accumulatedUptimeMs !in 0L..MAX_MILLIS) {
+        if (jump.wallMs !in 1..MAX_MILLIS || jump.uptimeMs < 0L ||
+            jump.accumulatedUptimeMs !in 0L..MAX_MILLIS ||
+            (jump.bootCount != null && jump.bootCount < 0)
+        ) {
             throw ActivationStorageException()
         }
-        val bytes = "${jump.wallMs}:${jump.uptimeMs}:${jump.accumulatedUptimeMs}".toByteArray(Charsets.US_ASCII)
+        val encoded = if (jump.bootCount != null) {
+            "${jump.wallMs}:${jump.uptimeMs}:${jump.accumulatedUptimeMs}:${jump.bootCount}"
+        } else {
+            "${jump.wallMs}:${jump.uptimeMs}:${jump.accumulatedUptimeMs}"
+        }
+        val bytes = encoded.toByteArray(Charsets.US_ASCII)
         writeBytesAtomically(jumpFile, bytes)
     }
 
