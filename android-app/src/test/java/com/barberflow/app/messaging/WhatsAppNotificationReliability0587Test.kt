@@ -548,8 +548,9 @@ class WhatsAppNotificationReliability0587Test {
             }
             service.onNotificationPosted(sbn)
 
-            waitUntil("confirmação encerrada sem ficar órfã em PENDING", timeoutMs = 20_000L) {
-                dao.outboxMessage(outboxId)?.state in setOf("FAILED", "CANCELLED")
+            waitUntil("confirmação encerrada sem ficar órfã em PENDING e aviso gravado", timeoutMs = 20_000L) {
+                dao.outboxMessage(outboxId)?.state in setOf("FAILED", "CANCELLED") &&
+                    settings.dismissedConfirmationWarnings.isNotEmpty()
             }
             val row = requireNotNull(dao.outboxMessage(outboxId))
             assertEquals("estado final deve ser FAILED após 3 tentativas reais", "FAILED", row.state)
@@ -647,8 +648,9 @@ class WhatsAppNotificationReliability0587Test {
             }
             service.onNotificationPosted(sbn)
 
-            waitUntil("rede de segurança cancelar confirmação órfã", timeoutMs = 20_000L) {
-                dao.outboxMessage(outboxId)?.state == "CANCELLED"
+            waitUntil("rede de segurança cancelar confirmação órfã e gravar aviso", timeoutMs = 20_000L) {
+                dao.outboxMessage(outboxId)?.state == "CANCELLED" &&
+                    settings.dismissedConfirmationWarnings.isNotEmpty()
             }
             assertTrue("o recuo simulado de attempts antes da 3ª passada deve ter ocorrido", resetDone.get())
             val row = requireNotNull(dao.outboxMessage(outboxId))
