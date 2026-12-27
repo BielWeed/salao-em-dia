@@ -141,7 +141,10 @@ class OutboxDispatcher(
                 if (pauseGate(message.conversationId) || conversation?.paused == true || humanBlocks(message.deduplicationKey, conversation?.step)) {
                     finishDecisionStarted = true
                     withContext(NonCancellable) {
-                        forGroup { db.dao().finishOutbox(it, "CANCELLED") }
+                        db.withTransaction {
+                            val dao = db.dao()
+                            forGroup { dao.finishOutbox(it, "CANCELLED") }
+                        }
                     }
                     return null
                 }

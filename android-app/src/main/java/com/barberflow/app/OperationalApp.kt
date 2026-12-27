@@ -122,6 +122,7 @@ internal fun <T> safeDatabaseFlow(
 }.catch { error ->
     if (error is CancellationException) throw error
     if (error !is Exception) throw error
+    Log.w("OperationalApp", "safeDatabaseFlow falhou: ${error.javaClass.simpleName}")
     onFailure()
 }
 

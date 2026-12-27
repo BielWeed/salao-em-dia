@@ -44,7 +44,6 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -132,13 +131,13 @@ class CoroutineCancellationFixes0588Test {
         ) { proxy, method, args ->
             when (method.name) {
                 "settingsValue" -> onSettingsValue()
-                "messagingBindings" -> {
+                "allMessagingBindings" -> {
                     onCountQuery()
-                    flowOf(emptyList<MessagingBindingEntity>())
+                    emptyList<MessagingBindingEntity>()
                 }
-                "conversations" -> {
+                "allConversations" -> {
                     onCountQuery()
-                    flowOf(emptyList<ConversationSessionEntity>())
+                    emptyList<ConversationSessionEntity>()
                 }
                 "toString" -> "FakeBarberDao"
                 "hashCode" -> System.identityHashCode(proxy)

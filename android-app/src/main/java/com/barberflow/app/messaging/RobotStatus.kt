@@ -28,7 +28,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 internal const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
@@ -251,7 +250,7 @@ suspend fun readRobotStatus(
         // O aviso é um extra: nunca derruba a leitura do estado.
     }
     val (counts, contagemConferida) = try {
-        conversationStatusCounts(db.dao().messagingBindings().first(), db.dao().conversations().first(), now) to true
+        conversationStatusCounts(db.dao().allMessagingBindings(), db.dao().allConversations(), now) to true
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {

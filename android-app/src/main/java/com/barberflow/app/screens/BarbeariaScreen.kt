@@ -139,7 +139,6 @@ import com.barberflow.app.ui.updateScreenAfterSave
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
@@ -925,7 +924,7 @@ internal fun BarbeariaScreen(
                                 db.withTransaction {
                                     val latest = dao.professional(targetId)
                                         ?: throw FeedbackNotice(PROFESSIONAL_DELETED_ERROR_MESSAGE)
-                                    if (hasDuplicateProfessionalName(trimmed, dao.professionals().first(), excludingId = targetId)) {
+                                    if (hasDuplicateProfessionalName(trimmed, dao.allProfessionals(), excludingId = targetId)) {
                                         throw FeedbackNotice(DUPLICATE_PROFESSIONAL_NAME_MESSAGE)
                                     }
                                     dao.saveProfessional(latest.copy(name = trimmed))
@@ -1603,7 +1602,7 @@ internal fun BarbeariaScreen(
                                             if (existingId != null && previous == null) {
                                                 throw FeedbackNotice(SERVICE_DELETED_ERROR_MESSAGE)
                                             }
-                                            if (hasDuplicateServiceName(trimmedName, dao.services().first(), excludingId = existingId)) {
+                                            if (hasDuplicateServiceName(trimmedName, dao.allServices(), excludingId = existingId)) {
                                                 throw FeedbackNotice(DUPLICATE_SERVICE_NAME_MESSAGE)
                                             }
                                             val active = previous?.active ?: true
@@ -1866,7 +1865,7 @@ internal fun BarbeariaScreen(
                                     // Sobrevive ao giro enquanto grava; na tela recriada, savingNewProId fecha a folha quando o profissional chegar.
                                     finishDespiteRotation {
                                         db.withTransaction {
-                                            if (hasDuplicateProfessionalName(trimmed, dao.professionals().first())) {
+                                            if (hasDuplicateProfessionalName(trimmed, dao.allProfessionals())) {
                                                 throw FeedbackNotice(DUPLICATE_PROFESSIONAL_NAME_MESSAGE)
                                             }
                                             saveProfessionalWithServices(
