@@ -42,6 +42,18 @@ fun rotuloBotao(pendentes: Int, total: Int = 3): String = when {
     else -> "Continuar configuração · faltam $pendentes"
 }
 
+/** Total de etapas do fluxo "Configurar tudo": 3 no Android 9+, 2 abaixo do 9 (sem o guia do robô). */
+fun totalEtapasInstalacao(androidSuportado: Boolean = true): Int =
+    if (androidSuportado) 3 else 2
+
+/** Legenda exibida abaixo do botão principal no topo da Instalação. */
+fun legendaBotaoInstalacao(androidSuportado: Boolean = true): String =
+    if (androidSuportado) {
+        "3 passos simples: ativar, ligar o robô e liberar a bateria."
+    } else {
+        "2 passos simples: ativar e liberar a bateria."
+    }
+
 /** Sobrecarga de conveniência de [rotuloBotao] recebendo a lista de etapas pendentes. */
 fun rotuloBotao(pendentes: List<EtapaInstalacao>, total: Int = 3): String =
     rotuloBotao(pendentes.size, total)

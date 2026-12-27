@@ -31,6 +31,7 @@ import com.barberflow.app.messaging.RobotWatchState
 import com.barberflow.app.messaging.RobotWatchdog
 import com.barberflow.app.messaging.notificationSettingsOpener
 import com.barberflow.app.messaging.robotLicenseProvider
+import com.barberflow.app.ui.DOUBLE_TAP_GUARD_MS
 import com.barberflow.app.ui.FreshSandboxRunner
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -361,6 +362,7 @@ class UpdateAndActivationR7UiTest {
                 openedSecondTap = true
                 true
             }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(DOUBLE_TAP_GUARD_MS))
             click(activity, UPDATE_ALERTS_ACTION_LABEL)
             assertTrue("2o toque deve invocar notificationSettingsOpener", openedSecondTap)
             started.pause()
@@ -371,6 +373,7 @@ class UpdateAndActivationR7UiTest {
 
             // Nova falha exibe o erro novamente; ao reativar os alertas e voltar (ON_RESUME), aviso e erro desaparecem.
             notificationSettingsOpener = { false }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(DOUBLE_TAP_GUARD_MS))
             click(activity, UPDATE_ALERTS_ACTION_LABEL)
             shows(activity, UPDATE_ALERTS_SETTINGS_UNAVAILABLE_TEXT)
             started.pause()

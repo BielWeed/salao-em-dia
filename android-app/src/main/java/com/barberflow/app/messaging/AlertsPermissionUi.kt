@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.barberflow.app.ui.tryAcquireTapWindow
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /** A Activity por trás do contexto do Compose (que pode vir embrulhado), ou `null`. */
 private fun Context.findActivity(): Activity? {
@@ -78,7 +82,8 @@ internal fun openAppNotificationSettings(context: Context): Boolean {
 @Composable
 internal fun rememberAskAlertsPermission(onAnswered: () -> Unit = {}): () -> Unit {
     val context = LocalContext.current
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onAnswered() }
+    val currentOnAnswered by rememberUpdatedState(onAnswered)
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { currentOnAnswered() }
     return remember(context, launcher) {
         {
             RobotWatchState(context).let { it.permissionRequests = it.permissionRequests + 1 }
@@ -98,12 +103,30 @@ internal fun rememberEnableAlerts(
     onAnswered: () -> Unit = {},
 ): () -> Unit {
     val context = LocalContext.current
-    val ask = rememberAskAlertsPermission(onAnswered = onAnswered)
+    val currentOnAnswered by rememberUpdatedState(onAnswered)
     val currentOnOpenSettingsFailed by rememberUpdatedState(onOpenSettingsFailed)
+    val tapGuard = remember { AtomicLong(-1L) }
+    val askInFlight = remember { AtomicBoolean(false) }
+    val ask = rememberAskAlertsPermission(
+        onAnswered = {
+            askInFlight.set(false)
+            currentOnAnswered()
+        },
+    )
     return remember(context, ask) {
-        {
+        onTap@{
+            if (askInFlight.get()) return@onTap
+            if (!tryAcquireTapWindow(tapGuard, SystemClock.elapsedRealtime())) return@onTap
             when (currentAlertsAction(context, alertsEnabled = false)) {
-                AlertsAction.ASK -> ask()
+                AlertsAction.ASK -> {
+                    askInFlight.set(true)
+                    try {
+                        ask()
+                    } catch (t: Throwable) {
+                        askInFlight.set(false)
+                        throw t
+                    }
+                }
                 AlertsAction.OPEN_SETTINGS -> if (!notificationSettingsOpener(context)) {
                     currentOnOpenSettingsFailed()
                 }

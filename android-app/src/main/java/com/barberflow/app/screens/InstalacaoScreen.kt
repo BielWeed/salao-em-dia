@@ -84,10 +84,12 @@ import com.barberflow.app.instalacao.etapasPendentes
 import com.barberflow.app.instalacao.evaluateRobotSwitch
 import com.barberflow.app.instalacao.funcionamentoRowPresentation
 import com.barberflow.app.instalacao.hasBrazilianTimezoneMismatch
+import com.barberflow.app.instalacao.legendaBotaoInstalacao
 import com.barberflow.app.instalacao.rotuloBotao
 import com.barberflow.app.instalacao.shouldShowSummaryCard
 import com.barberflow.app.instalacao.startSettingsActivitySafely
 import com.barberflow.app.instalacao.summarizeInstallation
+import com.barberflow.app.instalacao.totalEtapasInstalacao
 import com.barberflow.app.mensagens.isUnpayableSavedPhone
 import com.barberflow.app.mensagens.mayBeMissing55
 import com.barberflow.app.messaging.MessagingSettings
@@ -448,12 +450,13 @@ internal fun InstalacaoScreen(
             )
 
             if (pendentes.isNotEmpty()) {
+                val androidSuportado = robot?.androidSupported != false
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     GuiaPrimaryStepButton(
-                        label = rotuloBotao(pendentes),
+                        label = rotuloBotao(pendentes, total = totalEtapasInstalacao(androidSuportado)),
                         enabled = !host.busy,
                         onClick = {
                             when (pendentes.first()) {
@@ -464,7 +467,7 @@ internal fun InstalacaoScreen(
                         },
                     )
                     Text(
-                        text = "3 passos simples: ativar, ligar o robô e liberar a bateria.",
+                        text = legendaBotaoInstalacao(androidSuportado),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
