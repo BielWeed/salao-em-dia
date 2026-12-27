@@ -86,6 +86,7 @@ import com.barberflow.app.today.buildTodayPresentation
 import com.barberflow.app.today.formatConversationAttention
 import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.estiloSemPartirPalavra
+import com.barberflow.app.ui.maiorPalavraPx
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
@@ -823,36 +824,92 @@ private fun ConversationsAttentionCard(model: ConversationsAttentionModel, onCli
         ) {
             when (model) {
                 is ConversationsAttentionModel.Pending -> {
-                    Box(
-                        modifier = Modifier
-                            .widthIn(min = 36.dp)
-                            .heightIn(min = 36.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = model.count.toString(),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "Conversas esperando você",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = model.summary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    val badgeText = model.count.toString()
+                    val badgeStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    val titleText = "Conversas esperando você"
+                    val titleBaseStyle = MaterialTheme.typography.titleMedium
+                    val summaryBaseStyle = MaterialTheme.typography.bodySmall
+                    val density = LocalDensity.current
+                    val textMeasurer = rememberTextMeasurer()
+
+                    BoxWithConstraints(modifier = Modifier.weight(1f)) {
+                        val availablePx = constraints.maxWidth
+                        val badgePadPx = with(density) { 8.dp.roundToPx() * 2 + 2 }
+                        val badgeMinPx = with(density) { 36.dp.roundToPx() }
+                        val gapPx = with(density) { 12.dp.roundToPx() }
+                        val badgeWidthPx = remember(badgeText, badgeStyle, badgePadPx, badgeMinPx, density, textMeasurer) {
+                            val measured = textMeasurer.measure(
+                                text = badgeText,
+                                style = badgeStyle,
+                                softWrap = false,
+                                maxLines = 1,
+                            ).size.width
+                            maxOf(badgeMinPx, measured + badgePadPx)
+                        }
+                        val minTextWidthPx = remember(titleText, model.summary, titleBaseStyle, summaryBaseStyle, density, textMeasurer) {
+                            maxOf(
+                                maiorPalavraPx(titleText, titleBaseStyle, textMeasurer),
+                                maiorPalavraPx(model.summary, summaryBaseStyle, textMeasurer),
+                            )
+                        }
+                        val stackBadge = availablePx - badgeWidthPx - gapPx < minTextWidthPx
+                        val textMaxWidthPx = if (stackBadge) availablePx else (availablePx - badgeWidthPx - gapPx).coerceAtLeast(1)
+                        val titleStyle = remember(titleText, titleBaseStyle, textMaxWidthPx, density, textMeasurer) {
+                            estiloSemPartirPalavra(titleText, titleBaseStyle, textMaxWidthPx, textMeasurer)
+                        }
+                        val summaryStyle = remember(model.summary, summaryBaseStyle, textMaxWidthPx, density, textMeasurer) {
+                            estiloSemPartirPalavra(model.summary, summaryBaseStyle, textMaxWidthPx, textMeasurer)
+                        }
+                        val badge: @Composable () -> Unit = {
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(min = 36.dp)
+                                    .heightIn(min = 36.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = badgeText,
+                                    style = badgeStyle,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        val texts: @Composable (Modifier) -> Unit = { columnModifier ->
+                            Column(columnModifier) {
+                                Text(
+                                    text = titleText,
+                                    style = titleStyle,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = model.summary,
+                                    style = summaryStyle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (stackBadge) {
+                            Column(Modifier.fillMaxWidth()) {
+                                badge()
+                                Spacer(Modifier.height(10.dp))
+                                texts(Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                badge()
+                                Spacer(Modifier.width(12.dp))
+                                texts(Modifier.weight(1f))
+                            }
+                        }
                     }
                     Spacer(Modifier.width(8.dp))
                     Icon(
