@@ -980,7 +980,7 @@ class NovoAgendamentoBusyBackTest {
             services = { MutableStateFlow(listOf(service)) },
             professionals = { MutableStateFlow(listOf(pro)) },
             clients = { MutableStateFlow(listOf(client)) },
-            appointments = { db.dao().appointments() },
+            appointments = { db.dao().appointments().onStart { emit(emptyList()) } },
             workingHours = { MutableStateFlow(listOf(wh)) },
             timeBlocks = { MutableStateFlow(emptyList()) },
             messagingBindings = { MutableStateFlow(emptyList()) },

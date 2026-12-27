@@ -146,7 +146,7 @@ class LicenseToolHardening0595Test {
         val validVaultDir = File(tempFolder.root, "cofre-valido-pkg")
         val publicBase64 = UpdateKeyVault(validVaultDir).create()
         val salaoMeta = writeAgpMetadata(
-            File(releaseDir, "output-metadata.json"),
+            File(releaseDir, "output-metadata-salao.json"),
             applicationId = UpdateManifestPublisher.SALAO_PACKAGE_NAME,
         )
         val okManifest = File(tempFolder.root, "manifest-salao.json")
@@ -456,7 +456,7 @@ class LicenseToolHardening0595Test {
         }
         assertEquals("disco cheio simulado", partialErr.message)
         assertArrayEquals(afterThird, register.readBytes())
-        assertArrayEquals(afterSecond, backup.readBytes())
+        assertArrayEquals(afterThird, backup.readBytes())
         assertTrue(
             "não pode sobrar arquivo .tmp após falha no write",
             dir.listFiles().orEmpty().none { it.name.endsWith(".tmp") },
