@@ -97,12 +97,11 @@ private class IndiceContatos(contatos: List<ContatoCelular>) {
  * de outra conversa (marcadores de bloqueio inclusive). Mesma regra do `nomeRepetido` do detalhe do cliente, mais o nome
  * cadastrado de qualquer cliente (o dono também usa esse nome para achar a pessoa).
  */
-private class Catalogo(clientes: List<ClientEntity>, private val conversas: List<MessagingBindingEntity>) {
-    private val donosDoNome: Map<String, Set<String>> = HashMap<String, MutableSet<String>>().also { mapa ->
+private class Catalogo(clientes: List<ClientEntity>, conversas: List<MessagingBindingEntity>) {
+    private val donosDoNome: MutableMap<String, MutableSet<String>> = HashMap<String, MutableSet<String>>().also { mapa ->
         for (cliente in clientes) {
-            val origem = decodeOrigem(cliente.source) as? OrigemCliente.Contatos
-            for (nome in listOfNotNull(cliente.name, origem?.nomeNoWhatsApp, origem?.apelido)) {
-                mapa.getOrPut(chaveDe(nome)) { HashSet() } += cliente.id
+            for (chave in chavesDoCliente(cliente.name, decodeOrigem(cliente.source) as? OrigemCliente.Contatos)) {
+                mapa.getOrPut(chave) { HashSet() } += cliente.id
             }
         }
     }
@@ -115,6 +114,32 @@ private class Catalogo(clientes: List<ClientEntity>, private val conversas: List
             it.conversationId != conversationId && (clientId == null || it.clientId != clientId)
         }
     }
+
+    /** Atualiza os nomes indexados de [clientId] quando [aprenderClientes] grava uma nova origem em `clients.source`. */
+    fun atualizarCliente(
+        clientId: String,
+        nomeCadastro: String,
+        origemAnterior: OrigemCliente.Contatos,
+        origemNova: OrigemCliente.Contatos,
+    ) {
+        val chavesAntes = chavesDoCliente(nomeCadastro, origemAnterior)
+        val chavesDepois = chavesDoCliente(nomeCadastro, origemNova)
+        for (removida in chavesAntes) {
+            if (removida !in chavesDepois) {
+                val donos = donosDoNome[removida] ?: continue
+                donos.remove(clientId)
+                if (donos.isEmpty()) donosDoNome.remove(removida)
+            }
+        }
+        for (adicionada in chavesDepois) {
+            if (adicionada !in chavesAntes) {
+                donosDoNome.getOrPut(adicionada) { HashSet() } += clientId
+            }
+        }
+    }
+
+    private fun chavesDoCliente(nomeCadastro: String, origem: OrigemCliente.Contatos?): Set<String> =
+        listOfNotNull(nomeCadastro, origem?.nomeNoWhatsApp, origem?.apelido).mapTo(HashSet()) { chaveDe(it) }
 }
 
 /**
@@ -171,7 +196,6 @@ internal class ContatosRenomeSync(
                         todosClientes = todosClientes,
                         todasConversas = todasConversas,
                         catalogoInicial = catalogo,
-                        clientesAtualizados = atualizados,
                     ),
                 )
             }
@@ -223,6 +247,7 @@ internal class ContatosRenomeSync(
             val novaCodificada = encodeOrigem(novaOrigem)
             if (clientes.updateClientSource(cliente.id, novaCodificada) == 1) {
                 indicePorId[cliente.id]?.let { idx -> todosClientes[idx] = cliente.copy(source = novaCodificada) }
+                catalogo.atualizarCliente(cliente.id, cliente.name, origem, novaOrigem)
                 atualizados++
             }
         }
@@ -235,16 +260,11 @@ internal class ContatosRenomeSync(
         todosClientes: List<ClientEntity>,
         todasConversas: List<MessagingBindingEntity>,
         catalogoInicial: Catalogo?,
-        clientesAtualizados: Int,
     ): Int {
         var atualizados = 0
         val marcadores = todasConversas.filter(::isContactPreBlock).sortedBy { it.conversationId }
         if (marcadores.isEmpty()) return 0
-        val catalogo = if (catalogoInicial != null && clientesAtualizados == 0) {
-            catalogoInicial
-        } else {
-            Catalogo(todosClientes, todasConversas)
-        }
+        val catalogo = catalogoInicial ?: Catalogo(todosClientes, todasConversas)
         val clientesPorId = todosClientes.associateBy { it.id }
         for (marcador in marcadores) {
             val marcadorAtual = dao.messagingBinding(marcador.conversationId)?.takeIf(::isContactPreBlock) ?: continue
