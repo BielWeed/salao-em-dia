@@ -13,7 +13,7 @@ Use aparelho de teste, conta/conversa sem dados reais, WhatsApp Business suporta
 1. Instale o APK, abra **Instalação › Ativação** e **Instalação › Ligar o robô do WhatsApp** e confira o estado inicial pausado (também visível em **Instalação › Funcionamento**).
 2. Conceda acesso às notificações ao **Salão em Dia** (serviço **Salão em Dia — mensagens**) nas configurações do Android; confirme estado na UI.
 3. Ative o aparelho em **Instalação › Ativação** e conclua os 3 passos de **Instalação › Ligar o robô do WhatsApp** (1. aceitar o termo do robô, 2. liberar as notificações, 3. conectar o serviço) até tocar em **Ligar o robô agora**. O pacote permitido é `com.whatsapp.w4b`.
-4. Em conversa individual de outro aparelho (e em **Clientes** com observação autorizada e cliente vinculado/retomado), envie uma mensagem inicial (`menu` ou `oi`) pelo testador autorizado (nunca pelo agente de desenvolvimento).
+4. Em conversa individual de outro aparelho (com o robô ligado em **Instalação › Ligar o robô do WhatsApp**; se a conversa já estiver pausada ou vinculada manualmente em **Clientes**, devolva-a ao robô tocando em **Devolver ao robô**), envie uma mensagem inicial (`menu` ou `oi`) pelo testador autorizado (nunca pelo agente de desenvolvimento).
 5. Confirme no máximo uma resposta determinística do fluxo operacional e que o diagnóstico em **Instalação › Funcionamento** não inclui nome, telefone ou conteúdo de mensagem.
 6. Repita a mesma notificação/atualização e confirme deduplicação.
 7. Pause; envie mensagem; confirme ausência de resposta e preservação do diagnóstico seguro.
@@ -30,7 +30,7 @@ Executar e registrar: tela ligada; tela apagada; app em segundo plano; encerrame
 - Falhas são visíveis e redigidas; conteúdo/telefone completo não aparece em logs.
 - Nenhuma Accessibility é solicitada.
 
-Notificações ambíguas, grupos e resumos são ignorados. O parser exige MessagingStyle com remetente e timestamp da mensagem. Intervalo mínimo: 60 segundos por conversa; mensagens com mais de cinco minutos não disparam o teste. Três falhas de envio pausam o teste.
+Notificações ambíguas, grupos e resumos são ignorados. O parser exige MessagingStyle com remetente e timestamp da mensagem. Mensagens com mais de cinco minutos são ignoradas; no fluxo interno de teste técnico (`TestReplyProcessor`, sem controle na interface), o intervalo mínimo é de 60 segundos por conversa e três falhas de envio pausam esse modo (os limites do modo operacional estão no passo 9 abaixo).
 
 A tentativa é persistida antes do RemoteInput. Isso evita repetição, mas uma queda entre gravar e enviar pode perder a resposta. `Sent` indica aceite do PendingIntent, não entrega confirmada pelo WhatsApp.
 
@@ -41,8 +41,8 @@ Para cada cenário: `PASS/FAIL/BLOCKED`, horário, passos, captura/log redigido 
 ## Modo operacional — pendente em aparelho
 
 1. Em **Instalação › Ativação**, copie o código do aparelho, gere o código de ativação com `Gerar-Codigo-Salao-em-Dia.bat` e ative. Antes disso, com um código gerado para outro aparelho ("Este código é de outro aparelho") ou ao tentar avançar em **Instalação › Ligar o robô do WhatsApp** sem ativação ("Ative o aparelho primeiro"), a automação operacional deve permanecer bloqueada.
-2. Na aba Clientes, autorize observação. Receba uma mensagem individual de teste; confirme que aparece sem vínculo e pausada. Grupos, remetentes sem chave/URI, perfis sem serial e Android anterior ao 9 não devem provocar envio operacional.
-3. Confira a conversa original, vincule cliente fictício cadastrado e confirme que vincular sozinho não ativa respostas. Retome explicitamente e ative a automação com ativação válida. Envie mensagens novas para serviço, profissional, data, horário, revisão e confirmação; confira a agenda local e o recebimento real, separadamente.
+2. Com o robô ligado e ativação válida (não existe botão de "autorizar observação" em **Clientes**), receba uma mensagem individual de teste de um contato sem cadastro nem vínculo prévio; confirme que a conversa aparece em **Clientes** (cadastrada automaticamente pelo robô quando não há vínculo nem reconhecimento pelos contatos do aparelho) e que grupos, remetentes sem chave/URI, perfis sem serial e Android anterior ao 9 não provocam envio operacional.
+3. Na aba **Clientes**, vincule uma conversa a um cliente fictício cadastrado (por **É um cliente que já tenho** ou **Corrigir**) e confirme que vincular sozinho pausa a conversa e não ativa respostas. Toque em **Devolver ao robô** para retomar explicitamente com a ativação válida. Envie mensagens novas para serviço, profissional, data, horário, revisão e confirmação; confira a agenda local e o recebimento real, separadamente.
 4. Repita com duas pessoas de mesmo nome e com mudança de nome. Nenhuma troca automática de cliente deve acontecer. Mudança do identificador deve exigir novo vínculo.
 5. Teste mensagem própria/manual e eco de resposta. A política atual pausa diante de mensagem própria inédita, podendo exigir retomada após eco; registre a compatibilidade observada. Pedido de atendente seguido de outra mensagem rápida deve permanecer em atendimento humano.
 6. Pause globalmente e receba uma confirmação. Reative e receba outra mensagem: a confirmação antiga não pode ser executada. Repita após pausa por conversa, desvinculação, troca de cliente e restauração.

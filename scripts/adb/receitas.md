@@ -41,7 +41,7 @@ Formato de cada receita: Objetivo / Pré-requisitos / Comandos / Verificação d
 
 ## R7 — Reativar listener de notificações do projeto
 - Comandos: `adbc_sh cmd notification disallow_listener "$LISTENER"`; sleep 2; `adbc_sh cmd notification allow_listener "$LISTENER"` (onde `$LISTENER` é `com.salaoemdia.app/com.barberflow.app.messaging.WhatsAppNotificationService`)
-- **Na HyperOS, o cmd SÓ rebinda com o app em PRIMEIRO PLANO**: 1) `am start` do app; 2) ciclo disallow/allow; 3) `MSYS_NO_PATHCONV=1 cmd notification post -S bigtext -t teste tag "ping"` para forçar a conexão; 4) verificar. Se ainda não: toggle real em `android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS` → Salão em Dia (serviço "Salão em Dia — mensagens") → Desativar/Permitir (dialog "Perigo": radio + OK).
+- **Na HyperOS, o cmd SÓ rebinda com o app em PRIMEIRO PLANO**: 1) `am start` do app; 2) ciclo disallow/allow; 3) `adbc_sh cmd notification post -S bigtext -t teste tag "ping"` para forçar a conexão; 4) verificar. Se ainda não: toggle real em `android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS` → Salão em Dia (serviço "Salão em Dia — mensagens") → Desativar/Permitir (dialog "Perigo": radio + OK).
 - A HyperOS pode MATAR o app em segundo plano (SmartPower) — antes de testar o bot, `am start` do app e considere `dumpsys deviceidle whitelist +com.salaoemdia.app`.
 - Verificação: `dumpsys activity service $LISTENER` mostra `SERVICE ... pid=` (0 ServiceRecord em `dumpsys activity services` é normal quando o sistema ainda não conectou).
 - Nota: às vezes o primeiro ciclo não rebinda na HyperOS — repetir uma vez (confiado em 20/09).

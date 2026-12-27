@@ -51,10 +51,10 @@ Confira pausa, atendimento humano, acesso às notificações, bateria, ativaçã
 
 Depende do tipo de código emitido:
 
-- **Código permanente (`lifetime`)**: não vence e vale para sempre no aparelho para o qual foi gerado (nem depende do relógio do celular).
-- **Códigos com prazo**: vencem às 23:59:59 (horário de Brasília) do último dia — **teste grátis** (`--teste`, 1 a 30 dias, padrão de 7 dias), **plano pago** (`--meses 1|3|6` — mensal, trimestral ou semestral) e **código de revisor** da Google Play (`--revisor`, 12 meses, aceito somente na variante Play).
+- **Código permanente** (identificador interno `lifetime`): não vence e vale para sempre no aparelho para o qual foi gerado (nem depende do relógio do celular).
+- **Códigos com prazo**: vencem às 23:59:59 (horário de Brasília) do último dia — **teste grátis** (1 a 30 dias, padrão de 7 dias; opção `--teste` no gerador), **plano pago** (1, 3 ou 6 meses — mensal, trimestral ou semestral; opção `--meses 1|3|6` no gerador) e **código de revisor** da Google Play (12 meses, aceito somente na versão instalada pela Play Store; opção `--revisor` no gerador).
 
-Sem ativação válida (código ausente, vencido, ilegível, de outro aparelho ou assinatura inválida), o robô do WhatsApp fica desligado (fail-closed) enquanto a agenda e a exportação/cópia de segurança continuam funcionando. O processador verifica a ativação antes de alterar o estado e novamente antes do envio.
+Sem ativação válida (código ausente, vencido, ilegível, de outro aparelho ou assinatura inválida), o robô do WhatsApp fica desligado por segurança (bloqueio seguro / `fail-closed` — na dúvida ou erro, não responde ninguém) enquanto a agenda e a exportação/cópia de segurança continuam funcionando. O processador verifica a ativação antes de alterar o estado e novamente antes do envio.
 
 ## Posso trocar de aparelho?
 

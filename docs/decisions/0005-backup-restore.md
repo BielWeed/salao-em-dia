@@ -1,5 +1,7 @@
 # ADR 0005 — restauração local sem reativar mensagens antigas
 
+> **Status:** substituído pelas regras atuais de cópia de segurança em `docs/OPERATIONS.md` e `docs/CONFIGURATION_GUIDE.md` (formatos `2–18`, até `25 MB` e `60 mil registros`, sem simulador na interface; a venda única sem servidor passou a vigorar em 15/12/2026).
+
 O backup JSON contém catálogo, clientes, expediente, bloqueios, agenda e configuração de fuso. A exportação também inclui sessões e respostas para consulta, mas a restauração ignora seu conteúdo operacional. Importar uma outbox antiga poderia reenviar mensagens ou confirmar intenções que já não representam a agenda atual.
 
 A restauração substitui integralmente os dados comerciais após confirmação explícita. Antes de escrever, valida identidade do aplicativo, formato de banco 2–4, tamanho de até 5 MiB, até 10 mil registros, tipos, IDs únicos, referências, fuso, intervalos e ausência de reservas confirmadas sobrepostas por profissional. Nomes de tabelas usados em SQL são constantes do aplicativo.
