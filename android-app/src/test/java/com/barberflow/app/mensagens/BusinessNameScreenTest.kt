@@ -206,5 +206,23 @@ class BusinessNameScreenTest : ShellHarness() {
         val exato59 = "a".repeat(54) + "👨\u200D💈"
         activity.setText("Nome do salão", exato59)
         assertEquals(exato59, activity.editableText("Nome do salão"))
+
+        // ZWJ repetido com letras não pode apagar o nome anterior
+        activity.setText("Nome do salão", "Salão" + "\u200Da".repeat(30))
+        assertEquals("Salão" + "\u200Da".repeat(26) + "\u200D", activity.editableText("Nome do salão"))
+
+        // ZWJ antes de bandeira não pode partir a bandeira ao meio
+        activity.setText("Nome do salão", "\u200D🇧🇷")
+        assertEquals("\u200D🇧🇷", activity.editableText("Nome do salão"))
+        activity.setText("Nome do salão", "a".repeat(56) + "\u200D🇧🇷")
+        assertEquals("a".repeat(56) + "\u200D", activity.editableText("Nome do salão"))
+
+        // ZWNJ (U+200C) acompanha o cluster anterior e cai inteiro se passar de 59
+        activity.setText("Nome do salão", "a".repeat(58) + "e\u200C")
+        assertEquals("a".repeat(58), activity.editableText("Nome do salão"))
+
+        // High surrogate isolado exatamente em 59 UTF-16 não pode sobrar no campo
+        activity.setText("Nome do salão", "a".repeat(58) + "\uD83D")
+        assertEquals("a".repeat(58), activity.editableText("Nome do salão"))
     }
 }

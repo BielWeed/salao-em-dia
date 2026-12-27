@@ -1217,12 +1217,19 @@ private fun UnsavedChangesHint() {
  */
 internal fun takeGraphemeClustersUpTo(text: String, maxUtf16Length: Int): String {
     if (maxUtf16Length <= 0 || text.isEmpty()) return ""
-    if (text.length <= maxUtf16Length) return text
-    var end = 0
-    while (end < text.length) {
-        val nextEnd = nextGraphemeClusterEnd(text, end)
-        if (nextEnd > maxUtf16Length) break
-        end = nextEnd
+    var end = if (text.length <= maxUtf16Length) {
+        text.length
+    } else {
+        var clusterEnd = 0
+        while (clusterEnd < text.length) {
+            val nextEnd = nextGraphemeClusterEnd(text, clusterEnd)
+            if (nextEnd > maxUtf16Length) break
+            clusterEnd = nextEnd
+        }
+        clusterEnd
+    }
+    while (end > 0 && text[end - 1].isHighSurrogate()) {
+        end -= 1
     }
     return text.substring(0, end)
 }
@@ -1230,8 +1237,11 @@ internal fun takeGraphemeClustersUpTo(text: String, maxUtf16Length: Int): String
 private fun nextGraphemeClusterEnd(text: String, start: Int): Int {
     val firstCp = Character.codePointAt(text, start)
     var end = start + Character.charCount(firstCp)
-    if (firstCp == '\r'.code && end < text.length && text[end] == '\n') {
-        return end + 1
+    if (firstCp == '\r'.code) {
+        return if (end < text.length && text[end] == '\n') end + 1 else end
+    }
+    if (isControlOrNewline(firstCp)) {
+        return end
     }
     if (isRegionalIndicator(firstCp) && end < text.length) {
         val secondCp = Character.codePointAt(text, end)
@@ -1239,17 +1249,22 @@ private fun nextGraphemeClusterEnd(text: String, start: Int): Int {
             end += Character.charCount(secondCp)
         }
     }
+    var canJoinAfterZwj = isZwjJoinablePictograph(firstCp)
     while (end < text.length) {
         val cp = Character.codePointAt(text, end)
         when {
             isGraphemeExtender(cp) -> end += Character.charCount(cp)
             cp == 0x200D -> {
                 end += 1
-                if (end < text.length) {
+                if (canJoinAfterZwj && end < text.length) {
                     val joined = Character.codePointAt(text, end)
-                    if (joined != 0x200D) {
+                    if (isZwjJoinablePictograph(joined)) {
                         end += Character.charCount(joined)
+                    } else {
+                        canJoinAfterZwj = false
                     }
+                } else {
+                    canJoinAfterZwj = false
                 }
             }
             else -> break
@@ -1258,8 +1273,32 @@ private fun nextGraphemeClusterEnd(text: String, start: Int): Int {
     return end
 }
 
+private fun isControlOrNewline(codePoint: Int): Boolean =
+    codePoint == '\n'.code ||
+        when (Character.getType(codePoint)) {
+            Character.CONTROL.toInt(),
+            Character.LINE_SEPARATOR.toInt(),
+            Character.PARAGRAPH_SEPARATOR.toInt(),
+            -> true
+            else -> false
+        }
+
 private fun isRegionalIndicator(codePoint: Int): Boolean =
     codePoint in 0x1F1E6..0x1F1FF
+
+private fun isZwjJoinablePictograph(codePoint: Int): Boolean =
+    (codePoint in 0x1F000..0x1FAFF && !isRegionalIndicator(codePoint) && codePoint !in 0x1F3FB..0x1F3FF) ||
+        codePoint in 0x2600..0x27BF ||
+        codePoint in 0x2B00..0x2BFF ||
+        codePoint in 0x2194..0x21AA ||
+        codePoint in 0x2300..0x23FF ||
+        codePoint in 0x25A0..0x25FF ||
+        codePoint == 0x2934 ||
+        codePoint == 0x2935 ||
+        codePoint == 0x3030 ||
+        codePoint == 0x303D ||
+        codePoint == 0x3297 ||
+        codePoint == 0x3299
 
 private fun isGraphemeExtender(codePoint: Int): Boolean =
     when (Character.getType(codePoint)) {
@@ -1267,7 +1306,8 @@ private fun isGraphemeExtender(codePoint: Int): Boolean =
         Character.COMBINING_SPACING_MARK.toInt(),
         Character.ENCLOSING_MARK.toInt(),
         -> true
-        else -> codePoint in 0xFE00..0xFE0F ||
+        else -> codePoint == 0x200C ||
+            codePoint in 0xFE00..0xFE0F ||
             codePoint in 0xE0100..0xE01EF ||
             codePoint in 0x1F3FB..0x1F3FF ||
             codePoint in 0xE0020..0xE007F
