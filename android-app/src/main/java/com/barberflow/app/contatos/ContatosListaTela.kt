@@ -96,6 +96,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -992,8 +993,8 @@ private fun ContatoLinha(
                 text = contato.nome,
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
                 color = if (seletor) cores.onSurface else cores.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                maxLines = if (escala > 1f) Int.MAX_VALUE else 2,
+                overflow = if (escala > 1f) TextOverflow.Clip else TextOverflow.Ellipsis,
             )
             when {
                 item.reconhecimento is Reconhecimento.JaEClientePeloWhatsApp ->
@@ -1421,11 +1422,14 @@ private fun ListaBotaoContorno(
     Surface(
         onClick = onClick,
         enabled = habilitado,
-        modifier = modifier.then(if (larguraTotal) Modifier.fillMaxWidth() else Modifier).heightIn(min = 48.dp),
+        modifier = modifier
+            .then(if (larguraTotal) Modifier.fillMaxWidth() else Modifier)
+            .heightIn(min = 48.dp)
+            .semantics { role = Role.Button },
         shape = RoundedCornerShape(24.dp),
         color = if (habilitado) cores.surface else cores.surfaceVariant,
         contentColor = if (habilitado) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.8f),
-        border = BorderStroke(1.dp, cores.outlineVariant),
+        border = BorderStroke(1.dp, cores.outline),
     ) {
         Row(
             modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 24.dp, vertical = 8.dp),
@@ -1527,7 +1531,9 @@ private fun BotaoDaCaixa(rotulo: String, preenchido: Boolean, perigoso: Boolean,
     val cores = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .semantics { role = Role.Button },
         shape = RoundedCornerShape(24.dp),
         color = when {
             !preenchido -> cores.surface

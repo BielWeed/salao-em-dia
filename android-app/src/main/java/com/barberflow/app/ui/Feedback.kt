@@ -3,6 +3,7 @@ package com.barberflow.app.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,7 +20,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -223,7 +226,11 @@ internal fun FeedbackBanner(
         onClick = onDismiss,
         modifier = modifier
             .fillMaxWidth()
-            .semantics { liveRegion = regionMode },
+            .heightIn(min = 48.dp)
+            .semantics {
+                role = Role.Button
+                liveRegion = regionMode
+            },
         shape = RoundedCornerShape(16.dp),
         color = containerColor,
         contentColor = contentColor,

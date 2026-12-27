@@ -57,6 +57,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.barberflow.app.ui.ladosLivres
+import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import com.barberflow.app.ui.safeBottomBarPadding
 import com.barberflow.app.ui.theme.BarberColors
 
@@ -355,12 +356,20 @@ private fun LinhaDeBeneficio(beneficio: Beneficio) {
 @Composable
 private fun LinhaDePasso(numero: Int, texto: String) {
     val cores = MaterialTheme.colorScheme
+    val rotulo = numero.toString()
+    val estiloNumero = rememberAvatarInitialsStyle(
+        iniciais = rotulo,
+        estiloBase = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+        diametro = 32.dp,
+    )
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(32.dp).clip(CircleShape).background(cores.primaryContainer), contentAlignment = Alignment.Center) {
             Text(
-                text = numero.toString(),
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+                text = rotulo,
+                style = estiloNumero,
                 color = cores.onPrimaryContainer,
+                maxLines = 1,
+                softWrap = false,
             )
         }
         Text(
