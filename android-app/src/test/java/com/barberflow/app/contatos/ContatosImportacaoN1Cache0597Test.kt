@@ -567,8 +567,9 @@ class ContatosImportacaoN1Cache0597Test {
         runBlocking { dao.saveMessagingBinding(conversa(chatMarina, "Marina", clientId = null, bloqueada = false)) }
         val marina = contato(1L, "k-marina", "Marina", num("(34) 99777-1111"))
 
+        val escolhas = daTela(listOf(marina), marina to MarcaContato(TipoEscolha.CLIENTE, 0))
         queries.clear()
-        val recibo = gravar(daTela(listOf(marina), marina to MarcaContato(TipoEscolha.CLIENTE, 0)), listOf(marina))
+        val recibo = gravar(escolhas, listOf(marina))
         val sqls = queries.toList()
 
         assertEquals(listOf(LinhaImportacao.ClienteNovo("Marina", "novo-1", ConversaDoNovo.LIGADA)), recibo.linhas)

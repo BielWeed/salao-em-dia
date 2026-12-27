@@ -370,60 +370,67 @@ class WaWatchdogActivationPolish0597Test {
     }
 
     @Test
-    fun `hybrid cancelar and reagendar accept NBSP figure space and NNBSP separators`() = runBlocking<Unit> {
-        db.dao().saveConversationPreferences(ConversationPreferencesEntity(timeoutMinutes = 30, menusOnly = false))
+    fun `ACTION card accepts cancelar and reagendar with unicode spaces and invisible marks`() = runBlocking<Unit> {
         val coordinator = PersistentConversationCoordinator(db, operational = true)
 
-        val cancelInputs = listOf(
-            "cancelar\u00A0bk-1",
-            "cancelar\u2007bk-1",
-            "cancelar\u202Fbk-1",
-            "\u00A0cancelar\u00A0bk-1\u00A0",
-        )
-        for (raw in cancelInputs) {
-            val chat = "hyb-cancel-${seq++}"
-            val res = send(coordinator, raw, chat)
-            assertEquals("'$raw' deve iniciar cancelamento", ConversationMode.CANCEL, res.session.mode)
+        for (raw in listOf("cancelar\u00A0\u200B", "cancelar\u2007\uFEFF", "\u200Bcancelar\u202F")) {
+            val chat = "act-cancel-uni-${seq++}"
+            send(coordinator, "oi", chat)
+            send(coordinator, "2", chat)
+            val card = send(coordinator, "1", chat)
+            val pendingId = checkNotNull(card.outboxId)
+            assertEquals("ACTION", MenuSnapshot.read(db.menus().get(chat))?.kind)
+
+            val res = send(coordinator, raw, chat, preservePendingPrompt = true)
+            assertNotNull("'$raw' deve abrir confirmação de cancelamento", res.reply)
+            assertEquals("CANCELLED", db.dao().outboxMessage(pendingId)?.state)
+            assertEquals(ConversationMode.CANCEL, res.session.mode)
             assertEquals(Step.REVIEW, res.session.step)
             assertEquals("bk-1", res.session.targetAppointmentId)
             assertFalse(res.unrecognizedInput)
         }
 
-        val chatResched = "hyb-resched-${seq++}"
-        val resched = send(coordinator, "reagendar\u202Fbk-1", chatResched)
+        val chatResched = "act-resched-uni-${seq++}"
+        send(coordinator, "oi", chatResched)
+        send(coordinator, "2", chatResched)
+        val card = send(coordinator, "1", chatResched)
+        val pendingId = checkNotNull(card.outboxId)
+        assertEquals("ACTION", MenuSnapshot.read(db.menus().get(chatResched))?.kind)
+
+        val resched = send(coordinator, "reagendar\u00A0\u200B", chatResched, preservePendingPrompt = true)
+        assertNotNull("'reagendar\\u00A0\\u200B' deve abrir reagendamento", resched.reply)
+        assertEquals("CANCELLED", db.dao().outboxMessage(pendingId)?.state)
         assertEquals(ConversationMode.RESCHEDULE, resched.session.mode)
         assertEquals(Step.DATE, resched.session.step)
         assertEquals("bk-1", resched.session.targetAppointmentId)
+        assertEquals("DATE", MenuSnapshot.read(db.menus().get(chatResched))?.kind)
         assertFalse(resched.unrecognizedInput)
-
-        // Também vindo de um cartão ACTION aberto no modo híbrido.
-        val chatFromAction = "hyb-action-${seq++}"
-        send(coordinator, "oi", chatFromAction)
-        send(coordinator, "2", chatFromAction)
-        send(coordinator, "1", chatFromAction)
-        assertEquals("ACTION", MenuSnapshot.read(db.menus().get(chatFromAction))?.kind)
-        val fromAction = send(coordinator, "cancelar\u00A0bk-1", chatFromAction)
-        assertEquals(ConversationMode.CANCEL, fromAction.session.mode)
-        assertEquals(Step.REVIEW, fromAction.session.step)
-        assertEquals("bk-1", fromAction.session.targetAppointmentId)
     }
 
     @Test
-    fun `hybrid cancelar with unicode spaces handles missing or unknown id safely`() = runBlocking<Unit> {
+    fun `menusOnly stays enforced even when Room stores menusOnly false`() = runBlocking<Unit> {
         db.dao().saveConversationPreferences(ConversationPreferencesEntity(timeoutMinutes = 30, menusOnly = false))
         val coordinator = PersistentConversationCoordinator(db, operational = true)
 
-        for (raw in listOf("cancelar\u00A0", "cancelar\u00A0\u202F")) {
-            val chat = "hyb-empty-${seq++}"
-            val res = send(coordinator, raw, chat)
-            assertEquals("APPOINTMENTS", MenuSnapshot.read(db.menus().get(chat))?.kind)
-            assertFalse(res.unrecognizedInput)
-        }
+        for (raw in listOf("cancelar\u00A0bk-1", "reagendar\u202Fbk-1")) {
+            val chatStart = "menus-only-start-${seq++}"
+            val started = send(coordinator, raw, chatStart)
+            assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chatStart))?.kind)
+            assertEquals(ConversationMode.BOOK, started.session.mode)
+            assertNull(started.session.targetAppointmentId)
+            assertFalse(started.unrecognizedInput)
 
-        val chatMissing = "hyb-missing-${seq++}"
-        val missing = send(coordinator, "cancelar\u00A0nao-existe", chatMissing)
-        assertNotEquals(Step.REVIEW, missing.session.step)
-        assertNull(missing.session.targetAppointmentId)
+            val chatAction = "menus-only-action-${seq++}"
+            send(coordinator, "oi", chatAction)
+            send(coordinator, "2", chatAction)
+            send(coordinator, "1", chatAction)
+            assertEquals("ACTION", MenuSnapshot.read(db.menus().get(chatAction))?.kind)
+
+            val rejected = send(coordinator, raw, chatAction)
+            assertTrue("'$raw' deve ser recusado no cartão ACTION com menusOnly=true", rejected.unrecognizedInput)
+            assertEquals("ACTION", MenuSnapshot.read(db.menus().get(chatAction))?.kind)
+            assertNull(rejected.session.targetAppointmentId)
+        }
     }
 
     // ---------- 3. TestReplyProcessor.isTestCommand + NotificationParser.observation ----------

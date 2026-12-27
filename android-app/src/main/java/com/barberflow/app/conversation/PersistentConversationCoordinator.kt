@@ -1443,7 +1443,7 @@ class PersistentConversationCoordinator(
                 else if (menusOnly) "Responda *1* para reagendar, *2* para cancelar ou *0* para o menu principal." else "Responda *1* para reagendar, *2* para cancelar ou *voltar* para consultar a lista.", unrecognizedInput = true)
         }
         if (menusOnly) return null
-        val parts = text.replace(SPACE_RUN, " ").trim().split(" ", limit = 2)
+        val parts = text.replace(INVISIBLE_FORMAT_MARKS, "").replace(SPACE_RUN, " ").trim().split(" ", limit = 2)
         val action = normalize(parts.first())
         if (action !in setOf("cancelar", "reagendar")) return null
         val id = parts.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }

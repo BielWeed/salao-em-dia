@@ -462,7 +462,7 @@ class DatePickerW3200597Test : ShellHarness() {
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Ricardo Gomes"))
             }
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
-            activity.shows("Equipe")
+            activity.shows("Equipe", "Ricardo Gomes")
             val decor = activity.window.decorView
             check(scrollHostUntilButtonVisible(decor, "Ricardo Gomes").config[SemanticsActions.OnClick].action!!.invoke())
             settleView(decor)
@@ -716,6 +716,7 @@ class DatePickerW3200597Test : ShellHarness() {
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Ricardo Gomes"))
             }
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+            activity.shows("Equipe", "Ricardo Gomes")
             val decor = activity.window.decorView
             val density = activity.resources.displayMetrics.density
             val minTouchPx = 48f * density - 0.5f
