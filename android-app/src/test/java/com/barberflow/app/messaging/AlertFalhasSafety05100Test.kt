@@ -169,10 +169,11 @@ class AlertFalhasSafety05100Test {
     }
 
     @Test(timeout = 30_000)
-    fun `claim recovers and prunes future entries when clock moves backwards`() {
+    fun `claim recovers and prunes future entries when clock moves backwards beyond slack`() {
         val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
         val settings = MessagingSettings(context, now = { clock })
-        val ahead = 500_000L
+        val now = 10_000L
+        val ahead = now + 1_000_000L // > CLOCK_BACK_SLACK_MS (10 min)
         val futureEvent = IncomingMessage("ev-future", "chat-1", "Cliente", "teste", ahead)
         assertTrue(settings.claim(futureEvent, ahead))
 
@@ -181,18 +182,47 @@ class AlertFalhasSafety05100Test {
         assertTrue(prefs.contains(futureEventKey))
         assertEquals(ahead, prefs.getLong(chatKey, -1L))
 
-        // Relógio recua: o mesmo eventKey segue bloqueado (nunca reenvia), mas um novo evento destrava e poda as chaves futuras.
-        val now = 10_000L
+        // Antes da poda por um evento novo, o mesmo eventKey ainda consta em preferences e segue bloqueado.
         assertFalse(settings.claim(futureEvent.copy(timestamp = now), now))
 
+        // Recuo maior que CLOCK_BACK_SLACK_MS: novo evento destrava cooldown e poda as chaves futuras.
         val currentEvent = IncomingMessage("ev-now", "chat-1", "Cliente", "teste", now)
         assertTrue(settings.claim(currentEvent, now))
-        assertFalse("chave futura deve ser podada após recuo do relógio", prefs.contains(futureEventKey))
+        assertFalse("chave futura deve ser podada após recuo grande do relógio", prefs.contains(futureEventKey))
         assertEquals(now, prefs.getLong("event_${NotificationParser.digest("ev-now")}", -1L))
         assertEquals(now, prefs.getLong(chatKey, -1L))
 
         // Cooldown normal de 60 s continua valendo após o ajuste do relógio.
         assertFalse(settings.claim(IncomingMessage("ev-cooldown", "chat-1", "Cliente", "teste", now + 1_000L), now + 1_000L))
         assertTrue(settings.claim(IncomingMessage("ev-after", "chat-1", "Cliente", "teste", now + 60_000L), now + 60_000L))
+    }
+
+    @Test(timeout = 30_000)
+    fun `claim preserves eventKey dedup and 60s cooldown on small 1s NTP clock skew`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val settings = MessagingSettings(context, now = { clock })
+        val t0 = 100_000L
+        val first = IncomingMessage("ev-1", "chat-1", "Cliente", "teste", t0)
+        assertTrue(settings.claim(first, t0))
+
+        // Pequeno recuo NTP de 1 s (<= CLOCK_BACK_SLACK_MS): mantém dedup, cooldown de 60 s e retenção das chaves.
+        val skewedNow = t0 - 1_000L
+        assertFalse(settings.claim(first.copy(timestamp = skewedNow), skewedNow))
+        assertFalse(
+            "cooldown de 60 s deve continuar ativo em recuo pequeno de 1 s",
+            settings.claim(IncomingMessage("ev-2", "chat-1", "Cliente", "teste", skewedNow), skewedNow),
+        )
+
+        // Um claim em outra conversa durante o recuo de 1 s não pode podar as chaves recém-gravadas de ev-1/chat-1.
+        assertTrue(settings.claim(IncomingMessage("ev-other", "chat-other", "Cliente", "teste", skewedNow), skewedNow))
+        assertTrue(
+            "chave dentro da folga de 10 min deve continuar retida",
+            prefs.contains("event_${NotificationParser.digest("ev-1")}"),
+        )
+        assertEquals(t0, prefs.getLong("chat_${NotificationParser.digest("chat-1")}", -1L))
+
+        // Após 60 s de t0, o cooldown de chat-1 vence para novo evento, mantendo dedup de ev-1.
+        assertFalse(settings.claim(first.copy(timestamp = t0 + 60_000L), t0 + 60_000L))
+        assertTrue(settings.claim(IncomingMessage("ev-2", "chat-1", "Cliente", "teste", t0 + 60_000L), t0 + 60_000L))
     }
 }

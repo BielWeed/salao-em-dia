@@ -514,9 +514,13 @@ class MessagingSettings internal constructor(
         if (preferences.contains(eventKey)) return@synchronized false
         val chatKey = "chat_${NotificationParser.digest(message.conversationId)}"
         val previous = preferences.getLong(chatKey, Long.MIN_VALUE)
-        if (previous != Long.MIN_VALUE && now >= previous && now - previous < 60_000) return@synchronized false
+        val inCooldown = previous != Long.MIN_VALUE &&
+            (if (now >= previous) now - previous < 60_000 else previous - now <= CLOCK_BACK_SLACK_MS)
+        if (inCooldown) return@synchronized false
         val entries = preferences.all.filterKeys { it.startsWith("event_") || it.startsWith("chat_") }
-        val retained = entries.filterValues { it is Long && now >= it && now - it <= 600_000 }
+        val retained = entries.filterValues {
+            it is Long && (if (now >= it) now - it <= 600_000 else it - now <= CLOCK_BACK_SLACK_MS)
+        }
         if (retained.size >= 2048) return@synchronized false
         val editor = preferences.edit()
         (entries.keys - retained.keys).forEach { editor.remove(it) }
