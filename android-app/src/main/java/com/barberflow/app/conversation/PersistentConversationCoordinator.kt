@@ -700,7 +700,7 @@ class PersistentConversationCoordinator(
         return when (current.step) {
             Step.ASK_NAME, Step.COMPLETE, Step.CONFIRMING -> true
             Step.SERVICE -> when (menu?.kind) {
-                null -> input in setOf("oi", "ola", "inicio")
+                null -> true
                 "MAIN" -> rebuiltMenuReachedClient(conversationId, menu) &&
                     (optionNumber == 1 || optionNumber == 2 || optionNumber == 3 || input == "agendar")
                 "SERVICES" -> rebuiltMenuReachedClient(conversationId, menu) && (
@@ -802,8 +802,8 @@ class PersistentConversationCoordinator(
         }
         return when (current.step) {
             Step.SERVICE -> {
-                if (menu == null && input in setOf("oi", "ola", "inicio")) return mainMenu(conversationId, now, engine)
-                if (menu?.kind == "MAIN") {
+                if (menu == null) return mainMenu(conversationId, now, engine)
+                if (menu.kind == "MAIN") {
                     // Menu principal não chegou ao cliente: reenvia sem escolher opção nem contar inválida.
                     if (menuUndelivered && input != "agendar") {
                         return mainMenu(conversationId, now, engine).copy(menuRebuilt = true)
@@ -827,12 +827,22 @@ class PersistentConversationCoordinator(
                 val canSelectFromMenu = !menuUndelivered
                 if (serviceSnapshot != null && canSelectFromMenu) {
                     if (serviceSnapshot.hasMore && serviceSnapshot.isMoreChoice(text)) {
-                        return servicesMenu(conversationId, now, menusOnly, page = serviceSnapshot.page + 1)
-                            .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
+                        return servicesMenu(
+                            conversationId,
+                            now,
+                            menusOnly,
+                            afterItems = serviceSnapshot.items,
+                            fallbackPage = serviceSnapshot.page + 1,
+                        ).let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
                     }
                     if (serviceSnapshot.hasPrevious && serviceSnapshot.isPreviousChoice(text)) {
-                        return servicesMenu(conversationId, now, menusOnly, page = (serviceSnapshot.page - 1).coerceAtLeast(0))
-                            .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
+                        return servicesMenu(
+                            conversationId,
+                            now,
+                            menusOnly,
+                            beforeItems = serviceSnapshot.items,
+                            fallbackPage = (serviceSnapshot.page - 1).coerceAtLeast(0),
+                        ).let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
                     }
                 }
                 val services = offerableActiveServices()
@@ -848,11 +858,15 @@ class PersistentConversationCoordinator(
                             val service = servicesById[item.id]
                             service != null && serviceChoice(service) == item
                         }
-                    val expectedPages = if (displayedStillValid) paginateMenuItems(services) else emptyList()
+                    val allChoices = if (displayedStillValid) services.map(::serviceChoice) else emptyList()
+                    val firstShown = serviceSnapshot?.items?.firstOrNull()
+                    val lastShown = serviceSnapshot?.items?.lastOrNull()
                     val paginationStillValid = serviceSnapshot != null &&
                         displayedStillValid &&
-                        (!serviceSnapshot.hasMore || serviceSnapshot.page < expectedPages.lastIndex) &&
-                        (!serviceSnapshot.hasPrevious || (serviceSnapshot.page > 0 && serviceSnapshot.page <= expectedPages.lastIndex))
+                        firstShown != null &&
+                        lastShown != null &&
+                        (!serviceSnapshot.hasMore || allChoices.any { compareNamedChoices(it, lastShown) > 0 }) &&
+                        (!serviceSnapshot.hasPrevious || allChoices.any { compareNamedChoices(it, firstShown) < 0 })
                     var rebuiltChanged = false
                     val effectiveMenu = if (paginationStillValid && serviceSnapshot != null) {
                         serviceSnapshot
@@ -900,8 +914,9 @@ class PersistentConversationCoordinator(
                             current,
                             professionalSnapshot.service,
                             menusOnly,
-                            page = professionalSnapshot.page + 1,
                             excludedProfessionalIds = excludedProfessionalIds,
+                            afterItems = professionalSnapshot.items,
+                            fallbackPage = professionalSnapshot.page + 1,
                         ).let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
                     }
                     if (professionalSnapshot.hasPrevious && professionalSnapshot.isPreviousChoice(text)) {
@@ -911,8 +926,9 @@ class PersistentConversationCoordinator(
                             current,
                             professionalSnapshot.service,
                             menusOnly,
-                            page = (professionalSnapshot.page - 1).coerceAtLeast(0),
                             excludedProfessionalIds = excludedProfessionalIds,
+                            beforeItems = professionalSnapshot.items,
+                            fallbackPage = (professionalSnapshot.page - 1).coerceAtLeast(0),
                         ).let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
                     }
                 }
@@ -939,15 +955,19 @@ class PersistentConversationCoordinator(
                                     professional != null && professionalChoice(professional) == item
                                 }
                             }
-                        val expectedPages = if (displayedStillValid) {
-                            paginateMenuItems(professionals.map(::professionalChoice) + ANY_PROFESSIONAL_CHOICE, withBack = professionalSnapshot?.hasBack == true)
+                        val allChoices = if (displayedStillValid) {
+                            professionals.map(::professionalChoice) + ANY_PROFESSIONAL_CHOICE
                         } else {
                             emptyList()
                         }
+                        val firstShown = professionalSnapshot?.items?.firstOrNull()
+                        val lastShown = professionalSnapshot?.items?.lastOrNull()
                         val paginationStillValid = professionalSnapshot != null &&
                             displayedStillValid &&
-                            (!professionalSnapshot.hasMore || professionalSnapshot.page < expectedPages.lastIndex) &&
-                            (!professionalSnapshot.hasPrevious || (professionalSnapshot.page > 0 && professionalSnapshot.page <= expectedPages.lastIndex))
+                            firstShown != null &&
+                            lastShown != null &&
+                            (!professionalSnapshot.hasMore || allChoices.any { compareProfessionalChoices(it, lastShown) > 0 }) &&
+                            (!professionalSnapshot.hasPrevious || allChoices.any { compareProfessionalChoices(it, firstShown) < 0 })
                         var rebuiltChanged = false
                         val effectiveMenu = if (paginationStillValid && professionalSnapshot != null) {
                             professionalSnapshot
@@ -1301,12 +1321,24 @@ class PersistentConversationCoordinator(
             val canSelectFromMenu = !menuUndelivered
             if (canSelectFromMenu) {
                 if (snapshot.hasMore && snapshot.isMoreChoice(text)) {
-                    return appointmentsMenu(conversationId, clientId, now, menusOnly, page = snapshot.page + 1)
-                        .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
+                    return appointmentsMenu(
+                        conversationId,
+                        clientId,
+                        now,
+                        menusOnly,
+                        afterItems = snapshot.items,
+                        fallbackPage = snapshot.page + 1,
+                    ).let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
                 }
                 if (snapshot.hasPrevious && snapshot.isPreviousChoice(text)) {
-                    return appointmentsMenu(conversationId, clientId, now, menusOnly, page = (snapshot.page - 1).coerceAtLeast(0))
-                        .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
+                    return appointmentsMenu(
+                        conversationId,
+                        clientId,
+                        now,
+                        menusOnly,
+                        beforeItems = snapshot.items,
+                        fallbackPage = (snapshot.page - 1).coerceAtLeast(0),
+                    ).let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
                 }
                 val choice = snapshot.choice(text)
                 if (choice != null) {
@@ -1330,10 +1362,14 @@ class PersistentConversationCoordinator(
                         bookingMatchesChoice(booking, item) &&
                         bookingChoice(booking).label == item.label
                 }
-                val expectedPages = if (displayedStillValid) paginateMenuItems(bookings.take(20)) else emptyList()
+                val allChoices = if (displayedStillValid) bookings.take(20).map { bookingChoice(it) } else emptyList()
+                val firstShown = snapshot.items.firstOrNull()
+                val lastShown = snapshot.items.lastOrNull()
                 val paginationStillValid = displayedStillValid &&
-                    (!snapshot.hasMore || snapshot.page < expectedPages.lastIndex) &&
-                    (!snapshot.hasPrevious || (snapshot.page > 0 && snapshot.page <= expectedPages.lastIndex))
+                    firstShown != null &&
+                    lastShown != null &&
+                    (!snapshot.hasMore || allChoices.any { compareAppointmentChoices(it, lastShown) > 0 }) &&
+                    (!snapshot.hasPrevious || allChoices.any { compareAppointmentChoices(it, firstShown) < 0 })
                 var rebuiltChanged = false
                 val effectiveMenu = if (paginationStillValid) {
                     snapshot
@@ -1933,17 +1969,202 @@ class PersistentConversationCoordinator(
         first.copy(rebuiltOutboxId = null, outboxId = null) == second.copy(rebuiltOutboxId = null, outboxId = null) &&
             first.items.map { it.detail } == second.items.map { it.detail }
 
-    private fun buildServicesSnapshot(services: List<ServiceEntity>, page: Int = 0): MenuSnapshot? {
-        val allChoices = services.map(::serviceChoice)
-        if (allChoices.isEmpty()) return null
-        val pages = paginateMenuItems(allChoices)
+    private data class MenuPageSlice(
+        val items: List<MenuChoice>,
+        val page: Int,
+        val hasMore: Boolean,
+        val hasPrevious: Boolean,
+    )
+
+    private fun compareCodePoints(first: String, second: String): Int {
+        var i = 0
+        var j = 0
+        while (i < first.length && j < second.length) {
+            val cp1 = first.codePointAt(i)
+            val cp2 = second.codePointAt(j)
+            if (cp1 != cp2) return cp1.compareTo(cp2)
+            i += Character.charCount(cp1)
+            j += Character.charCount(cp2)
+        }
+        return (first.length - i).compareTo(second.length - j)
+    }
+
+    private fun compareNamedChoices(first: MenuChoice, second: MenuChoice): Int {
+        val byLabel = compareCodePoints(first.label, second.label)
+        return if (byLabel != 0) byLabel else compareCodePoints(first.id, second.id)
+    }
+
+    private fun isAnyProfessionalChoice(choice: MenuChoice): Boolean =
+        choice.id == "qualquer" && choice.revision == "any"
+
+    private fun compareProfessionalChoices(first: MenuChoice, second: MenuChoice): Int {
+        val firstAny = isAnyProfessionalChoice(first)
+        val secondAny = isAnyProfessionalChoice(second)
+        if (firstAny != secondAny) return if (firstAny) 1 else -1
+        if (firstAny) return 0
+        return compareNamedChoices(first, second)
+    }
+
+    private fun appointmentSortKey(choice: MenuChoice): Pair<Long, String>? = try {
+        val array = org.json.JSONArray(choice.revision)
+        if (array.length() < 5) {
+            null
+        } else {
+            val startsAt = when (val rawStart = array.opt(4)) {
+                is Long -> rawStart
+                is Int -> rawStart.toLong()
+                is Short -> rawStart.toLong()
+                is Byte -> rawStart.toLong()
+                else -> null
+            } ?: return null
+            val id = if (array.isNull(0)) choice.id else array.optString(0, choice.id).ifEmpty { choice.id }
+            startsAt to id
+        }
+    } catch (_: org.json.JSONException) {
+        null
+    }
+
+    private fun compareAppointmentChoices(first: MenuChoice, second: MenuChoice): Int {
+        val firstKey = appointmentSortKey(first)
+        val secondKey = appointmentSortKey(second)
+        if (firstKey == null || secondKey == null) return 0
+        val byStart = firstKey.first.compareTo(secondKey.first)
+        return if (byStart != 0) byStart else compareCodePoints(firstKey.second, secondKey.second)
+    }
+
+    private fun findMenuAnchor(
+        shownItems: List<MenuChoice>,
+        allChoices: List<MenuChoice>,
+        fromEnd: Boolean,
+        hasSortKey: (MenuChoice) -> Boolean,
+        compare: (MenuChoice, MenuChoice) -> Int,
+    ): MenuChoice? {
+        val ordered = if (fromEnd) shownItems.asReversed() else shownItems
+        for (shown in ordered) {
+            val match = allChoices.firstOrNull { current ->
+                current.id == shown.id && (!hasSortKey(shown) || compare(current, shown) == 0)
+            }
+            if (match != null) return match
+        }
+        val keyed = shownItems.filter(hasSortKey)
+        return if (fromEnd) keyed.maxWithOrNull(compare) else keyed.minWithOrNull(compare)
+    }
+
+    private fun sliceMenuPage(
+        allChoices: List<MenuChoice>,
+        withBack: Boolean = false,
+        page: Int = 0,
+        afterItems: List<MenuChoice> = emptyList(),
+        beforeItems: List<MenuChoice> = emptyList(),
+        fallbackPage: Int = page,
+        hasSortKey: (MenuChoice) -> Boolean = { true },
+        compare: (MenuChoice, MenuChoice) -> Int,
+    ): MenuPageSlice {
+        if (allChoices.isEmpty()) {
+            return MenuPageSlice(emptyList(), page = 0, hasMore = false, hasPrevious = false)
+        }
+        val reserved = if (withBack) 1 else 0
+        val maxSinglePage = MenuCopy.MAX_TIME_OPTIONS - reserved
+        val firstPageWithMore = MenuCopy.FIRST_PAGE_TIME_SLOTS - reserved
+        val middlePageBoth = MenuCopy.MIDDLE_PAGE_TIME_SLOTS - reserved
+        val lastPageWithPrev = MenuCopy.LAST_PAGE_MAX_TIME_SLOTS - reserved
+
+        if (afterItems.isNotEmpty()) {
+            val anchor = findMenuAnchor(afterItems, allChoices, fromEnd = true, hasSortKey = hasSortKey, compare = compare)
+            if (anchor != null) {
+                val remainingAfter = allChoices.filter { compare(it, anchor) > 0 }
+                if (remainingAfter.isNotEmpty()) {
+                    val hasBefore = remainingAfter.size < allChoices.size
+                    val singleLimit = if (hasBefore) lastPageWithPrev else maxSinglePage
+                    val pagedLimit = if (hasBefore) middlePageBoth else firstPageWithMore
+                    val hasMore = remainingAfter.size > singleLimit
+                    val slice = if (hasMore) remainingAfter.take(pagedLimit) else remainingAfter
+                    return MenuPageSlice(
+                        items = slice,
+                        page = if (hasBefore) fallbackPage.coerceAtLeast(1) else 0,
+                        hasMore = hasMore,
+                        hasPrevious = hasBefore,
+                    )
+                }
+                val pages = paginateMenuItems(allChoices, withBack)
+                val lastIdx = pages.lastIndex
+                return MenuPageSlice(
+                    items = pages[lastIdx],
+                    page = lastIdx,
+                    hasMore = false,
+                    hasPrevious = lastIdx > 0,
+                )
+            }
+        }
+
+        if (beforeItems.isNotEmpty()) {
+            val anchor = findMenuAnchor(beforeItems, allChoices, fromEnd = false, hasSortKey = hasSortKey, compare = compare)
+            if (anchor != null) {
+                val remainingBefore = allChoices.filter { compare(it, anchor) < 0 }
+                if (remainingBefore.isNotEmpty()) {
+                    val hasAfter = remainingBefore.size < allChoices.size
+                    val firstLimit = if (hasAfter) firstPageWithMore else maxSinglePage
+                    return if (remainingBefore.size <= firstLimit) {
+                        MenuPageSlice(
+                            items = remainingBefore,
+                            page = 0,
+                            hasMore = hasAfter,
+                            hasPrevious = false,
+                        )
+                    } else {
+                        val slice = remainingBefore.takeLast(if (hasAfter) middlePageBoth else lastPageWithPrev)
+                        val hasPrevious = slice.size < remainingBefore.size
+                        MenuPageSlice(
+                            items = slice,
+                            page = if (hasPrevious) fallbackPage.coerceAtLeast(1) else 0,
+                            hasMore = hasAfter,
+                            hasPrevious = hasPrevious,
+                        )
+                    }
+                }
+                val pages = paginateMenuItems(allChoices, withBack)
+                return MenuPageSlice(
+                    items = pages.first(),
+                    page = 0,
+                    hasMore = pages.size > 1,
+                    hasPrevious = false,
+                )
+            }
+        }
+
+        val pages = paginateMenuItems(allChoices, withBack)
         val effectivePage = page.coerceIn(0, pages.lastIndex)
-        return MenuSnapshot(
-            kind = "SERVICES",
+        return MenuPageSlice(
             items = pages[effectivePage],
             page = effectivePage,
             hasMore = effectivePage < pages.lastIndex,
             hasPrevious = effectivePage > 0,
+        )
+    }
+
+    private fun buildServicesSnapshot(
+        services: List<ServiceEntity>,
+        page: Int = 0,
+        afterItems: List<MenuChoice> = emptyList(),
+        beforeItems: List<MenuChoice> = emptyList(),
+        fallbackPage: Int = page,
+    ): MenuSnapshot? {
+        val allChoices = services.map(::serviceChoice)
+        if (allChoices.isEmpty()) return null
+        val slice = sliceMenuPage(
+            allChoices = allChoices,
+            page = page,
+            afterItems = afterItems,
+            beforeItems = beforeItems,
+            fallbackPage = fallbackPage,
+            compare = ::compareNamedChoices,
+        )
+        return MenuSnapshot(
+            kind = "SERVICES",
+            items = slice.items,
+            page = slice.page,
+            hasMore = slice.hasMore,
+            hasPrevious = slice.hasPrevious,
         )
     }
 
@@ -1953,39 +2174,76 @@ class PersistentConversationCoordinator(
         page: Int = 0,
         withBack: Boolean = false,
         excludedProfessionalIds: List<String> = emptyList(),
+        afterItems: List<MenuChoice> = emptyList(),
+        beforeItems: List<MenuChoice> = emptyList(),
+        fallbackPage: Int = page,
     ): MenuSnapshot? {
         val choices = professionals.map(::professionalChoice)
         if (choices.isEmpty()) return null
         val allChoices = choices + listOf(ANY_PROFESSIONAL_CHOICE)
-        val pages = paginateMenuItems(allChoices, withBack)
-        val effectivePage = page.coerceIn(0, pages.lastIndex)
+        val slice = sliceMenuPage(
+            allChoices = allChoices,
+            withBack = withBack,
+            page = page,
+            afterItems = afterItems,
+            beforeItems = beforeItems,
+            fallbackPage = fallbackPage,
+            compare = ::compareProfessionalChoices,
+        )
         return MenuSnapshot(
             kind = "PROFESSIONALS",
-            items = pages[effectivePage],
+            items = slice.items,
             service = service,
-            page = effectivePage,
-            hasMore = effectivePage < pages.lastIndex,
-            hasPrevious = effectivePage > 0,
+            page = slice.page,
+            hasMore = slice.hasMore,
+            hasPrevious = slice.hasPrevious,
             hasBack = withBack,
             excludedProfessionalIds = excludedProfessionalIds.distinct(),
         )
     }
 
-    private suspend fun buildAppointmentsSnapshot(bookings: List<AppointmentEntity>, page: Int = 0): MenuSnapshot {
+    private suspend fun buildAppointmentsSnapshot(
+        bookings: List<AppointmentEntity>,
+        page: Int = 0,
+        afterItems: List<MenuChoice> = emptyList(),
+        beforeItems: List<MenuChoice> = emptyList(),
+        fallbackPage: Int = page,
+    ): MenuSnapshot {
         val allChoices = bookings.take(20).map { bookingChoice(it) }
-        val pages = paginateMenuItems(allChoices)
-        val effectivePage = if (pages.isEmpty()) 0 else page.coerceIn(0, pages.lastIndex)
+        val slice = sliceMenuPage(
+            allChoices = allChoices,
+            page = page,
+            afterItems = afterItems,
+            beforeItems = beforeItems,
+            fallbackPage = fallbackPage,
+            hasSortKey = { appointmentSortKey(it) != null },
+            compare = ::compareAppointmentChoices,
+        )
         return MenuSnapshot(
             kind = "APPOINTMENTS",
-            items = pages.getOrNull(effectivePage).orEmpty(),
-            page = effectivePage,
-            hasMore = effectivePage < pages.lastIndex,
-            hasPrevious = effectivePage > 0,
+            items = slice.items,
+            page = slice.page,
+            hasMore = slice.hasMore,
+            hasPrevious = slice.hasPrevious,
         )
     }
 
-    private suspend fun servicesMenu(id: String, now: Long, menusOnly: Boolean, page: Int = 0): Transition {
-        val menu = buildServicesSnapshot(offerableActiveServices(), page) // Salão: só serviço que alguém faz
+    private suspend fun servicesMenu(
+        id: String,
+        now: Long,
+        menusOnly: Boolean,
+        page: Int = 0,
+        afterItems: List<MenuChoice> = emptyList(),
+        beforeItems: List<MenuChoice> = emptyList(),
+        fallbackPage: Int = page,
+    ): Transition {
+        val menu = buildServicesSnapshot(
+            offerableActiveServices(),
+            page = page,
+            afterItems = afterItems,
+            beforeItems = beforeItems,
+            fallbackPage = fallbackPage,
+        ) // Salão: só serviço que alguém faz
         if (menu == null) {
             db.menus().delete(id)
             return Transition(
@@ -2012,6 +2270,9 @@ class PersistentConversationCoordinator(
         page: Int = 0,
         header: String? = null,
         excludedProfessionalIds: List<String> = emptyList(),
+        afterItems: List<MenuChoice> = emptyList(),
+        beforeItems: List<MenuChoice> = emptyList(),
+        fallbackPage: Int = page,
     ): Transition {
         // Salão: só entra quem faz o serviço escolhido.
         val serviceId = current.service ?: service?.id.orEmpty()
@@ -2022,9 +2283,12 @@ class PersistentConversationCoordinator(
         val menu = buildProfessionalsSnapshot(
             eligible,
             service,
-            page,
+            page = page,
             withBack = menusOnly,
             excludedProfessionalIds = normalizedExcluded,
+            afterItems = afterItems,
+            beforeItems = beforeItems,
+            fallbackPage = fallbackPage,
         )
         if (menu == null) {
             db.menus().delete(id)
@@ -2461,13 +2725,28 @@ class PersistentConversationCoordinator(
                 result.copy(reply = joinBlocks(summary, cta), messageKey = "review", menuRebuilt = true)
             }
         }
-    private suspend fun appointmentsMenu(id: String, clientId: String, now: Long, menusOnly: Boolean, page: Int = 0): Transition {
+    private suspend fun appointmentsMenu(
+        id: String,
+        clientId: String,
+        now: Long,
+        menusOnly: Boolean,
+        page: Int = 0,
+        afterItems: List<MenuChoice> = emptyList(),
+        beforeItems: List<MenuChoice> = emptyList(),
+        fallbackPage: Int = page,
+    ): Transition {
         if (businessZone() == null) {
             db.menus().delete(id)
             return Transition(Session(), "O estabelecimento precisa conferir seu fuso horário. ${MenuCopy.helpHint(menusOnly)}${menusFooter(menusOnly)}")
         }
         val bookings = db.dao().upcoming(clientId, now)
-        val menu = buildAppointmentsSnapshot(bookings, page)
+        val menu = buildAppointmentsSnapshot(
+            bookings,
+            page = page,
+            afterItems = afterItems,
+            beforeItems = beforeItems,
+            fallbackPage = fallbackPage,
+        )
         if (menu.items.isEmpty()) db.menus().delete(id) else saveMenu(id, now, menu)
         val listing = if (menu.items.isEmpty()) {
             if (menusOnly) "Você ainda não tem próximos horários marcados.\n\nPara agendar, volte ao menu principal." + menusFooter(true)
