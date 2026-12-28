@@ -328,7 +328,7 @@ class BackupCompactExportTest {
 
             val root = JSONObject(exported)
             assertEquals("Salão em Dia", root.getString("application"))
-            assertEquals(18, root.getInt("databaseVersion"))
+            assertEquals(19, root.getInt("databaseVersion"))
             val tables = root.getJSONObject("tables")
             assertEquals(17, tables.length())
 

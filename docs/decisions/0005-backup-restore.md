@@ -1,6 +1,6 @@
 # ADR 0005 — restauração local sem reativar mensagens antigas
 
-> **Status:** substituído pelas regras atuais de cópia de segurança em `docs/OPERATIONS.md` e `docs/CONFIGURATION_GUIDE.md` (formatos `2–18`, até `25 MB` e `60 mil registros`, sem simulador na interface; a venda única sem servidor passou a vigorar em 15/12/2026).
+> **Status:** substituído pelas regras atuais de cópia de segurança em `docs/OPERATIONS.md` e `docs/CONFIGURATION_GUIDE.md` (formatos `2–19`, até `25 MB` e `60 mil registros`, sem simulador na interface; a venda única sem servidor passou a vigorar em 15/12/2026).
 
 O backup JSON contém catálogo, clientes, expediente, bloqueios, agenda e configuração de fuso. A exportação também inclui sessões e respostas para consulta, mas a restauração ignora seu conteúdo operacional. Importar uma outbox antiga poderia reenviar mensagens ou confirmar intenções que já não representam a agenda atual.
 

@@ -58,7 +58,7 @@ Sem ativação válida (código ausente, vencido, ilegível, de outro aparelho o
 
 ## Posso trocar de aparelho?
 
-O código de ativação não passa de um aparelho para outro. No aparelho novo, abra Instalação › Ativação, copie o código do aparelho e mande para quem vendeu o Salão em Dia, que gera um código novo. O backup transfere catálogo e agenda separadamente e não transfere a ativação; conversas antigas não são reativadas. Limites de restauração: formatos 2–18, até 25 MB e 60 mil registros.
+O código de ativação não passa de um aparelho para outro. No aparelho novo, abra Instalação › Ativação, copie o código do aparelho e mande para quem vendeu o Salão em Dia, que gera um código novo. O backup transfere catálogo e agenda separadamente e não transfere a ativação; conversas antigas não são reativadas. Limites de restauração: formatos 2–19, até 25 MB e 60 mil registros.
 
 O código do aparelho muda depois de restaurar o celular de fábrica e também quando o app é instalado com outra assinatura (por exemplo, trocar a versão de teste pela versão de venda). Reinstalar o mesmo app no mesmo celular mantém o código, e o código de ativação guardado volta a valer. Instale no perfil principal do celular, fora de Apps Duplos ou Segundo Espaço.
 

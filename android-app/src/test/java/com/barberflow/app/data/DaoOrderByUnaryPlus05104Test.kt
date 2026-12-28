@@ -271,13 +271,17 @@ class DaoOrderByUnaryPlus05104Test {
                 humanResult.map { it.conversationId },
             )
             assertTrue(
-                "SQL de humanConversationsFlow deve conter ORDER BY +updatedAt DESC,conversationId: ${captured.sql}",
-                captured.sql.contains("ORDER BY +updatedAt DESC,conversationId"),
+                "SQL de humanConversationsFlow deve conter ORDER BY updatedAt DESC,conversationId: ${captured.sql}",
+                captured.sql.contains("ORDER BY updatedAt DESC,conversationId"),
             )
             val plan = explainQueryPlan(readable, captured)
             assertTrue(
-                "humanConversationsFlow ($phase) deve usar index_conversation_sessions_step: $plan",
-                plan.contains("index_conversation_sessions_step"),
+                "humanConversationsFlow ($phase) deve usar index_conversation_sessions_step_updatedAt_conversationId: $plan",
+                plan.contains("index_conversation_sessions_step_updatedAt_conversationId"),
+            )
+            assertFalse(
+                "humanConversationsFlow ($phase) nao deve criar TEMP B-TREE: $plan",
+                plan.contains("USE TEMP B-TREE"),
             )
             assertFalse(
                 "humanConversationsFlow ($phase) nao deve usar index_conversation_sessions_updatedAt: $plan",

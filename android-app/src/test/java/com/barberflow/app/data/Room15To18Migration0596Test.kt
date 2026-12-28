@@ -27,8 +27,8 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 /**
- * Teste real encadeado `Room 15 -> 16 -> 17 -> 18` partindo da DDL exata de `15.json`
- * (equivalente a `0.5.71`) ate o schema `18.json` validado pelo verifier do Room.
+ * Teste real encadeado `Room 15 -> 16 -> 17 -> 18 -> 19` partindo da DDL exata de `15.json`
+ * (equivalente a `0.5.71`) ate o schema `19.json` validado pelo verifier do Room.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -75,6 +75,15 @@ class Room15To18Migration0596Test {
         "index_outbox_conversationId",
         "index_clients_source",
         "index_inbound_events_receivedAt",
+    )
+
+    private val v19NewIndexNames = setOf(
+        "index_appointments_serviceId_status_startsAtEpochMs",
+        "index_reminders_status_dueAtEpochMs_id",
+        "index_local_audit_events_occurredAt_id",
+        "index_time_blocks_endsAtEpochMs",
+        "index_time_blocks_professionalId_endsAtEpochMs",
+        "index_conversation_sessions_step_updatedAt_conversationId",
     )
 
     private fun loadSchema(version: Int): JSONObject {
@@ -231,17 +240,17 @@ class Room15To18Migration0596Test {
         assertTrue("PRAGMA foreign_key_check encontrou violacoes: $fkViolations", fkViolations.isEmpty())
     }
 
-    private fun assertMatchesSchema18(db: SupportSQLiteDatabase, schema18: JSONObject) {
-        assertEquals(18, db.version)
-        assertEquals(18, readUserVersion(db))
-        assertEquals(schema18.getString("identityHash"), readIdentityHash(db))
+    private fun assertMatchesSchema19(db: SupportSQLiteDatabase, schema19: JSONObject) {
+        assertEquals(19, db.version)
+        assertEquals(19, readUserVersion(db))
+        assertEquals(schema19.getString("identityHash"), readIdentityHash(db))
         assertIntegrityAndForeignKeys(db)
 
-        val expectedIndices = expectedIndicesFrom(schema18)
-        assertEquals(32, expectedIndices.size)
+        val expectedIndices = expectedIndicesFrom(schema19)
+        assertEquals(38, expectedIndices.size)
         val masterIndices = readSqliteMasterIndices(db)
         assertEquals(
-            "Conjunto de indices em sqlite_master difere de 18.json",
+            "Conjunto de indices em sqlite_master difere de 19.json",
             expectedIndices.keys,
             masterIndices.keys,
         )
@@ -249,10 +258,14 @@ class Room15To18Migration0596Test {
             "Todos os 5 indices novos de MIGRATION_17_18 devem existir em sqlite_master",
             masterIndices.keys.containsAll(v18NewIndexNames),
         )
+        assertTrue(
+            "Todos os 6 indices novos de MIGRATION_18_19 devem existir em sqlite_master",
+            masterIndices.keys.containsAll(v19NewIndexNames),
+        )
         val actualIndexSpecs = readAllIndexSpecs(db)
         assertEquals(expectedIndices, actualIndexSpecs)
 
-        val expectedColumns = expectedColumnsFrom(schema18)
+        val expectedColumns = expectedColumnsFrom(schema19)
         assertEquals(19, expectedColumns.size)
         for ((table, cols) in expectedColumns) {
             assertEquals("Colunas divergentes em $table", cols, readTableColumns(db, table))
@@ -488,7 +501,7 @@ class Room15To18Migration0596Test {
 
     private fun openMigratedRoomDb(context: Context, name: String): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18)
+            .addMigrations(AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19)
             .build()
 
     private fun allInboundEvents(db: SupportSQLiteDatabase): Map<String, Long> =
@@ -505,7 +518,7 @@ class Room15To18Migration0596Test {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val name = "room-15-18-realistic-0596.db"
         val schema15 = loadSchema(15)
-        val schema18 = loadSchema(18)
+        val schema19 = loadSchema(19)
 
         val helper = createV15Helper(context, name, seed = true)
         try {
@@ -520,7 +533,7 @@ class Room15To18Migration0596Test {
         val db = openMigratedRoomDb(context, name)
         try {
             val writable = db.openHelper.writableDatabase
-            assertMatchesSchema18(writable, schema18)
+            assertMatchesSchema19(writable, schema19)
 
             // Catalogos, vinculos, horarios e bloqueios.
             assertEquals(
@@ -721,18 +734,19 @@ class Room15To18Migration0596Test {
     fun `reopening migrated v18 database is idempotent and MIGRATION_16_17 plus MIGRATION_17_18 tolerate re-execution`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val name = "room-15-18-idempotent-0596.db"
-        val schema18 = loadSchema(18)
+        val schema19 = loadSchema(19)
         createV15Helper(context, name, seed = true).close()
 
         val firstDb = openMigratedRoomDb(context, name)
         try {
             val writable = firstDb.openHelper.writableDatabase
-            assertMatchesSchema18(writable, schema18)
+            assertMatchesSchema19(writable, schema19)
 
             // Reexecucao dos passos idempotentes de indice nao altera schema nem linhas.
             AppDatabase.MIGRATION_16_17.migrate(writable)
             AppDatabase.MIGRATION_17_18.migrate(writable)
-            assertMatchesSchema18(writable, schema18)
+            AppDatabase.MIGRATION_18_19.migrate(writable)
+            assertMatchesSchema19(writable, schema19)
             assertEquals(4, firstDb.dao().appointments().first().size)
             assertEquals(5, firstDb.dao().outboxMessages().size)
             assertEquals(3, firstDb.dao().auditEvents().first().size)
@@ -745,7 +759,7 @@ class Room15To18Migration0596Test {
             } catch (_: SQLiteException) {
                 // esperado
             }
-            assertMatchesSchema18(writable, schema18)
+            assertMatchesSchema19(writable, schema19)
         } finally {
             firstDb.close()
         }
@@ -753,7 +767,7 @@ class Room15To18Migration0596Test {
         val reopened = openMigratedRoomDb(context, name)
         try {
             val writable = reopened.openHelper.writableDatabase
-            assertMatchesSchema18(writable, schema18)
+            assertMatchesSchema19(writable, schema19)
             assertEquals(6, reopened.dao().clients().first().size)
             assertEquals(6, reopened.dao().allMessagingBindings().size)
             assertEquals(3, reopened.dao().allConversations().size)
@@ -770,19 +784,20 @@ class Room15To18Migration0596Test {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val name = "room-15-18-empty-rollback-0596.db"
         val schema15 = loadSchema(15)
-        val schema18 = loadSchema(18)
+        val schema19 = loadSchema(19)
         val helper = createV15Helper(context, name, seed = false)
         try {
             val rawDb = helper.writableDatabase
             val expectedV15Cols = expectedColumnsFrom(schema15)
             val expectedV15Indices = expectedIndicesFrom(schema15)
 
-            // Abortar apos os 3 passos encadeados nao grava colunas nem indices parciais.
+            // Abortar apos os 4 passos encadeados nao grava colunas nem indices parciais.
             rawDb.beginTransaction()
             try {
                 AppDatabase.MIGRATION_15_16.migrate(rawDb)
                 AppDatabase.MIGRATION_16_17.migrate(rawDb)
                 AppDatabase.MIGRATION_17_18.migrate(rawDb)
+                AppDatabase.MIGRATION_18_19.migrate(rawDb)
             } finally {
                 rawDb.endTransaction()
             }
@@ -812,7 +827,7 @@ class Room15To18Migration0596Test {
         val db = openMigratedRoomDb(context, name)
         try {
             val writable = db.openHelper.writableDatabase
-            assertMatchesSchema18(writable, schema18)
+            assertMatchesSchema19(writable, schema19)
             assertEquals(0, db.dao().hasAnyBusinessData())
             assertTrue(db.dao().outboxMessages().isEmpty())
             assertTrue(db.dao().auditEvents().first().isEmpty())

@@ -85,12 +85,12 @@ class LocalDataTransfer(
         private const val RESTORE_BATCH_SIZE = 500
         private const val MAX_HUMAN_SESSIONS = MAX_RESTORE_RECORDS
         private const val MIN_SUPPORTED_SCHEMA_VERSION = 2L
-        private const val MAX_SUPPORTED_SCHEMA_VERSION = 18L
+        private const val MAX_SUPPORTED_SCHEMA_VERSION = 19L
         private const val STREAM_BUFFER_BYTES = 16 * 1024
         private const val MAX_RESTORED_ID_LENGTH = 256
         private const val MAX_RESTORED_NAME_LENGTH = 240
         // Em 0.5.71 NovoAgendamentoScreen e ClienteEditarSheet não limitavam nome nem telefone de clientes;
-        // bancos legados reexportados pela 0.5.93+ já saem em v17/v18, então o teto ampliado vale para todas as versões.
+        // bancos legados reexportados pela 0.5.93+ já saem em v17/v18/v19, então o teto ampliado vale para todas as versões.
         private const val MAX_RESTORED_CLIENT_NAME_LENGTH = 2048
         private const val MAX_RESTORED_CLIENT_PHONE_LENGTH = 256
         private const val MAX_RESTORED_TIME_BLOCK_REASON_LENGTH = 300

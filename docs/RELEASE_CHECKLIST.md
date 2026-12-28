@@ -3,8 +3,8 @@
 ## Código e qualidade
 
 - [ ] Branch limpa; versão e changelog conferidos.
-- [ ] Build, testes (fatiados no CI), lint, migrações locais até Room 18 (`18.json` / `IndexMigration17To18Test`) e detecção de segredos (`gitleaks v8.30.1` MIT verificado por SHA-256) verdes.
-- [ ] Concorrência, outbox, replay, redaction e restauração (formatos 2–18) testados.
+- [ ] Build, testes (fatiados no CI), lint, migrações locais até Room 19 (`19.json` / `IndexMigration18To19Test`) e detecção de segredos (`gitleaks v8.30.1` MIT verificado por SHA-256) verdes.
+- [ ] Concorrência, outbox, replay, redaction e restauração (formatos 2–19) testados.
 - [ ] Dependências/licenças revisadas; achados críticos/altos corrigidos.
 
 ## Produto

@@ -94,14 +94,19 @@ class IndexMigration16To17Test {
             IndexSpec("index_reminders_appointmentId", false, listOf("appointmentId")),
             IndexSpec("index_reminders_requestKey", true, listOf("requestKey")),
         ),
+        "local_audit_events" to listOf(
+            IndexSpec("index_local_audit_events_appointmentId", false, listOf("appointmentId")),
+            IndexSpec("index_local_audit_events_occurredAt", false, listOf("occurredAt")),
+        ),
     )
 
-    // Índices aditivos introduzidos depois (v18): somados apenas em assertAllExpectedIndices
+    // Índices aditivos introduzidos depois (v18 e v19): somados apenas em assertAllExpectedIndices
     // para manter a contagem v17 (17 índices) e o check de rollback na v16 intactos.
     private val laterIndicesByTable: Map<String, List<IndexSpec>> = mapOf(
         "appointments" to listOf(
             IndexSpec("index_appointments_professionalId_status_endsAtEpochMs", false, listOf("professionalId", "status", "endsAtEpochMs")),
             IndexSpec("index_appointments_status_endsAtEpochMs", false, listOf("status", "endsAtEpochMs")),
+            IndexSpec("index_appointments_serviceId_status_startsAtEpochMs", false, listOf("serviceId", "status", "startsAtEpochMs")),
         ),
         "outbox" to listOf(
             IndexSpec("index_outbox_conversationId", false, listOf("conversationId")),
@@ -111,6 +116,23 @@ class IndexMigration16To17Test {
         ),
         "inbound_events" to listOf(
             IndexSpec("index_inbound_events_receivedAt", false, listOf("receivedAt")),
+        ),
+        "reminders" to listOf(
+            IndexSpec("index_reminders_status_dueAtEpochMs_id", false, listOf("status", "dueAtEpochMs", "id")),
+        ),
+        "local_audit_events" to listOf(
+            IndexSpec("index_local_audit_events_occurredAt_id", false, listOf("occurredAt", "id")),
+        ),
+        "time_blocks" to listOf(
+            IndexSpec("index_time_blocks_endsAtEpochMs", false, listOf("endsAtEpochMs")),
+            IndexSpec("index_time_blocks_professionalId_endsAtEpochMs", false, listOf("professionalId", "endsAtEpochMs")),
+        ),
+        "conversation_sessions" to listOf(
+            IndexSpec(
+                "index_conversation_sessions_step_updatedAt_conversationId",
+                false,
+                listOf("step", "updatedAt", "conversationId"),
+            ),
         ),
     )
 
@@ -271,11 +293,11 @@ class IndexMigration16To17Test {
         createV16Helper(context, name, seed = true).close()
 
         val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18)
+            .addMigrations(AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19)
             .build()
         try {
             val writable = db.openHelper.writableDatabase
-            assertEquals(18, writable.version)
+            assertEquals(19, writable.version)
             assertAllExpectedIndices(writable)
 
             // Dados existentes (incluindo duplicatas e NULL) preservados integralmente.
@@ -403,11 +425,11 @@ class IndexMigration16To17Test {
 
         // Migração completa em banco vazio via Room também cria todos os 17 índices novos.
         val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18)
+            .addMigrations(AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19)
             .build()
         try {
             val writable = db.openHelper.writableDatabase
-            assertEquals(18, writable.version)
+            assertEquals(19, writable.version)
             assertAllExpectedIndices(writable)
         } finally {
             db.close()

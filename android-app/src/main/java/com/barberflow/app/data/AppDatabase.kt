@@ -31,6 +31,7 @@ import com.barberflow.app.messaging.safeTake
         Index(value = ["clientId", "status", "startsAtEpochMs"]),
         Index(value = ["professionalId", "status", "endsAtEpochMs"]),
         Index(value = ["status", "endsAtEpochMs"]),
+        Index(value = ["serviceId", "status", "startsAtEpochMs"]),
     ],
 )
 data class AppointmentEntity(
@@ -61,6 +62,7 @@ fun effectivePriceCents(appointment: AppointmentEntity, service: ServiceEntity?)
         Index(value = ["requestKey"], unique = true),
         Index(value = ["dueAtEpochMs"]),
         Index(value = ["appointmentId", "status"]),
+        Index(value = ["status", "dueAtEpochMs", "id"], orders = [Index.Order.ASC, Index.Order.DESC, Index.Order.ASC]),
     ])
 data class ReminderEntity(@PrimaryKey val id: String, val appointmentId: String, val dueAtEpochMs: Long,
     val status: String, val requestKey: String,
@@ -71,7 +73,14 @@ data class ReminderEntity(@PrimaryKey val id: String, val appointmentId: String,
     }
 }
 
-@Entity(tableName = "local_audit_events", indices = [Index("appointmentId"), Index("occurredAt")])
+@Entity(
+    tableName = "local_audit_events",
+    indices = [
+        Index("appointmentId"),
+        Index("occurredAt"),
+        Index(value = ["occurredAt", "id"], orders = [Index.Order.DESC, Index.Order.ASC]),
+    ],
+)
 data class AuditEventEntity(
     @PrimaryKey val id: String,
     val kind: String,
@@ -218,6 +227,8 @@ data class WorkingHoursEntity(@PrimaryKey val id: String, val professionalId: St
         Index("professionalId"),
         Index(value = ["startsAtEpochMs", "endsAtEpochMs"]),
         Index(value = ["professionalId", "startsAtEpochMs", "endsAtEpochMs"]),
+        Index(value = ["endsAtEpochMs"]),
+        Index(value = ["professionalId", "endsAtEpochMs"]),
     ],
 )
 data class TimeBlockEntity(@PrimaryKey val id: String, val professionalId: String, val startsAtEpochMs: Long, val endsAtEpochMs: Long, val reason: String) {
@@ -233,6 +244,7 @@ data class BookingOperationEntity(@PrimaryKey val id: String, val appointmentId:
         Index(value = ["clientId"]),
         Index(value = ["updatedAt"]),
         Index(value = ["step"]),
+        Index(value = ["step", "updatedAt", "conversationId"], orders = [Index.Order.ASC, Index.Order.DESC, Index.Order.ASC]),
     ],
 )
 data class ConversationSessionEntity(
@@ -244,7 +256,18 @@ data class ConversationSessionEntity(
 
 @Dao interface BarberDao {
     @Query("SELECT * FROM reminders ORDER BY dueAtEpochMs,id") fun reminders(): Flow<List<ReminderEntity>>
-    @Query("SELECT * FROM reminders ORDER BY CASE WHEN status='PENDING' THEN 0 ELSE 1 END,CASE WHEN status='PENDING' THEN dueAtEpochMs ELSE 0 END ASC,CASE WHEN status='PENDING' THEN 0 ELSE dueAtEpochMs END DESC,id LIMIT 101")
+    @Query(
+        "SELECT * FROM (" +
+            "SELECT * FROM (SELECT * FROM reminders WHERE status='PENDING' ORDER BY dueAtEpochMs ASC, id ASC LIMIT 101) " +
+            "UNION ALL " +
+            "SELECT * FROM (SELECT * FROM reminders WHERE status='DONE' ORDER BY dueAtEpochMs DESC, id ASC LIMIT 101) " +
+            "UNION ALL " +
+            "SELECT * FROM (SELECT * FROM reminders WHERE status='CANCELLED' ORDER BY dueAtEpochMs DESC, id ASC LIMIT 101)" +
+            ") " +
+            "ORDER BY CASE WHEN status='PENDING' THEN 0 ELSE 1 END," +
+            "CASE WHEN status='PENDING' THEN dueAtEpochMs ELSE 0 END ASC," +
+            "CASE WHEN status='PENDING' THEN 0 ELSE dueAtEpochMs END DESC,id LIMIT 101",
+    )
     fun displayReminders(): Flow<List<ReminderEntity>>
     @Query("SELECT * FROM reminders WHERE id=:id") suspend fun reminder(id: String): ReminderEntity?
     @Query("SELECT * FROM reminders WHERE requestKey=:key") suspend fun reminderByKey(key: String): ReminderEntity?
@@ -375,13 +398,13 @@ data class ConversationSessionEntity(
     @Query("SELECT * FROM working_hours ORDER BY dayOfWeek,startMinute,id") suspend fun allWorkingHours(): List<WorkingHoursEntity>
     @Query("SELECT * FROM time_blocks ORDER BY startsAtEpochMs,id") fun timeBlocks(): Flow<List<TimeBlockEntity>>
     @Query("SELECT * FROM time_blocks ORDER BY startsAtEpochMs,id") suspend fun allTimeBlocks(): List<TimeBlockEntity>
-    @Query("SELECT * FROM time_blocks WHERE startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY startsAtEpochMs,id")
+    @Query("SELECT * FROM time_blocks WHERE +startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY +startsAtEpochMs,id")
     suspend fun timeBlocksOverlapping(start: Long, end: Long): List<TimeBlockEntity>
     @Query("SELECT * FROM services WHERE id=:id") suspend fun service(id: String): ServiceEntity?
     @Query("SELECT * FROM professionals WHERE id=:id") suspend fun professional(id: String): ProfessionalEntity?
     @Query("SELECT * FROM clients WHERE id=:id") suspend fun client(id: String): ClientEntity?
     @Query("SELECT * FROM working_hours WHERE professionalId=:id AND dayOfWeek=:day") suspend fun workingHoursFor(id: String, day: Int): List<WorkingHoursEntity>
-    @Query("SELECT COUNT(*) FROM time_blocks WHERE professionalId=:id AND startsAtEpochMs<:end AND endsAtEpochMs>:start") suspend fun blocked(id: String, start: Long, end: Long): Int
+    @Query("SELECT COUNT(*) FROM time_blocks WHERE professionalId=:id AND +startsAtEpochMs<:end AND endsAtEpochMs>:start") suspend fun blocked(id: String, start: Long, end: Long): Int
     @Upsert suspend fun saveService(value: ServiceEntity)
     @Upsert suspend fun saveServices(values: List<ServiceEntity>)
     @Upsert suspend fun saveProfessional(value: ProfessionalEntity)
@@ -398,7 +421,7 @@ data class ConversationSessionEntity(
     @Insert suspend fun recordOperation(value: BookingOperationEntity)
     @Query("SELECT * FROM conversation_sessions WHERE conversationId=:id") suspend fun conversation(id: String): ConversationSessionEntity?
     @Query("SELECT * FROM conversation_sessions ORDER BY updatedAt DESC,conversationId") fun conversations(): Flow<List<ConversationSessionEntity>>
-    @Query("SELECT * FROM conversation_sessions WHERE step = 'HUMAN' ORDER BY +updatedAt DESC,conversationId")
+    @Query("SELECT * FROM conversation_sessions WHERE step = 'HUMAN' ORDER BY updatedAt DESC,conversationId")
     fun humanConversationsFlow(): Flow<List<ConversationSessionEntity>>
     @Query("SELECT * FROM conversation_sessions ORDER BY updatedAt DESC,conversationId") suspend fun allConversations(): List<ConversationSessionEntity>
     @Upsert suspend fun saveConversation(value: ConversationSessionEntity)
@@ -449,7 +472,7 @@ data class ConversationSessionEntity(
     ServiceEntity::class, ProfessionalEntity::class, ProfessionalServiceEntity::class, ClientEntity::class, WorkingHoursEntity::class,
     TimeBlockEntity::class, BookingOperationEntity::class, ConversationSessionEntity::class, MessagingBindingEntity::class,
     ConversationPreferencesEntity::class, ConversationMetricsEntity::class, ReminderEntity::class, AuditEventEntity::class,
-    ConversationMenuEntity::class, MessageTemplateEntity::class], version=18, exportSchema=true)
+    ConversationMenuEntity::class, MessageTemplateEntity::class], version=19, exportSchema=true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): BarberDao
     abstract fun menus(): ConversationMenuDao
@@ -465,10 +488,20 @@ abstract class AppDatabase : RoomDatabase() {
             val appContext = context.applicationContext ?: context
             instance ?: Room.databaseBuilder(appContext, AppDatabase::class.java, "barber-flow.db")
                 .openHelperFactory(BancoDanificado.fabrica)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18).build().also {
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19).build().also {
                     instanceAppContext = appContext
                     instance = it
                 }
+        }
+        val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reminders_status_dueAtEpochMs_id ON reminders(status ASC, dueAtEpochMs DESC, id ASC)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_appointments_serviceId_status_startsAtEpochMs ON appointments(serviceId, status, startsAtEpochMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_local_audit_events_occurredAt_id ON local_audit_events(occurredAt DESC, id ASC)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_conversation_sessions_step_updatedAt_conversationId ON conversation_sessions(step ASC, updatedAt DESC, conversationId ASC)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_time_blocks_endsAtEpochMs ON time_blocks(endsAtEpochMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_time_blocks_professionalId_endsAtEpochMs ON time_blocks(professionalId, endsAtEpochMs)")
+            }
         }
         val MIGRATION_17_18 = object : Migration(17, 18) {
             override fun migrate(db: SupportSQLiteDatabase) {

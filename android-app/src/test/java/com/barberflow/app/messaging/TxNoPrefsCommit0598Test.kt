@@ -851,7 +851,7 @@ class TxNoPrefsCommit0598Test {
             val json = out.toString("UTF-8")
             val root = JSONObject(json)
             assertEquals("Salão em Dia", root.getString("application"))
-            assertEquals(18, root.getInt("databaseVersion"))
+            assertEquals(19, root.getInt("databaseVersion"))
             assertEquals(out.toByteArray().size.toLong(), summary.byteCount)
             assertTrue(summary.supportsRestore)
             assertTrue(json.contains("mem-c1"))

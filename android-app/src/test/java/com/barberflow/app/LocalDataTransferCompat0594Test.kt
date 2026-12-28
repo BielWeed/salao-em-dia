@@ -81,13 +81,13 @@ class LocalDataTransferCompat0594Test {
     }
 
     @Test(timeout = 30_000)
-    fun `restore accepts schema versions 15 to 18 and rejects version 19 preserving data`() = withDatabase { db ->
+    fun `restore accepts schema versions 15 to 19 and rejects version 20 preserving data`() = withDatabase { db ->
         seedSampleData(db)
         val transfer = LocalDataTransfer(db)
         val exported = transfer.exportJson()
 
-        // v15 (sem priceFrozen), v16, v17 e v18 são aceitas em validateBackupStream e restoreJson.
-        for (version in listOf(15, 16, 17, 18)) {
+        // v15 (sem priceFrozen), v16, v17, v18 e v19 são aceitas em validateBackupStream e restoreJson.
+        for (version in listOf(15, 16, 17, 18, 19)) {
             val doc = JSONObject(exported).put("databaseVersion", version)
             if (version == 15) {
                 doc.getJSONObject("tables").getJSONArray("appointments").getJSONObject(0).remove("priceFrozen")
@@ -101,27 +101,27 @@ class LocalDataTransferCompat0594Test {
             assertTrue("v$version deve manter robô pausado", requireNotNull(db.dao().settingsValue()).paused)
         }
 
-        // Cabeçalho com databaseVersion = 18 no final do arquivo também é aceito.
-        val v18HeaderAtEnd = buildJsonWithHeaderAtEnd(JSONObject(exported), 18)
-        transfer.restoreJson(v18HeaderAtEnd)
-        assertNotNull(db.dao().appointment("booking"))
-        val tablesAfterV18 = JSONObject(transfer.exportJson()).getJSONObject("tables").toString()
-
-        // Versão 19 (tanto no início quanto após tables) continua recusada como NEWER_APP_VERSION.
-        val v19 = JSONObject(exported).put("databaseVersion", 19).toString()
+        // Cabeçalho com databaseVersion = 19 no final do arquivo também é aceito.
         val v19HeaderAtEnd = buildJsonWithHeaderAtEnd(JSONObject(exported), 19)
-        for (candidate in listOf(v19, v19HeaderAtEnd)) {
+        transfer.restoreJson(v19HeaderAtEnd)
+        assertNotNull(db.dao().appointment("booking"))
+        val tablesAfterV19 = JSONObject(transfer.exportJson()).getJSONObject("tables").toString()
+
+        // Versão 20 (tanto no início quanto após tables) continua recusada como NEWER_APP_VERSION.
+        val v20 = JSONObject(exported).put("databaseVersion", 20).toString()
+        val v20HeaderAtEnd = buildJsonWithHeaderAtEnd(JSONObject(exported), 20)
+        for (candidate in listOf(v20, v20HeaderAtEnd)) {
             val err = runCatching { transfer.restoreJson(candidate) }.exceptionOrNull() as? BackupValidationException
-            assertNotNull("deveria recusar v19", err)
+            assertNotNull("deveria recusar v20", err)
             assertEquals(BackupValidationError.NEWER_APP_VERSION, err!!.error)
             val streamErr = runCatching {
                 transfer.validateBackupStream(ByteArrayInputStream(candidate.toByteArray(Charsets.UTF_8)))
             }.exceptionOrNull() as? BackupValidationException
-            assertNotNull("stream deveria recusar v19", streamErr)
+            assertNotNull("stream deveria recusar v20", streamErr)
             assertEquals(BackupValidationError.NEWER_APP_VERSION, streamErr!!.error)
         }
 
-        assertEquals(tablesAfterV18, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
+        assertEquals(tablesAfterV19, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
     }
 
     @Test(timeout = 30_000)

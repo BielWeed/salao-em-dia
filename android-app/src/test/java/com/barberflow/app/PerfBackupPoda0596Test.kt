@@ -760,7 +760,7 @@ class PerfBackupPoda0596Test {
         )
         assertTrue(
             "Plano futureConfirmedAppointmentCountForService sem índice esperado: $serviceCountPlan",
-            serviceCountPlan.contains("index_appointments_status_startsAtEpochMs_endsAtEpochMs"),
+            serviceCountPlan.contains("index_appointments_serviceId_status_startsAtEpochMs"),
         )
     }
 }
