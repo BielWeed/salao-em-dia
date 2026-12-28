@@ -58,6 +58,7 @@ import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.MutableLongState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -416,6 +417,7 @@ private class BarbeariaScreenContext(
     val executionState: OperationalExecutionState?,
 )
 
+@Stable
 private class BarbeariaServiceDraftState(
     private val sheetOpenState: MutableState<Boolean>,
     private val editingIdState: MutableState<String?>,
@@ -452,6 +454,7 @@ private class BarbeariaServiceDraftState(
         set(value) { professionalsDirtyState.value = value }
 }
 
+@Stable
 private class BarbeariaServiceFeedbackState(
     private val nameErrorState: MutableState<String?>,
     private val durationErrorState: MutableState<Boolean>,
@@ -488,6 +491,7 @@ private class BarbeariaServiceFeedbackState(
         set(value) { confirmDiscardState.value = value }
 }
 
+@Stable
 private class BarbeariaServiceSaveState(
     private val pendingNewIdState: MutableState<String>,
     private val savingIdState: MutableState<String?>,
@@ -540,6 +544,7 @@ private class BarbeariaServiceSaveState(
         set(value) { togglingFailureSeqState.intValue = value }
 }
 
+@Stable
 private class BarbeariaServiceState(
     val draft: BarbeariaServiceDraftState,
     val feedback: BarbeariaServiceFeedbackState,
@@ -632,6 +637,7 @@ private class BarbeariaServiceState(
     }
 }
 
+@Stable
 private class BarbeariaNewProState(
     private val sheetOpenState: MutableState<Boolean>,
     private val nameState: MutableState<String>,
@@ -714,6 +720,7 @@ private class BarbeariaNewProState(
     }
 }
 
+@Stable
 private class BarbeariaProDetailState(
     private val selectedIdState: MutableState<String?>,
     private val editNameState: MutableState<String>,
@@ -808,6 +815,7 @@ private class BarbeariaProDetailState(
     }
 }
 
+@Stable
 private class BarbeariaNavState(
     private val handledSectionRequestState: MutableIntState,
     private val pendingInitialScrollState: MutableState<Boolean>,
@@ -845,6 +853,235 @@ private data class BarbeariaDerivedState(
 )
 
 @Composable
+private fun rememberBarbeariaServiceDraftState(): BarbeariaServiceDraftState {
+    val sheetOpen = rememberSaveable { mutableStateOf(false) }
+    val editingId = rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedSuggestionName = rememberSaveable { mutableStateOf<String?>(null) }
+    val name = rememberSaveable { mutableStateOf("") }
+    val duration = rememberSaveable { mutableStateOf(DEFAULT_NEW_SERVICE_DURATION) }
+    val price = rememberSaveable { mutableStateOf(DEFAULT_NEW_SERVICE_PRICE) }
+    val professionalIdsJson = rememberSaveable { mutableStateOf("[]") }
+    val professionalsDirty = rememberSaveable { mutableStateOf(false) }
+    return remember(
+        sheetOpen,
+        editingId,
+        selectedSuggestionName,
+        name,
+        duration,
+        price,
+        professionalIdsJson,
+        professionalsDirty,
+    ) {
+        BarbeariaServiceDraftState(
+            sheetOpenState = sheetOpen,
+            editingIdState = editingId,
+            selectedSuggestionNameState = selectedSuggestionName,
+            nameState = name,
+            durationState = duration,
+            priceState = price,
+            professionalIdsJsonState = professionalIdsJson,
+            professionalsDirtyState = professionalsDirty,
+        )
+    }
+}
+
+@Composable
+private fun rememberBarbeariaServiceFeedbackState(): BarbeariaServiceFeedbackState {
+    val nameError = rememberSaveable { mutableStateOf<String?>(null) }
+    val durationError = rememberSaveable { mutableStateOf(false) }
+    val priceError = rememberSaveable { mutableStateOf<String?>(null) }
+    val sheetError = rememberSaveable { mutableStateOf<String?>(null) }
+    val sheetNotice = rememberSaveable { mutableStateOf<String?>(null) }
+    val confirmDeactivateId = rememberSaveable { mutableStateOf<String?>(null) }
+    val confirmDeactivateCount = rememberSaveable { mutableIntStateOf(0) }
+    val confirmDiscard = rememberSaveable { mutableStateOf(false) }
+    return remember(
+        nameError,
+        durationError,
+        priceError,
+        sheetError,
+        sheetNotice,
+        confirmDeactivateId,
+        confirmDeactivateCount,
+        confirmDiscard,
+    ) {
+        BarbeariaServiceFeedbackState(
+            nameErrorState = nameError,
+            durationErrorState = durationError,
+            priceErrorState = priceError,
+            sheetErrorState = sheetError,
+            sheetNoticeState = sheetNotice,
+            confirmDeactivateIdState = confirmDeactivateId,
+            confirmDeactivateCountState = confirmDeactivateCount,
+            confirmDiscardState = confirmDiscard,
+        )
+    }
+}
+
+@Composable
+private fun rememberBarbeariaServiceSaveState(): BarbeariaServiceSaveState {
+    // Serviço que ESTA tela mandou gravar: se girar no meio, fecha a folha quando o dado gravado chegar do banco.
+    // ID do serviço novo mantido entre rotação e repetição de toque; renova ao abrir a folha ou concluir a criação.
+    val pendingNewId = rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
+    val savingId = rememberSaveable { mutableStateOf<String?>(null) }
+    val savingIsNew = rememberSaveable { mutableStateOf(false) }
+    val savingName = rememberSaveable { mutableStateOf("") }
+    val savingDuration = rememberSaveable { mutableIntStateOf(0) }
+    val savingPrice = rememberSaveable { mutableLongStateOf(-1L) }
+    val savingProfessionalIdsJson = rememberSaveable { mutableStateOf("[]") }
+    val savingUnchanged = rememberSaveable { mutableStateOf(false) }
+    val savingInFlight = rememberSaveable { mutableStateOf(false) }
+    val savingFailureSeq = rememberSaveable { mutableIntStateOf(0) }
+    val togglingId = rememberSaveable { mutableStateOf<String?>(null) }
+    val togglingFailureSeq = rememberSaveable { mutableIntStateOf(0) }
+    return remember(
+        pendingNewId,
+        savingId,
+        savingIsNew,
+        savingName,
+        savingDuration,
+        savingPrice,
+        savingProfessionalIdsJson,
+        savingUnchanged,
+        savingInFlight,
+        savingFailureSeq,
+        togglingId,
+        togglingFailureSeq,
+    ) {
+        BarbeariaServiceSaveState(
+            pendingNewIdState = pendingNewId,
+            savingIdState = savingId,
+            savingIsNewState = savingIsNew,
+            savingNameState = savingName,
+            savingDurationState = savingDuration,
+            savingPriceState = savingPrice,
+            savingProfessionalIdsJsonState = savingProfessionalIdsJson,
+            savingUnchangedState = savingUnchanged,
+            savingInFlightState = savingInFlight,
+            savingFailureSeqState = savingFailureSeq,
+            togglingIdState = togglingId,
+            togglingFailureSeqState = togglingFailureSeq,
+        )
+    }
+}
+
+@Composable
+private fun rememberBarbeariaNewProState(): BarbeariaNewProState {
+    // ID do profissional novo mantido entre rotação e repetição de toque; renova ao abrir a folha ou concluir a criação.
+    val sheetOpen = rememberSaveable { mutableStateOf(false) }
+    val name = rememberSaveable { mutableStateOf("") }
+    val serviceIdsJson = rememberSaveable { mutableStateOf("[]") }
+    val servicesDirty = rememberSaveable { mutableStateOf(false) }
+    val nameError = rememberSaveable { mutableStateOf<String?>(null) }
+    val saveError = rememberSaveable { mutableStateOf<String?>(null) }
+    val confirmDiscard = rememberSaveable { mutableStateOf(false) }
+    val pendingNewId = rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
+    val savingId = rememberSaveable { mutableStateOf<String?>(null) }
+    val savingFailureSeq = rememberSaveable { mutableIntStateOf(0) }
+    return remember(
+        sheetOpen,
+        name,
+        serviceIdsJson,
+        servicesDirty,
+        nameError,
+        saveError,
+        confirmDiscard,
+        pendingNewId,
+        savingId,
+        savingFailureSeq,
+    ) {
+        BarbeariaNewProState(
+            sheetOpenState = sheetOpen,
+            nameState = name,
+            serviceIdsJsonState = serviceIdsJson,
+            servicesDirtyState = servicesDirty,
+            nameErrorState = nameError,
+            saveErrorState = saveError,
+            confirmDiscardState = confirmDiscard,
+            pendingNewIdState = pendingNewId,
+            savingIdState = savingId,
+            savingFailureSeqState = savingFailureSeq,
+        )
+    }
+}
+
+@Composable
+private fun rememberBarbeariaProDetailState(): BarbeariaProDetailState {
+    // Guarda o último nome gravado observado: acompanha troca externa sem apagar digitação nem perder texto na rotação.
+    // proNameBeingSaved sobrevive ao giro para que, quando chegar do banco, o que a pessoa continuou digitando não se perca.
+    // proServicesJustSavedJson evita que a lista antiga desmarque a caixa recém-salva enquanto não volta do banco.
+    val selectedId = rememberSaveable { mutableStateOf<String?>(null) }
+    val editName = rememberSaveable { mutableStateOf("") }
+    val lastSavedName = rememberSaveable { mutableStateOf<String?>(null) }
+    val nameBeingSaved = rememberSaveable { mutableStateOf<String?>(null) }
+    val editNameError = rememberSaveable { mutableStateOf<String?>(null) }
+    val editServiceIdsJson = rememberSaveable { mutableStateOf("[]") }
+    val editServicesDirty = rememberSaveable { mutableStateOf(false) }
+    val servicesJustSavedJson = rememberSaveable { mutableStateOf<String?>(null) }
+    val confirmDeactivateId = rememberSaveable { mutableStateOf<String?>(null) }
+    val confirmDeactivateCount = rememberSaveable { mutableIntStateOf(0) }
+    val activeSaveInFlight = rememberSaveable { mutableStateOf(false) }
+    val servicesSaveInFlight = rememberSaveable { mutableStateOf(false) }
+    val scheduleActionInFlight = rememberSaveable { mutableStateOf(false) }
+    val hasUnsavedSchedule = rememberSaveable { mutableStateOf(false) }
+    val confirmDiscard = rememberSaveable { mutableStateOf(false) }
+    return remember(
+        selectedId,
+        editName,
+        lastSavedName,
+        nameBeingSaved,
+        editNameError,
+        editServiceIdsJson,
+        editServicesDirty,
+        servicesJustSavedJson,
+        confirmDeactivateId,
+        confirmDeactivateCount,
+        activeSaveInFlight,
+        servicesSaveInFlight,
+        scheduleActionInFlight,
+        hasUnsavedSchedule,
+        confirmDiscard,
+    ) {
+        BarbeariaProDetailState(
+            selectedIdState = selectedId,
+            editNameState = editName,
+            lastSavedNameState = lastSavedName,
+            nameBeingSavedState = nameBeingSaved,
+            editNameErrorState = editNameError,
+            editServiceIdsJsonState = editServiceIdsJson,
+            editServicesDirtyState = editServicesDirty,
+            servicesJustSavedJsonState = servicesJustSavedJson,
+            confirmDeactivateIdState = confirmDeactivateId,
+            confirmDeactivateCountState = confirmDeactivateCount,
+            activeSaveInFlightState = activeSaveInFlight,
+            servicesSaveInFlightState = servicesSaveInFlight,
+            scheduleActionInFlightState = scheduleActionInFlight,
+            hasUnsavedScheduleState = hasUnsavedSchedule,
+            confirmDiscardState = confirmDiscard,
+        )
+    }
+}
+
+@Composable
+private fun rememberBarbeariaNavState(section: BarbeariaSection): BarbeariaNavState {
+    // Quando o passo a passo pede para abrir Barbearia mas há alterações por salvar, só rola para a seção se a pessoa confirmar o descarte.
+    val handledSectionRequest = rememberSaveable { mutableIntStateOf(0) }
+    val pendingInitialScroll = rememberSaveable { mutableStateOf(section == BarbeariaSection.EQUIPE) }
+    val pendingSectionScrollOnDiscard = rememberSaveable { mutableStateOf(false) }
+    return remember(
+        handledSectionRequest,
+        pendingInitialScroll,
+        pendingSectionScrollOnDiscard,
+    ) {
+        BarbeariaNavState(
+            handledSectionRequestState = handledSectionRequest,
+            pendingInitialScrollState = pendingInitialScroll,
+            pendingSectionScrollOnDiscardState = pendingSectionScrollOnDiscard,
+        )
+    }
+}
+
+@Composable
 private fun BarbeariaScreenContent(
     db: AppDatabase,
     data: AppData,
@@ -852,84 +1089,17 @@ private fun BarbeariaScreenContent(
     section: BarbeariaSection,
     sectionRequest: Int,
 ) {
-    val serviceDraft = BarbeariaServiceDraftState(
-        sheetOpenState = rememberSaveable { mutableStateOf(false) },
-        editingIdState = rememberSaveable { mutableStateOf<String?>(null) },
-        selectedSuggestionNameState = rememberSaveable { mutableStateOf<String?>(null) },
-        nameState = rememberSaveable { mutableStateOf("") },
-        durationState = rememberSaveable { mutableStateOf(DEFAULT_NEW_SERVICE_DURATION) },
-        priceState = rememberSaveable { mutableStateOf(DEFAULT_NEW_SERVICE_PRICE) },
-        professionalIdsJsonState = rememberSaveable { mutableStateOf("[]") },
-        professionalsDirtyState = rememberSaveable { mutableStateOf(false) },
-    )
-    val serviceFeedback = BarbeariaServiceFeedbackState(
-        nameErrorState = rememberSaveable { mutableStateOf<String?>(null) },
-        durationErrorState = rememberSaveable { mutableStateOf(false) },
-        priceErrorState = rememberSaveable { mutableStateOf<String?>(null) },
-        sheetErrorState = rememberSaveable { mutableStateOf<String?>(null) },
-        sheetNoticeState = rememberSaveable { mutableStateOf<String?>(null) },
-        confirmDeactivateIdState = rememberSaveable { mutableStateOf<String?>(null) },
-        confirmDeactivateCountState = rememberSaveable { mutableIntStateOf(0) },
-        confirmDiscardState = rememberSaveable { mutableStateOf(false) },
-    )
-    // Serviço que ESTA tela mandou gravar: se girar no meio, fecha a folha quando o dado gravado chegar do banco.
-    // ID do serviço novo mantido entre rotação e repetição de toque; renova ao abrir a folha ou concluir a criação.
-    val serviceSave = BarbeariaServiceSaveState(
-        pendingNewIdState = rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) },
-        savingIdState = rememberSaveable { mutableStateOf<String?>(null) },
-        savingIsNewState = rememberSaveable { mutableStateOf(false) },
-        savingNameState = rememberSaveable { mutableStateOf("") },
-        savingDurationState = rememberSaveable { mutableIntStateOf(0) },
-        savingPriceState = rememberSaveable { mutableLongStateOf(-1L) },
-        savingProfessionalIdsJsonState = rememberSaveable { mutableStateOf("[]") },
-        savingUnchangedState = rememberSaveable { mutableStateOf(false) },
-        savingInFlightState = rememberSaveable { mutableStateOf(false) },
-        savingFailureSeqState = rememberSaveable { mutableIntStateOf(0) },
-        togglingIdState = rememberSaveable { mutableStateOf<String?>(null) },
-        togglingFailureSeqState = rememberSaveable { mutableIntStateOf(0) },
-    )
-    // ID do profissional novo mantido entre rotação e repetição de toque; renova ao abrir a folha ou concluir a criação.
-    val newPro = BarbeariaNewProState(
-        sheetOpenState = rememberSaveable { mutableStateOf(false) },
-        nameState = rememberSaveable { mutableStateOf("") },
-        serviceIdsJsonState = rememberSaveable { mutableStateOf("[]") },
-        servicesDirtyState = rememberSaveable { mutableStateOf(false) },
-        nameErrorState = rememberSaveable { mutableStateOf<String?>(null) },
-        saveErrorState = rememberSaveable { mutableStateOf<String?>(null) },
-        confirmDiscardState = rememberSaveable { mutableStateOf(false) },
-        pendingNewIdState = rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) },
-        savingIdState = rememberSaveable { mutableStateOf<String?>(null) },
-        savingFailureSeqState = rememberSaveable { mutableIntStateOf(0) },
-    )
-    // Guarda o último nome gravado observado: acompanha troca externa sem apagar digitação nem perder texto na rotação.
-    // proNameBeingSaved sobrevive ao giro para que, quando chegar do banco, o que a pessoa continuou digitando não se perca.
-    // proServicesJustSavedJson evita que a lista antiga desmarque a caixa recém-salva enquanto não volta do banco.
-    val proDetail = BarbeariaProDetailState(
-        selectedIdState = rememberSaveable { mutableStateOf<String?>(null) },
-        editNameState = rememberSaveable { mutableStateOf("") },
-        lastSavedNameState = rememberSaveable { mutableStateOf<String?>(null) },
-        nameBeingSavedState = rememberSaveable { mutableStateOf<String?>(null) },
-        editNameErrorState = rememberSaveable { mutableStateOf<String?>(null) },
-        editServiceIdsJsonState = rememberSaveable { mutableStateOf("[]") },
-        editServicesDirtyState = rememberSaveable { mutableStateOf(false) },
-        servicesJustSavedJsonState = rememberSaveable { mutableStateOf<String?>(null) },
-        confirmDeactivateIdState = rememberSaveable { mutableStateOf<String?>(null) },
-        confirmDeactivateCountState = rememberSaveable { mutableIntStateOf(0) },
-        activeSaveInFlightState = rememberSaveable { mutableStateOf(false) },
-        servicesSaveInFlightState = rememberSaveable { mutableStateOf(false) },
-        scheduleActionInFlightState = rememberSaveable { mutableStateOf(false) },
-        hasUnsavedScheduleState = rememberSaveable { mutableStateOf(false) },
-        confirmDiscardState = rememberSaveable { mutableStateOf(false) },
-    )
-    // Quando o passo a passo pede para abrir Barbearia mas há alterações por salvar, só rola para a seção se a pessoa confirmar o descarte.
-    val nav = BarbeariaNavState(
-        handledSectionRequestState = rememberSaveable { mutableIntStateOf(0) },
-        pendingInitialScrollState = rememberSaveable { mutableStateOf(section == BarbeariaSection.EQUIPE) },
-        pendingSectionScrollOnDiscardState = rememberSaveable { mutableStateOf(false) },
-    )
+    val serviceDraft = rememberBarbeariaServiceDraftState()
+    val serviceFeedback = rememberBarbeariaServiceFeedbackState()
+    val serviceSave = rememberBarbeariaServiceSaveState()
+    val newPro = rememberBarbeariaNewProState()
+    val proDetail = rememberBarbeariaProDetailState()
+    val nav = rememberBarbeariaNavState(section)
 
     val ctx = BarbeariaScreenContext(db, data, host, LocalOperationalExecutionState.current)
-    val service = BarbeariaServiceState(serviceDraft, serviceFeedback, serviceSave)
+    val service = remember(serviceDraft, serviceFeedback, serviceSave) {
+        BarbeariaServiceState(serviceDraft, serviceFeedback, serviceSave)
+    }
     val derived = rememberBarbeariaDerivedState(data, host, sectionRequest, service, newPro, proDetail, nav)
 
     BarbeariaProDetailAndSectionEffects(ctx, sectionRequest, service, newPro, proDetail, nav, derived)

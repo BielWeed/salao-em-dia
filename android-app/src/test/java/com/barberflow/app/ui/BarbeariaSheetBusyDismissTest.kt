@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.barbearia.DUPLICATE_PROFESSIONAL_NAME_MESSAGE
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
@@ -574,6 +575,112 @@ class BarbeariaSheetBusyDismissTest {
             texts(activity).none { it == "Editar serviço" }
         }
         activity.doesNotShow("Editar serviço", "Salvar serviço")
+    }
+
+    @Test(timeout = 30_000)
+    fun `BarbeariaScreen new professional sheet returns to screen when back and save race and save fails before hide finishes`() {
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s-corte-dup", "Corte", 30, 3_500L, active = true))
+            db.dao().saveProfessional(ProfessionalEntity("p-dup", "Carlos", active = true))
+        }
+        val data = AppData(
+            services = listOf(ServiceEntity("s-corte-dup", "Corte", 30, 3_500L, active = true)),
+            professionals = listOf(ProfessionalEntity("p-lucas", "Lucas", active = true)),
+            clients = emptyList(),
+            appointments = emptyList(),
+            workingHours = emptyList(),
+            timeBlocks = emptyList(),
+            messagingBindings = emptyList(),
+            botSettings = null,
+            zone = zone,
+        )
+        var busy by mutableStateOf(false)
+        val releaseSave = CompletableDeferred<Unit>()
+
+        val activity = launch {
+            val scope = rememberCoroutineScope()
+            val runExecute = remember(scope) {
+                operationalExecute(
+                    scope = scope,
+                    onBusyChange = { busy = it },
+                    onFeedback = { _, _ -> },
+                )
+            }
+            BarbeariaScreen(
+                db = db,
+                data = data,
+                host = ScreenHost(
+                    busy = busy,
+                    execute = { block ->
+                        runExecute {
+                            releaseSave.await()
+                            block()
+                        }
+                    },
+                    navigate = {},
+                    onOpenAppointment = {},
+                ),
+            )
+        }
+
+        activity.shows("Serviços", "Equipe", "Lucas")
+        activity.clickLast("+ Adicionar")
+        activity.shows("Novo profissional", "Adicionar profissional", "Cancelar")
+
+        val sheetDialog = ShadowDialog.getShownDialogs().lastOrNull { it.isShowing } as? ComponentDialog
+        assertNotNull("esperava folha de novo profissional aberta", sheetDialog)
+        repeat(5) { settle() }
+        val topBeforeDismiss = activity.topOf("Adicionar profissional")
+        umQuadroPorVez()
+
+        // Com o nome ainda em branco, Voltar inicia hide(). Durante a descida, preenche um nome que só existe no banco
+        // (recompondo BarbeariaScreenContent) e toca em Adicionar profissional para falhar dentro da folha antes de hide() acabar.
+        sheetDialog!!.onBackPressedDispatcher.onBackPressed()
+        repeat(4) { advance(20) }
+        assertTrue("esperava a folha já descendo antes de preencher e salvar", activity.topOf("Adicionar profissional") > topBeforeDismiss)
+        val nameField = roots(activity).last().walk().firstOrNull { node ->
+            node.config.contains(SemanticsActions.SetText)
+        } ?: error("esperava campo Nome do profissional")
+        val setTextOk = nameField.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Carlos"))
+        assertTrue("esperava conseguir digitar no campo Nome do profissional", setTextOk)
+        Snapshot.sendApplyNotifications()
+        advance(20)
+        activity.tap("Adicionar profissional")
+        Snapshot.sendApplyNotifications()
+        var waitBusyFrame = 0
+        while (!activity.isDisabled("Adicionar profissional") && waitBusyFrame++ < 5) {
+            advance(20)
+        }
+        assertTrue("adicionar profissional precisa marcar busy = true durante a descida", busy)
+        assertTrue("botão Adicionar profissional precisa desabilitar enquanto busy = true", activity.isDisabled("Adicionar profissional"))
+        assertTrue("folha ainda precisa estar aberta antes de liberar a falha", sheetDialog.isShowing)
+
+        // Libera a gravação para falhar com nome duplicado no banco sem avançar o relógio da animação: busy volta a false antes de hide() terminar.
+        releaseSave.complete(Unit)
+        var tries = 0
+        while (busy && tries++ < 80) {
+            Thread.sleep(25)
+            shadowOf(Looper.getMainLooper()).idle()
+            flushPendingLayout()
+        }
+        assertFalse("gravação precisa ter falhado antes de a descida acabar", busy)
+        advance(20)
+
+        // Deixa toda animação terminar: a folha tem de voltar ao lugar exibindo o erro, e não fechar.
+        repeat(12) { settle() }
+        assertTrue("folha precisa continuar aberta para mostrar o erro", sheetDialog.isShowing)
+        activity.shows("Novo profissional", DUPLICATE_PROFESSIONAL_NAME_MESSAGE)
+        activity.assertStayedAt(topBeforeDismiss, "Adicionar profissional", "voltar com falha ao adicionar profissional na descida")
+
+        // Como há texto digitado, Voltar após o erro pede confirmação e "Sair sem salvar" fecha normalmente.
+        sheetDialog.onBackPressedDispatcher.onBackPressed()
+        settle()
+        activity.shows("Sair sem salvar?", "Sair sem salvar", "Continuar editando")
+        activity.click("Sair sem salvar")
+        awaitCondition("sair sem salvar deve fechar a folha de novo profissional") {
+            texts(activity).none { it == "Novo profissional" }
+        }
+        activity.doesNotShow("Novo profissional", "Adicionar profissional")
     }
 
     @Test(timeout = 30_000)

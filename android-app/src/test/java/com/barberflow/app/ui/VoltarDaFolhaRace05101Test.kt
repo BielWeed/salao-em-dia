@@ -417,4 +417,64 @@ class VoltarDaFolhaRace05101Test : ClientesHarness() {
 
         assertEquals("voltar deve fechar a folha apos executionState.busy voltar a false", 1, fechou)
     }
+
+    @Test(timeout = 30_000)
+    fun `descartar cancela voltarJob em voo e impede fecharUmaVez mesmo com podeFecharEfetivo true`() {
+        var fechou = 0
+        var voltouPasso = 0
+        lateinit var fechamentoRef: FechamentoDaFolha
+        lateinit var sheetStateRef: SheetState
+
+        mostrar {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val fechamento = rememberFechamentoDaFolha(
+                sheetState = sheetState,
+                podeFechar = true,
+                onFechar = { fechou++ },
+            )
+            fechamentoRef = fechamento
+            sheetStateRef = sheetState
+            ModalBottomSheet(
+                onDismissRequest = fechamento.aoDispensar,
+                modifier = Modifier.topoLivreDaFolha(),
+                sheetState = sheetState,
+                properties = FolhaSemVoltarProprio,
+            ) {
+                VoltarDaFolha(fechamento)
+                Column(Modifier.fillMaxWidth().padding(24.dp)) {
+                    Text("Folha descartar")
+                    Spacer(Modifier.height(120.dp))
+                }
+            }
+        }
+
+        repeat(5) { settle() }
+        mostra("Folha descartar")
+        assertTrue("folha precisa estar visivel ao abrir", sheetStateRef.isVisible)
+        assertTrue("podeFecharAgora precisa estar true", fechamentoRef.podeFecharAgora)
+
+        val sheetDialog = dialogoDaFolha()
+        umQuadroPorVez()
+
+        sheetDialog.onBackPressedDispatcher.onBackPressed()
+        repeat(2) { avancar(20) }
+        assertTrue(
+            "esperava voltarJob com hide() em andamento; target=${sheetStateRef.targetValue}, visible=${sheetStateRef.isVisible}",
+            sheetStateRef.targetValue == SheetValue.Hidden && sheetStateRef.isVisible,
+        )
+
+        fechamentoRef.descartar()
+        repeat(12) { settle() }
+
+        assertEquals("descartar deve cancelar voltarJob em voo e impedir onFechar", 0, fechou)
+        assertTrue("podeFecharAgora continua true apos descartar", fechamentoRef.podeFecharAgora)
+
+        fechamentoRef.aoDispensar()
+        fechamentoRef.voltar(null)
+        fechamentoRef.voltar(passoAnterior = { voltouPasso++ })
+        repeat(6) { settle() }
+
+        assertEquals("aoDispensar e voltar apos descartar nao devem chamar onFechar", 0, fechou)
+        assertEquals("passoAnterior apos descartar nao deve executar", 0, voltouPasso)
+    }
 }
