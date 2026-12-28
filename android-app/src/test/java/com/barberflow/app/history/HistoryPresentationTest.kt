@@ -358,6 +358,62 @@ class HistoryPresentationTest {
         )
     }
 
+    @Test(timeout = 30_000)
+    fun `create reminder feedback reports unavailable before moved when nothing was created`() {
+        val unavailableOnly = reminderCreateFeedback(
+            status = null,
+            appointmentMoved = false,
+            appointmentUnavailable = true,
+        )
+        assertEquals(
+            "Esse horário não está mais disponível. Escolha outro horário." to true,
+            unavailableOnly,
+        )
+
+        val unavailableAndMoved = reminderCreateFeedback(
+            status = null,
+            appointmentMoved = true,
+            appointmentUnavailable = true,
+        )
+        assertEquals(
+            "Esse horário não está mais disponível. Escolha outro horário." to true,
+            unavailableAndMoved,
+        )
+
+        assertEquals(
+            "Lembrete criado. Ele aparece nesta tela." to false,
+            reminderCreateFeedback(
+                status = "PENDING",
+                appointmentMoved = false,
+                appointmentUnavailable = true,
+            ),
+        )
+        assertEquals(
+            "Já existe um lembrete encerrado para esse horário. Escolha outro tempo antes." to true,
+            reminderCreateFeedback(
+                status = "DONE",
+                appointmentMoved = false,
+                appointmentUnavailable = true,
+            ),
+        )
+        assertEquals(
+            "Já existe um lembrete encerrado para esse horário. Escolha outro tempo antes." to true,
+            reminderCreateFeedback(
+                status = "CANCELLED",
+                appointmentMoved = false,
+                appointmentUnavailable = true,
+            ),
+        )
+        assertEquals(
+            "O horário desse agendamento mudou agora há pouco. Confira o horário novo e crie o lembrete de novo." to true,
+            reminderCreateFeedback(
+                status = null,
+                appointmentMoved = true,
+                appointmentUnavailable = false,
+            ),
+        )
+    }
+
     @Test
     fun `buildHistoryScreenModel keeps client name on reminders with sequence suffix and rejects malformed suffixes`() {
         val now = epochMs(today, LocalTime.of(13, 0))
