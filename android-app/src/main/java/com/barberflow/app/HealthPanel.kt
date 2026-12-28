@@ -61,6 +61,16 @@ internal suspend fun <T> acknowledgeUncertainAndWarnings(
     "Não foi possível marcar como conferido agora. Tente novamente.",
 )
 
+internal suspend fun captureSnapshotAfterAcknowledge(
+    capture: suspend () -> DiagnosticSnapshot,
+): DiagnosticSnapshot? = try {
+    capture()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    null
+}
+
 internal suspend fun writeDiagnosticJsonToUri(
     captureReport: suspend () -> DiagnosticSnapshot,
     openOutput: () -> OutputStream?,
@@ -370,13 +380,7 @@ fun HealthPanel(
                                                 feedbackIsError = false
                                             }
                                         ) {
-                                            val nextSnapshot = try {
-                                                capture()
-                                            } catch (_: CancellationException) {
-                                                null
-                                            } catch (_: Exception) {
-                                                null
-                                            }
+                                            val nextSnapshot = captureSnapshotAfterAcknowledge { capture() }
                                             if (nextSnapshot != null) {
                                                 updateScreenAfterSave { snapshot = nextSnapshot }
                                             }
