@@ -278,7 +278,7 @@ internal class AndroidContatosFonte(
         while (cursor.moveToNext()) {
             if (cursor.isNull(iId)) continue
             val id = cursor.getLong(iId)
-            val nomeLinha = if (iNome >= 0) contactDisplayName(cursor.getString(iNome).orEmpty()) else ""
+            val nomeLinha = if (iNome >= 0) contactDisplayName(cursor.getString(iNome).orEmpty()).takeIf(::isReadableContactName).orEmpty() else ""
             val existente = pessoas[id]
             val pessoa = if (existente != null) {
                 if (existente.nome.isEmpty() && nomeLinha.isNotEmpty()) {

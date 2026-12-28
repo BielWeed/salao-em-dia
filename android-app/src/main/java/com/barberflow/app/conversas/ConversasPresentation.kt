@@ -1,6 +1,7 @@
 package com.barberflow.app.conversas
 
 import androidx.compose.ui.graphics.Color
+import com.barberflow.app.contatos.isReadableDisplayName
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
@@ -252,37 +253,8 @@ private fun isTrimmedSpace(c: Char): Boolean =
 private fun sanitizeDisplayName(value: String): String =
     CONTROL_WHITESPACE.replace(INVISIBLE_AND_BIDI_CHARS.replace(value, ""), " ").trim(::isTrimmedSpace)
 
-private fun isIgnoredDisplayNameProbeCodePoint(cp: Int): Boolean =
-    cp == 0x200D ||
-        cp in 0xFE00..0xFE0F || // inclui \uFE0E e \uFE0F
-        cp == 0x20E3 ||
-        cp == 0x034F ||
-        cp in 0x115F..0x1160 ||
-        cp in 0x17B4..0x17B5 ||
-        cp == 0x180E ||
-        cp == 0x2800 ||
-        cp == 0x3164 ||
-        cp == 0xFFA0 ||
-        cp in 0x2061..0x2064 ||
-        Character.getType(cp) == Character.FORMAT.toInt() // inclui tags Unicode suplementares U+E0000..U+E007F e demais Cf
-
-private fun stripProbeInvisibleCodePoints(value: String): String = buildString(value.length) {
-    var i = 0
-    while (i < value.length) {
-        val cp = Character.codePointAt(value, i)
-        val count = Character.charCount(cp)
-        if (!isIgnoredDisplayNameProbeCodePoint(cp)) {
-            append(value, i, i + count)
-        }
-        i += count
-    }
-}
-
-private fun readableDisplayNameOrNull(value: String): String? {
-    val sanitized = sanitizeDisplayName(value)
-    val probe = stripProbeInvisibleCodePoints(sanitized).trim(::isTrimmedSpace)
-    return sanitized.takeUnless { probe.isEmpty() || probe.startsWith("wa:", ignoreCase = true) }
-}
+private fun readableDisplayNameOrNull(value: String): String? =
+    sanitizeDisplayName(value).takeIf(::isReadableDisplayName)
 
 /** Nome legível exibido no cartão, garantindo que nenhum código técnico (`wa:...`) ou marca invisível/bidi vaze para a tela. */
 internal fun safeConversationName(conversation: MessagingBindingEntity, client: ClientEntity?): String =

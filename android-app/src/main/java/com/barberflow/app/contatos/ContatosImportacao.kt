@@ -884,7 +884,7 @@ internal class ContatosImportacao(
         }
 
         private fun nomeDoCliente(nome: String, telefone: String): String =
-            safeTake(contactDisplayName(nome), NOME_MAX).trimEnd().ifBlank { telefone }
+            safeTake(contactDisplayName(nome), NOME_MAX).trimEnd().takeIf(::isReadableContactName) ?: telefone
 
         // ---- Bloquear
 

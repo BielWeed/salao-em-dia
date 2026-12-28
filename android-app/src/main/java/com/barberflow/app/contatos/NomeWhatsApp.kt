@@ -20,6 +20,43 @@ internal fun marcaInvisivel(c: Char): Boolean =
     c == '\u00AD' || c == '\u061C' || c == '\u200B' || c == '\u200C' || c == '\u200E' || c == '\u200F' ||
         c in '\u202A'..'\u202E' || c == '\u2060' || c == '\u2063' || c in '\u2066'..'\u2069' || c == '\uFEFF'
 
+private fun isContactSpace(c: Char): Boolean =
+    c.isWhitespace() || Character.isSpaceChar(c) || c == '\u0085'
+
+private fun isDisplayNameProbeSpace(c: Char): Boolean =
+    c.isWhitespace() || Character.isSpaceChar(c) || c <= '\u0020' || c == '\u0085'
+
+/**
+ * Code points invisíveis ou modificadores (ZWJ, seletores de variação, keycap, fillers invisíveis e categoria
+ * Unicode `Cf`) ignorados apenas na sonda de legibilidade — preservados no texto final para não quebrar emojis.
+ */
+internal fun isIgnoredNameProbeCodePoint(cp: Int): Boolean =
+    cp == 0x200D ||
+        cp in 0xFE00..0xFE0F || // inclui \uFE0E e \uFE0F
+        cp == 0x20E3 ||
+        cp == 0x034F ||
+        cp in 0x115F..0x1160 ||
+        cp in 0x17B4..0x17B5 ||
+        cp == 0x180E ||
+        cp == 0x2800 ||
+        cp == 0x3164 ||
+        cp == 0xFFA0 ||
+        cp in 0x2061..0x2064 ||
+        Character.getType(cp) == Character.FORMAT.toInt() // inclui tags Unicode suplementares U+E0000..U+E007F e demais Cf
+
+/** Remove apenas os code points de [isIgnoredNameProbeCodePoint] para testar se resta algum caractere visível. */
+internal fun stripIgnoredNameProbeCodePoints(value: String): String = buildString(value.length) {
+    var i = 0
+    while (i < value.length) {
+        val cp = Character.codePointAt(value, i)
+        val count = Character.charCount(cp)
+        if (!isIgnoredNameProbeCodePoint(cp)) {
+            append(value, i, i + count)
+        }
+        i += count
+    }
+}
+
 /**
  * O nome como o WhatsApp o mostra, sem as marcas invisíveis nem controles C0/DEL/C1, com qualquer espaço
  * (inclusive o sem quebra e `\u0085`) virando um só e sem espaço nas pontas. Preserva ZWJ (`\u200D`),
@@ -31,7 +68,7 @@ internal fun contactDisplayName(raw: String): String {
     for (c in raw) {
         when {
             marcaInvisivel(c) -> Unit
-            c.isWhitespace() || Character.isSpaceChar(c) || c == '\u0085' -> espacoPendente = out.isNotEmpty()
+            isContactSpace(c) -> espacoPendente = out.isNotEmpty()
             c.isISOControl() -> Unit
             else -> {
                 if (espacoPendente) out.append(' ')
@@ -41,6 +78,22 @@ internal fun contactDisplayName(raw: String): String {
         }
     }
     return Normalizer.normalize(out, Normalizer.Form.NFC)
+}
+
+/** Se o nome de contato tem pelo menos um caractere visível além de ZWJ, seletores de variação e fillers invisíveis. */
+internal fun isReadableContactName(raw: String): Boolean {
+    val shown = contactDisplayName(raw)
+    if (shown.isEmpty()) return false
+    return stripIgnoredNameProbeCodePoints(shown).trim(::isContactSpace).isNotEmpty()
+}
+
+/**
+ * Se um nome já sanitizado para exibição tem conteúdo visível e não começa com o prefixo técnico `wa:`,
+ * mesmo quando mascarado com ZWJ, seletores de variação ou fillers invisíveis.
+ */
+internal fun isReadableDisplayName(sanitized: String): Boolean {
+    val probe = stripIgnoredNameProbeCodePoints(sanitized).trim(::isDisplayNameProbeSpace)
+    return probe.isNotEmpty() && !probe.startsWith("wa:", ignoreCase = true)
 }
 
 /**
@@ -84,7 +137,11 @@ internal fun isMatchableLabel(raw: String): Boolean {
     val shown = contactDisplayName(raw)
     if (shown.isEmpty() || shown.startsWith("~")) return false
     if (shown.lowercase(CONTATOS_LOCALE) == "conversa") return false
-    return !textoPareceTelefone(shown)
+    if (textoPareceTelefone(shown)) return false
+    val probe = stripIgnoredNameProbeCodePoints(shown).trim(::isContactSpace)
+    if (probe.isEmpty() || probe.startsWith("~")) return false
+    if (probe.lowercase(CONTATOS_LOCALE) == "conversa") return false
+    return !textoPareceTelefone(probe)
 }
 
 /** De onde veio o cliente. Vive em `clients.source` (texto livre que já existe) e volta inteiro na cópia de segurança. */
@@ -124,7 +181,7 @@ internal fun origemTrazidaDoContato(contato: ContatoCelular, nomeNoWhatsApp: Str
 internal fun nomeParaOrigem(raw: String): String? = campoOrigem(raw)
 
 private fun campoOrigem(valor: String?): String? =
-    valor?.filterNot { it == SEPARADOR_ORIGEM }?.trim()?.let { safeTake(it, NOME_MAX) }?.trimEnd()?.takeIf { it.isNotEmpty() }
+    valor?.filterNot { it == SEPARADOR_ORIGEM }?.trim()?.let { safeTake(it, NOME_MAX) }?.trimEnd()?.takeIf(::isReadableContactName)
 
 /**
  * O texto que vai em `clients.source`: `null`, "whatsapp", "contatos", "contatos⁣nome", "contatos⁣nome⁣apelido" ou, com a

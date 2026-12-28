@@ -7,6 +7,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
 import com.barberflow.app.contatos.contactDisplayName
+import com.barberflow.app.contatos.isReadableDisplayName
 import com.barberflow.app.conversation.INVISIBLE_FORMAT_MARKS
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.OutboxEntity
@@ -1244,12 +1245,10 @@ private const val MAX_OWNER_DISPLAY_NAME_CHARS = 120
 internal fun sanitizeClientDisplayNameOrNull(raw: String?): String? {
     if (raw == null) return null
     val cleaned = contactDisplayName(raw)
-    val probe = cleaned.replace("\u200D", "").trim { it.isWhitespace() || Character.isSpaceChar(it) }
-    if (probe.isEmpty() || probe.startsWith("wa:", ignoreCase = true)) return null
+    if (!isReadableDisplayName(cleaned)) return null
     val truncated = safeTake(cleaned, MAX_OWNER_DISPLAY_NAME_CHARS)
         .trimEnd { it.isWhitespace() || Character.isSpaceChar(it) }
-    val truncatedProbe = truncated.replace("\u200D", "").trim { it.isWhitespace() || Character.isSpaceChar(it) }
-    return truncated.takeIf { truncatedProbe.isNotEmpty() }
+    return truncated.takeIf(::isReadableDisplayName)
 }
 
 internal fun unsentConfirmationWarningMessage(clientName: String?): String {

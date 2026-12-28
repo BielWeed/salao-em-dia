@@ -155,8 +155,9 @@ private class Catalogo(clientes: List<ClientEntity>, conversas: List<MessagingBi
  *   pendente e o antigo vira apelido. Cliente sem chave (formato antigo), que já escreveu (nome pendente já limpo, ou conversa
  *   de verdade) ou cujo contato sumiu nunca é tocado. Telefone NUNCA acha cliente: apagar a Mãe e sobrar o Pai com o mesmo
  *   fixo faria um estranho virar o cliente.
- * - Marcador de bloqueio: acha o contato pela chave (a identidade do marcador) ou, se a chave mudou, pelo telefone do
- *   cliente a que ele está ligado; troca o rótulo (e a identidade, se a chave que a gerou mudou). Continua bloqueado.
+ * - Marcador de bloqueio: acha o contato pela chave (a identidade do marcador ou, quando ligado a cliente trazido dos
+ *   contatos, a chave gravada no cliente) ou, só quando o cliente não tem chave gravada, pelo telefone do cliente; troca
+ *   o rótulo (e a identidade, se a chave que a gerou mudou). Continua bloqueado.
  *
  * Dúvida nunca renomeia: telefone sem DDD, dois contatos com o mesmo telefone (salvo a mesma pessoa, [saoMesmaPessoa]), o nome antigo ainda nos contatos (outra
  * pessoa com o mesmo telefone), lista cortada em 5000 (o contato antigo pode estar no pedaço não lido; só vale o caminho
@@ -294,21 +295,36 @@ internal class ContatosRenomeSync(
                 if (indice.outroComMesmoNumeroUsaNome(contato, chaveDoRotulo)) continue
                 if (nomeJaEDeOutro(indice, catalogo, chaveNova, marcadorAtual)) continue
             } else {
-                if (listaCortada || indice.hashColidiu(marcadorAtual.conversationId)) continue
+                if (indice.hashColidiu(marcadorAtual.conversationId)) continue
                 val clientId = marcadorAtual.clientId ?: continue
                 val cliente = clientesPorId[clientId] ?: continue
-                if (cliente.phone.isBlank()) continue
-                val encontrados = indice.comTelefone(cliente.phone)
-                contato = encontrados.singleOrNull()
-                    ?: encontrados.takeIf { it.size > 1 && it.map { c -> chaveDe(c.nome) }.distinct().size == 1 && saoMesmaPessoa(it) }?.first()
-                    ?: continue
+                val chaveOrigem = (decodeOrigem(cliente.source) as? OrigemCliente.Contatos)?.chaveHash
+                val achadoPorChave: Boolean
+                if (chaveOrigem != null) {
+                    // Cliente trazido dos contatos já tem identidade própria na agenda: nunca cai no telefone
+                    // (mover o telefone de A para B jamais pode fazer o bloqueio de A passar a bloquear B).
+                    if (indice.hashColidiu(chaveOrigem)) continue
+                    contato = indice.contatoPorHash(chaveOrigem) ?: continue
+                    achadoPorChave = true
+                } else {
+                    if (listaCortada || cliente.phone.isBlank()) continue
+                    val encontrados = indice.comTelefone(cliente.phone)
+                    contato = encontrados.singleOrNull()
+                        ?: encontrados.takeIf { it.size > 1 && it.map { c -> chaveDe(c.nome) }.distinct().size == 1 && saoMesmaPessoa(it) }?.first()
+                        ?: continue
+                    achadoPorChave = false
+                }
                 if (!isMatchableLabel(contato.nome)) continue
                 val nomeNovo = nomeParaOrigem(contactDisplayName(contato.nome)) ?: continue
                 val chaveNova = chaveDe(nomeNovo)
                 val mesmoNome = chaveNova == chaveDoRotulo
                 if (!mesmoNome) {
-                    // Outra pessoa com o mesmo telefone (a Mãe continua nos contatos e o Pai tem o fixo de casa) não é renomeio.
-                    if (indice.temNome(chaveDoRotulo)) continue
+                    if (achadoPorChave) {
+                        if (indice.outroComMesmoNumeroUsaNome(contato, chaveDoRotulo)) continue
+                    } else {
+                        // Outra pessoa com o mesmo telefone (a Mãe continua nos contatos e o Pai tem o fixo de casa) não é renomeio.
+                        if (indice.temNome(chaveDoRotulo)) continue
+                    }
                     if (nomeJaEDeOutro(indice, catalogo, chaveNova, marcadorAtual)) continue
                 }
                 if (!rotuloCombinaComOCliente(cliente, chaveDoRotulo)) continue
