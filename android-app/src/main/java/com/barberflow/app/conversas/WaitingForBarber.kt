@@ -66,7 +66,7 @@ internal fun waitingForBarber(
                 conversationId = binding.conversationId,
                 clientId = binding.clientId,
                 name = safeConversationName(binding, binding.clientId?.let { clientsById[it] }),
-                requestedAt = session.updatedAt.takeIf { it > 0L },
+                requestedAt = session.updatedAt.takeIf { isPlausibleRequestedAt(it, now) },
                 // Com duas conversas no mesmo cliente o robô não volta sozinho (mesma regra de ConversaEstado).
                 resumesAt = if (binding.clientId != null && binding.clientId in shared) {
                     null
@@ -83,13 +83,17 @@ internal fun waitingForBarber(
         .toList()
 }
 
+private fun isPlausibleRequestedAt(requestedAt: Long, nowMs: Long): Boolean {
+    if (requestedAt <= 0L || nowMs <= 0L) return false
+    if (nowMs >= MIN_PLAUSIBLE_EPOCH_MS && requestedAt < MIN_PLAUSIBLE_EPOCH_MS) return false
+    return nowMs - requestedAt >= -MAX_CLOCK_SKEW_MS
+}
+
 /** "Pediu há 12 min". Sem hora confiável (zero, antiga demais, no futuro) cai no texto sem tempo. */
 internal fun formatAskedAgo(requestedAt: Long?, nowMs: Long): String {
     val fallback = "Pediu para falar com alguém do salão"
-    if (requestedAt == null || requestedAt <= 0L || nowMs <= 0L) return fallback
-    if (nowMs >= MIN_PLAUSIBLE_EPOCH_MS && requestedAt < MIN_PLAUSIBLE_EPOCH_MS) return fallback
+    if (requestedAt == null || !isPlausibleRequestedAt(requestedAt, nowMs)) return fallback
     val diff = nowMs - requestedAt
-    if (diff < -MAX_CLOCK_SKEW_MS) return fallback
     return when {
         diff < MINUTE_MS -> "Pediu agora"
         diff < HOUR_MS -> "Pediu há ${diff / MINUTE_MS} min"

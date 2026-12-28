@@ -244,7 +244,7 @@ internal fun robotHeaderStatus(
 private val INVISIBLE_AND_BIDI_CHARS =
     Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2063\\u2066-\\u2069\\uFEFF\\u0000-\\u0008\\u000E-\\u001F\\u007F-\\u0084\\u0086-\\u009F]+")
 
-private val CONTROL_WHITESPACE = Regex("[\\t\\n\\u000B\\u000C\\r\\u0085]+")
+private val CONTROL_WHITESPACE = Regex("[\\t\\n\\u000B\\u000C\\r\\u0085\\u2028\\u2029]+")
 
 private fun isTrimmedSpace(c: Char): Boolean =
     c.isWhitespace() || Character.isSpaceChar(c) || c <= '\u0020'
@@ -252,9 +252,33 @@ private fun isTrimmedSpace(c: Char): Boolean =
 private fun sanitizeDisplayName(value: String): String =
     CONTROL_WHITESPACE.replace(INVISIBLE_AND_BIDI_CHARS.replace(value, ""), " ").trim(::isTrimmedSpace)
 
+private fun isIgnoredDisplayNameProbeCodePoint(cp: Int): Boolean =
+    cp == 0x200D ||
+        cp in 0xFE00..0xFE0F || // inclui \uFE0E e \uFE0F
+        cp == 0x20E3 ||
+        cp == 0x034F ||
+        cp == 0x180E ||
+        cp == 0x2800 ||
+        cp == 0x3164 ||
+        cp == 0xFFA0 ||
+        cp in 0x2061..0x2064 ||
+        Character.getType(cp) == Character.FORMAT.toInt() // inclui tags Unicode suplementares U+E0000..U+E007F e demais Cf
+
+private fun stripProbeInvisibleCodePoints(value: String): String = buildString(value.length) {
+    var i = 0
+    while (i < value.length) {
+        val cp = Character.codePointAt(value, i)
+        val count = Character.charCount(cp)
+        if (!isIgnoredDisplayNameProbeCodePoint(cp)) {
+            append(value, i, i + count)
+        }
+        i += count
+    }
+}
+
 private fun readableDisplayNameOrNull(value: String): String? {
     val sanitized = sanitizeDisplayName(value)
-    val probe = sanitized.replace("\u200D", "").trim(::isTrimmedSpace)
+    val probe = stripProbeInvisibleCodePoints(sanitized).trim(::isTrimmedSpace)
     return sanitized.takeUnless { probe.isEmpty() || probe.startsWith("wa:", ignoreCase = true) }
 }
 

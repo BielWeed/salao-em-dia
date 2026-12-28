@@ -32,7 +32,9 @@ import com.barberflow.app.data.scopedReminderRequestKey
 import com.barberflow.app.history.reminderRequestKey
 import com.barberflow.app.messaging.ConversationBindings
 import com.barberflow.app.messaging.ConversationDisplayState
+import com.barberflow.app.messaging.FUTURE_GENERATION_TOLERANCE_MS
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.OperationalMessageProcessor
 import com.barberflow.app.messaging.conversationDisplayState
 import com.barberflow.app.messaging.pauseExpired
 import com.barberflow.app.messaging.recordUnsentConfirmationWarning
@@ -1191,5 +1193,104 @@ class ClientesAcoesTest {
         assertTrue(acoes.preBloquearCliente("c-emoji-ok", "B".repeat(118) + "\uD83D\uDE0E"))
         val inteiro = requireNotNull(dao.messagingBinding(preBlockId("cliente:c-emoji-ok")))
         assertEquals("B".repeat(118) + "\uD83D\uDE0E", inteiro.displayLabel)
+    }
+
+    @Test(timeout = 30_000)
+    fun `undo pulls back future pausedAt beyond tolerance for normal pause and loop-breaker HUMAN wait`() = runBlocking {
+        val undoAt = at("09:12")
+        val beyondFuture = undoAt + FUTURE_GENERATION_TOLERANCE_MS + 1L
+
+        // 1. Pausa normal com pausedAt além da tolerância futura: puxada para undoAt.
+        dao.saveClient(cliente("c-pausa", "Bruno Futuro"))
+        dao.saveMessagingBinding(conversa(brunoId, "Bruno Futuro", "c-pausa", paused = true, pausedAt = beyondFuture))
+        val fotosPausa = acoes.bloquearComFotos(listOf(brunoId))
+        assertEquals(1, fotosPausa.size)
+        assertTrue(acoes.desfazerBloqueios(fotosPausa, undoAt))
+        val pausaRestaurada = requireNotNull(dao.messagingBinding(brunoId))
+        assertFalse(pausaRestaurada.blocked)
+        assertTrue(pausaRestaurada.paused)
+        assertEquals(undoAt, pausaRestaurada.pausedAt)
+
+        // 2. Espera de loop-breaker em HUMAN (paused = false, invalidStreak = 3) com pausedAt no futuro: puxada para undoAt.
+        dao.saveClient(cliente("c-loop", "Felipe Loop"))
+        dao.saveMessagingBinding(
+            conversa(
+                felipeId,
+                "Felipe Loop",
+                "c-loop",
+                paused = false,
+                pausedAt = beyondFuture,
+                invalidStreak = OperationalMessageProcessor.LOOP_BREAKER_LIMIT,
+            ),
+        )
+        dao.saveConversation(sessao(felipeId, "c-loop", "HUMAN", at("09:05")))
+        val fotosLoop = acoes.bloquearComFotos(listOf(felipeId))
+        assertEquals(1, fotosLoop.size)
+        assertNull(dao.conversation(felipeId))
+        assertTrue(acoes.desfazerBloqueios(fotosLoop, undoAt))
+        val loopRestaurado = requireNotNull(dao.messagingBinding(felipeId))
+        assertFalse(loopRestaurado.blocked)
+        assertFalse(loopRestaurado.paused)
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, loopRestaurado.invalidStreak)
+        assertEquals(undoAt, loopRestaurado.pausedAt)
+        assertEquals("HUMAN", dao.conversation(felipeId)?.step)
+
+        // 3. Com now = 0L e pausedAt além da tolerância, coerceAtLeast(1L) evita transformar em pausa permanente (0L).
+        dao.saveClient(cliente("c-zero", "Gustavo Zero"))
+        dao.saveMessagingBinding(
+            conversa(
+                gustavoId,
+                "Gustavo Zero",
+                "c-zero",
+                paused = true,
+                pausedAt = FUTURE_GENERATION_TOLERANCE_MS + 1L,
+                automationSince = 0L,
+            ),
+        )
+        val fotosZero = acoes.bloquearComFotos(listOf(gustavoId))
+        assertEquals(1, fotosZero.size)
+        assertTrue(acoes.desfazerBloqueios(fotosZero, 0L))
+        assertEquals(1L, requireNotNull(dao.messagingBinding(gustavoId)).pausedAt)
+    }
+
+    @Test(timeout = 30_000)
+    fun `undo preserves pausedAt when permanent zero, within future tolerance boundary, or unanswered human limit pause`() = runBlocking {
+        val undoAt = at("09:12")
+        val exactBoundary = undoAt + FUTURE_GENERATION_TOLERANCE_MS
+        val farFuture = undoAt + FUTURE_GENERATION_TOLERANCE_MS + 60_000L
+
+        // 1. Pausa permanente (pausedAt == 0L) continua 0L.
+        dao.saveClient(cliente("c-perm", "Bruno Permanente"))
+        dao.saveMessagingBinding(conversa(brunoId, "Bruno Permanente", "c-perm", paused = true, pausedAt = 0L))
+        val fotosPerm = acoes.bloquearComFotos(listOf(brunoId))
+        assertTrue(acoes.desfazerBloqueios(fotosPerm, undoAt))
+        assertEquals(0L, requireNotNull(dao.messagingBinding(brunoId)).pausedAt)
+
+        // 2. pausedAt exatamente no limite da tolerância (now + FUTURE_GENERATION_TOLERANCE_MS) é preservado.
+        dao.saveClient(cliente("c-borda", "Felipe Borda"))
+        dao.saveMessagingBinding(conversa(felipeId, "Felipe Borda", "c-borda", paused = true, pausedAt = exactBoundary))
+        val fotosBorda = acoes.bloquearComFotos(listOf(felipeId))
+        assertTrue(acoes.desfazerBloqueios(fotosBorda, undoAt))
+        assertEquals(exactBoundary, requireNotNull(dao.messagingBinding(felipeId)).pausedAt)
+
+        // 3. Pedido de barbeiro sem resposta pausado por limite (isUnansweredHumanLimitPause) preserva pausedAt mesmo no futuro.
+        dao.saveClient(cliente("c-human-limit", "Gustavo Limite"))
+        dao.saveMessagingBinding(
+            conversa(
+                gustavoId,
+                "Gustavo Limite",
+                "c-human-limit",
+                paused = true,
+                pausedAt = farFuture,
+                invalidStreak = OperationalMessageProcessor.LOOP_BREAKER_LIMIT,
+            ),
+        )
+        dao.saveConversation(sessao(gustavoId, "c-human-limit", "HUMAN", at("09:05")))
+        val fotosHumanLimit = acoes.bloquearComFotos(listOf(gustavoId))
+        assertTrue(acoes.desfazerBloqueios(fotosHumanLimit, undoAt))
+        val humanRestaurado = requireNotNull(dao.messagingBinding(gustavoId))
+        assertTrue(humanRestaurado.paused)
+        assertEquals(farFuture, humanRestaurado.pausedAt)
+        assertEquals("HUMAN", dao.conversation(gustavoId)?.step)
     }
 }
