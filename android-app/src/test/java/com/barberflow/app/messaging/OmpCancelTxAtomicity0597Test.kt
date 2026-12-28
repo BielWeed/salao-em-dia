@@ -75,7 +75,7 @@ class OmpCancelTxAtomicity0597Test : BarberWaitingTestBase() {
         }
     }
 
-    @Test fun `cancelRemainingItems rolls back first confirmation and records no warning when second update aborts`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancelRemainingItems rolls back first confirmation and records no warning when second update aborts`() = runBlocking {
         seedConfirmation("c1", "apt-c1", 1)
         seedConfirmation("c2", "apt-c2", 2)
         saveLastProcessedAt()
@@ -96,7 +96,7 @@ class OmpCancelTxAtomicity0597Test : BarberWaitingTestBase() {
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
     }
 
-    @Test fun `cancelRemainingItems commits all confirmations and records warning when no error occurs`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancelRemainingItems commits all confirmations and records warning when no error occurs`() = runBlocking {
         seedConfirmation("ck1", "apt-ck1", 1)
         seedConfirmation("ck2", "apt-ck2", 2)
         saveLastProcessedAt()
@@ -113,7 +113,7 @@ class OmpCancelTxAtomicity0597Test : BarberWaitingTestBase() {
         assertEquals(1, settings.dismissedConfirmationWarnings.size)
     }
 
-    @Test fun `recordDismissedConfirmationIfNeeded with multiple confirmations rolls back first row and records no warning`() = runBlocking {
+    @Test(timeout = 30_000) fun `recordDismissedConfirmationIfNeeded with multiple confirmations rolls back first row and records no warning`() = runBlocking {
         seedConfirmation("d1", "apt-d1", 1)
         seedConfirmation("d2", "apt-d2", 2)
         saveLastProcessedAt()
@@ -139,7 +139,7 @@ class OmpCancelTxAtomicity0597Test : BarberWaitingTestBase() {
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
     }
 
-    @Test fun `recordDismissedConfirmationIfNeeded with combined notice confirmationIds rolls back first row and records no warning`() = runBlocking {
+    @Test(timeout = 30_000) fun `recordDismissedConfirmationIfNeeded with combined notice confirmationIds rolls back first row and records no warning`() = runBlocking {
         db.dao().saveConversation(ConversationSessionEntity(chat, "client", "HUMAN", null, null, null, null, false, clock, "bk-n"))
         seedConfirmation("n1", "apt-n1", 1)
         seedConfirmation("n2", "apt-n2", 2)
@@ -173,7 +173,7 @@ class OmpCancelTxAtomicity0597Test : BarberWaitingTestBase() {
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
     }
 
-    @Test fun `recordDismissedConfirmationIfNeeded commits multiple confirmations and warns once when no error occurs`() = runBlocking {
+    @Test(timeout = 30_000) fun `recordDismissedConfirmationIfNeeded commits multiple confirmations and warns once when no error occurs`() = runBlocking {
         seedConfirmation("dk1", "apt-dk1", 1)
         seedConfirmation("dk2", "apt-dk2", 2)
         saveLastProcessedAt()
@@ -195,7 +195,7 @@ class OmpCancelTxAtomicity0597Test : BarberWaitingTestBase() {
         assertEquals(1, settings.dismissedConfirmationWarnings.size)
     }
 
-    @Test fun `cancelFollowingPrompts via cancelPromptOutboxIds rolls back first prompt when second update aborts`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancelFollowingPrompts via cancelPromptOutboxIds rolls back first prompt when second update aborts`() = runBlocking {
         db.dao().enqueue(OutboxEntity("reply:p1", chat, "Prompt 1", "reply:p1"))
         db.dao().enqueue(OutboxEntity("reply:p2", chat, "Prompt 2", "reply:p2"))
 
@@ -211,7 +211,7 @@ class OmpCancelTxAtomicity0597Test : BarberWaitingTestBase() {
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
     }
 
-    @Test fun `cancelFollowingPrompts cancels trailing prompt after booking change without false warning`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancelFollowingPrompts cancels trailing prompt after booking change without false warning`() = runBlocking {
         seedConfirmation("fp-c1", "apt-fp1", 1)
         db.dao().insertEvent(InboundEventEntity("fp-p1", clock))
         db.dao().enqueue(OutboxEntity("reply:fp-p1", chat, "Pergunta seguinte", "reply:fp-p1"))
@@ -234,7 +234,7 @@ class OmpCancelTxAtomicity0597Test : BarberWaitingTestBase() {
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
     }
 
-    @Test fun `FAILED confirmation branch rolls back first remaining cancellation and records no warning on trigger abort`() = runBlocking {
+    @Test(timeout = 30_000) fun `FAILED confirmation branch rolls back first remaining cancellation and records no warning on trigger abort`() = runBlocking {
         seedConfirmation("f1", "apt-f1", 1)
         seedConfirmation("f2", "apt-f2", 2)
         seedConfirmation("f3", "apt-f3", 3)
@@ -260,7 +260,7 @@ class OmpCancelTxAtomicity0597Test : BarberWaitingTestBase() {
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
     }
 
-    @Test fun `UNCERTAIN confirmation branch rolls back first remaining cancellation and records no warning on trigger abort`() = runBlocking {
+    @Test(timeout = 30_000) fun `UNCERTAIN confirmation branch rolls back first remaining cancellation and records no warning on trigger abort`() = runBlocking {
         seedConfirmation("u1", "apt-u1", 1)
         seedConfirmation("u2", "apt-u2", 2)
         seedConfirmation("u3", "apt-u3", 3)
@@ -287,7 +287,7 @@ class OmpCancelTxAtomicity0597Test : BarberWaitingTestBase() {
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
     }
 
-    @Test fun `UNCERTAIN confirmation branch cancels remaining and skips warning for uncertain primary row`() = runBlocking {
+    @Test(timeout = 30_000) fun `UNCERTAIN confirmation branch cancels remaining and skips warning for uncertain primary row`() = runBlocking {
         seedConfirmation("uk1", "apt-uk1", 1)
         seedConfirmation("uk2", "apt-uk2", 2)
         seedConfirmation("uk3", "apt-uk3", 3)
@@ -311,7 +311,7 @@ class OmpCancelTxAtomicity0597Test : BarberWaitingTestBase() {
         assertEquals(1, settings.dismissedConfirmationWarnings.size)
     }
 
-    @Test fun `CANCELLED quota confirmation branch rolls back first remaining cancellation and records no warning on trigger abort`() = runBlocking {
+    @Test(timeout = 30_000) fun `CANCELLED quota confirmation branch rolls back first remaining cancellation and records no warning on trigger abort`() = runBlocking {
         seedConfirmation("x1", "apt-x1", 1)
         seedConfirmation("x2", "apt-x2", 2)
         seedConfirmation("x3", "apt-x3", 3)
@@ -337,7 +337,7 @@ class OmpCancelTxAtomicity0597Test : BarberWaitingTestBase() {
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
     }
 
-    @Test fun `cancellation after FAILED confirmation rolls back first remaining cancellation and records no warning on trigger abort`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancellation after FAILED confirmation rolls back first remaining cancellation and records no warning on trigger abort`() = runBlocking {
         seedConfirmation("cf1", "apt-cf1", 1)
         seedConfirmation("cf2", "apt-cf2", 2)
         seedConfirmation("cf3", "apt-cf3", 3)
@@ -379,7 +379,7 @@ class OmpCancelTxAtomicity0597Test : BarberWaitingTestBase() {
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
     }
 
-    @Test fun `cancellation after UNCERTAIN confirmation rolls back first remaining cancellation and records no warning on trigger abort`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancellation after UNCERTAIN confirmation rolls back first remaining cancellation and records no warning on trigger abort`() = runBlocking {
         seedConfirmation("cu1", "apt-cu1", 1)
         seedConfirmation("cu2", "apt-cu2", 2)
         seedConfirmation("cu3", "apt-cu3", 3)
@@ -423,7 +423,7 @@ class OmpCancelTxAtomicity0597Test : BarberWaitingTestBase() {
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
     }
 
-    @Test fun `cancellation after CANCELLED confirmation rolls back first remaining cancellation and records no warning on trigger abort`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancellation after CANCELLED confirmation rolls back first remaining cancellation and records no warning on trigger abort`() = runBlocking {
         seedConfirmation("cc1", "apt-cc1", 1)
         seedConfirmation("cc2", "apt-cc2", 2)
         seedConfirmation("cc3", "apt-cc3", 3)

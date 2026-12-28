@@ -52,7 +52,7 @@ class BaseUiFixes0596Test : ClientesHarness() {
         return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `AoLadoOuEmbaixo com largura infinita e lateral nao falha e mede largura finita`() {
         var larguraMedida = -1
         var larguraScroll = -1
@@ -107,7 +107,7 @@ class BaseUiFixes0596Test : ClientesHarness() {
         assertTrue("largura em horizontalScroll deve ser finita e > 0; veio $larguraScroll", larguraScroll in 1 until Constraints.Infinity)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `AoLadoOuEmbaixo com largura infinita sem lateral nao falha e mede largura finita`() {
         var larguraMedida = -1
         mostrar {
@@ -132,14 +132,14 @@ class BaseUiFixes0596Test : ClientesHarness() {
         assertEquals(esperadoPx, larguraMedida)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `BarberColorScheme tertiary e onTertiary atingem contraste WCAG AA`() {
         val ratio = contrastRatio(BarberColorScheme.tertiary, BarberColorScheme.onTertiary)
         assertEquals(BarberColors.OkText, BarberColorScheme.tertiary)
         assertTrue("contraste entre tertiary e onTertiary deve ser >= 4.5:1; veio $ratio", ratio >= 4.5)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `runInsideOverlay relanca CancellationException quando cancela apos delivered true`() = runBlocking {
         val job = Job()
         val overlayErrors = Collections.synchronizedList(mutableListOf<String>())
@@ -165,7 +165,7 @@ class BaseUiFixes0596Test : ClientesHarness() {
         assertTrue("Esperava CancellationException; veio ${caught.get()}", caught.get() is CancellationException)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `runInsideOverlay mantem relancamento da falha original quando cancela com delivered false`() = runBlocking {
         val job = Job()
         val overlayErrors = Collections.synchronizedList(mutableListOf<String>())

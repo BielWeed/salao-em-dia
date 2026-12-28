@@ -25,6 +25,7 @@ import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -48,6 +49,11 @@ import java.time.ZoneId
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
 class LugarDaLinhaTelaTest : ShellHarness() {
+
+    @After
+    fun resetChoreographer() {
+        ShadowChoreographer.setPaused(false)
+    }
 
     @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
     private fun avancarUmQuadro(ms: Long = 20L) {
@@ -157,7 +163,7 @@ class LugarDaLinhaTelaTest : ShellHarness() {
 
     private fun botoesFeito(activity: ShellTestActivity): List<SemanticsNode> = botoes(activity, "Feito")
 
-    @Test
+    @Test(timeout = 30_000)
     fun `waiting for barber ignores immediate tap on the row that moved up and accepts after 500 ms`() {
         semearEspera()
 
@@ -201,7 +207,7 @@ class LugarDaLinhaTelaTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `reminders Feito ignores immediate tap on the row that moved up and accepts after 500 ms`() {
         semearLembretes()
 
@@ -243,7 +249,7 @@ class LugarDaLinhaTelaTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `double tap on Cancelar lembrete never marks the reminder above as done`() {
         semearLembretes()
         val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
@@ -276,7 +282,7 @@ class LugarDaLinhaTelaTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `double tap that closes the turn off question never returns the waiting client below`() {
         semearEspera()
         val settings = MessagingSettings(ApplicationProvider.getApplicationContext<Context>())

@@ -53,7 +53,7 @@ import java.time.Duration
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34])
 class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
-    @Test fun `the pill opens Instalacao and a row opens its item`() {
+    @Test(timeout = 30_000) fun `the pill opens Instalacao and a row opens its item`() {
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
         activity.click("Instalação")
         activity.shows("Para o robô funcionar", "Cópia de segurança")
@@ -66,7 +66,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
         )
     }
 
-    @Test fun `Restaurar copia document picker accepts json plain text and octet-stream backups`() {
+    @Test(timeout = 30_000) fun `Restaurar copia document picker accepts json plain text and octet-stream backups`() {
         val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.COPIA)))
         activity.shows("Restaurar cópia")
         activity.click("Restaurar cópia")
@@ -80,7 +80,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
         assertTrue("seletor deve aceitar application/octet-stream; veio: $mimeTypes", "application/octet-stream" in mimeTypes)
     }
 
-    @Test fun `Ajuda pill reopens the orientation`() {
+    @Test(timeout = 30_000) fun `Ajuda pill reopens the orientation`() {
         val activity = launch(AppNavigationState().navigate(Destination.Instalacao))
         activity.click("Ajuda")
         activity.shows(
@@ -116,7 +116,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
         )
     }
 
-    @Test fun `Funcionamento shows simple status, saves chosen timezone, and keeps support tools collapsed`() {
+    @Test(timeout = 30_000) fun `Funcionamento shows simple status, saves chosen timezone, and keeps support tools collapsed`() {
         val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
         activity.shows("Como está o robô", "Horário da agenda", "Horário de Brasília", "Salvar horário", "Ferramentas de suporte")
         assertFalse("as ferramentas de suporte começam recolhidas", texts(activity).any { it == "Saúde do sistema" })
@@ -145,7 +145,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
         )
     }
 
-    @Test fun `HealthPanel Ja conferi clears uncertain alert by marking rows failed without resending`() {
+    @Test(timeout = 30_000) fun `HealthPanel Ja conferi clears uncertain alert by marking rows failed without resending`() {
         runBlocking {
             db.dao().enqueue(
                 OutboxEntity(
@@ -176,7 +176,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
         activity.doesNotShow("Já conferi")
     }
 
-    @Test fun `Funcionamento shows dismissed confirmation warning after later Sent and clears on Ja conferi`() {
+    @Test(timeout = 30_000) fun `Funcionamento shows dismissed confirmation warning after later Sent and clears on Ja conferi`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = com.barberflow.app.messaging.MessagingSettings(context)
         val warning =
@@ -205,7 +205,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
         }
     }
 
-    @Test fun `Funcionamento shows uncertain card without opening support tools, clears both alerts and refuses when maintenance lock is busy`() {
+    @Test(timeout = 30_000) fun `Funcionamento shows uncertain card without opening support tools, clears both alerts and refuses when maintenance lock is busy`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = com.barberflow.app.messaging.MessagingSettings(context)
         val warning =
@@ -314,7 +314,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
 
     // --- o botão voltar do Android (Foco 4) ---
 
-    @Test fun `back walks item to Instalacao to the origin tab to Hoje and then leaves the app`() {
+    @Test(timeout = 30_000) fun `back walks item to Instalacao to the origin tab to Hoje and then leaves the app`() {
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)).navigate(Destination.InstalacaoItem(InstallItem.COPIA)))
         activity.shows("Fazer cópia agora")
 
@@ -334,7 +334,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
         assertTrue("de Hoje o voltar sai do app", activity.isFinishing)
     }
 
-    @Test fun `bottom bar tap moves between tabs`() {
+    @Test(timeout = 30_000) fun `bottom bar tap moves between tabs`() {
         val activity = launch(AppNavigationState())
         activity.click("Clientes")
         activity.shows("Nenhum cliente ainda", "Cadastrar à mão")
@@ -344,7 +344,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
 
     // --- novo agendamento e remarcar/cancelar (contrato para as Tasks 3-5) ---
 
-    @Test fun `new appointment opens from Agenda and from Hoje, hides the bottom bar and goes back to where it came from`() {
+    @Test(timeout = 30_000) fun `new appointment opens from Agenda and from Hoje, hides the bottom bar and goes back to where it came from`() {
         val fromAgenda = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
         fromAgenda.click("Novo agendamento")
         fromAgenda.shows("Confirmar agendamento", "Cliente".uppercase(), "Quando".uppercase())
@@ -362,7 +362,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
     }
 
     // Mora aqui (e não no ShellScreensTest) porque lê dados do Room, e só o FreshSandboxRunner recompõe quando eles chegam.
-    @Test fun `new appointment arrives with what the tap already knew`() {
+    @Test(timeout = 30_000) fun `new appointment arrives with what the tap already knew`() {
         // 2031-02-03 é segunda-feira; serviço de 15 min na janela 09:00-18:00 tem um horário às 14:45.
         runBlocking {
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
@@ -381,7 +381,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
         assertTrue("o resumo precisa trazer a data pedida (3 de fev de 2031); veio: $summary", "3 de fev" in summary && "2031" in summary)
     }
 
-    @Test fun `a prefilled time survives when the working hours arrive after the screen opened`() {
+    @Test(timeout = 30_000) fun `a prefilled time survives when the working hours arrive after the screen opened`() {
         runBlocking {
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
             db.dao().saveService(ServiceEntity("s1", "Corte", 15, 5_000L))
@@ -417,7 +417,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
         activity.shows("14:45", "14:45 às 15:00")
     }
 
-    @Test fun `an appointment opens the cancel and reschedule actions from the host`() {
+    @Test(timeout = 30_000) fun `an appointment opens the cancel and reschedule actions from the host`() {
         // a Agenda abre no dia de hoje: o agendamento é de hoje (meio-dia no fuso padrão do app)
         val zone = java.time.ZoneId.of("America/Sao_Paulo")
         assumeNotNearMidnight(zone)
@@ -439,7 +439,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
         activity.shows("Cancelar este agendamento?", "O horário será liberado na agenda.")
     }
 
-    @Test fun `Remarcar horario opens the second step with the grid and a confirm button that waits for a time`() {
+    @Test(timeout = 30_000) fun `Remarcar horario opens the second step with the grid and a confirm button that waits for a time`() {
         val zone = java.time.ZoneId.of("America/Sao_Paulo")
         assumeNotNearMidnight(zone)
         runBlocking {
@@ -462,7 +462,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
         assertTrue("sem horário escolhido o botão de confirmar fica desligado", activity.isDisabled("Confirmar novo horário"))
     }
 
-    @Test fun `reschedule sheet closes when its appointment is deleted from the database`() {
+    @Test(timeout = 30_000) fun `reschedule sheet closes when its appointment is deleted from the database`() {
         val zone = java.time.ZoneId.of("America/Sao_Paulo")
         assumeNotNearMidnight(zone)
         runBlocking {
@@ -490,7 +490,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
 
     // --- Hoje ---
 
-    @Test fun `Hoje never says the robot is on without proof, Ativar goes to Ativacao without license, and Ligar goes to Clientes when licensed`() {
+    @Test(timeout = 30_000) fun `Hoje never says the robot is on without proof, Ativar goes to Ativacao without license, and Ligar goes to Clientes when licensed`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = com.barberflow.app.messaging.MessagingSettings(context)
         var keysDir: File? = null
@@ -565,7 +565,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
     }
 
     @Config(sdk = [34], qualifiers = "w360dp-h800dp") // tela alta: a lista de Hoje só compõe o que cabe na janela
-    @Test fun `the next appointment of today shows up on Hoje and a tap on it opens cancel and reschedule`() {
+    @Test(timeout = 30_000) fun `the next appointment of today shows up on Hoje and a tap on it opens cancel and reschedule`() {
         val zone = java.time.ZoneId.of("America/Sao_Paulo")
         val now = java.time.ZonedDateTime.now(zone)
         val minutesToMidnight = java.time.Duration.between(now, now.toLocalDate().plusDays(1).atStartOfDay(zone)).toMinutes()
@@ -587,7 +587,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
 
     // --- Instalação: o robô nunca aparece ligado sem prova ---
 
-    @Test fun `on a fresh device Instalacao asks for attention, never says all good, and the robot switch is off and locked`() {
+    @Test(timeout = 30_000) fun `on a fresh device Instalacao asks for attention, never says all good, and the robot switch is off and locked`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val before = com.barberflow.app.messaging.MessagingSettings(context).let { it.paused to it.operationalEnabled }
         val activity = launch(AppNavigationState().navigate(Destination.Instalacao))
@@ -607,7 +607,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
         activity.doesNotShow(*barLabels.toTypedArray())
     }
 
-    @Test fun `turning on robot in Instalacao while listener is disconnected shows warning notice instead of Robo ligado`() {
+    @Test(timeout = 30_000) fun `turning on robot in Instalacao while listener is disconnected shows warning notice instead of Robo ligado`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = com.barberflow.app.messaging.MessagingSettings(context)
         var keysDir: File? = null
@@ -661,7 +661,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
         }
     }
 
-    @Test fun `the locked robot row takes the owner to the item that fixes it`() {
+    @Test(timeout = 30_000) fun `the locked robot row takes the owner to the item that fixes it`() {
         val activity = launch(AppNavigationState().navigate(Destination.Instalacao))
         activity.shows("Ative o aparelho para poder ligar")
         activity.click("Ative o aparelho para poder ligar")
@@ -669,7 +669,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
         activity.doesNotShow(*barLabels.toTypedArray())
     }
 
-    @Test fun `the battery row opens the guide, only the current step has a button, nothing is marked alone, and back returns to Instalacao`() {
+    @Test(timeout = 30_000) fun `the battery row opens the guide, only the current step has a button, nothing is marked alone, and back returns to Instalacao`() {
         val activity = launch(AppNavigationState().navigate(Destination.Instalacao))
         // no Robolectric a bateria começa com restrição: a linha diz a ação ("Liberar a bateria"), não o fato
         activity.shows("Liberar a bateria")
@@ -683,7 +683,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
         assertFalse(activity.isFinishing)
     }
 
-    @Test fun `robot checklist row opens the robot guide, accepting the term updates its subtitle, and back returns to Instalacao`() {
+    @Test(timeout = 30_000) fun `robot checklist row opens the robot guide, accepting the term updates its subtitle, and back returns to Instalacao`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val activity = launch(AppNavigationState().navigate(Destination.Instalacao))
         activity.shows(

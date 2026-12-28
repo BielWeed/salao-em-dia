@@ -86,7 +86,7 @@ class PacingCancel0594Test {
         context.deleteDatabase("op-proc-0594.db")
     }
 
-    @Test fun `cancellation during beforeSend after global pause cancels PENDING confirmation warns and rethrows`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancellation during beforeSend after global pause cancels PENDING confirmation warns and rethrows`() = runBlocking {
         advanceToReview("p1-setup-")
 
         var pacingCalls = 0
@@ -147,7 +147,7 @@ class PacingCancel0594Test {
         assertEquals(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC, settings.lastDiagnostic)
     }
 
-    @Test fun `cancellation during beforeSend after conversation pause cancels remaining warns and rethrows`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancellation during beforeSend after conversation pause cancels remaining warns and rethrows`() = runBlocking {
         advanceToReview("p2-setup-")
 
         var pacingCalls = 0
@@ -194,7 +194,7 @@ class PacingCancel0594Test {
         assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Cliente"))
     }
 
-    @Test fun `cancellation during beforeSend after client link change cancels PENDING confirmation warns and rethrows`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancellation during beforeSend after client link change cancels PENDING confirmation warns and rethrows`() = runBlocking {
         db.dao().saveClient(ClientEntity("client-other", "Outro Cliente", ""))
         advanceToReview("p3-setup-")
 
@@ -244,7 +244,7 @@ class PacingCancel0594Test {
         assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Cliente"))
     }
 
-    @Test fun `pure cancellation during beforeSend with listenerDroppedWhileOn keeps PENDING without false warning`() = runBlocking {
+    @Test(timeout = 30_000) fun `pure cancellation during beforeSend with listenerDroppedWhileOn keeps PENDING without false warning`() = runBlocking {
         advanceToReview("p4-setup-")
 
         var pacingCalls = 0
@@ -290,7 +290,7 @@ class PacingCancel0594Test {
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
     }
 
-    @Test fun `beforeSend returning into Cancel gate without cancellation cancels remaining warns and records silence`() = runBlocking {
+    @Test(timeout = 30_000) fun `beforeSend returning into Cancel gate without cancellation cancels remaining warns and records silence`() = runBlocking {
         advanceToReview("p5-setup-")
 
         var pacingCalls = 0
@@ -324,7 +324,7 @@ class PacingCancel0594Test {
         assertEquals("Robô desligado; não respondeu", settings.lastDiagnostic)
     }
 
-    @Test fun `beforeSend returning into Defer gate with listenerDroppedWhileOn keeps PENDING without warning`() = runBlocking {
+    @Test(timeout = 30_000) fun `beforeSend returning into Defer gate with listenerDroppedWhileOn keeps PENDING without warning`() = runBlocking {
         advanceToReview("p6-setup-")
 
         var pacingCalls = 0

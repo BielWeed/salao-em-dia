@@ -272,7 +272,7 @@ class HumanSessionsAndHistoryPerf0597Test {
         assertTrue("não deve executar SELECT sem WHERE em clients: $unboundedClients", unboundedClients.isEmpty())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `humanConversationsFlow filters only HUMAN orders by updatedAt DESC then conversationId ASC and uses index`() = runBlocking {
         val dao = db.dao()
         dao.saveConversations(
@@ -304,7 +304,7 @@ class HumanSessionsAndHistoryPerf0597Test {
         assertFalse("plano não deve varrer tabela inteira; veio: $plan", plan.contains("SCAN"))
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `futureConfirmedAppointmentsStartingAfter filters boundary cancelled and orders using index`() = runBlocking {
         val dao = db.dao()
         val now = epochMs(baseDate, LocalTime.of(14, 0))
@@ -336,7 +336,7 @@ class HumanSessionsAndHistoryPerf0597Test {
         assertFalse("plano não deve varrer tabela inteira; veio: $plan", plan.contains("SCAN"))
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `appointmentsByIds and clientsByIds handle empty missing duplicates and over 500 chunked ids`() = runBlocking {
         val dao = db.dao()
         val now = epochMs(baseDate, LocalTime.of(14, 0))
@@ -370,7 +370,7 @@ class HumanSessionsAndHistoryPerf0597Test {
         assertEquals("550 IDs devem ser buscados em 2 lotes de até 500", 2, clientInQueries)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `collectHistoryReferenced helpers match edge cases for direct audit missing appointment and scoped reminder`() {
         val now = epochMs(baseDate, LocalTime.of(14, 0))
         val futureApt = AppointmentEntity("a-fut", "c-new", "p1", "s1", now + 3_600_000L, now + 5_400_000L, "CONFIRMED")
@@ -401,7 +401,7 @@ class HumanSessionsAndHistoryPerf0597Test {
         )
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `loadScoped produces exact same HistoryScreenModel as full table load including over 100 cap`() = runBlocking {
         val dao = db.dao()
         val now = epochMs(baseDate, LocalTime.of(14, 0))
@@ -464,7 +464,7 @@ class HumanSessionsAndHistoryPerf0597Test {
         assertNoUnboundedAppointmentsOrClients(executedSql)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `OperationsHistoryPanel queries are scoped renders legacy and scoped relations and reacts to client rename`() {
         val now = System.currentTimeMillis()
         val futureStart = now + 3L * 86_400_000L
@@ -528,7 +528,7 @@ class HumanSessionsAndHistoryPerf0597Test {
         assertNoUnboundedAppointmentsOrClients(executedSql)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `OperationsHistoryPanel scoped path shows HistoryErrorCard on SQLiteException and recovers on retry`() {
         val now = System.currentTimeMillis()
         runBlocking {
@@ -563,7 +563,7 @@ class HumanSessionsAndHistoryPerf0597Test {
         activity.doesNotShow("Não deu para ler os lembretes agora. Nada foi alterado.")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `OperationsHistoryPanel rethrows CancellationException in loadScoped without showing error card`() {
         val gate = CompletableDeferred<Unit>()
         val started = CompletableDeferred<Unit>()
@@ -597,7 +597,7 @@ class HumanSessionsAndHistoryPerf0597Test {
         assertTrue("CancellationException precisa propagar no cancelamento do painel", cancelledCaught.get())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `OperationalApp uses humanConversationsFlow and ignores non-HUMAN session changes`() {
         val now = System.currentTimeMillis()
         runBlocking {

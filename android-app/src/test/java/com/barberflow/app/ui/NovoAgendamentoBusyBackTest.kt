@@ -302,7 +302,7 @@ class NovoAgendamentoBusyBackTest {
         settle()
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `NovoAgendamentoScreen disables close X, blocks system back while busy and guards duplicate onBack`() {
         val data = sampleData()
         var busy by mutableStateOf(false)
@@ -383,7 +383,7 @@ class NovoAgendamentoBusyBackTest {
         activity.shows("Aba:AGENDA")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `OperationalApp NovoAgendamento resets busy after database exception and returns to Agenda on success`() {
         runBlocking {
             db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
@@ -435,7 +435,7 @@ class NovoAgendamentoBusyBackTest {
         assertEquals("c1", saved.single().clientId)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `NovoAgendamentoScreen hides provisional robot client with conversation from picker while keeping phone duplicate check`() {
         val realClient = ClientEntity("c-real", "Daniela Rocha", "(34) 99210-4400")
         val provisionalWithChat = ClientEntity(
@@ -511,7 +511,7 @@ class NovoAgendamentoBusyBackTest {
         emptyPicker.doesNotShow("Visitante Zap", "Buscar por nome ou telefone")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while saving a new appointment or quick client finishes saving without duplicates and reconciles the screen`() {
         runBlocking {
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
@@ -660,7 +660,7 @@ class NovoAgendamentoBusyBackTest {
         rotatedSecondTap.doesNotShow("Horário indisponível. Confira expediente e conflitos.", "Confirmar agendamento")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `OperationalApp defers notification openRequests while busy without losing error or navigation`() {
         runBlocking {
             db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
@@ -756,7 +756,7 @@ class NovoAgendamentoBusyBackTest {
         sheetActivity.shows("1 CADASTRADO", "Maria")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `MainActivity notification while busy survives rotation and navigates only once`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val originalRebinder = AppStartup.listenerRebinder
@@ -876,13 +876,15 @@ class NovoAgendamentoBusyBackTest {
             rotatedTabAgain.shows("1 CADASTRADO", "Maria")
         } finally {
             controller?.let { runCatching { it.pause().stop().destroy() } }
+            shadowOf(Looper.getMainLooper()).idle()
             controller = null
+            realDb.close()
             UpdateRuntime.resetForTest()
             AppStartup.listenerRebinder = originalRebinder
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `NovoAgendamentoScreen disables Trocar, Limpar busca and Ver todos while busy`() {
         val clients = listOf(
             ClientEntity("c1", "Ana Lima", "34991000001"),
@@ -963,7 +965,7 @@ class NovoAgendamentoBusyBackTest {
         activity.shows("Cadastrar novo cliente")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while saving a new appointment keeps Confirmar disabled, prevents changing slot and saves only one`() {
         val client = ClientEntity("c1", "Renato Viana", "34991112233")
         val pro = ProfessionalEntity("p1", "Thiago", active = true)
@@ -1046,7 +1048,7 @@ class NovoAgendamentoBusyBackTest {
         )
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while saving a new appointment that fails shows error once on recreated screen and releases busy`() {
         val client = ClientEntity("c1", "Lúcio Peixoto", "34992223344")
         val pro = ProfessionalEntity("p1", "Igor", active = true)
@@ -1135,7 +1137,7 @@ class NovoAgendamentoBusyBackTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating near midnight in timezone behind Sao Paulo keeps savingAppointmentId and closes screen when save completes`() {
         val acreZone = ZoneId.of("America/Rio_Branco")
         // 2031-02-12T03:30:00Z = quarta 12/02 00:30 em São Paulo, ainda terça 11/02 22:30 no Acre.
@@ -1226,7 +1228,7 @@ class NovoAgendamentoBusyBackTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `new client dialog keeps name and phone fields read-only while saving and after rotation`() {
         runBlocking {
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
@@ -1335,7 +1337,7 @@ class NovoAgendamentoBusyBackTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `leaving the app while saving still confirms success and replaces the old error, and survives process death`() {
         val client = ClientEntity("c1", "Lauro Pinheiro", "34992229988")
         val pro = ProfessionalEntity("p1", "Igor", active = true)
@@ -1418,7 +1420,7 @@ class NovoAgendamentoBusyBackTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `new client save that fails during rotation shows the error only inside the dialog`() {
         runBlocking {
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
@@ -1463,7 +1465,7 @@ class NovoAgendamentoBusyBackTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `reopening NovoAgendamento the next day after process death before save resets date and time even with savingAppointmentId`() {
         val nextDay = day.plusDays(1)
         val nextDayStartMs = nextDay.atStartOfDay(zone).toInstant().toEpochMilli()
@@ -1548,7 +1550,7 @@ class NovoAgendamentoBusyBackTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `screen that stays open with an error banner replaces it with success when retried and finished in background`() {
         val pro = ProfessionalEntity("p1", "Sandro", active = true)
         runBlocking {
@@ -1593,7 +1595,7 @@ class NovoAgendamentoBusyBackTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while booking closes NovoAgendamento and shows Agendamento salvo once`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val segurarInsert = AtomicBoolean(false)

@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 class NovoAgendamentoReconciliationTest {
 
-    @Test
+    @Test(timeout = 30_000)
     fun `reconcileCatalogSelection clears deactivated or unlinked selection without swapping when one option remains`() {
         // Profissional p1 saiu da lista e só restou p2: limpa para "" e suprime auto-seleção.
         val cleared = reconcileCatalogSelection(
@@ -62,7 +62,7 @@ class NovoAgendamentoReconciliationTest {
         assertEquals(CatalogSelectionUpdate(selectedId = "", suppressAutoSelect = true, cleared = true), emptyList)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `shouldReconcileBookingHours waits for load and prefill but reconciles once hours are loaded or not awaiting prefill`() {
         assertFalse(shouldReconcileBookingHours(selectedProfessionalId = null, workingHoursLoaded = true, awaitingPrefillHours = false))
         assertFalse(shouldReconcileBookingHours(selectedProfessionalId = "p1", workingHoursLoaded = false, awaitingPrefillHours = false))
@@ -70,7 +70,7 @@ class NovoAgendamentoReconciliationTest {
         assertTrue(shouldReconcileBookingHours(selectedProfessionalId = "p1", workingHoursLoaded = true, awaitingPrefillHours = false))
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `runAskOnScreenClearingSignature clears matching token on QUESTION_LOST_NOTICE or cancel and preserves newer token`() = runBlocking {
         // 1) FeedbackNotice(QUESTION_LOST_NOTICE) limpa o marcador correspondente e propaga o aviso.
         var token: String? = "p1:1:540:1080"
@@ -122,7 +122,7 @@ class NovoAgendamentoReconciliationTest {
         assertEquals(0, clearCalls)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `runAskOnScreenClearingSignature preserves QUESTION_LOST_NOTICE when outer coroutine is cancelled across dispatchers`() = runBlocking {
         val token = AtomicReference<String?>("2:w1:p1:1:540:1080")
         val caught = AtomicReference<Throwable?>(null)

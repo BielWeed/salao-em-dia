@@ -108,7 +108,7 @@ class ConfirmationWarningNonCancellable0593Test {
         context.deleteDatabase("op-proc-0593.db")
     }
 
-    @Test fun `cancellation after FAILED confirmation preserves warning cancels remaining item and rethrows`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancellation after FAILED confirmation preserves warning cancels remaining item and rethrows`() = runBlocking {
         advanceSteps("c1-setup-", listOf("oi", "1", "1", "1", "1", "2"))
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
 
@@ -147,7 +147,7 @@ class ConfirmationWarningNonCancellable0593Test {
         assertEquals(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC, settings.lastDiagnostic)
     }
 
-    @Test fun `cancellation after FAILED confirmation with cancelled appointment skips false warning`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancellation after FAILED confirmation with cancelled appointment skips false warning`() = runBlocking {
         advanceSteps("c2-setup-", listOf("oi", "1", "1", "1", "1", "2"))
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
 
@@ -185,7 +185,7 @@ class ConfirmationWarningNonCancellable0593Test {
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
     }
 
-    @Test fun `cancellation after BookingStore cancel during send keeps CANCELLED and skips false warning`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancellation after BookingStore cancel during send keeps CANCELLED and skips false warning`() = runBlocking {
         advanceSteps("c3-setup-", listOf("oi", "1", "1", "1", "1", "2"))
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
 
@@ -222,7 +222,7 @@ class ConfirmationWarningNonCancellable0593Test {
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
     }
 
-    @Test fun `cancellation after CANCELLED quota confirmation with booking on agenda preserves warning`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancellation after CANCELLED quota confirmation with booking on agenda preserves warning`() = runBlocking {
         advanceSteps("c4-setup-", listOf("oi", "1", "1", "1", "1", "2"))
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
 
@@ -258,7 +258,7 @@ class ConfirmationWarningNonCancellable0593Test {
         assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Cliente"))
     }
 
-    @Test fun `cancellation on PENDING confirmation when dispatchBlocked cancels remaining and warns`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancellation on PENDING confirmation when dispatchBlocked cancels remaining and warns`() = runBlocking {
         advanceSteps("c5-setup-", listOf("oi", "1", "1", "1", "1", "2"))
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
 
@@ -294,7 +294,7 @@ class ConfirmationWarningNonCancellable0593Test {
         assertEquals(1, settings.dismissedConfirmationWarnings.size)
     }
 
-    @Test fun `cancellation on FAILED confirmation already warned does not duplicate warning`() = runBlocking {
+    @Test(timeout = 30_000) fun `cancellation on FAILED confirmation already warned does not duplicate warning`() = runBlocking {
         advanceSteps("c11-setup-", listOf("oi", "1", "1", "1", "1", "2"))
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
 
@@ -330,7 +330,7 @@ class ConfirmationWarningNonCancellable0593Test {
         assertEquals(1, settings.dismissedConfirmationWarnings.size)
     }
 
-    @Test fun `expired confirmation warning persists even if onBlindOverdue cancels job`() = runBlocking {
+    @Test(timeout = 30_000) fun `expired confirmation warning persists even if onBlindOverdue cancels job`() = runBlocking {
         val blindFrom = clock - 90 * 60_000L
         val blindUntil = clock - 10 * 60_000L
         val slotStart = clock + 24 * 60 * 60_000L
@@ -376,7 +376,7 @@ class ConfirmationWarningNonCancellable0593Test {
         assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Cliente"))
     }
 
-    @Test fun `label block confirmation warning persists even if onOwnerNotice cancels job`() = runBlocking {
+    @Test(timeout = 30_000) fun `label block confirmation warning persists even if onOwnerNotice cancels job`() = runBlocking {
         val slotStart = clock + 24 * 60 * 60_000L
         db.dao().insertAppointment(
             AppointmentEntity("apt-c7", "client", "barber", "cut", slotStart, slotStart + 30 * 60_000L, "CONFIRMED"),
@@ -421,7 +421,7 @@ class ConfirmationWarningNonCancellable0593Test {
         assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Cliente"))
     }
 
-    @Test fun `post transaction confirmation warning persists even if onOwnerNotice cancels job`() = runBlocking {
+    @Test(timeout = 30_000) fun `post transaction confirmation warning persists even if onOwnerNotice cancels job`() = runBlocking {
         val slotStart = clock + 24 * 60 * 60_000L
         db.dao().saveMessagingBinding(
             MessagingBindingEntity(
@@ -478,7 +478,7 @@ class ConfirmationWarningNonCancellable0593Test {
         assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Cliente"))
     }
 
-    @Test fun `stale batch owner speech warning persists even if onOwnerNotice cancels job`() = runBlocking {
+    @Test(timeout = 30_000) fun `stale batch owner speech warning persists even if onOwnerNotice cancels job`() = runBlocking {
         val slotStart = clock + 24 * 60 * 60_000L
         db.dao().saveMessagingBinding(
             MessagingBindingEntity(
@@ -540,7 +540,7 @@ class ConfirmationWarningNonCancellable0593Test {
         assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Cliente"))
     }
 
-    @Test fun `MessagingSettings recordUnsentConfirmationWarning persists warning even when job is cancelled`() = runBlocking {
+    @Test(timeout = 30_000) fun `MessagingSettings recordUnsentConfirmationWarning persists warning even when job is cancelled`() = runBlocking {
         db.dao().saveClient(ClientEntity("client", "Paula Souza", ""))
         val row = OutboxEntity("reply:ms-cancel-1", chat, "Horário confirmado", "confirm:ms-cancel-1|a:apt-ms-1", state = "CANCELLED")
 

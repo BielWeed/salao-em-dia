@@ -226,7 +226,7 @@ class DatabaseReadFailureDefectsTest {
         assertTrue("condição não foi atingida dentro do tempo limite", condition())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `D1 database SQLiteException shows recovery screen without crashing and retry with healthy database returns to app`() {
         runBlocking {
             db.dao().saveService(ServiceEntity("s1", "Corte Clássico", 30, 4_000L))
@@ -282,7 +282,7 @@ class DatabaseReadFailureDefectsTest {
         activity.shows("Corte Clássico")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `D1 InstalacaoScreen survives conversations SQLiteException and safeDatabaseFlow rethrows CancellationException`() {
         var failures = 0
         runBlocking {
@@ -339,7 +339,7 @@ class DatabaseReadFailureDefectsTest {
         clientes.assertPolite("Não deu para carregar agora")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `D2 OperationsHistoryPanel hides content cards on read failure and restores them after retry`() {
         runBlocking {
             db.dao().insertAuditEvent(AuditEventEntity("e1", "BOOKED", null, System.currentTimeMillis()))
@@ -398,7 +398,7 @@ class DatabaseReadFailureDefectsTest {
         activity.doesNotShow("Não deu para ler os lembretes agora. Nada foi alterado.", "Tentar de novo")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `ClientesScreen keeps the robot switch enabled and pauses the robot when conversation_sessions is dropped`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -460,7 +460,7 @@ class DatabaseReadFailureDefectsTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `conversations retry keeps the 02d card and hides stale Devolver until the new read succeeds`() {
         val chatId = "wa:" + "4".repeat(56) + "feedface"
         val now = System.currentTimeMillis()
@@ -553,7 +553,7 @@ class DatabaseReadFailureDefectsTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `conversations retry failing immediately holds Tentando for at least 600ms without hiding card or losing filter`() {
         val chatId = "wa:" + "5".repeat(56) + "cafebabe"
         val now = System.currentTimeMillis()
@@ -635,7 +635,7 @@ class DatabaseReadFailureDefectsTest {
         )
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `Hoje shows discreet notice when conversation count fails and opens Clientes on click`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -701,7 +701,7 @@ class DatabaseReadFailureDefectsTest {
     }
 
     /** O dono abria Funcionamento antes de o fuso ser lido e "Salvar horário" gravava o padrão por cima do fuso da agenda. */
-    @Test
+    @Test(timeout = 30_000)
     fun `Salvar horario waits for bot_settings so the default zone cannot replace the saved one`() {
         val gate = CompletableDeferred<BotSettingsEntity?>()
         try {

@@ -60,7 +60,7 @@ import java.time.Duration
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
 class BateriaScreenTest : ShellHarness() {
 
-    @Test
+    @Test(timeout = 30_000)
     fun `step 2 shortcut failure shows manual guidance and Ja fiz across resume and unlocks step 3`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val previousLauncher = settingsActivityLauncher
@@ -95,7 +95,7 @@ class BateriaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `xiaomi fallback from autostart to app details updates step 2 instruction on BateriaScreen`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val previousLauncher = settingsActivityLauncher
@@ -142,7 +142,7 @@ class BateriaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `health panel battery button falls back to app details and survives SecurityException`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val previousLauncher = settingsActivityLauncher
@@ -185,7 +185,7 @@ class BateriaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `health panel Ja conferi refuses without clearing alerts and reports assertive error while maintenance lock is busy`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -296,7 +296,7 @@ class BateriaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     @SuppressLint("BatteryLife")
     fun `step 1 opens general battery settings instead of direct exemption when DIRECT_BATTERY_EXEMPTION is false`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -342,7 +342,7 @@ class BateriaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `returning to BateriaScreen with battery unrestricted removes the battery reminder from the tray`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val notifications = context.getSystemService(NotificationManager::class.java)
@@ -381,7 +381,7 @@ class BateriaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `health panel uses plain language, 48dp buttons and highlights error feedback visually`() {
         val previousLauncher = settingsActivityLauncher
         try {
@@ -475,7 +475,7 @@ class BateriaScreenTest : ShellHarness() {
     }
 
     @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
-    @Test
+    @Test(timeout = 30_000)
     fun `health panel feedback hides empty text when blank and highlights only non-blank error`() {
         val localController = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         try {
@@ -556,7 +556,7 @@ class BateriaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `step 1 Liberar blocks rapid double tap within 800ms and unlocks after DOUBLE_TAP_GUARD_MS`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val previousLauncher = settingsActivityLauncher
@@ -587,7 +587,7 @@ class BateriaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `step 2 Abrir ajuste blocks rapid double tap within 800ms and unlocks after DOUBLE_TAP_GUARD_MS`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val previousLauncher = settingsActivityLauncher
@@ -618,7 +618,7 @@ class BateriaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `step 2 Abrir de novo has independent guard from Abrir ajuste and blocks rapid double tap within 800ms`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val previousLauncher = settingsActivityLauncher

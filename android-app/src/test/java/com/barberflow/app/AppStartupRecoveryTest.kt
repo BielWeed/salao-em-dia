@@ -46,7 +46,7 @@ class AppStartupRecoveryTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `recover skips healthy listener and rebindListenerIfDisconnected requires disconnected with permission`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -89,7 +89,7 @@ class AppStartupRecoveryTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `performRebindListener does not toggle the secure setting when the listener connected in the meantime`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -111,7 +111,7 @@ class AppStartupRecoveryTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `performRebindListener skips WRITE_SECURE_SETTINGS toggle in play distribution`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -138,7 +138,7 @@ class AppStartupRecoveryTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `returning to the foreground re-arms the watchdog and asks for the keep-alive again`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -146,8 +146,11 @@ class AppStartupRecoveryTest {
         val previousEnabled = KeepAlive.enabled
         val previousStarter = KeepAlive.starter
         val previousLicense = robotLicenseProvider
+        val previousOperational = settings.operationalEnabled
+        val previousPaused = settings.paused
         val starts = java.util.concurrent.CopyOnWriteArrayList<android.content.Intent>()
         val controller = Robolectric.buildActivity(MainActivity::class.java)
+        var openedDb: AppDatabase? = null
         try {
             AppStartup.listenerRebinder = { }
             KeepAlive.enabled = { true }
@@ -162,6 +165,7 @@ class AppStartupRecoveryTest {
             )
             settings.setListenerConnected(true)
             controller.setup()
+            openedDb = controller.get().database
             idleMain()
             Thread.sleep(200)
             idleMain()
@@ -185,16 +189,22 @@ class AppStartupRecoveryTest {
             assertTrue("e pede o modo robô ligado de novo", starts.isNotEmpty())
         } finally {
             runCatching { controller.pause().stop().destroy() }
+            shadowOf(Looper.getMainLooper()).idle()
+            (openedDb ?: runCatching { controller.get().database }.getOrNull())?.close()
+            RobotWatchdog.cancel(context)
+            KeepAlive.resetPendingForTest()
             AppStartup.listenerRebinder = previousRebinder
             KeepAlive.enabled = previousEnabled
             KeepAlive.starter = previousStarter
             robotLicenseProvider = previousLicense
+            settings.operationalEnabled = previousOperational
+            settings.paused = previousPaused
             Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
             settings.setListenerConnected(false)
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `MainActivity rotation keeps healthy listener untouched and ON_RESUME rebinds only when disconnected with permission`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -202,6 +212,7 @@ class AppStartupRecoveryTest {
         val calls = AtomicInteger(0)
         val latch = AtomicReference<CountDownLatch?>(null)
         val controller = Robolectric.buildActivity(MainActivity::class.java)
+        var openedDb: AppDatabase? = null
         try {
             AppStartup.listenerRebinder = {
                 calls.incrementAndGet()
@@ -215,6 +226,7 @@ class AppStartupRecoveryTest {
             settings.setListenerConnected(true)
 
             controller.setup()
+            openedDb = controller.get().database
             idleMain()
             Thread.sleep(100)
             idleMain()
@@ -262,17 +274,20 @@ class AppStartupRecoveryTest {
             assertEquals(1, calls.get())
         } finally {
             runCatching { controller.pause().stop().destroy() }
+            shadowOf(Looper.getMainLooper()).idle()
+            (openedDb ?: runCatching { controller.get().database }.getOrNull())?.close()
             AppStartup.listenerRebinder = previousRebinder
             Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
             settings.setListenerConnected(false)
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `first launch on empty database saves device Brazilian timezone automatically`() {
         val previousTimeZone = TimeZone.getDefault()
         val previousRebinder = AppStartup.listenerRebinder
         val controller = Robolectric.buildActivity(MainActivity::class.java)
+        var openedDb: AppDatabase? = null
         try {
             AppStartup.listenerRebinder = { }
             TimeZone.setDefault(TimeZone.getTimeZone("America/Manaus"))
@@ -281,6 +296,7 @@ class AppStartupRecoveryTest {
             idleMain()
 
             val db = controller.get().database
+            openedDb = db
             var saved = runBlocking { db.dao().settingsValue() }
             val deadline = System.currentTimeMillis() + 5_000L
             while (saved == null && System.currentTimeMillis() < deadline) {
@@ -291,12 +307,14 @@ class AppStartupRecoveryTest {
             assertEquals(BotSettingsEntity(paused = true, timezone = "America/Manaus"), saved)
         } finally {
             runCatching { controller.pause().stop().destroy() }
+            shadowOf(Looper.getMainLooper()).idle()
+            (openedDb ?: runCatching { controller.get().database }.getOrNull())?.close()
             AppStartup.listenerRebinder = previousRebinder
             TimeZone.setDefault(previousTimeZone)
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `launch preserves existing barbershop data, survives write failure, and saves once empty db succeeds`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val previousTimeZone = TimeZone.getDefault()
@@ -350,13 +368,15 @@ class AppStartupRecoveryTest {
             runCatching { emptyController?.pause()?.stop()?.destroy() }
             runCatching { failingController?.pause()?.stop()?.destroy() }
             runCatching { existingController?.pause()?.stop()?.destroy() }
+            shadowOf(Looper.getMainLooper()).idle()
             runCatching { db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS reject_bot_settings_insert") }
+            db.close()
             AppStartup.listenerRebinder = previousRebinder
             TimeZone.setDefault(previousTimeZone)
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `runBootStep isolates failures without leaking exception messages and rethrows CancellationException`() {
         ShadowLog.clear()
         val executed = mutableListOf<String>()
@@ -397,7 +417,7 @@ class AppStartupRecoveryTest {
         )
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `runAppBootSteps and runAppResumeSteps continue after AppStartup failure`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -470,7 +490,7 @@ class AppStartupRecoveryTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `performRebindListener skips requestRebind when listener already connected and rechecks after requestRebind`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -517,7 +537,7 @@ class AppStartupRecoveryTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rebindListenerIfDisconnected waits on rebindLock and skips rebind when listener connects concurrently`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)

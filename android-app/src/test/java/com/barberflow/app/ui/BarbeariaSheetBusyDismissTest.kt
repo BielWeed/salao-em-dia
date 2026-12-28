@@ -100,6 +100,7 @@ class BarbeariaSheetBusyDismissTest {
 
     @After
     fun tearDown() {
+        ShadowChoreographer.setPaused(false)
         barbeariaNowEpochMs = System::currentTimeMillis
         controller?.let { runCatching { it.pause().stop().destroy() } }
         shadowOf(Looper.getMainLooper()).idle()
@@ -259,7 +260,7 @@ class BarbeariaSheetBusyDismissTest {
         assertTrue(message, condition())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `BarbeariaScreen service sheet ignores back, sheet dismiss and Cancelar after becoming busy and closes when idle`() {
         val data = sampleData()
         var busy by mutableStateOf(false)
@@ -340,7 +341,7 @@ class BarbeariaSheetBusyDismissTest {
         activity.doesNotShow("Editar serviço", "Salvar serviço")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `BarbeariaScreen new professional sheet ignores back, sheet dismiss and Cancelar after becoming busy and closes when idle`() {
         val data = sampleData()
         var busy by mutableStateOf(false)
@@ -403,7 +404,7 @@ class BarbeariaSheetBusyDismissTest {
         activity.doesNotShow("Novo profissional", "Adicionar profissional")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `BarbeariaScreen service sheet returns to screen when tapping outside and saving while it slides down`() {
         val data = AppData(
             services = listOf(ServiceEntity("s-barba", "Barba completa", 30, 4_000L, active = true)),
@@ -483,7 +484,7 @@ class BarbeariaSheetBusyDismissTest {
         activity.doesNotShow("Editar serviço", "Salvar serviço")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `BarbeariaScreen service sheet returns to screen when back and save race and save fails before hide finishes`() {
         val data = AppData(
             services = listOf(ServiceEntity("s-sobrancelha", "Sobrancelha", 20, 2_500L, active = true)),
@@ -569,13 +570,13 @@ class BarbeariaSheetBusyDismissTest {
         activity.doesNotShow("Editar serviço", "Salvar serviço")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `canDismissBarbeariaSheet blocks closing while busy and allows when idle`() {
         assertFalse(canDismissBarbeariaSheet(busy = true))
         assertTrue(canDismissBarbeariaSheet(busy = false))
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `ProfessionalDetailView blocks header and system back while busy inside AppShell and shows Desativar profissional dialog`() {
         val startsAt = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
         val futureAppointment = AppointmentEntity("a1", "c1", "p1", "s1", startsAt, startsAt + 1_800_000L, "CONFIRMED")
@@ -658,7 +659,7 @@ class BarbeariaSheetBusyDismissTest {
         activity.shows("Desativar profissional?", expectedDialogMsg, "Desativar", "Cancelar")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `ProfessionalDetailView blocks back while saving services and preserves back during Salvar nome inside AppShell`() {
         runBlocking {
             db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L, active = true))
