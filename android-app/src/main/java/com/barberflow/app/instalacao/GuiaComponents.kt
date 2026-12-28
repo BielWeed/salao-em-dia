@@ -77,7 +77,10 @@ internal fun visualStateOf(step: Int, done: Boolean, current: Int?): EstadoPasso
 }
 
 @Composable
-internal fun GuiaBackRow(onBack: () -> Unit) {
+internal fun GuiaBackRow(
+    onBack: () -> Unit,
+    enabled: Boolean = true,
+) {
     // Mesmo offset do SubHeader (ui/shell/ScreenParts.kt): start = 12.dp + 12.dp internos do IconButton (48.dp) = 24.dp.
     Row(
         modifier = Modifier
@@ -85,11 +88,18 @@ internal fun GuiaBackRow(onBack: () -> Unit) {
             .padding(start = 12.dp, end = 24.dp, top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) {
+        IconButton(
+            onClick = { if (enabled) onBack() },
+            enabled = enabled,
+        ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "Voltar",
-                tint = MaterialTheme.colorScheme.onSurface,
+                tint = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                },
             )
         }
     }
