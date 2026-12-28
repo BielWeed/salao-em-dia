@@ -1,5 +1,7 @@
 # ADR-0011 — Recuperação sem efeito e orientação inicial
 
+> **Status (emenda atualizada):** a conta saiu do produto em 15/12/2026 (o onboarding atual tem 5 passos sem conta) e a variante Google Play (`-Pdistribuicao=play`, `src/play/AndroidManifest.xml` e `ManifestContractTest` atualizado) já está implementada.
+
 Complementa ADR0010: resultado Unavailable pode ser recuperado com até três claims totais, esperas persistidas de 1 e 5 segundos e prazo de frescor de cinco minutos do snapshot. Essa classificação significa que o adaptador não disparou a ação Android. Failed, exceção, cancelamento ou estado UNCERTAIN nunca são repetidos.
 
 Room v6 adiciona nextAttemptAt à outbox. Recuperar exige o mesmo vínculo/geração, última entrada correspondente à resposta e timestamp igual ao watermark persistido. Não é uma nova execução da máquina de estados. Se o processo morrer, somente uma nova notificação compatível permite recuperação; não há serviço escondido, PendingIntent em disco ou garantia de execução periódica. O consumidor espera no máximo duas pausas curtas, respeitando todos os gates a cada tentativa. Isso pode atrasar outra conversa em até seis segundos; a fila limitada pausa em sobrecarga.

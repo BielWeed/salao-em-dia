@@ -30,13 +30,13 @@ Executar e registrar: tela ligada; tela apagada; app em segundo plano; encerrame
 - Falhas são visíveis e redigidas; conteúdo/telefone completo não aparece em logs.
 - Nenhuma Accessibility é solicitada.
 
-Notificações ambíguas, grupos e resumos são ignorados. O parser exige MessagingStyle com remetente e timestamp da mensagem. Mensagens com mais de cinco minutos são ignoradas; no fluxo interno de teste técnico (`TestReplyProcessor`, sem controle na interface), o intervalo mínimo é de 60 segundos por conversa e três falhas de envio pausam esse modo (os limites do modo operacional estão no passo 9 abaixo).
+Notificações ambíguas, grupos e resumos são ignorados. O parser exige MessagingStyle com remetente e timestamp da mensagem. Mensagens que chegam ao robô com mais de 5 minutos de idade são ignoradas (quem chega dentro do prazo pode ser respondido em até 30 min na fila, ou 60 min em janela de cegueira); no fluxo interno de teste técnico (`TestReplyProcessor`, sem controle na interface), o intervalo mínimo é de 60 segundos por conversa e três falhas de envio pausam esse modo (os limites do modo operacional estão no passo 9 abaixo).
 
 A tentativa é persistida antes do RemoteInput. Isso evita repetição, mas uma queda entre gravar e enviar pode perder a resposta. `Sent` indica aceite do PendingIntent, não entrega confirmada pelo WhatsApp.
 
 ## Registro
 
-Para cada cenário: `PASS/FAIL/BLOCKED`, horário, passos, captura/log redigido e issue. Uma falha de loop, envio a conversa errada ou vazamento é crítica e impede o Portão B.
+Para cada cenário: `PASS/FAIL/BLOCKED`, horário, passos, captura/log redigido e issue. Uma falha de loop, envio a conversa errada ou vazamento é crítica e impede a aprovação física.
 
 ## Modo operacional — pendente em aparelho
 

@@ -1,5 +1,7 @@
 # ADR 0004 — conversa persistente e resultado de envio incerto
 
+> **Status:** implementação transacional preservada; o simulador e o catálogo de demonstração foram removidos da interface (`FakeMessagingAdapter` ficou só nos testes) e o coordenador já opera integrado às notificações reais (validação física pendente — ver [ADR-0010](0010-operational-conversation-binding.md) e [ADR-0011](0011-bounded-recovery-and-onboarding.md)).
+
 Sessão Room, deduplicação de entrada, reserva e criação de outbox compartilham a mesma transação SQLite. A máquina pura produz intenção de confirmação; somente o coordenador pode responder “confirmado” depois da reserva transacional.
 
 A migração 2→3 acrescenta sessões sem apagar catálogo, agenda ou filas. Pausa persistida é obrigatória e ausência de configuração significa pausado. Mensagens recebidas não podem reativar uma conversa sob atendimento humano.

@@ -1,6 +1,6 @@
 # Roadmap e estado dos portões
 
-> Atualização 15/12/2026: o produto passou a operação sem servidor, com ativação offline permanente ou com prazo. A fase 5 (Auth, licença, trial e RLS no Supabase) foi substituída pela ativação offline por código (docs/superpowers/specs/2026-12-15-ativacao-offline-design.md). A tabela abaixo é o registro histórico de setembro.
+> Atualização 15/12/2026: o produto passou a operação sem servidor, com ativação offline permanente ou com prazo; a fase 5 (Auth, licença, trial e RLS no Supabase) foi substituída pela ativação offline por código ([`docs/superpowers/specs/2026-12-15-ativacao-offline-design.md`](superpowers/specs/2026-12-15-ativacao-offline-design.md)). **Aviso:** esta página inteira (tabela, atualizações de set/2026 e portões A–F) é mantida apenas como registro histórico de setembro/2026 — consulte [`PROXIMO-PASSO.md`](../PROXIMO-PASSO.md) e [`docs/RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md) para o estado atual.
 
 Estados são atualizados apenas com evidência de build/teste. Documentação criada não implica implementação.
 

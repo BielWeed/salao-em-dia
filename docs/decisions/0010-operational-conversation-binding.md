@@ -1,6 +1,6 @@
 # ADR-0010 — Vínculo explícito de conversas e envio conservador
 
-Status: implementação local; comportamento do WhatsApp permanece PENDING_PHYSICAL_VALIDATION.
+Status: implementação local; comportamento do WhatsApp permanece PENDING_PHYSICAL_VALIDATION. Nota atual: o backoff `Unavailable` foi implementado no [ADR-0011](0011-bounded-recovery-and-onboarding.md), os tetos atuais também incluem `45` respostas/h por conversa e `300`/h global ([`docs/OPERATIONS.md`](../OPERATIONS.md)), e o controle do simulador saiu da interface.
 
 O nome em uma notificação não autentica um cliente. A identidade operacional é um hash com escopo de pacote, número serial do perfil Android e shortcut ou chave/URI Person. Sem metadados suficientes, o adaptador recusa a notificação. Mesmo com shortcut, o parser exige remetente identificável e um único interlocutor. Isso pode limitar a compatibilidade até a matriz física ser executada.
 

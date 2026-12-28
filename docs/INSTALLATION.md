@@ -14,7 +14,7 @@ Baixe somente do canal informado pela empresa, compare o SHA-256 publicado e per
 
 ## Configuração inicial
 
-Conclua onboarding, fuso, estabelecimento, profissionais, serviços e jornada. Leia o consentimento, abra a configuração oficial do Android, habilite acesso às notificações e retorne para conferir o diagnóstico. Inicie pausado e siga `PHYSICAL_TEST_PLAN.md` antes de uso real.
+Conclua os passos iniciais (serviços, equipe/horários e primeiro cliente nas abas Salão e Clientes; ativação e robô em Instalação), conferindo o nome do salão em Instalação › Mensagens do robô e o fuso em Instalação › Funcionamento › Horário da agenda. Leia o consentimento, abra a configuração oficial do Android, habilite acesso às notificações e retorne para conferir o diagnóstico. Inicie pausado e siga `PHYSICAL_TEST_PLAN.md` antes de uso real.
 
 ## Desinstalação
 
