@@ -61,46 +61,63 @@ private fun cleanInline(value: String): String =
 internal fun sanitizeInlineTemplateValue(raw: String, fallback: String = ""): String =
     cleanInline(raw).ifEmpty { cleanInline(fallback) }
 
-private fun isStrippedPixKeyChar(ch: Char): Boolean =
-    ch in '\u0000'..'\u001F' ||
-        ch in '\u007F'..'\u009F' ||
-        ch == '\u00AD' ||
-        ch == '\u034F' ||
-        ch == '\u061C' ||
-        ch == '\u180E' ||
-        ch in '\u200B'..'\u200F' ||
-        ch in '\u2028'..'\u2029' ||
-        ch in '\u202A'..'\u202E' ||
-        ch in '\u2060'..'\u2064' ||
-        ch in '\u2066'..'\u2069' ||
-        ch == '\u2800' ||
-        ch == '\uFEFF' ||
-        ch.category == CharCategory.FORMAT
+private fun isStrippedPixKeyCodePoint(cp: Int): Boolean =
+    cp in 0x0000..0x001F ||
+        cp in 0x007F..0x009F ||
+        cp == 0x00AD ||
+        cp == 0x034F ||
+        cp == 0x061C ||
+        cp in 0x115F..0x1160 ||
+        cp in 0x17B4..0x17B5 ||
+        cp == 0x180E ||
+        cp in 0x200B..0x200F ||
+        cp in 0x2028..0x2029 ||
+        cp in 0x202A..0x202E ||
+        cp in 0x2060..0x2069 ||
+        cp == 0x2800 ||
+        cp == 0x3164 ||
+        cp in 0xD800..0xDFFF ||
+        cp in 0xFE00..0xFE0F ||
+        cp == 0xFEFF ||
+        cp == 0xFFA0 ||
+        Character.getType(cp) == Character.FORMAT.toInt()
 
 private fun isPixKeyEdgeWhitespace(ch: Char): Boolean =
     ch.isWhitespace() || Character.isSpaceChar(ch)
 
 /**
- * Remove controles C0/C1/DEL, quebras de linha/tab, marcas/isolates bidi e invisíveis (incluindo ZWJ)
- * da chave Pix antes de inseri-la em mensagens ao cliente, preservando integralmente caracteres válidos
- * de e-mail (`_`, `*`, `~`, `` ` ``, `+`, `.`, `-`, `@`), telefone, CPF, CNPJ e EVP.
+ * Remove controles C0/C1/DEL, quebras de linha/tab, marcas/isolates bidi, fillers invisíveis,
+ * Unicode Tags / `Cf` suplementares e surrogates desemparelhados da chave Pix antes de inseri-la em
+ * mensagens ao cliente, preservando integralmente caracteres válidos de e-mail
+ * (`_`, `*`, `~`, `` ` ``, `+`, `.`, `-`, `@`), telefone, CPF, CNPJ e EVP.
  */
 internal fun sanitizePixKeyForMessage(raw: String): String {
     var firstBad = -1
-    for (i in 0 until raw.length) {
-        if (isStrippedPixKeyChar(raw[i])) {
+    var firstBadLen = 0
+    var i = 0
+    while (i < raw.length) {
+        val cp = Character.codePointAt(raw, i)
+        val charCount = Character.charCount(cp)
+        if (isStrippedPixKeyCodePoint(cp)) {
             firstBad = i
+            firstBadLen = charCount
             break
         }
+        i += charCount
     }
     val cleaned = if (firstBad < 0) {
         raw
     } else {
-        buildString(raw.length - 1) {
+        buildString(raw.length - firstBadLen) {
             append(raw, 0, firstBad)
-            for (i in firstBad + 1 until raw.length) {
-                val ch = raw[i]
-                if (!isStrippedPixKeyChar(ch)) append(ch)
+            var j = firstBad + firstBadLen
+            while (j < raw.length) {
+                val cp = Character.codePointAt(raw, j)
+                val charCount = Character.charCount(cp)
+                if (!isStrippedPixKeyCodePoint(cp)) {
+                    append(raw, j, j + charCount)
+                }
+                j += charCount
             }
         }
     }

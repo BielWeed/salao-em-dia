@@ -119,12 +119,33 @@ class PixKeyMessageSanitize05100Test {
     }
 
     @Test
+    fun `strips supplementary unicode tags invisible fillers and unpaired surrogates`() {
+        assertEquals("", sanitizePixKeyForMessage("\uDB40\uDC20\uDB40\uDC7F"))
+        assertEquals("ana_silva@gmail.com", sanitizePixKeyForMessage("ana\uDB40\uDC20_silva@gmail.com\uDB40\uDC7F"))
+        assertEquals("", sanitizePixKeyForMessage("\u3164"))
+        assertEquals("", sanitizePixKeyForMessage("\u115F\uFFA0\uFE0F"))
+        assertEquals(
+            "pix_ok@exemplo.com",
+            sanitizePixKeyForMessage("\u115F\u1160\u17B4\u17B5\u2065\u3164pix_ok\uFE00\uFE0F@exemplo.com\uFFA0"),
+        )
+        assertEquals("", sanitizePixKeyForMessage("\uD800"))
+        assertEquals("", sanitizePixKeyForMessage("\uDC20"))
+        assertEquals("", sanitizePixKeyForMessage("\uDC20\uDB40"))
+        assertEquals("", sanitizePixKeyForMessage(" \uDB40 "))
+        assertEquals("ana@x.com", sanitizePixKeyForMessage("ana\uDB40@x.com"))
+    }
+
+    @Test
     fun `coordinator omits pix line when key becomes empty after sanitization`() = runBlocking {
         val invisibleKeys = listOf(
             "\u202E\u0007",
             "\u200E\u200B\u200C\u200D\uFEFF",
             "\u00A0\u2066\u2800\u180E\u0085\u00A0",
             "\u0000\t\u000B\u000C\u007F\u2028\u2029",
+            "\uDB40\uDC20\uDB40\uDC7F",
+            "\u3164",
+            "\u115F\uFFA0\uFE0F",
+            "\uDB40",
         )
         for ((index, dirtyKey) in invisibleKeys.withIndex()) {
             withSeededDb(
