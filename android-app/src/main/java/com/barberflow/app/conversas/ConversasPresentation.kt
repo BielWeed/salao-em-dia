@@ -257,6 +257,8 @@ private fun isIgnoredDisplayNameProbeCodePoint(cp: Int): Boolean =
         cp in 0xFE00..0xFE0F || // inclui \uFE0E e \uFE0F
         cp == 0x20E3 ||
         cp == 0x034F ||
+        cp in 0x115F..0x1160 ||
+        cp in 0x17B4..0x17B5 ||
         cp == 0x180E ||
         cp == 0x2800 ||
         cp == 0x3164 ||
