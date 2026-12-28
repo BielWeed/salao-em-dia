@@ -118,7 +118,6 @@ internal suspend fun readEtapasPendentes(context: Context): List<EtapaInstalacao
         val notificationPermission = NotificationManagerCompat.getEnabledListenerPackages(context)
             .contains(context.packageName)
         val roboPronto = settings.operationalEnabled &&
-            !settings.paused &&
             notificationPermission &&
             settings.listenerConnected &&
             isWhatsAppBusinessInstalled(context)
