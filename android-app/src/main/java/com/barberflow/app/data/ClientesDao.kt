@@ -56,30 +56,39 @@ data class RobotStatusAttentionRow(
      * Linhas enxutas para calcular `(needsYou, blocked)` sem ler `displayLabel`, `bookingKey`,
      * conversas ativas comuns nem sessões fora de `HUMAN` (como `COMPLETE`).
      *
-     * O 2º ramo soma duas buscas disjuntas (`blocked < 0` e `blocked > 0`) pelo índice de cobertura
-     * `index_messaging_bindings_blocked_lastSeenAt` para evitar varredura completa (`blocked != 0`)
-     * sem perder valores crus não-zero (como `blocked = 2` ou negativos).
+     * Usa CTE + `UNION` (`dup_clients` e `matched_ids`) para eliminar a subconsulta correlacionada
+     * `EXISTS` e o `LEFT JOIN` sobre todas as linhas ativas:
+     * - Ramo 1 varre `blocked = 0` uma única vez para `paused != 0` ou `invalidStreak >= :loopBreakerLimit`.
+     * - Ramo 2 dirige por `conversation_sessions.step = 'HUMAN'` (`index_conversation_sessions_step`)
+     *   com `CROSS JOIN` em `messaging_bindings` por chave primária.
+     * - Ramo 3 calcula `dup_clients` no índice de cobertura `index_messaging_bindings_clientId_blocked`
+     *   (`+blocked = 0` evita temp B-tree para `GROUP BY` sem `ANALYZE`) e busca apenas os duplicados.
+     * - O `UNION ALL` soma duas buscas disjuntas (`blocked < 0` e `blocked > 0`) no índice de cobertura
+     *   `index_messaging_bindings_blocked_lastSeenAt` preservando valores crus não-zero (ex.: `2` e negativos).
      */
     @Query(
-        "SELECT b.blocked AS blocked, b.clientId AS clientId, b.paused AS paused, b.invalidStreak AS invalidStreak, " +
-            "b.pausedAt AS pausedAt, s.step AS sessionStep, 1 AS rowCount " +
-            "FROM messaging_bindings b " +
-            "LEFT JOIN conversation_sessions s ON s.conversationId = b.conversationId AND s.step = 'HUMAN' " +
-            "WHERE b.blocked = 0 " +
-            "AND (" +
-            "b.paused != 0 " +
-            "OR b.invalidStreak >= :loopBreakerLimit " +
-            "OR s.conversationId IS NOT NULL " +
-            "OR (" +
-            "b.clientId IS NOT NULL " +
-            "AND EXISTS (" +
-            "SELECT 1 FROM messaging_bindings b2 " +
-            "WHERE b2.blocked = 0 " +
-            "AND b2.clientId = b.clientId " +
-            "AND b2.conversationId != b.conversationId" +
-            ")" +
-            ")" +
+        "WITH dup_clients AS (" +
+            "SELECT clientId FROM messaging_bindings " +
+            "WHERE clientId IS NOT NULL AND +blocked = 0 " +
+            "GROUP BY clientId HAVING COUNT(*) > 1" +
+            "), " +
+            "matched_ids AS (" +
+            "SELECT conversationId FROM messaging_bindings " +
+            "WHERE blocked = 0 AND (paused != 0 OR invalidStreak >= :loopBreakerLimit) " +
+            "UNION " +
+            "SELECT b.conversationId FROM conversation_sessions s " +
+            "CROSS JOIN messaging_bindings b " +
+            "WHERE s.step = 'HUMAN' AND b.conversationId = s.conversationId AND b.blocked = 0 " +
+            "UNION " +
+            "SELECT b.conversationId FROM dup_clients d " +
+            "CROSS JOIN messaging_bindings b " +
+            "WHERE b.clientId = d.clientId AND b.blocked = 0" +
             ") " +
+            "SELECT b.blocked AS blocked, b.clientId AS clientId, b.paused AS paused, b.invalidStreak AS invalidStreak, " +
+            "b.pausedAt AS pausedAt, s.step AS sessionStep, 1 AS rowCount " +
+            "FROM matched_ids m " +
+            "INNER JOIN messaging_bindings b ON b.conversationId = m.conversationId " +
+            "LEFT JOIN conversation_sessions s ON s.conversationId = b.conversationId AND s.step = 'HUMAN' " +
             "UNION ALL " +
             "SELECT 1 AS blocked, CAST(NULL AS TEXT) AS clientId, 0 AS paused, 0 AS invalidStreak, " +
             "0 AS pausedAt, CAST(NULL AS TEXT) AS sessionStep, " +
