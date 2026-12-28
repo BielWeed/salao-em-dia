@@ -415,7 +415,7 @@ internal class ClientesBase internal constructor(
             atendendoAgora = atendendoAgora,
             comVoce = if (semConversas) null else totalComVoce,
             bloqueados = if (erro) null else totalBloqueados,
-            mostraFiltros = erro || cadastrados > 0 || totalBloqueados > 0 || totalComVoce > 0,
+            mostraFiltros = erro || cadastrados > 0 || totalBloqueados > 0,
             queEscreveram = queEscreveram,
             verTodos = if (queEscreveram.size > 1) ClientesTextos.verTodosQueEscreveram(queEscreveram.size) else null,
             linhas = linhas,

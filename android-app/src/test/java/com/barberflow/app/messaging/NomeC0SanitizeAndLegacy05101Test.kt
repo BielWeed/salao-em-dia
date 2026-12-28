@@ -42,8 +42,8 @@ import java.time.ZoneId
  * 1. contactDisplayName/contactNameKey removem controles C0/DEL/C1 e convertem NEL (\u0085) em espaço, preservando ZWJ e whitespace.
  * 2. ClientPresentation remove controles C0/DEL/C1 e apara espaços Unicode em validação, erro, comparação, busca e formatação.
  * 3. OwnerNotices (deliverBooking sem binding + BookingAlerts.title) e MessagingSettings (unsentConfirmationWarningMessage) sanitizam nomes.
- * 4. ClientesModelo exibe filtros quando só há não-clientes em Com você e sanitiza cliente.name em pessoaClienteEstatica.
- * 5. PixKey limpa marcas invisíveis/bidi e espaços Unicode preservando caracteres válidos de e-mail Pix.
+ * 4. ClientesModelo mantém mostraFiltros oculto sem cadastrados/bloqueados (regra de ClientesScreen), expõe PessoaEstatica como internal e sanitiza cliente.name em pessoaClienteEstatica.
+ * 5. PixKey limpa marcas invisíveis/bidi, controles, espaços Unicode e NEL (\u0085) na borda preservando caracteres válidos de e-mail Pix.
  */
 class NomeC0SanitizeAndLegacy05101Test {
 
@@ -241,7 +241,7 @@ class NomeC0SanitizeAndLegacy05101Test {
     // ---- Eixo 4: clientesconversas/ClientesModelo.kt ------------------------------------------------------
 
     @Test(timeout = 30_000)
-    fun `ClientesModelo shows filter bar when only non-clients are waiting in Com voce and keeps hidden when empty`() {
+    fun `ClientesModelo keeps filter bar hidden without clients or blocked even when non-clients wait in Com voce`() {
         val now = at("09:10")
         val strangerPaused = MessagingBindingEntity(
             conversationId = chatId("s1"),
@@ -283,7 +283,10 @@ class NomeC0SanitizeAndLegacy05101Test {
         assertEquals(0, comNaoClientes.cadastrados)
         assertEquals(0, comNaoClientes.bloqueados)
         assertEquals(2, comNaoClientes.comVoce)
-        assertTrue("barra de filtros deve aparecer quando totalComVoce > 0", comNaoClientes.mostraFiltros)
+        assertFalse(
+            "sem cadastrados nem bloqueados, mostraFiltros fica falso para ClientesScreen cair em Todos abrindo Quem escreveu",
+            comNaoClientes.mostraFiltros,
+        )
         assertEquals(listOf("Amanda", "Thiago"), comNaoClientes.linhas.map { it.nome })
 
         // Quando só há não-cliente sendo atendido pelo robô (sem Com você, sem bloqueados, sem cadastrados), filtros ficam ocultos.
@@ -388,31 +391,42 @@ class NomeC0SanitizeAndLegacy05101Test {
         assertNull(normalizePixKey("a\u00A0b@exemplo.com"))
         assertNull(normalizePixKey("chave@x.com\noutra"))
         assertNull(normalizePixKey("chave@x.com\u0085outra"))
+        assertNull(normalizePixKey("\u0085+5534999991234"))
+        assertNull(normalizePixKey("+5534999991234\u0085"))
         assertNull(normalizePixKey("chave@x.com\u2028outra"))
         assertNull(normalizePixKey("\u200E\u200B\u00A0\u202F"))
 
-        // Fixo, legado não pagável, possível falta de 55 e telefone estrangeiro com bidi/controles/NBSP.
+        // Fixo, legado não pagável, possível falta de 55 e telefone estrangeiro com bidi/controles/NBSP/NEL.
         assertTrue(isLandlinePixKey("\u200E+55\u00A034\u00A03210-1234\u202C"))
         assertTrue(isLandlinePixKey("\u00A0(34)\u202F3210-1234\u00A0"))
         assertFalse(isLandlinePixKey("+55 34 3210-1234\n"))
+        assertFalse(isLandlinePixKey("\u0085+553432101234"))
+        assertFalse(isLandlinePixKey("+55 34 3210-1234\u0085"))
 
         assertTrue(isUnpayableSavedPhone("\u200E+553432101234"))
         assertTrue(isUnpayableSavedPhone("\u00A0+553478121234\u202F"))
         assertTrue(isUnpayableSavedPhone("\u0007+5520999991234"))
+        assertTrue(isUnpayableSavedPhone("\u0085+553432101234"))
+        assertTrue(isUnpayableSavedPhone("+553432101234\u0085"))
+        assertTrue(isUnpayableSavedPhone("\u0085+5534999991234"))
         assertFalse(isUnpayableSavedPhone("\u200E+5534999991234\u00A0"))
 
         assertTrue(mayBeMissing55("\u200E+34999991234"))
         assertTrue(mayBeMissing55("\u00A0+34\u00A099999-1234\u202F"))
+        assertTrue(mayBeMissing55("\u0085+34999991234"))
+        assertTrue(mayBeMissing55("+34999991234\u0085"))
         assertFalse(mayBeMissing55("\u200E+351912345678\u00A0"))
         assertFalse(mayBeMissing55("\u200E+5534999991234"))
 
         assertTrue(isForeignPhoneKey(" \u200E+351912345678\u00A0 "))
         assertTrue(isForeignPhoneKey("\u00A0+15551234567\u202F"))
+        assertTrue(isForeignPhoneKey("\u0085+351912345678\u0085"))
         assertFalse(isForeignPhoneKey("\u200E+5534999991234"))
 
         // describePixKey coerente com limpeza e trim.
         assertEquals("E-mail", describePixKey("\u200E\u00A0$emailEspecial\u200F"))
         assertEquals("Celular", describePixKey("\u200E\u00A0+5534999991234\u202F"))
+        assertEquals("Celular", describePixKey("\u0085+5534999991234\u0085"))
         assertEquals("telefone de outro país", describePixKey("\u200E\u00A0+351912345678\u202F"))
         assertEquals("CPF", describePixKey("\u200E 529.982.247-25 \u00A0"))
         assertEquals("CPF", describePixKey("\u00A052998224725\u202F"))
@@ -420,6 +434,7 @@ class NomeC0SanitizeAndLegacy05101Test {
         assertEquals("CNPJ", describePixKey("\u200E12ABC34501DE35\u200F"))
         assertEquals("Chave aleatória", describePixKey("\u200E550e8400-e29b-41d4-a716-446655440000\u00A0"))
         assertEquals("Chave", describePixKey("\u200E\u200B\u00A0"))
+        assertEquals("Chave", describePixKey("123456\u008578901"))
         assertNotEquals("CNPJ", describePixKey("(34)99999-1234"))
     }
 }
