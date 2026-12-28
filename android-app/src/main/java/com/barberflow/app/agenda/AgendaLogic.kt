@@ -376,19 +376,17 @@ internal fun monthShortPtBr(monthValue: Int): String = when (monthValue) {
 }
 
 /**
- * Monta uma faixa horizontal de dias a partir de [weekStart] (por padrão os 7 dias Seg..Dom).
- * O ponto indicador (`hasAppointments`) conta apenas agendamentos `CONFIRMED` (respeitando [professionalFilterId]).
+ * Calcula o conjunto de datas entre [weekStart] e `weekStart + daysCount` que têm ao menos um
+ * agendamento `CONFIRMED` (respeitando [professionalFilterId]). Independente de `selectedDate` e `today`.
  */
-internal fun buildAgendaWeekStrip(
+internal fun confirmedDatesInWeek(
     weekStart: LocalDate,
-    selectedDate: LocalDate,
-    today: LocalDate,
     appointments: List<AppointmentEntity>,
     zone: ZoneId,
     professionalFilterId: String? = null,
     daysCount: Int = 7,
-): List<AgendaDayChip> {
-    if (daysCount <= 0) return emptyList()
+): Set<LocalDate> {
+    if (daysCount <= 0) return emptySet()
     val endExclusive = weekStart.plusDays(daysCount.toLong())
     val filter = professionalFilterId?.takeIf { it.isNotBlank() }
     val weekStartMs = weekStart.atStartOfDay(zone).toInstant().toEpochMilli()
@@ -406,7 +404,20 @@ internal fun buildAgendaWeekStrip(
             datesWithConfirmed.add(date)
         }
     }
+    return datesWithConfirmed
+}
 
+/**
+ * Monta uma faixa horizontal de dias a partir de [weekStart] usando o conjunto pré-calculado [datesWithConfirmed].
+ */
+internal fun buildAgendaWeekStrip(
+    weekStart: LocalDate,
+    selectedDate: LocalDate,
+    today: LocalDate,
+    datesWithConfirmed: Set<LocalDate>,
+    daysCount: Int = 7,
+): List<AgendaDayChip> {
+    if (daysCount <= 0) return emptyList()
     return (0 until daysCount).map { offset ->
         val date = weekStart.plusDays(offset.toLong())
         AgendaDayChip(
@@ -420,6 +431,36 @@ internal fun buildAgendaWeekStrip(
             hasAppointments = date in datesWithConfirmed,
         )
     }
+}
+
+/**
+ * Monta uma faixa horizontal de dias a partir de [weekStart] (por padrão os 7 dias Seg..Dom).
+ * O ponto indicador (`hasAppointments`) conta apenas agendamentos `CONFIRMED` (respeitando [professionalFilterId]).
+ */
+internal fun buildAgendaWeekStrip(
+    weekStart: LocalDate,
+    selectedDate: LocalDate,
+    today: LocalDate,
+    appointments: List<AppointmentEntity>,
+    zone: ZoneId,
+    professionalFilterId: String? = null,
+    daysCount: Int = 7,
+): List<AgendaDayChip> {
+    if (daysCount <= 0) return emptyList()
+    val datesWithConfirmed = confirmedDatesInWeek(
+        weekStart = weekStart,
+        appointments = appointments,
+        zone = zone,
+        professionalFilterId = professionalFilterId,
+        daysCount = daysCount,
+    )
+    return buildAgendaWeekStrip(
+        weekStart = weekStart,
+        selectedDate = selectedDate,
+        today = today,
+        datesWithConfirmed = datesWithConfirmed,
+        daysCount = daysCount,
+    )
 }
 
 /**

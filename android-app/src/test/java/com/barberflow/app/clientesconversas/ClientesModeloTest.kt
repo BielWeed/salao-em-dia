@@ -999,4 +999,41 @@ class ClientesModeloTest {
         )
         assertEquals(3, buscaContato.queEscreveram.size)
     }
+
+    @Test
+    fun `com voce single comparator preserves state rank and pt-BR name tie break across search and blocks`() {
+        val cZelia = cliente("Zélia Alves", "(34) 99000-0001")
+        val cAtila = cliente("Átila Dias", "(34) 99000-0002")
+        val cBruno = cliente("bruno Costa", "(34) 99000-0003")
+        val cBlocked = cliente("Aaron Bloqueado", "(34) 99000-0004")
+
+        val bZelia = conversa("k1", "Zélia Alves", cZelia.id, at("08:00"), paused = true, pausedAt = 0L)
+        val bAtila = conversa("k2", "Átila Dias", cAtila.id, at("08:00"), paused = true, pausedAt = 0L)
+        val bBruno = conversa("k3", "bruno Costa", cBruno.id, at("08:00"), paused = true, pausedAt = 0L)
+        val bBlocked = conversa("k4", "Aaron Bloqueado", cBlocked.id, at("08:00"), paused = true, pausedAt = 0L, blocked = true)
+        val bVoltaCedo = conversa("k5", "Carlos Pausa", null, at("08:30"), paused = true, pausedAt = at("08:30"))
+        val bVoltaTarde = conversa("k6", "Daniela Pausa", null, at("08:50"), paused = true, pausedAt = at("08:50"))
+        val bPediu = conversa("k7", "Eduardo Pediu", null, at("09:05"))
+        val sPediu = humana(bPediu, at("09:05"))
+
+        val base = prepararClientesBase(
+            clients = listOf(cZelia, cAtila, cBruno, cBlocked),
+            bindings = listOf(bZelia, bVoltaTarde, bBruno, bBlocked, bVoltaCedo, bPediu, bAtila),
+            sessions = listOf(sPediu),
+            appointments = emptyList(),
+            now = now,
+            zone = zone,
+        )
+
+        val comVoce = base.montar(filtro = FiltroClientes.COM_VOCE)
+        assertEquals(6, comVoce.comVoce)
+        assertEquals(
+            listOf("Eduardo Pediu", "Átila Dias", "bruno Costa", "Zélia Alves", "Carlos Pausa", "Daniela Pausa"),
+            nomes(comVoce),
+        )
+
+        val buscaPausa = base.montar(filtro = FiltroClientes.COM_VOCE, busca = "pausa")
+        assertEquals(listOf("Carlos Pausa", "Daniela Pausa"), nomes(buscaPausa))
+        assertEquals("2 resultados em Com você", buscaPausa.resultados)
+    }
 }

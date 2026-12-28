@@ -125,6 +125,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -151,6 +152,10 @@ private data class HistoryScopedSnapshot(
 )
 
 private const val HISTORY_IN_QUERY_CHUNK_SIZE = 500
+
+private fun resolveHistoryZone(timezone: String?): ZoneId =
+    runCatching { ZoneId.of(timezone ?: "America/Sao_Paulo") }
+        .getOrDefault(ZoneId.of("America/Sao_Paulo"))
 
 private val EmptyHistoryScreenModel = HistoryScreenModel(
     reminders = emptyList(),
@@ -180,7 +185,10 @@ internal class HistoryDataFlows(
     ) -> Pair<List<AppointmentEntity>, List<ClientEntity>>)? = null,
 ) {
     companion object {
-        fun from(db: AppDatabase): HistoryDataFlows = HistoryDataFlows(
+        fun from(
+            db: AppDatabase,
+            futureAppointmentsLimit: Int = MAX_VISIBLE_HISTORY_ITEMS + 1,
+        ): HistoryDataFlows = HistoryDataFlows(
             appointments = { db.dao().appointments() },
             displayReminders = { db.dao().displayReminders() },
             auditEvents = { db.dao().auditEvents() },
@@ -199,7 +207,10 @@ internal class HistoryDataFlows(
                     val visibleEvents = audit
                         .sortedByDescending { it.occurredAt }
                         .take(MAX_VISIBLE_HISTORY_ITEMS)
-                    val futureAppointments = dao.futureConfirmedAppointmentsStartingAfter(nowEpochMs)
+                    val futureAppointments = dao.futureConfirmedAppointmentsStartingAfter(
+                        nowEpochMs,
+                        futureAppointmentsLimit,
+                    )
                     val futureById = futureAppointments.associateBy { it.id }
                     val referencedIds = collectHistoryReferencedAppointmentIds(visibleReminders, visibleEvents)
                         .filterNot { it in futureById }
@@ -295,16 +306,15 @@ internal fun OperationsHistoryPanel(
             val tableInvalidations = dataFlows.tableInvalidations
             if (loadScoped != null && tableInvalidations != null) {
                 combine(
-                    dataFlows.displayReminders(),
-                    dataFlows.auditEvents(),
-                    dataFlows.settings(),
+                    dataFlows.displayReminders().distinctUntilChanged(),
+                    dataFlows.auditEvents().distinctUntilChanged(),
+                    dataFlows.settings().map { resolveHistoryZone(it?.timezone) }.distinctUntilChanged(),
                     tableInvalidations(),
-                ) { pending, history, settings, _ ->
+                ) { pending, history, zone, _ ->
                     HistoryScopedSnapshot(
                         reminders = pending,
                         audit = history,
-                        zone = runCatching { ZoneId.of(settings?.timezone ?: "America/Sao_Paulo") }
-                            .getOrDefault(ZoneId.of("America/Sao_Paulo")),
+                        zone = zone,
                         emittedAtEpochMs = System.currentTimeMillis(),
                         emittedSeq = clockSeq.incrementAndGet(),
                     )
@@ -335,18 +345,17 @@ internal fun OperationsHistoryPanel(
             } else {
                 combine(
                     dataFlows.appointments(),
-                    dataFlows.displayReminders(),
-                    dataFlows.auditEvents(),
+                    dataFlows.displayReminders().distinctUntilChanged(),
+                    dataFlows.auditEvents().distinctUntilChanged(),
                     dataFlows.clients(),
-                    dataFlows.settings(),
-                ) { bookings, pending, history, people, settings ->
+                    dataFlows.settings().map { resolveHistoryZone(it?.timezone) }.distinctUntilChanged(),
+                ) { bookings, pending, history, people, zone ->
                     HistoryRawSnapshot(
                         appointments = bookings,
                         reminders = pending,
                         audit = history,
                         clients = people,
-                        zone = runCatching { ZoneId.of(settings?.timezone ?: "America/Sao_Paulo") }
-                            .getOrDefault(ZoneId.of("America/Sao_Paulo")),
+                        zone = zone,
                         emittedAtEpochMs = System.currentTimeMillis(),
                         emittedSeq = clockSeq.incrementAndGet(),
                     )

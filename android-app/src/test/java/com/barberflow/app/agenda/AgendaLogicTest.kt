@@ -2062,4 +2062,41 @@ class AgendaLogicTest {
         assertEquals("Rafael \uD83D\uDC69\u200D\uD83D\uDCBB", items[1].professionalName)
         assertEquals("Corte \uD83D\uDC69\u200D\uD83D\uDCBB", items[1].serviceName)
     }
+
+    @Test
+    fun `confirmedDatesInWeek and precomputed buildAgendaWeekStrip match direct overload including DST and blank filter`() {
+        val havana = ZoneId.of("America/Havana")
+        val weekStart = LocalDate.of(2026, 10, 26)
+        // America/Havana faz fall-back cruzando a meia-noite em 2026-11-01 (domingo -> 2ª ocorrência às 00:00Z+offset).
+        val dstDay = LocalDate.of(2026, 11, 1)
+        val lateSundayMs = LocalDateTime.of(dstDay, LocalTime.of(23, 30)).atZone(havana).toInstant().toEpochMilli()
+        val entries = listOf(
+            appointment("before-week", date = weekStart.minusDays(1), start = LocalTime.of(23, 30), targetZone = havana),
+            appointment("mon-confirmed", date = weekStart, start = LocalTime.of(9, 0), professionalId = rafael.id, targetZone = havana),
+            appointment("tue-cancelled", date = weekStart.plusDays(1), start = LocalTime.of(10, 0), status = "CANCELLED", professionalId = rafael.id, targetZone = havana),
+            appointment("wed-bruno", date = weekStart.plusDays(2), start = LocalTime.of(11, 0), professionalId = bruno.id, targetZone = havana),
+            AppointmentEntity("sun-dst-late", joao.id, rafael.id, cut.id, lateSundayMs, lateSundayMs + 30 * 60_000L, STATUS_CONFIRMED),
+            appointment("next-mon", date = weekStart.plusDays(7), start = LocalTime.of(0, 15), targetZone = havana),
+        )
+
+        assertTrue(confirmedDatesInWeek(weekStart, entries, havana, daysCount = 0).isEmpty())
+        assertTrue(confirmedDatesInWeek(weekStart, entries, havana, daysCount = -2).isEmpty())
+        assertTrue(buildAgendaWeekStrip(weekStart, dstDay, dstDay, setOf(dstDay), daysCount = 0).isEmpty())
+
+        val nullFilterDates = confirmedDatesInWeek(weekStart, entries, havana, professionalFilterId = null)
+        val blankFilterDates = confirmedDatesInWeek(weekStart, entries, havana, professionalFilterId = "   ")
+        assertEquals(setOf(weekStart, weekStart.plusDays(2), dstDay), nullFilterDates)
+        assertEquals(nullFilterDates, blankFilterDates)
+
+        val directStrip = buildAgendaWeekStrip(weekStart, weekStart.plusDays(2), dstDay, entries, havana, professionalFilterId = "   ")
+        val precomputedStrip = buildAgendaWeekStrip(weekStart, weekStart.plusDays(2), dstDay, blankFilterDates)
+        assertEquals(directStrip, precomputedStrip)
+
+        val brunoDates = confirmedDatesInWeek(weekStart, entries, havana, professionalFilterId = bruno.id)
+        assertEquals(setOf(weekStart.plusDays(2)), brunoDates)
+        assertEquals(
+            buildAgendaWeekStrip(weekStart, dstDay, dstDay, entries, havana, professionalFilterId = bruno.id),
+            buildAgendaWeekStrip(weekStart, dstDay, dstDay, brunoDates),
+        )
+    }
 }

@@ -44,6 +44,17 @@ data class TodaySummary(
     val expectedRevenueCents: Long,
 )
 
+internal data class TodayDayEntry(
+    val appointment: AppointmentEntity,
+    val item: TodayAppointment,
+    val servicePriceCents: Long,
+)
+
+internal data class TodaySummaryResult(
+    val summary: TodaySummary,
+    val activeEntries: List<TodayDayEntry>,
+)
+
 /**
  * Calcula o resumo do dia sem depender de Room, Compose ou relógio do sistema.
  * Filtra os agendamentos cuja data local em [zone] coincide com [today], ordena por horário
@@ -60,7 +71,27 @@ fun buildTodaySummary(
     now: LocalTime,
     zone: ZoneId = DEFAULT_BUSINESS_ZONE,
     nowEpochMs: Long? = null,
-): TodaySummary {
+): TodaySummary = buildTodaySummaryWithEntries(
+    appointments = appointments,
+    services = services,
+    clients = clients,
+    professionals = professionals,
+    today = today,
+    now = now,
+    zone = zone,
+    nowEpochMs = nowEpochMs,
+).summary
+
+internal fun buildTodaySummaryWithEntries(
+    appointments: List<AppointmentEntity>,
+    services: List<ServiceEntity>,
+    clients: List<ClientEntity>,
+    professionals: List<ProfessionalEntity>,
+    today: LocalDate,
+    now: LocalTime,
+    zone: ZoneId = DEFAULT_BUSINESS_ZONE,
+    nowEpochMs: Long? = null,
+): TodaySummaryResult {
     val servicesById = services.associateBy { it.id }
     val clientsById = clients.associateBy { it.id }
     val professionalsById = professionals.associateBy { it.id }
@@ -86,9 +117,13 @@ fun buildTodaySummary(
                 endsAt = endZoned.toLocalTime(),
                 status = appointment.status,
             )
-            DayEntry(appointment = appointment, item = item, servicePriceCents = effectivePriceCents(appointment, service))
+            TodayDayEntry(
+                appointment = appointment,
+                item = item,
+                servicePriceCents = effectivePriceCents(appointment, service),
+            )
         }
-        .sortedWith(compareBy<DayEntry>({ it.appointment.startsAtEpochMs }, { it.appointment.id }))
+        .sortedWith(compareBy<TodayDayEntry>({ it.appointment.startsAtEpochMs }, { it.appointment.id }))
 
     val activeEntries = dayEntries.filter { !it.item.isCancelled }
     val effectiveNowEpochMs = nowEpochMs ?: today.atTime(now).atZone(zone).toInstant().toEpochMilli()
@@ -96,16 +131,20 @@ fun buildTodaySummary(
         .firstOrNull { it.appointment.startsAtEpochMs >= effectiveNowEpochMs }
         ?.item
 
-    return TodaySummary(
+    val summary = TodaySummary(
         date = today,
         totalAppointments = activeEntries.size,
         nextAppointment = nextAppointment,
         appointments = dayEntries.map { it.item },
         expectedRevenueCents = sumExpectedRevenueCents(activeEntries),
     )
+    return TodaySummaryResult(
+        summary = summary,
+        activeEntries = activeEntries,
+    )
 }
 
-private fun sumExpectedRevenueCents(entries: List<DayEntry>): Long {
+private fun sumExpectedRevenueCents(entries: List<TodayDayEntry>): Long {
     var total = 0L
     for (entry in entries) {
         val price = entry.servicePriceCents.coerceAtLeast(0L)
@@ -117,9 +156,3 @@ private fun sumExpectedRevenueCents(entries: List<DayEntry>): Long {
     }
     return total
 }
-
-private data class DayEntry(
-    val appointment: AppointmentEntity,
-    val item: TodayAppointment,
-    val servicePriceCents: Long,
-)

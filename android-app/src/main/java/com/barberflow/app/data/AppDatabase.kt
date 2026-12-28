@@ -361,8 +361,8 @@ data class ConversationSessionEntity(
     )
     suspend fun hasAnyBusinessData(): Int
     @Query("SELECT * FROM appointments ORDER BY startsAtEpochMs,id") fun appointments(): Flow<List<AppointmentEntity>>
-    @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND startsAtEpochMs > :now ORDER BY startsAtEpochMs,id")
-    suspend fun futureConfirmedAppointmentsStartingAfter(now: Long): List<AppointmentEntity>
+    @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND startsAtEpochMs > :now ORDER BY startsAtEpochMs,id LIMIT :limit")
+    suspend fun futureConfirmedAppointmentsStartingAfter(now: Long, limit: Int = 101): List<AppointmentEntity>
     @Query("SELECT * FROM appointments WHERE id IN (:ids)")
     suspend fun appointmentsByIds(ids: List<String>): List<AppointmentEntity>
     @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND +startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY +startsAtEpochMs,id")

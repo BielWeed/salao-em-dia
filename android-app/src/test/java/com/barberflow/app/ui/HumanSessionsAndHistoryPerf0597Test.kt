@@ -323,11 +323,15 @@ class HumanSessionsAndHistoryPerf0597Test {
             listOf("a-tie-a", "a-tie-b", "a-later"),
             dao.futureConfirmedAppointmentsStartingAfter(now).map { it.id },
         )
+        assertEquals(
+            listOf("a-tie-a", "a-tie-b"),
+            dao.futureConfirmedAppointmentsStartingAfter(now, limit = 2).map { it.id },
+        )
         assertTrue(dao.futureConfirmedAppointmentsStartingAfter(now + 1_000_000L).isEmpty())
 
         val plan = queryPlanDetails(
             db.openHelper.readableDatabase,
-            "SELECT * FROM appointments WHERE status='CONFIRMED' AND startsAtEpochMs > $now ORDER BY startsAtEpochMs,id",
+            "SELECT * FROM appointments WHERE status='CONFIRMED' AND startsAtEpochMs > $now ORDER BY startsAtEpochMs,id LIMIT 101",
         )
         assertTrue(
             "plano deve usar index_appointments_status_startsAtEpochMs_endsAtEpochMs; veio: $plan",
@@ -359,7 +363,15 @@ class HumanSessionsAndHistoryPerf0597Test {
         assertEquals(550, allClientIds.chunked(500).flatMap { dao.clientsByIds(it) }.size)
 
         executedSql.clear()
-        val flows = HistoryDataFlows.from(db)
+        val defaultFlows = HistoryDataFlows.from(db)
+        val (defaultScopedAppointments, defaultScopedClients) =
+            requireNotNull(defaultFlows.loadScoped)(emptyList(), emptyList(), now)
+        assertEquals(101, defaultScopedAppointments.size)
+        assertEquals(101, defaultScopedClients.size)
+        assertNoUnboundedAppointmentsOrClients(executedSql)
+
+        executedSql.clear()
+        val flows = HistoryDataFlows.from(db, futureAppointmentsLimit = 600)
         val (scopedAppointments, scopedClients) = requireNotNull(flows.loadScoped)(emptyList(), emptyList(), now)
         assertEquals(550, scopedAppointments.size)
         assertEquals(550, scopedClients.size)
