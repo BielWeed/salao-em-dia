@@ -764,6 +764,7 @@ class PersistentConversationCoordinator(
         val choseBack = !menuUndelivered && menu != null && menu.kind == BACK_MENU_KINDS[current.step] && menu.isBackChoice(text)
         if (commandInput == "voltar" || choseBack) {
             val back = engine.handle(current, "voltar")
+            if (current.step == Step.COMPLETE) return back
             if (current.mode != ConversationMode.BOOK) {
                 return when {
                     current.mode == ConversationMode.CANCEL -> mainMenu(conversationId, now, engine)

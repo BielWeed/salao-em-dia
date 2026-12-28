@@ -777,6 +777,71 @@ class ConversationRobotDefectsTest {
         }
     }
 
+    @Test(timeout = 30_000)
+    fun `voltar after completed cancel keeps complete state until 0 while review voltar still returns to main menu`() = runBlocking {
+        for (style in ConversationStyles.presetIds) {
+            db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = style))
+            val appointmentId = if (style == ConversationStyles.PADRAO) "mine" else "mine-$style"
+            assertTrue(
+                BookingStore(db).reserve(
+                    AppointmentEntity(appointmentId, "client", "barber", "cut", now + 60 * minute, now + 90 * minute, "CONFIRMED"),
+                ),
+            )
+            val chatBack = "chat-cancel-back-$style"
+            val chatThanks = "chat-cancel-thanks-$style"
+
+            // Controle de não-regressão: em Step.REVIEW + CANCEL, "voltar" volta para o menu principal sem cancelar.
+            send("agendamentos", chat = chatBack)
+            send("1", chat = chatBack)
+            val reviewControl = send("2", chat = chatBack)
+            assertEquals(Step.REVIEW, reviewControl.session.step)
+            assertEquals(ConversationMode.CANCEL, reviewControl.session.mode)
+            assertEquals(appointmentId, reviewControl.session.targetAppointmentId)
+
+            val backFromReview = send("voltar", chat = chatBack)
+            assertEquals(Step.SERVICE, backFromReview.session.step)
+            assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chatBack))?.kind)
+            assertEquals("CONFIRMED", db.dao().appointment(appointmentId)?.status)
+
+            // Conclui o cancelamento e confirma que "voltar" em COMPLETE + CANCEL permanece em COMPLETE estilizado.
+            send("2", chat = chatBack)
+            send("1", chat = chatBack)
+            val reviewCancel = send("2", chat = chatBack)
+            assertEquals(Step.REVIEW, reviewCancel.session.step)
+            assertEquals(ConversationMode.CANCEL, reviewCancel.session.mode)
+            val cancelled = send("1", chat = chatBack)
+            assertEquals(Step.COMPLETE, cancelled.session.step)
+            assertEquals(ConversationMode.CANCEL, cancelled.session.mode)
+            assertEquals(appointmentId, cancelled.session.targetAppointmentId)
+            assertEquals("CANCELLED", db.dao().appointment(appointmentId)?.status)
+
+            val afterVoltar = send("voltar", chat = chatBack)
+            assertEquals(Step.COMPLETE, afterVoltar.session.step)
+            assertEquals(ConversationMode.CANCEL, afterVoltar.session.mode)
+            assertEquals(appointmentId, afterVoltar.session.targetAppointmentId)
+            assertFalse(afterVoltar.unrecognizedInput)
+            assertNull(db.menus().get(chatBack))
+            val voltarReply = requireNotNull(afterVoltar.reply)
+            assertTrue("[$style] Resposta deve conter '0️⃣ Menu principal':\n$voltarReply", voltarReply.contains("0️⃣ Menu principal"))
+            assertFalse("[$style] Não pode devolver frase crua 'Digite menu':\n$voltarReply", voltarReply.contains("Digite menu"))
+
+            assertTrue(
+                BookingStore(db).reserve(
+                    AppointmentEntity("thanks-$style", "client", "barber", "cut", now + 120 * minute, now + 150 * minute, "CONFIRMED"),
+                ),
+            )
+            val doneThanks = listOf("agendamentos", "1", "2", "1").map { send(it, chat = chatThanks) }.last()
+            assertEquals(Step.COMPLETE, doneThanks.session.step)
+            assertEquals(ConversationMode.CANCEL, doneThanks.session.mode)
+            val afterThanks = send("obrigado", chat = chatThanks)
+            assertEquals("[$style] 'voltar' após cancelar em COMPLETE deve produzir a mesma resposta estilizada", afterThanks.reply, voltarReply)
+
+            val backToMain = send("0", chat = chatBack)
+            assertEquals(Step.SERVICE, backToMain.session.step)
+            assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chatBack))?.kind)
+        }
+    }
+
     @Test
     fun `t7 - service and professional names with asterisks do not break bold in action review and cancelled summary`() = runBlocking {
         db.dao().saveService(ServiceEntity("vip", "Corte *VIP*", 30, 5000))
