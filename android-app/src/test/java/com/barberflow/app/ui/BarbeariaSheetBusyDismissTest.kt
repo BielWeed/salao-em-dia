@@ -542,8 +542,14 @@ class BarbeariaSheetBusyDismissTest {
         repeat(4) { advance(20) }
         assertTrue("esperava a folha já descendo antes do toque em Salvar", activity.topOf("Salvar serviço") > topBeforeDismiss)
         activity.tap("Salvar serviço")
-        advance(20)
+        Snapshot.sendApplyNotifications()
+        var waitBusyFrame = 0
+        while (!activity.isDisabled("Salvar serviço") && waitBusyFrame++ < 5) {
+            advance(20)
+        }
         assertTrue("salvar precisa marcar busy = true durante a descida", busy)
+        assertTrue("folha precisa recompor com busy = true durante a descida", activity.isDisabled("Salvar serviço"))
+        assertTrue("folha ainda precisa estar aberta antes de liberar a gravação", sheetDialog.isShowing)
 
         // Libera a gravação para falhar sem avançar o relógio da animação: busy volta a false antes de hide() terminar.
         releaseSave.complete(Unit)

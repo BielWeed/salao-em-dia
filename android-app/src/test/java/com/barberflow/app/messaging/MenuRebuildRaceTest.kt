@@ -623,7 +623,8 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
 
         // Com reply:blb2 ainda PENDING, rajada "2" e "3" não abrem agendamentos nem chamam atendente.
         val evTwo = event("blb3", "2", t + 300L)
-        val evThree = event("blb4", "3", t + 600L)
+        t += 600L
+        val evThree = event("blb4", "3", t)
         snapshotValid = true
         assertNull(
             proc(
