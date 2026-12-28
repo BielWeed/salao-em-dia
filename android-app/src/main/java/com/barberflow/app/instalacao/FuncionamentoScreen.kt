@@ -671,6 +671,15 @@ fun friendlyRobotDiagnostic(raw: String): String = when (raw.trim()) {
         "O robô tentou responder e não conseguiu. Confira a conversa no WhatsApp."
     "Automação pausada após três falhas. Confira notificações e conversas." ->
         "O robô parou depois de três tentativas sem sucesso. Confira as notificações e as conversas."
+    "Pausado: fila operacional indisponível.",
+    "Pausado: fila de eventos indisponível ou cheia." ->
+        "O robô parou por uma falha interna ao ler as mensagens. Confira as conversas no WhatsApp e ligue o robô de novo."
+    "Fila operacional momentaneamente cheia; novas mensagens serão reavaliadas." ->
+        "Muitas mensagens ao mesmo tempo; o robô vai avaliar as novas em instantes."
+    "Notificações do Android indisponíveis no momento." ->
+        "O Android não entregou as notificações agora. Confira se o acesso às notificações continua ligado."
+    "Notificação inválida; conteúdo ignorado." ->
+        "Chegou uma notificação fora do padrão do WhatsApp e o robô ignorou por segurança."
     "Nenhum evento", "" ->
         "Nenhum aviso até agora."
     else -> raw

@@ -124,7 +124,7 @@ class SheetsA11y0590Test : ClientesHarness() {
                     candidatos = clientes,
                     escolhido = "c1",
                     ocupado = false,
-                    erro = "Não foi possível trocar o cliente.",
+                    erro = "Não foi possível trocar o cliente. Tente de novo.",
                     onEscolher = {},
                     onVoltar = {},
                     onConfirmar = {},
@@ -144,7 +144,7 @@ class SheetsA11y0590Test : ClientesHarness() {
             listaBounds.height >= 44f * density,
         )
         nodeWithText("Adriano Costa")
-        val erroBounds = nodeWithText("Não foi possível trocar o cliente.").boundsInRoot
+        val erroBounds = nodeWithText("Não foi possível trocar o cliente. Tente de novo.").boundsInRoot
         assertTrue(
             "erro precisa estar visível dentro da folha sem rolar (erro=$erroBounds, caixa=$caixa)",
             erroBounds.height > 0f && erroBounds.bottom <= caixa.bottom + 0.5f,
@@ -197,7 +197,7 @@ class SheetsA11y0590Test : ClientesHarness() {
                     candidatos = clientes,
                     escolhido = "c1",
                     ocupado = false,
-                    erro = "Não foi possível trocar o cliente.",
+                    erro = "Não foi possível trocar o cliente. Tente de novo.",
                     onEscolher = {},
                     onVoltar = {},
                     onConfirmar = {},
@@ -219,7 +219,7 @@ class SheetsA11y0590Test : ClientesHarness() {
         nodeWithText("Adriano Costa")
 
         rolarFolhaAteOFim()
-        val erroBounds = nodeWithText("Não foi possível trocar o cliente.").boundsInRoot
+        val erroBounds = nodeWithText("Não foi possível trocar o cliente. Tente de novo.").boundsInRoot
         assertTrue(
             "erro precisa estar visível após rolar (erro=$erroBounds, caixa=$caixa)",
             erroBounds.height > 0f && erroBounds.top >= caixa.top - 0.5f && erroBounds.bottom <= caixa.bottom + 0.5f,

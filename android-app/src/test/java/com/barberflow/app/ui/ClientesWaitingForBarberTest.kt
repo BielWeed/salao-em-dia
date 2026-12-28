@@ -197,7 +197,7 @@ class ClientesWaitingForBarberTest {
         val activity = launch(data(listOf(binding(chatMaria, maria), binding(chatJose, jose)), sessions))
         val on = texts(activity)
         assertTrue("título com a contagem: $on", "Esperando atendimento (2)" in on)
-        assertTrue("Pediram para falar com uma pessoa. O robô não responde eles até você devolver." in on)
+        assertTrue("Pediram para falar com uma pessoa. O robô não responde a essas pessoas até você devolver." in on)
         assertTrue("Pediu há 12 min" in on)
         assertTrue("Pediu há 3 h" in on)
         assertEquals(2, activity.returnButtons().size)
@@ -307,7 +307,7 @@ class ClientesWaitingForBarberTest {
         )
         assertFalse(
             "não pode mostrar ajuda de sem resposta: $on",
-            "Pediram para falar com uma pessoa. O robô não responde eles até você devolver." in on,
+            "Pediram para falar com uma pessoa. O robô não responde a essas pessoas até você devolver." in on,
         )
         assertTrue("linha mostra Você respondeu com hora: $on", "Você respondeu · volta às 10:10" in on)
         assertTrue("não mostra Pediu há X para quem já teve resposta: $on", on.none { it.startsWith("Pediu há") || it == "Pediu agora" })
@@ -333,7 +333,7 @@ class ClientesWaitingForBarberTest {
             "ajuda mista: $on",
             "Pediram para falar com uma pessoa. O robô só volta sozinho para quem você já respondeu." in on,
         )
-        assertFalse("Pediram para falar com uma pessoa. O robô não responde eles até você devolver." in on)
+        assertFalse("Pediram para falar com uma pessoa. O robô não responde a essas pessoas até você devolver." in on)
         assertFalse("Você já respondeu. O robô volta sozinho 1 hora depois da sua última mensagem." in on)
         assertTrue("sem resposta continua mostrando Pediu há X: $on", "Pediu há 12 min" in on)
         assertTrue("respondido mostra Você respondeu · volta às 10:10: $on", "Você respondeu · volta às 10:10" in on)

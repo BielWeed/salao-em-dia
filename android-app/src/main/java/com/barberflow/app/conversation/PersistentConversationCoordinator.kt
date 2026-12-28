@@ -1053,7 +1053,7 @@ class PersistentConversationCoordinator(
                         withEmojis,
                     )
                 }
-                val zone = businessZone() ?: return Transition(current, "Configure um fuso horário válido no estabelecimento.")
+                val zone = businessZone() ?: return Transition(current, "Não consegui consultar os horários agora. ${MenuCopy.helpHint(menusOnly)}${menusFooter(menusOnly)}")
                 val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
                 if (dateSnapshot != null && menuUndelivered) {
                     return dateMenu(conversationId, now, current, menusOnly = menusOnly)
@@ -1654,7 +1654,7 @@ class PersistentConversationCoordinator(
             (target.status == "CONFIRMED" && target.startsAtEpochMs < now)) {
             db.menus().delete(conversationId)
             return Transition(Session(step = Step.START),
-                if (menusOnly) "Agendamento não encontrado ou indisponível.${menusFooter(true)}" else "Agendamento não encontrado ou indisponível. Digite agendamentos para consultar.")
+                if (menusOnly) "Agendamento não encontrado ou indisponível.${menusFooter(true)}" else "Agendamento não encontrado ou indisponível. Digite *agendamentos* para consultar.")
         }
         if (session.mode == ConversationMode.CANCEL) {
             if (BookingStore(db).cancel(target.id)) {
@@ -2361,7 +2361,7 @@ class PersistentConversationCoordinator(
         emptyPrefix: String? = prefix,
         preserveIdenticalMenu: Boolean = false,
     ): Transition {
-        val zone = businessZone() ?: return Transition(session, "Configure um fuso horário válido no estabelecimento.", menuRendered = true)
+        val zone = businessZone() ?: return Transition(session, "Não consegui consultar os horários agora. ${MenuCopy.helpHint(menusOnly)}${menusFooter(menusOnly)}", menuRendered = true)
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         // Only offer days that still have a free slot: "Hoje" after the last slot of the day (or a fully
         // booked day) would lead the client straight to "no times available".
@@ -2482,7 +2482,7 @@ class PersistentConversationCoordinator(
         fallbackPrefix: String? = prefix,
         preserveIdenticalMenu: Boolean = false,
     ): Transition {
-        val zone = businessZone() ?: return Transition(session, "Configure um fuso horário válido no estabelecimento.", menuRendered = true)
+        val zone = businessZone() ?: return Transition(session, "Não consegui consultar os horários agora. ${MenuCopy.helpHint(menusOnly)}${menusFooter(menusOnly)}", menuRendered = true)
         val date = session.date?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         val service = session.service?.let { db.dao().service(it) }
         val durationMs = sessionDurationMs(session)
@@ -2752,7 +2752,7 @@ class PersistentConversationCoordinator(
     ): Transition {
         if (businessZone() == null) {
             db.menus().delete(id)
-            return Transition(Session(), "O estabelecimento precisa conferir seu fuso horário. ${MenuCopy.helpHint(menusOnly)}${menusFooter(menusOnly)}")
+            return Transition(Session(), "Não consegui consultar os horários agora. ${MenuCopy.helpHint(menusOnly)}${menusFooter(menusOnly)}")
         }
         val bookings = db.dao().upcoming(clientId, now)
         val menu = buildAppointmentsSnapshot(
@@ -2794,7 +2794,7 @@ class PersistentConversationCoordinator(
         return Transition(
             Session(step = Step.START),
             (if (menusOnly) "Esse agendamento mudou ou não está disponível. Para ver a lista atualizada, escolha *2* no menu principal."
-            else "Esse agendamento mudou ou não está disponível. Digite agendamentos para consultar a lista atualizada.") + menusFooter(menusOnly),
+            else "Esse agendamento mudou ou não está disponível. Digite *agendamentos* para consultar a lista atualizada.") + menusFooter(menusOnly),
         )
     }
     private fun serviceChoice(value: ServiceEntity) = MenuChoice(

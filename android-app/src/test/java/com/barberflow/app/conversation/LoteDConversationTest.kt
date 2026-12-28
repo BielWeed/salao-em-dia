@@ -74,6 +74,7 @@ class LoteDConversationTest {
             val result = send(chat, "agendamentos")
             assertEquals(Step.SERVICE, result.session.step)
             assertTrue("fuso vazio/espaço deve cair em America/Sao_Paulo: ${result.reply}", result.reply!!.contains("16/09/2026"))
+            assertFalse(result.reply!!.contains("Não consegui consultar os horários agora."))
             assertFalse(result.reply!!.contains("fuso horário"))
 
             val formatted = ConversationReplyFormatter(db).format(
@@ -86,7 +87,8 @@ class LoteDConversationTest {
 
         dao.saveSettings(BotSettingsEntity(paused = false, timezone = "Marte/Olimpo"))
         val invalid = send("chat-tz-invalid", "agendamentos")
-        assertTrue(invalid.reply!!.contains("fuso horário"))
+        assertTrue(invalid.reply!!.contains("Não consegui consultar os horários agora."))
+        assertFalse(invalid.reply!!.contains("fuso horário"))
     }
 
     @Test fun `undelivered menu resends current menu without unrecognizedInput for non-global text in all 6 menus`() = runBlocking {

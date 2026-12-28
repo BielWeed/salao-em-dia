@@ -218,15 +218,15 @@ internal object ClientesTextos {
 
     // ---- O que as ações dizem no topo da tela (os mesmos textos do painel antigo)
     const val DEVOLVIDA = "Conversa devolvida ao robô."
-    const val DEVOLVER_FALHOU = "Não foi possível devolver ao robô."
+    const val DEVOLVER_FALHOU = "Não foi possível devolver ao robô. Tente de novo."
     const val DESBLOQUEADA = "Conversa desbloqueada."
     const val DESBLOQUEADA_COM_MARCADOR =
         "Conversa desbloqueada. Ainda há um bloqueio com este nome em Bloqueados. Se for outro número desta pessoa, desbloqueie lá também."
-    const val CONVERSA_NAO_ENCONTRADA = "Conversa não encontrada."
+    const val CONVERSA_NAO_ENCONTRADA = "Conversa não encontrada. Feche e confira a lista."
     const val CLIENTE_ATUALIZADO = "Cliente da conversa atualizado."
-    const val TROCAR_FALHOU = "Não foi possível trocar o cliente."
+    const val TROCAR_FALHOU = "Não foi possível trocar o cliente. Tente de novo."
     const val CONVERSA_SEPARADA = "Conversa separada do cliente."
-    const val SEPARAR_FALHOU = "Não foi possível separar do cliente."
+    const val SEPARAR_FALHOU = "Não foi possível separar do cliente. Tente de novo."
     const val CLIENTE_SALVO = "Cliente salvo."
     const val CLIENTE_REMOVIDO = "Cliente removido."
 
@@ -273,7 +273,7 @@ internal object ClientesTextos {
     const val SEM_RESULTADO_TITULO = "Nenhum cliente encontrado"
     const val SEM_RESULTADO_TEXTO = "Tente buscar por outro nome ou número de telefone."
     fun esperandoTitulo(quantos: Int): String = "Esperando atendimento ($quantos)"
-    const val ESPERANDO_AJUDA = "Pediram para falar com uma pessoa. O robô não responde eles até você devolver."
+    const val ESPERANDO_AJUDA = "Pediram para falar com uma pessoa. O robô não responde a essas pessoas até você devolver."
     const val ESPERANDO_AJUDA_RESPONDIDOS = "Você já respondeu. O robô volta sozinho 1 hora depois da sua última mensagem."
     const val ESPERANDO_AJUDA_MISTO = "Pediram para falar com uma pessoa. O robô só volta sozinho para quem você já respondeu."
     fun esperandoRespondido(hora: String): String = "Você respondeu · volta às $hora"

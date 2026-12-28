@@ -1212,7 +1212,7 @@ internal fun RemarcarSheet(
                                 } catch (_: CancellationException) {
                                     // Tela descartada pelo giro: ainda entrega o aviso ao host e solta savingCancel.
                                 }
-                                throw FeedbackNotice("Agendamento não encontrado.")
+                                throw FeedbackNotice("Agendamento não encontrado. Confira a agenda.")
                             }
                         }
                     },
