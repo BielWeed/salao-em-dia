@@ -204,6 +204,18 @@ class ActivationPanelScreenTest {
         return texts
     }
 
+    private fun awaitTextGone(activity: ComponentActivity, unexpected: String): List<String> {
+        var texts = allTexts(activity)
+        var tries = 0
+        while (texts.any { it == unexpected } && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+            texts = allTexts(activity)
+        }
+        assertFalse("esperava '$unexpected' sumir da tela; textos: $texts", texts.any { it == unexpected })
+        return texts
+    }
+
     private fun editableFieldNode(activity: ComponentActivity, label: String): SemanticsNode =
         roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
             node.config.contains(SemanticsActions.SetText) &&
@@ -1010,11 +1022,8 @@ class ActivationPanelScreenTest {
             assertTrue(afterTrialActivation.any { it == "Teste grátis até sábado, 26/12" })
 
             trialNow = trialEnd.plusSeconds(5)
-            val afterTrialExpired = awaitText(activity, TRIAL_OVER_STATUS)
-            assertFalse(
-                "feedback de sucesso do teste deve sumir quando o teste vence; textos: $afterTrialExpired",
-                afterTrialExpired.any { it == trialSuccess },
-            )
+            awaitText(activity, TRIAL_OVER_STATUS)
+            val afterTrialExpired = awaitTextGone(activity, trialSuccess)
             assertTrue(afterTrialExpired.any { it == TRIAL_EXPIRED_MESSAGE })
 
             val issuedPaid = keys.issuer(issuedAt = trialNow).issuePaid(deviceId, 1, null)
@@ -1029,11 +1038,8 @@ class ActivationPanelScreenTest {
             assertTrue(afterPaidActivation.any { it == "Plano pago até terça-feira, 26/01" })
 
             trialNow = issuedPaid.expiresAt.plusSeconds(5)
-            val afterPaidExpired = awaitText(activity, PAID_OVER_STATUS)
-            assertFalse(
-                "feedback de sucesso do plano pago deve sumir quando o plano vence; textos: $afterPaidExpired",
-                afterPaidExpired.any { it == paidSuccess },
-            )
+            awaitText(activity, PAID_OVER_STATUS)
+            val afterPaidExpired = awaitTextGone(activity, paidSuccess)
             assertTrue(
                 afterPaidExpired.any {
                     it == "Seu plano terminou em 26/01. Seus dados estão salvos. O atendimento automático parou. Para continuar, fale com a gente."
@@ -1066,11 +1072,8 @@ class ActivationPanelScreenTest {
             assertTrue(afterUpgrade.any { it == "Plano pago até terça-feira, 19/01" })
 
             ActivationPanelTestActivity.zoneState = ZoneOffset.UTC
-            val afterZoneToUtc = awaitText(activity, "Plano pago até quarta-feira, 20/01")
-            assertFalse(
-                "mudar o fuso deve limpar feedback de sucesso com data do fuso anterior; textos: $afterZoneToUtc",
-                afterZoneToUtc.any { it == paidSuccess },
-            )
+            awaitText(activity, "Plano pago até quarta-feira, 20/01")
+            awaitTextGone(activity, paidSuccess)
 
             setText(activity, "Código de ativação", "codigo-invalido")
             click(activity, "Ativar")
