@@ -1878,8 +1878,8 @@ class PersistentConversationCoordinator(
                     put("date", displayDate(session.date))
                     put("time", session.time.orEmpty())
                     formatServiceDuration(service.durationMinutes, session.time, confirmZone, confirmDate)?.let { put("duration", it) }
-                    if (preferences.paymentMode == "PIX" && preferences.pixKey.isNotBlank()) {
-                        put("pix", preferences.pixKey.trim())
+                    if (preferences.paymentMode == "PIX") {
+                        sanitizePixKeyForMessage(preferences.pixKey).takeIf(String::isNotEmpty)?.let { put("pix", it) }
                     }
                 }
                 val details = styledText(if (menusOnly) "confirmed_details_menus" else "confirmed_details", preferences, detailsValues)

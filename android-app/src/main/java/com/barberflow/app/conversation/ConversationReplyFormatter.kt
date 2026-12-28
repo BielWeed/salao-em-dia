@@ -61,6 +61,52 @@ private fun cleanInline(value: String): String =
 internal fun sanitizeInlineTemplateValue(raw: String, fallback: String = ""): String =
     cleanInline(raw).ifEmpty { cleanInline(fallback) }
 
+private fun isStrippedPixKeyChar(ch: Char): Boolean =
+    ch in '\u0000'..'\u001F' ||
+        ch in '\u007F'..'\u009F' ||
+        ch == '\u00AD' ||
+        ch == '\u034F' ||
+        ch == '\u061C' ||
+        ch == '\u180E' ||
+        ch in '\u200B'..'\u200F' ||
+        ch in '\u2028'..'\u2029' ||
+        ch in '\u202A'..'\u202E' ||
+        ch in '\u2060'..'\u2064' ||
+        ch in '\u2066'..'\u2069' ||
+        ch == '\u2800' ||
+        ch == '\uFEFF' ||
+        ch.category == CharCategory.FORMAT
+
+private fun isPixKeyEdgeWhitespace(ch: Char): Boolean =
+    ch.isWhitespace() || Character.isSpaceChar(ch)
+
+/**
+ * Remove controles C0/C1/DEL, quebras de linha/tab, marcas/isolates bidi e invisíveis (incluindo ZWJ)
+ * da chave Pix antes de inseri-la em mensagens ao cliente, preservando integralmente caracteres válidos
+ * de e-mail (`_`, `*`, `~`, `` ` ``, `+`, `.`, `-`, `@`), telefone, CPF, CNPJ e EVP.
+ */
+internal fun sanitizePixKeyForMessage(raw: String): String {
+    var firstBad = -1
+    for (i in 0 until raw.length) {
+        if (isStrippedPixKeyChar(raw[i])) {
+            firstBad = i
+            break
+        }
+    }
+    val cleaned = if (firstBad < 0) {
+        raw
+    } else {
+        buildString(raw.length - 1) {
+            append(raw, 0, firstBad)
+            for (i in firstBad + 1 until raw.length) {
+                val ch = raw[i]
+                if (!isStrippedPixKeyChar(ch)) append(ch)
+            }
+        }
+    }
+    return cleaned.trim(::isPixKeyEdgeWhitespace)
+}
+
 /** Neutraliza `*` em nomes dinâmicos antes de envolver em `*...*` no WhatsApp. */
 internal fun whatsappBold(raw: String, fallback: String = ""): String {
     val clean = sanitizeInlineTemplateValue(raw, fallback)

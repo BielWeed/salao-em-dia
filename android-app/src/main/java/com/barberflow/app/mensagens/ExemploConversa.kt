@@ -11,6 +11,7 @@ import com.barberflow.app.conversation.formatServicePrice
 import com.barberflow.app.conversation.joinBlocks
 import com.barberflow.app.conversation.paginateTimeSlots
 import com.barberflow.app.conversation.prependBusinessName
+import com.barberflow.app.conversation.sanitizePixKeyForMessage
 import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import java.time.LocalDate
 import java.time.ZoneId
@@ -189,7 +190,7 @@ fun exemploConversa(
         reviewSummary,
         rendered("review_cta_menus"),
     )
-    val confirmedDetailsValues = chavePix.trim().takeIf { it.isNotEmpty() }
+    val confirmedDetailsValues = sanitizePixKeyForMessage(chavePix).takeIf(String::isNotEmpty)
         ?.let { fullValues + ("pix" to it) }
         ?: fullValues
     val confirmedReply = joinBlocks(
