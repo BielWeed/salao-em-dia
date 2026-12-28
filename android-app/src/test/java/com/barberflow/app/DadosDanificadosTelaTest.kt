@@ -113,10 +113,13 @@ class DadosDanificadosTelaTest {
 
     private fun abrir() = AppDatabase.open(context).also { aberto = it }
 
-    private fun semear() = runBlocking {
+    private fun semear(): Unit = runBlocking {
         val db = Room.databaseBuilder(context, AppDatabase::class.java, "barber-flow.db").build()
-        db.dao().saveClient(ClientEntity("antigo", "Cliente Antigo", "(11) 90000-1001"))
-        db.close()
+        try {
+            db.dao().saveClient(ClientEntity("antigo", "Cliente Antigo", "(11) 90000-1001"))
+        } finally {
+            db.close()
+        }
     }
 
     private fun estragarCabecalho() {
@@ -215,12 +218,15 @@ class DadosDanificadosTelaTest {
 
     private fun copiaBoa(): ByteArray = runBlocking {
         val origem = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
-        origem.dao().saveSettings(BotSettingsEntity())
-        origem.dao().saveClient(ClientEntity("da-copia", "Cliente Da Copia", "(11) 90000-2002"))
-        val saida = ByteArrayOutputStream()
-        LocalDataTransfer(origem).exportToStream(saida, context)
-        origem.close()
-        saida.toByteArray()
+        try {
+            origem.dao().saveSettings(BotSettingsEntity())
+            origem.dao().saveClient(ClientEntity("da-copia", "Cliente Da Copia", "(11) 90000-2002"))
+            val saida = ByteArrayOutputStream()
+            LocalDataTransfer(origem).exportToStream(saida, context)
+            saida.toByteArray()
+        } finally {
+            origem.close()
+        }
     }
 
     private fun clientes(db: AppDatabase) = runBlocking { db.dao().clients().first().map { it.name } }
@@ -228,7 +234,7 @@ class DadosDanificadosTelaTest {
     private fun arquivosGuardados() =
         principal.parentFile!!.listFiles { f -> f.name.startsWith("barber-flow.db.danificado-") }!!.map { it.name }
 
-    @Test fun `dano na abertura mostra a tela propria no lugar do app`() {
+    @Test(timeout = 30_000) fun `dano na abertura mostra a tela propria no lugar do app`() {
         val tela = appInteiroComDano()
 
         tela.mostra("O arquivo danificado foi guardado")
@@ -237,7 +243,7 @@ class DadosDanificadosTelaTest {
         assertFalse(textos().toString(), textos().any { it == "Hoje" })
     }
 
-    @Test fun `dano com o app aberto troca para a tela`() {
+    @Test(timeout = 30_000) fun `dano com o app aberto troca para a tela`() {
         val db = abrir()
         val tela = montar { OperationalApp(db) }
         tela.mostra("Hoje")
@@ -247,7 +253,7 @@ class DadosDanificadosTelaTest {
         tela.mostra(TITULO)
     }
 
-    @Test fun `comecar do zero pede confirmacao, zera, tira a marca e guarda o arquivo`() {
+    @Test(timeout = 30_000) fun `comecar do zero pede confirmacao, zera, tira a marca e guarda o arquivo`() {
         val tela = appInteiroComDano()
         val db = aberto!!
         runBlocking { db.dao().saveClient(ClientEntity("sobra", "Sobra Inventada", "(11) 90000-3003")) }
@@ -265,7 +271,7 @@ class DadosDanificadosTelaTest {
         assertEquals(guardados, arquivosGuardados())
     }
 
-    @Test fun `restaurar uma copia traz os dados e tira a marca`() {
+    @Test(timeout = 30_000) fun `restaurar uma copia traz os dados e tira a marca`() {
         val bytes = copiaBoa()
         val tela = appInteiroComDano()
 
@@ -278,7 +284,7 @@ class DadosDanificadosTelaTest {
         assertEquals(1, arquivosGuardados().size)
     }
 
-    @Test fun `copia que nao presta mantem a marca sem prometer dados preservados`() {
+    @Test(timeout = 30_000) fun `copia que nao presta mantem a marca sem prometer dados preservados`() {
         val tela = appInteiroComDano()
 
         tela.escolherArquivo("isto nao e uma copia".toByteArray())
@@ -288,7 +294,7 @@ class DadosDanificadosTelaTest {
         assertFalse(textos().toString(), textos().any { it.contains("preservados") })
     }
 
-    @Test fun `copia cortada pela metade usa aviso simples, sem termo tecnico`() {
+    @Test(timeout = 30_000) fun `copia cortada pela metade usa aviso simples, sem termo tecnico`() {
         val bytes = copiaBoa()
         val tela = appInteiroComDano()
 
@@ -319,7 +325,7 @@ class DadosDanificadosTelaTest {
             no.arvore().any { f -> f.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == rotulo } }
     }
 
-    @Test fun `girar durante a restauracao nao libera comecar do zero`() {
+    @Test(timeout = 30_000) fun `girar durante a restauracao nao libera comecar do zero`() {
         semear()
         estragarCabecalho()
         val db = abrir()
@@ -334,7 +340,7 @@ class DadosDanificadosTelaTest {
         esperar({ "a marca não saiu" }) { !marca.contains("arquivo") }
     }
 
-    @Test fun `copia ruim avisa mesmo se o celular girou no meio`() {
+    @Test(timeout = 30_000) fun `copia ruim avisa mesmo se o celular girou no meio`() {
         semear()
         estragarCabecalho()
         val db = abrir()
@@ -349,7 +355,7 @@ class DadosDanificadosTelaTest {
         assertFalse("dá para tentar de novo", desligado("Restaurar uma cópia"))
     }
 
-    @Test fun `novo dano no meio da restauracao mantem a marca`() {
+    @Test(timeout = 30_000) fun `novo dano no meio da restauracao mantem a marca`() {
         semear()
         estragarCabecalho()
         val db = abrir()
@@ -366,7 +372,7 @@ class DadosDanificadosTelaTest {
         tela.mostra(TITULO)
     }
 
-    @Test fun `novo dano no meio do comecar do zero mantem a marca`() {
+    @Test(timeout = 30_000) fun `novo dano no meio do comecar do zero mantem a marca`() {
         semear()
         estragarCabecalho()
         val db = abrir()
@@ -384,7 +390,7 @@ class DadosDanificadosTelaTest {
         tela.mostra(TITULO)
     }
 
-    @Test fun `comecar do zero com limpeza de preferencia pendente libera a tela e tira a marca`() {
+    @Test(timeout = 30_000) fun `comecar do zero com limpeza de preferencia pendente libera a tela e tira a marca`() {
         semear()
         estragarCabecalho()
         val db = abrir()
@@ -400,7 +406,7 @@ class DadosDanificadosTelaTest {
         assertFalse(textos().toString(), textos().any { it.contains("Não deu para começar do zero") })
     }
 
-    @Test fun `falha antes de apagar mantem a marca e avisa no comecar do zero`() {
+    @Test(timeout = 30_000) fun `falha antes de apagar mantem a marca e avisa no comecar do zero`() {
         semear()
         estragarCabecalho()
         val db = abrir()
@@ -414,7 +420,7 @@ class DadosDanificadosTelaTest {
         assertTrue(marca.contains("arquivo"))
     }
 
-    @Test fun `dano com o app aberto reabre o app ao sair, com a marca ja fora do disco`() {
+    @Test(timeout = 30_000) fun `dano com o app aberto reabre o app ao sair, com a marca ja fora do disco`() {
         val db = abrir()
         clientes(db)
         val tela = montar { OperationalApp(db) }
@@ -430,7 +436,7 @@ class DadosDanificadosTelaTest {
         assertEquals("reabre uma vez, já sem a marca", listOf(false), reaberturas)
     }
 
-    @Test fun `dano achado ao abrir o app nao precisa reabrir e a lista acompanha o que se grava`() {
+    @Test(timeout = 30_000) fun `dano achado ao abrir o app nao precisa reabrir e a lista acompanha o que se grava`() {
         val tela = appInteiroComDano()
         tela.tocar("Começar do zero")
         tela.tocar("Sim, começar do zero")
@@ -448,7 +454,7 @@ class DadosDanificadosTelaTest {
         coleta.cancel()
     }
 
-    @Test fun `comecar do zero adota fuso do celular, preserva ao cadastrar cliente sem reabrir e nao muda fuso escolhido depois`() {
+    @Test(timeout = 30_000) fun `comecar do zero adota fuso do celular, preserva ao cadastrar cliente sem reabrir e nao muda fuso escolhido depois`() {
         val fusoAnterior = TimeZone.getDefault()
         try {
             TimeZone.setDefault(TimeZone.getTimeZone("America/Manaus"))
@@ -471,7 +477,7 @@ class DadosDanificadosTelaTest {
         }
     }
 
-    @Test fun `falha ao adotar fuso no comecar do zero nao impede sair da tela nem esconde sucesso`() {
+    @Test(timeout = 30_000) fun `falha ao adotar fuso no comecar do zero nao impede sair da tela nem esconde sucesso`() {
         val fusoAnterior = TimeZone.getDefault()
         var dbRef: AppDatabase? = null
         try {
@@ -496,7 +502,7 @@ class DadosDanificadosTelaTest {
         }
     }
 
-    @Test fun `restaurar uma copia na tela de dano preserva o fuso da copia`() {
+    @Test(timeout = 30_000) fun `restaurar uma copia na tela de dano preserva o fuso da copia`() {
         val fusoAnterior = TimeZone.getDefault()
         try {
             TimeZone.setDefault(TimeZone.getTimeZone("America/Manaus"))
@@ -512,7 +518,7 @@ class DadosDanificadosTelaTest {
         }
     }
 
-    @Test fun `comecar do zero com limpeza pendente exibe aviso no OperationalApp ao sair da tela`() {
+    @Test(timeout = 30_000) fun `comecar do zero com limpeza pendente exibe aviso no OperationalApp ao sair da tela`() {
         semear()
         estragarCabecalho()
         val db = abrir()
@@ -537,7 +543,7 @@ class DadosDanificadosTelaTest {
         assertTrue(marca.all.isEmpty())
     }
 
-    @Test fun `restaurar com limpeza pendente persiste aviso duravel e exibe em OperationalApp apos reabertura`() {
+    @Test(timeout = 30_000) fun `restaurar com limpeza pendente persiste aviso duravel e exibe em OperationalApp apos reabertura`() {
         semear()
         estragarCabecalho()
         val db = abrir()
@@ -563,7 +569,7 @@ class DadosDanificadosTelaTest {
         esperar({ "o aviso durável não foi limpo após exibir" }) { !avisoPrefs.contains("aviso") }
     }
 
-    @Test fun `falha ao tirar a marca mantem a tela de dano e exibe erro claro`() {
+    @Test(timeout = 30_000) fun `falha ao tirar a marca mantem a tela de dano e exibe erro claro`() {
         semear()
         estragarCabecalho()
         val db = abrir()
@@ -583,7 +589,7 @@ class DadosDanificadosTelaTest {
         }
     }
 
-    @Test fun `falha anterior de mover permite restaurar quando o disco volta ao normal`() {
+    @Test(timeout = 30_000) fun `falha anterior de mover permite restaurar quando o disco volta ao normal`() {
         val bytes = copiaBoa()
         semear()
         estragarCabecalho()
@@ -610,7 +616,7 @@ class DadosDanificadosTelaTest {
         )
     }
 
-    @Test fun `duplo toque em restaurar copia abre apenas um seletor e libera ao cancelar ou retomar`() {
+    @Test(timeout = 30_000) fun `duplo toque em restaurar copia abre apenas um seletor e libera ao cancelar ou retomar`() {
         semear()
         estragarCabecalho()
         val db = abrir()

@@ -129,11 +129,14 @@ class BancoDanificadoSigkill0595Test {
 
     private fun abrir() = AppDatabase.open(context).also { aberto = it }
 
-    private fun semear() = runBlocking {
+    private fun semear(): Unit = runBlocking {
         val db = Room.databaseBuilder(context, AppDatabase::class.java, "barber-flow.db").build()
-        db.dao().saveClient(ClientEntity("antigo", "Cliente Antigo", "(11) 90000-1001"))
-        db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
-        db.close()
+        try {
+            db.dao().saveClient(ClientEntity("antigo", "Cliente Antigo", "(11) 90000-1001"))
+            db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+        } finally {
+            db.close()
+        }
     }
 
     private fun estragarCabecalho(): ByteArray {
@@ -293,15 +296,18 @@ class BancoDanificadoSigkill0595Test {
 
     private fun copiaBoa(): ByteArray = runBlocking {
         val origem = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
-        origem.dao().saveSettings(BotSettingsEntity())
-        origem.dao().saveClient(ClientEntity("da-copia", "Cliente Da Copia", "(11) 90000-2002"))
-        val saida = ByteArrayOutputStream()
-        LocalDataTransfer(origem).exportToStream(saida, context)
-        origem.close()
-        saida.toByteArray()
+        try {
+            origem.dao().saveSettings(BotSettingsEntity())
+            origem.dao().saveClient(ClientEntity("da-copia", "Cliente Da Copia", "(11) 90000-2002"))
+            val saida = ByteArrayOutputStream()
+            LocalDataTransfer(origem).exportToStream(saida, context)
+            saida.toByteArray()
+        } finally {
+            origem.close()
+        }
     }
 
-    @Test fun `guardar grava mover_falhou antes de copyTo e limpa apos remover original`() {
+    @Test(timeout = 30_000) fun `guardar grava mover_falhou antes de copyTo e limpa apos remover original`() {
         semear()
         val commits = mutableListOf<CommitSnapshot>()
         val spy = spyMarcaContext(commits = commits)
@@ -325,7 +331,7 @@ class BancoDanificadoSigkill0595Test {
         assertFalse(marca.getBoolean("mover_falhou", false))
     }
 
-    @Test fun `guardar aborta antes de copyTo quando gravar mover_falhou falha`() {
+    @Test(timeout = 30_000) fun `guardar aborta antes de copyTo quando gravar mover_falhou falha`() {
         semear()
         val disco = BrokenDisk(marca)
         var quebrou = false
@@ -352,7 +358,7 @@ class BancoDanificadoSigkill0595Test {
         assertArrayEquals(esperado, principal.readBytes())
     }
 
-    @Test fun `prepararRecuperacao grava mover_falhou antes de copyTo e move principal corrompido sem tocar em banco saudavel`() {
+    @Test(timeout = 30_000) fun `prepararRecuperacao grava mover_falhou antes de copyTo e move principal corrompido sem tocar em banco saudavel`() {
         semear()
         val estragado = estragarCabecalho()
         val horaOriginal = 1_000L
@@ -395,7 +401,7 @@ class BancoDanificadoSigkill0595Test {
         assertEquals("wal-orfao", walGuardado.readText())
     }
 
-    @Test fun `mover_falhou true com principal ja apagado limpa flag sem apagar novo banco`() {
+    @Test(timeout = 30_000) fun `mover_falhou true com principal ja apagado limpa flag sem apagar novo banco`() {
         val db = abrir()
         val hora = 2_000L
         val arquivo = "barber-flow.db.danificado-$hora"
@@ -420,7 +426,7 @@ class BancoDanificadoSigkill0595Test {
         assertEquals(listOf("Novo Banco"), clientes(db))
     }
 
-    @Test fun `SIGKILL pos-commit de restaurar antes de tirar destrava app no boot e preserva dados`() {
+    @Test(timeout = 30_000) fun `SIGKILL pos-commit de restaurar antes de tirar destrava app no boot e preserva dados`() {
         val db = abrir()
         val vista = DanoNoBanco(3_000L, "barber-flow.db.danificado-3000")
         val chave = BancoDanificado.chaveSentinelaRecuperacao(vista)
@@ -444,7 +450,7 @@ class BancoDanificadoSigkill0595Test {
         assertTrue(RobotWatchState(context).activeOwnSpeechCutoff() > 0L)
     }
 
-    @Test fun `reconciliar restaurar aplica codigos false e null de permitirEncaixe`() {
+    @Test(timeout = 30_000) fun `reconciliar restaurar aplica codigos false e null de permitirEncaixe`() {
         val db = abrir()
         val vistaFalse = DanoNoBanco(3_100L, "barber-flow.db.danificado-3100")
         val chaveFalse = BancoDanificado.chaveSentinelaRecuperacao(vistaFalse)
@@ -472,7 +478,7 @@ class BancoDanificadoSigkill0595Test {
         assertNull(runBlocking { db.dao().inboundEventAt(chaveNull) })
     }
 
-    @Test fun `SIGKILL pos-commit de comecarDoZero preserva AvisoLimpezaPosDano com pos_trabalho_concluido true`() {
+    @Test(timeout = 30_000) fun `SIGKILL pos-commit de comecarDoZero preserva AvisoLimpezaPosDano com pos_trabalho_concluido true`() {
         val db = abrir()
         val vista = DanoNoBanco(4_000L, "barber-flow.db.danificado-4000")
         val chave = BancoDanificado.chaveSentinelaRecuperacao(vista)
@@ -490,7 +496,7 @@ class BancoDanificadoSigkill0595Test {
         esperar({ "sentinela deve ser apagada apos tirar()" }) { runBlocking { db.dao().inboundEventAt(chave) } == null }
     }
 
-    @Test fun `SIGKILL pos-commit de comecarDoZero preserva AvisoLimpezaPosDano com pos_trabalho_concluido false e BrokenDisk`() {
+    @Test(timeout = 30_000) fun `SIGKILL pos-commit de comecarDoZero preserva AvisoLimpezaPosDano com pos_trabalho_concluido false e BrokenDisk`() {
         val db = abrir()
         val vista = DanoNoBanco(4_100L, "barber-flow.db.danificado-4100")
         val chave = BancoDanificado.chaveSentinelaRecuperacao(vista)
@@ -515,7 +521,7 @@ class BancoDanificadoSigkill0595Test {
         }
     }
 
-    @Test fun `SIGKILL antes do commit SQLite mantem tela de dano e libera botoes`() {
+    @Test(timeout = 30_000) fun `SIGKILL antes do commit SQLite mantem tela de dano e libera botoes`() {
         val db = abrir()
         runBlocking { db.dao().saveClient(ClientEntity("preservado", "Cliente Ainda La", "(11) 93333-4444")) }
         val vista = DanoNoBanco(5_000L, "barber-flow.db.danificado-5000")
@@ -534,7 +540,7 @@ class BancoDanificadoSigkill0595Test {
         assertEquals(listOf("Cliente Ainda La"), clientes(db))
     }
 
-    @Test fun `dano novo vista2 nao e limpo pela sentinela antiga vista1`() {
+    @Test(timeout = 30_000) fun `dano novo vista2 nao e limpo pela sentinela antiga vista1`() {
         val db = abrir()
         val vista1 = DanoNoBanco(6_000L, "barber-flow.db.danificado-6000")
         val vista2 = DanoNoBanco(6_100L, "barber-flow.db.danificado-6100")
@@ -559,7 +565,7 @@ class BancoDanificadoSigkill0595Test {
         assertEquals(0L, runBlocking { db.dao().inboundEventAt(chave1) })
     }
 
-    @Test fun `DadosDanificadosTela nao abre banco quando recuperacao_em_curso e false`() {
+    @Test(timeout = 30_000) fun `DadosDanificadosTela nao abre banco quando recuperacao_em_curso e false`() {
         val vista = DanoNoBanco(7_000L, "barber-flow.db.danificado-7000")
         gravarMarca(vista, recuperacaoEmCurso = false, posTrabalhoConcluido = false)
         val db = abrir()
@@ -573,7 +579,7 @@ class BancoDanificadoSigkill0595Test {
         assertFalse(desligado("Começar do zero"))
     }
 
-    @Test fun `pruneOldInboundEvents e ConversationBindings preservam prefixo dano_recuperado`() = runBlocking {
+    @Test(timeout = 30_000) fun `pruneOldInboundEvents e ConversationBindings preservam prefixo dano_recuperado`() = runBlocking {
         val db = abrir()
         val dao = db.dao()
         val dayMs = 86_400_000L
@@ -602,7 +608,7 @@ class BancoDanificadoSigkill0595Test {
         }
     }
 
-    @Test fun `falha ao tirar na reconciliacao mantem marca e sentinela e gravar rollback preserva flags`() {
+    @Test(timeout = 30_000) fun `falha ao tirar na reconciliacao mantem marca e sentinela e gravar rollback preserva flags`() {
         val db = abrir()
         val vista = DanoNoBanco(8_000L, "barber-flow.db.danificado-8000")
         val chave = BancoDanificado.chaveSentinelaRecuperacao(vista)
@@ -629,7 +635,7 @@ class BancoDanificadoSigkill0595Test {
         assertNull(runBlocking { db.dao().inboundEventAt(chave) })
     }
 
-    @Test fun `fluxo real de restaurarCopia e comecarDoZero nao deixa sentinela presa`() {
+    @Test(timeout = 30_000) fun `fluxo real de restaurarCopia e comecarDoZero nao deixa sentinela presa`() {
         val bytes = copiaBoa()
         semear()
         estragarCabecalho()
@@ -683,7 +689,7 @@ class BancoDanificadoSigkill0595Test {
         assertNull(runBlocking { db.dao().inboundEventAt(chaveErase) })
     }
 
-    @Test fun `rotacao durante restaurarCopia antes do commit preserva recuperacao_em_curso e grava sentinela`() {
+    @Test(timeout = 30_000) fun `rotacao durante restaurarCopia antes do commit preserva recuperacao_em_curso e grava sentinela`() {
         val bytes = copiaBoa()
         semear()
         estragarCabecalho()
@@ -755,7 +761,7 @@ class BancoDanificadoSigkill0595Test {
         }
     }
 
-    @Test fun `rotacao durante comecarDoZero com sentinela antiga nao dispara tirar nem reabrirApp prematuros`() {
+    @Test(timeout = 30_000) fun `rotacao durante comecarDoZero com sentinela antiga nao dispara tirar nem reabrirApp prematuros`() {
         semear()
         val db = abrir()
         val reabriu = AtomicInteger(0)

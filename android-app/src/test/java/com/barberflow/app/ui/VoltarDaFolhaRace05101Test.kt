@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.barberflow.app.LocalOperationalExecutionState
 import com.barberflow.app.OperationalExecutionState
 import java.time.Duration
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -49,6 +50,11 @@ import org.robolectric.shadows.ShadowDialog
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
 class VoltarDaFolhaRace05101Test : ClientesHarness() {
     override val desabilitarAnimacoes: Boolean = false
+
+    @After
+    fun resetChoreographer() {
+        ShadowChoreographer.setPaused(false)
+    }
 
     private fun umQuadroPorVez() {
         ShadowChoreographer.setPaused(true)
