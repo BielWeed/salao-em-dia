@@ -31,10 +31,47 @@ private val AREA_CODES = (
         listOf(71, 73, 74, 75, 77, 79) + (81..89) + (91..99)
     ).map { it.toString() }.toSet()
 
+private fun isInvisibleOrControlPixChar(ch: Char): Boolean =
+    ch == '\u00AD' ||
+        ch == '\u034F' ||
+        ch == '\u061C' ||
+        ch == '\u180E' ||
+        ch in '\u200B'..'\u200F' ||
+        ch in '\u202A'..'\u202E' ||
+        ch in '\u2060'..'\u2069' ||
+        ch == '\uFEFF' ||
+        ch in '\u0000'..'\u0008' ||
+        ch in '\u000E'..'\u001F' ||
+        ch in '\u007F'..'\u0084' ||
+        ch in '\u0086'..'\u009F'
+
+private fun isPixLineBreak(ch: Char): Boolean =
+    ch == '\n' || ch == '\r' || ch == '\u0085' || ch == '\u2028' || ch == '\u2029'
+
+private fun isPixSpace(ch: Char): Boolean =
+    ch == '\u00A0' || ch == '\u2007' || ch == '\u202F' || Character.isSpaceChar(ch)
+
+/**
+ * Remove marcas invisíveis/bidi e controles C0/DEL/C1 (preservando `_`, `*`, `~`, `` ` ``, `+`, `.`, `-`, `@`
+ * de e-mails Pix), normaliza espaços Unicode (`\u00A0`, `\u2007`, `\u202F`, etc.) para espaço comum e apara
+ * as pontas.
+ */
+private fun cleanPixKey(raw: String): String {
+    val out = StringBuilder(raw.length)
+    for (ch in raw) {
+        when {
+            isInvisibleOrControlPixChar(ch) -> Unit
+            isPixSpace(ch) -> out.append(' ')
+            else -> out.append(ch)
+        }
+    }
+    return out.toString().trim { it.isWhitespace() }
+}
+
 /** Devolve a chave pronta para salvar, ou `null` quando inválida ou com mais de uma leitura possível. */
 internal fun normalizePixKey(raw: String): String? {
-    if (raw.any { it == '\n' || it == '\r' }) return null
-    val trimmed = raw.trim()
+    if (raw.any(::isPixLineBreak)) return null
+    val trimmed = cleanPixKey(raw)
     if (trimmed.isEmpty() || trimmed.length > 77) return null
 
     if ('@' in trimmed) return if (EMAIL_REGEX.matches(trimmed)) trimmed.lowercase(Locale.ROOT) else null
@@ -86,7 +123,8 @@ private fun brazilianPhone(raw: String): String? {
 
 /** Telefone fixo: o Pix só aceita chave de CELULAR, então o cliente nunca conseguiria pagar para ele. Só serve para explicar a recusa. */
 internal fun isLandlinePixKey(raw: String): Boolean {
-    val (areaInParens, bareArea) = LANDLINE.matchEntire(raw.trim())?.destructured ?: return false
+    if (raw.any(::isPixLineBreak)) return false
+    val (areaInParens, bareArea) = LANDLINE.matchEntire(cleanPixKey(raw))?.destructured ?: return false
     return areaInParens + bareArea in AREA_CODES
 }
 
@@ -94,32 +132,42 @@ internal fun isLandlinePixKey(raw: String): Boolean {
  * Chave de telefone daqui salva por versão antiga que hoje seria recusada: fixo, 8 números sem o 9, DDD que não existe.
  * Só olha o +55: um CPF antigo salvo com pontos continua valendo.
  */
-internal fun isUnpayableSavedPhone(key: String): Boolean =
-    isLandlinePixKey(key) || (key.trim().startsWith("+55") && normalizePixKey(key) == null)
+internal fun isUnpayableSavedPhone(key: String): Boolean {
+    val cleaned = cleanPixKey(key)
+    return isLandlinePixKey(key) || (cleaned.startsWith("+55") && normalizePixKey(key) == null)
+}
 
 /**
  * "+34 99999-1234" salvo por versão antiga: quase sempre faltou o 55, e o dinheiro iria para um telefone da Espanha.
  * Pode ser mesmo de fora (Peru e Paraguai têm celular com a mesma cara), então só pede para conferir.
  */
-internal fun mayBeMissing55(key: String): Boolean =
-    key.trim().let { it.startsWith("+") && !it.startsWith("+55") && normalizePixKey(it) == null }
+internal fun mayBeMissing55(key: String): Boolean {
+    val cleaned = cleanPixKey(key)
+    return cleaned.startsWith("+") && !cleaned.startsWith("+55") && normalizePixKey(key) == null
+}
 
 /** Pode ser certo (dono de fora), mas quase sempre é erro de digitação: a tela precisa dizer isso ANTES de salvar. */
-internal fun isForeignPhoneKey(key: String): Boolean = key.startsWith("+") && !key.startsWith("+55")
+internal fun isForeignPhoneKey(key: String): Boolean {
+    val cleaned = cleanPixKey(key)
+    return cleaned.startsWith("+") && !cleaned.startsWith("+55")
+}
 
 private fun looksLikeCellphone(digits: String): Boolean =
     digits.length == 11 && digits[0] != '0' && digits[1] != '0' && digits[2] == '9'
 
 
 /** Como a chave salva vai ser lida pelo banco, para o dono conferir antes de valer. */
-internal fun describePixKey(key: String): String = when {
-    '@' in key -> "E-mail"
-    isForeignPhoneKey(key) -> "telefone de outro país"
-    key.startsWith("+") -> "Celular"
-    CPF_MASK.matches(key) || (key.length == 11 && key.all { it.isDigit() }) -> "CPF"
-    CNPJ_MASK.matches(key) || (key.length == 14 && key.all { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' }) -> "CNPJ"
-    UUID_REGEX.matches(key) -> "Chave aleatória"
-    else -> "Chave"
+internal fun describePixKey(key: String): String {
+    val cleaned = cleanPixKey(key)
+    return when {
+        '@' in cleaned -> "E-mail"
+        isForeignPhoneKey(cleaned) -> "telefone de outro país"
+        cleaned.startsWith("+") -> "Celular"
+        CPF_MASK.matches(cleaned) || (cleaned.length == 11 && cleaned.all { it.isDigit() }) -> "CPF"
+        CNPJ_MASK.matches(cleaned) || (cleaned.length == 14 && cleaned.all { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' }) -> "CNPJ"
+        UUID_REGEX.matches(cleaned) -> "Chave aleatória"
+        else -> "Chave"
+    }
 }
 
 internal fun isValidCpf(digits: String): Boolean {
