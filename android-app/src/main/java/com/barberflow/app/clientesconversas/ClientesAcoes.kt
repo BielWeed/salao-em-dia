@@ -23,6 +23,10 @@ import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.data.reminderClientIdFromRequestKey
 import com.barberflow.app.data.reminderClientKeyRange
 import com.barberflow.app.messaging.ConversationBindings
+import com.barberflow.app.messaging.FUTURE_GENERATION_TOLERANCE_MS
+import com.barberflow.app.messaging.OperationalMessageProcessor
+import com.barberflow.app.messaging.isLoopBreakerHumanWait
+import com.barberflow.app.messaging.isUnansweredHumanLimitPause
 import com.barberflow.app.messaging.nextGeneration
 import com.barberflow.app.messaging.safeTake
 import com.barberflow.app.messaging.sharedClientIds
@@ -175,22 +179,34 @@ class ClientesAcoes(
     private suspend fun restaurar(foto: FotoBloqueio, now: Long) {
         val antes = foto.binding
         val atual = requireNotNull(dao.messagingBinding(antes.conversationId))
+        val sessao = foto.session
+        val sessaoAtual = dao.conversation(atual.conversationId)
+        val sessaoRestauravel = if (sessaoAtual == null && sessao != null && dao.client(sessao.clientId) != null) sessao else null
+        val sessaoParaChecar = sessaoAtual ?: sessaoRestauravel
+        val futurePausedAt = (antes.paused || antes.invalidStreak >= OperationalMessageProcessor.LOOP_BREAKER_LIMIT) &&
+            antes.pausedAt > 0L &&
+            now <= Long.MAX_VALUE - FUTURE_GENERATION_TOLERANCE_MS &&
+            antes.pausedAt > now + FUTURE_GENERATION_TOLERANCE_MS &&
+            (
+                (antes.paused && !isUnansweredHumanLimitPause(antes, sessaoParaChecar)) ||
+                    isLoopBreakerHumanWait(antes, sessaoParaChecar)
+                )
+        val restoredPausedAt = if (futurePausedAt) now.coerceAtLeast(1L) else antes.pausedAt
         dao.saveMessagingBinding(
             atual.copy(
                 blocked = false,
                 paused = antes.paused,
                 invalidStreak = antes.invalidStreak,
-                pausedAt = antes.pausedAt,
+                pausedAt = restoredPausedAt,
                 automationSince = nextGeneration(atual.automationSince, now),
                 lastProcessedAt = atual.lastProcessedAt.coerceAtMost(now),
             ),
         )
         foto.soltaEm?.let { gravarMarcaComHora(dao, soltaEventKey(antes.conversationId), it) }
-        val sessao = foto.session
-        if (sessao != null && dao.conversation(atual.conversationId) == null && dao.client(sessao.clientId) != null) dao.saveConversation(sessao)
+        if (sessaoRestauravel != null) dao.saveConversation(sessaoRestauravel)
         // O menu volta com a mesma regra da sessão (só se não existir) e só junto de uma sessão: menu sem sessão não tem a que servir.
         val menu = foto.menu
-        if (menu != null && db.menus().get(atual.conversationId) == null && dao.conversation(atual.conversationId) != null) db.menus().save(menu)
+        if (menu != null && db.menus().get(atual.conversationId) == null && (sessaoAtual != null || sessaoRestauravel != null)) db.menus().save(menu)
     }
 
     /**
