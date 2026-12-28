@@ -1251,21 +1251,80 @@ internal class ContatosImportacao(
                 .filter { !it.nomeRepetido && isMatchableLabel(it.contato.nome) && chaveGravada(it.contato.nome) in chavesAbertas }
                 .map { it.contato }
             if (comConversaAberta.isEmpty()) return
-            val telefonesAbertos = TelefonesVistos()
-            for (outro in comConversaAberta) outro.numeros.forEach { telefonesAbertos.adicionar(it) }
-            for ((indice, bloqueado) in bloqueiosFeitos) {
-                if (bloqueado.numeros.none { telefonesAbertos.contem(it) }) continue
-                val vistosDoBloqueado = TelefonesVistos()
-                bloqueado.numeros.forEach { vistosDoBloqueado.adicionar(it) }
-                val keyDoBloqueado = chaveGravada(bloqueado.nome)
-                val outros = comConversaAberta
-                    .filter { outro ->
-                        (outro.chave != bloqueado.chave || outro.contactId != bloqueado.contactId) &&
-                            chaveGravada(outro.nome) != keyDoBloqueado &&
-                            outro.numeros.any { vistosDoBloqueado.contem(it) }
+
+            // Indexa os contatos com conversa aberta pelos 8 últimos dígitos da chave de comparação (mesma partição de
+            // TelefonesVistos), evitando varrer todos os contatos com conversa aberta para cada bloqueio feito (O(N×M)).
+            val comDddPorSufixo = HashMap<String, ArrayList<Int>>()
+            val semDddDeQuemTemDddPorSufixo = HashMap<String, ArrayList<Int>>()
+            val deQuemNaoTemDddPorSufixo = HashMap<String, ArrayList<Int>>()
+            for (pos in comConversaAberta.indices) {
+                val outro = comConversaAberta[pos]
+                for (numero in outro.numeros) {
+                    val formas = numero.formasParaComparar()
+                    if (formas.isEmpty()) continue
+                    val temDdd = formas.any { phoneComparisonKey(it).length >= 10 }
+                    for (forma in formas) {
+                        val key = phoneComparisonKey(forma)
+                        if (key.isEmpty()) continue
+                        val destino = when {
+                            !temDdd -> deQuemNaoTemDddPorSufixo
+                            key.length >= 10 -> comDddPorSufixo
+                            else -> semDddDeQuemTemDddPorSufixo
+                        }
+                        val balde = destino.getOrPut(key.takeLast(8)) { ArrayList(1) }
+                        if (balde.lastOrNull() != pos) balde += pos
                     }
-                    .distinctBy { chaveGravada(it.nome) }
-                    .map { it.nome }
+                }
+            }
+
+            for ((indice, bloqueado) in bloqueiosFeitos) {
+                val keyDoBloqueado = chaveGravada(bloqueado.nome)
+                var aceitosSet: HashSet<Int>? = null
+                var aceitosLista: ArrayList<Int>? = null
+                for (numero in bloqueado.numeros) {
+                    val formas = numero.formasParaComparar()
+                    if (formas.isEmpty()) continue
+                    val temDdd = formas.any { phoneComparisonKey(it).length >= 10 }
+                    var testadosNesteNumero: HashSet<Int>? = null
+                    fun conferir(balde: ArrayList<Int>?) {
+                        if (balde == null) return
+                        for (pos in balde) {
+                            if (aceitosSet?.contains(pos) == true) continue
+                            val testados = testadosNesteNumero ?: HashSet<Int>(4).also { testadosNesteNumero = it }
+                            if (!testados.add(pos)) continue
+                            val outro = comConversaAberta[pos]
+                            if (outro.chave == bloqueado.chave && outro.contactId == bloqueado.contactId) continue
+                            if (chaveGravada(outro.nome) == keyDoBloqueado) continue
+                            if (outro.numeros.any { mesmoTelefone(numero, it) }) {
+                                (aceitosSet ?: HashSet<Int>(4).also { aceitosSet = it }) += pos
+                                (aceitosLista ?: ArrayList<Int>(4).also { aceitosLista = it }) += pos
+                            }
+                        }
+                    }
+                    for (forma in formas) {
+                        val key = phoneComparisonKey(forma)
+                        if (key.isEmpty()) continue
+                        val sufixo = key.takeLast(8)
+                        if (temDdd) {
+                            if (key.length >= 10) conferir(comDddPorSufixo[sufixo])
+                            conferir(deQuemNaoTemDddPorSufixo[sufixo])
+                        } else {
+                            conferir(comDddPorSufixo[sufixo])
+                            conferir(semDddDeQuemTemDddPorSufixo[sufixo])
+                            conferir(deQuemNaoTemDddPorSufixo[sufixo])
+                        }
+                    }
+                }
+                val encontrados = aceitosLista ?: continue
+                if (encontrados.size > 1) encontrados.sort()
+                val nomesVistos = HashSet<String>(encontrados.size * 2)
+                val outros = ArrayList<String>(encontrados.size)
+                for (pos in encontrados) {
+                    val contato = comConversaAberta[pos]
+                    if (nomesVistos.add(chaveGravada(contato.nome))) {
+                        outros += contato.nome
+                    }
+                }
                 if (outros.isNotEmpty()) {
                     linhasBloqueios[indice] = linhasBloqueios[indice].copy(outrosQueEscreveram = outros)
                 }
@@ -1679,23 +1738,40 @@ internal class ContatosImportacao(
         ): Map<String, Desfecho> {
             if (fotosDoNome.isEmpty()) return emptyMap()
             if (idsComFoto.size > 1) snapshot.garantir()
-            val grupos = ArrayList<GrupoDeNomes>()
+            val grupos = LinkedHashSet<GrupoDeNomes>()
+            val grupoPorCliente = HashMap<String, GrupoDeNomes>()
+            val grupoPorConversa = HashMap<String, GrupoDeNomes>()
             for ((nome, bloqueios) in fotosDoNome) {
                 val donos = bloqueios.mapNotNullTo(HashSet()) { it.foto.binding.clientId }
                 val ids = bloqueios.mapTo(HashSet()) { it.foto.binding.conversationId }
-                val ligados = grupos.filter { grupo ->
-                    grupo.clientes.any { it in donos } || grupo.conversas.any { it in ids }
-                }
-                val destino = ligados.firstOrNull() ?: GrupoDeNomes().also { grupos += it }
-                for (outro in ligados.drop(1)) {
-                    destino.nomes += outro.nomes
-                    destino.clientes += outro.clientes
-                    destino.conversas += outro.conversas
-                    grupos.remove(outro)
+                val ligados = LinkedHashSet<GrupoDeNomes>()
+                for (dono in donos) grupoPorCliente[dono]?.let { ligados += it }
+                for (id in ids) grupoPorConversa[id]?.let { ligados += it }
+                val destino = if (ligados.isEmpty()) {
+                    GrupoDeNomes().also { grupos += it }
+                } else {
+                    var maior = ligados.first()
+                    for (candidato in ligados) {
+                        if (candidato.clientes.size + candidato.conversas.size > maior.clientes.size + maior.conversas.size) {
+                            maior = candidato
+                        }
+                    }
+                    for (outro in ligados) {
+                        if (outro === maior) continue
+                        maior.nomes += outro.nomes
+                        maior.clientes += outro.clientes
+                        maior.conversas += outro.conversas
+                        for (c in outro.clientes) grupoPorCliente[c] = maior
+                        for (id in outro.conversas) grupoPorConversa[id] = maior
+                        grupos.remove(outro)
+                    }
+                    maior
                 }
                 destino.nomes += nome
                 destino.clientes += donos
                 destino.conversas += ids
+                for (c in donos) grupoPorCliente[c] = destino
+                for (id in ids) grupoPorConversa[id] = destino
             }
             val desfechos = HashMap<String, Desfecho>()
             for (grupo in grupos) {

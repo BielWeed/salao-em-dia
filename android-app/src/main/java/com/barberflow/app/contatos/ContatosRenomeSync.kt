@@ -6,6 +6,7 @@ import com.barberflow.app.barbearia.phoneComparisonKey
 import com.barberflow.app.barbearia.phonesMatchForComparison
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.MessagingBindingEntity
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -65,10 +66,12 @@ private class IndiceContatos(contatos: List<ContatoCelular>) {
     /** Algum contato tem este nome (a chave de [chaveDe])? */
     fun temNome(keyDoNome: String): Boolean = keyDoNome in porNome
 
+    private val repetidoPorNome = HashMap<String, Boolean>()
+
     /** Mais de uma pessoa com este nome? Contatos com o mesmo número único contam como uma pessoa ([saoMesmaPessoa]). */
-    fun nomeRepetido(keyDoNome: String): Boolean {
-        val grupo = porNome[keyDoNome] ?: return false
-        return !saoMesmaPessoa(grupo)
+    fun nomeRepetido(keyDoNome: String): Boolean = repetidoPorNome.getOrPut(keyDoNome) {
+        val grupo = porNome[keyDoNome] ?: return@getOrPut false
+        !saoMesmaPessoa(grupo)
     }
 
     /** Outro contato com número em comum ainda usa [keyDoNome]? Então o marcador não pode largar esse nome. */
@@ -175,6 +178,8 @@ internal class ContatosRenomeSync(
 
     suspend fun sincronizar(): ResultadoRenomeSync = withContext(io) {
         if (!temPermissao()) return@withContext ResultadoRenomeSync.SemPermissao
+        val manutencoesAntes = ManutencoesTerminadas.contar()
+        if (DataMaintenanceLock.isMaintenanceActive) return@withContext ResultadoRenomeSync.Falhou
         try {
             // Nada a aprender (nenhum cliente com nome pendente e chave, nenhum bloqueio antes de escrever): nem lê os contatos.
             if (!haOQueAprender()) return@withContext ResultadoRenomeSync.Concluido(0, 0)
@@ -183,22 +188,29 @@ internal class ContatosRenomeSync(
                 LeituraContatos.SemPermissao -> return@withContext ResultadoRenomeSync.SemPermissao
                 LeituraContatos.Falhou -> return@withContext ResultadoRenomeSync.Falhou
             }
+            if (ManutencoesTerminadas.contar() != manutencoesAntes) return@withContext ResultadoRenomeSync.Falhou
             val indice = IndiceContatos(lidos.contatos)
-            db.withTransaction {
-                val todosClientes = clientes.allClients().toMutableList()
-                val todasConversas = clientes.allMessagingBindings()
-                val (atualizados, catalogo) = aprenderClientes(indice, todosClientes, todasConversas)
-                ResultadoRenomeSync.Concluido(
-                    atualizados,
-                    aprenderMarcadores(
-                        indice = indice,
-                        listaCortada = lidos.truncado,
-                        todosClientes = todosClientes,
-                        todasConversas = todasConversas,
-                        catalogoInicial = catalogo,
-                    ),
-                )
+            // Mesma exclusão da importação: não grava durante manutenção nem com decisão pré-restauração em banco trocado.
+            val resultado = DataMaintenanceLock.withProcessingIfIdle {
+                check(ManutencoesTerminadas.contar() == manutencoesAntes) { "os dados foram trocados durante a sincronização" }
+                db.withTransaction {
+                    check(ManutencoesTerminadas.contar() == manutencoesAntes) { "os dados foram trocados durante a sincronização" }
+                    val todosClientes = clientes.allClients().toMutableList()
+                    val todasConversas = clientes.allMessagingBindings()
+                    val (atualizados, catalogo) = aprenderClientes(indice, todosClientes, todasConversas)
+                    ResultadoRenomeSync.Concluido(
+                        atualizados,
+                        aprenderMarcadores(
+                            indice = indice,
+                            listaCortada = lidos.truncado,
+                            todosClientes = todosClientes,
+                            todasConversas = todasConversas,
+                            catalogoInicial = catalogo,
+                        ),
+                    )
+                }
             }
+            resultado ?: ResultadoRenomeSync.Falhou
         } catch (cancelado: CancellationException) {
             throw cancelado
         } catch (_: RuntimeException) {
