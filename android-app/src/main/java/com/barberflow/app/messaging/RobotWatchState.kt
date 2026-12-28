@@ -512,7 +512,7 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         // enxergava entre as duas não pesa: ali as mensagens já foram vistas, e "nasceu no escuro" exige nunca vista.
         val barrier = mergeBarrierAt
         val pauseBetween = existingUntil > 0L && existingUntil < barrier
-        val existingFrom = if (existingUntil in 1L..at && !existingExpired && !pauseBetween) blindFrom else 0L
+        val existingFrom = if (existingUntil > 0L && !existingExpired && !pauseBetween) blindFrom else 0L
         if (!openWindow) {
             editor.putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L)
         } else if (previousAlive > 0L && at > previousAlive) {
@@ -526,11 +526,12 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
             } else {
                 at
             }
+            val nextUntil = if (existingFrom > 0L) maxOf(existingUntil, at) else at
             // O inicio de uma queda que nao junta por causa da pausa e o ultimo sinal de vida, sem max com a barreira: com o relogio
             // certo a liberacao da pausa ja puxou o sinal de vida para o fim dela (MessagingSettings), e com o relogio errado nao ha como
             // separar o que chegou na pausa do cliente real (CacaJ3Test, caca K1).
             editor.putLong(KEY_BLIND_FROM, if (existingFrom > 0L) minOf(existingFrom, previousAlive) else previousAlive)
-                .putLong(KEY_BLIND_UNTIL, at)
+                .putLong(KEY_BLIND_UNTIL, nextUntil)
                 .putLong(KEY_BLIND_RESUME_AT, resumedAt)
                 .putLong(KEY_BLIND_LAST_DURATION_MS, durationMs)
                 .putInt(KEY_BLIND_COUNT, nextCount)
@@ -571,10 +572,14 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         if (OperationalEventAge.blindWindowActive(from, until, at)) from to until else 0L to 0L
     }
 
-    /** Primeira reconexão da janela ativa em [at] (ver [blindResumeAt]); `blindUntil` quando não há registro; 0 sem janela. */
+    /** Primeira reconexão da janela ativa em [at] (ver [blindResumeAt]); `blindUntil` quando não há registro; 0 sem janela, limpando-a em disco se venceu ou ficou no futuro além da tolerância. */
     fun activeBlindResumeAt(at: Long = now()): Long = synchronized(BLIND_LOCK) {
         val from = blindFrom
         val until = blindUntil
+        if (isBlindWindowStale(until, at)) {
+            preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L).apply()
+            return@synchronized 0L
+        }
         if (!OperationalEventAge.blindWindowActive(from, until, at)) return@synchronized 0L
         blindResumeAt.takeIf { it in from..until } ?: until
     }

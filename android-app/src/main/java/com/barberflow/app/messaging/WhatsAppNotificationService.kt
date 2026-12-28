@@ -1681,6 +1681,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
             eventReceivedAt = effectiveReceivedAt,
             blindFrom = blindFrom,
             blindUntil = blindUntil,
+            onTrayUnreadable = {
+                trayUnreadableSeen.set(true)
+                trayUnreadableInSend.set(true)
+                settings.diagnostic("Notificações do Android indisponíveis no momento.")
+            },
         )
         val processor = OperationalMessageProcessor(
             db = db,

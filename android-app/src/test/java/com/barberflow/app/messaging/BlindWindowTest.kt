@@ -1204,13 +1204,14 @@ class BlindWindowTest {
         assertEquals(0L, state.blindResumeAt)
         assertEquals(baseClock, state.lastAliveAt)
 
-        // Controle: janela cujo fim está apenas dentro da tolerância (5 min) não é apagada antes da hora.
+        // Controle: janela cujo fim está apenas dentro da tolerância (5 min) não é apagada e segue ativa sob recuo pequeno.
         val smallFuture = baseClock + 5 * minute
         state.blindFrom = smallFuture - 20 * minute
         state.blindUntil = smallFuture
         state.blindResumeAt = smallFuture
         assertFalse(state.clearBlindWindowIfExpired(baseClock))
-        assertEquals(0L to 0L, state.activeBlindWindow(baseClock))
+        assertEquals((smallFuture - 20 * minute) to smallFuture, state.activeBlindWindow(baseClock))
+        assertEquals(smallFuture, state.activeBlindResumeAt(baseClock))
         assertEquals("dentro da tolerância a janela segue gravada", smallFuture, state.blindUntil)
         assertEquals(
             (smallFuture - 20 * minute) to smallFuture,

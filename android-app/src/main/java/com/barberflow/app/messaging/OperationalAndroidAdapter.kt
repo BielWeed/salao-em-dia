@@ -22,6 +22,7 @@ class OperationalAndroidAdapter(
     private val eventReceivedAt: Map<String, Long> = emptyMap(),
     private val blindFrom: Long = 0L,
     private val blindUntil: Long = 0L,
+    private val onTrayUnreadable: () -> Unit = {},
 ) : MessagingAdapter {
     private val applicationContext = context.applicationContext
     override suspend fun send(conversationId: String, body: String): SendResult {
@@ -67,9 +68,11 @@ class OperationalAndroidAdapter(
         } catch (_: SecurityException) {
             // Listener momentarily unbound (HyperOS rebind): mark unreadable so outbox unclaims without burning attempts.
             outboxSend?.trayUnreadable?.set(true)
+            onTrayUnreadable()
             return SendResult.Unavailable("Notificação indisponível")
         } catch (_: RemoteException) {
             outboxSend?.trayUnreadable?.set(true)
+            onTrayUnreadable()
             return SendResult.Unavailable("Notificação indisponível")
         } catch (_: RuntimeException) {
             // Structural (counts toward the failure pause): a reader crash repeats on every message.
@@ -78,14 +81,21 @@ class OperationalAndroidAdapter(
         val action = try {
             if (current.key != notificationKey) return SendResult.Unavailable("Notificação substituída")
             val serial = profileSerial(current.user)
-            if (serial < 0L) return SendResult.Unavailable("Notificação indisponível")
+            if (serial < 0L) {
+                outboxSend?.trayUnreadable?.set(true)
+                onTrayUnreadable()
+                return SendResult.Unavailable("Notificação indisponível")
+            }
             val batch = OperationalNotificationParser.parse(current.packageName, serial, current.notification)
                 ?: return SendResult.Unavailable("Notificação sem identidade verificável")
             if (batch.identityHash != expected.identityHash || batch.events != expected.events) return SendResult.Unavailable("Notificação atualizada")
             when (val outcome = OperationalNotificationParser.replyActionOutcome(current.packageName, serial, current.notification, profileSerial)) {
                 is OperationalReplyActionOutcome.Found -> outcome.action to outcome.remoteInput
-                OperationalReplyActionOutcome.TransientIpcFailure ->
+                OperationalReplyActionOutcome.TransientIpcFailure -> {
+                    outboxSend?.trayUnreadable?.set(true)
+                    onTrayUnreadable()
                     return SendResult.Unavailable("Notificação indisponível")
+                }
                 OperationalReplyActionOutcome.Missing ->
                     return SendResult.Unavailable("Sem ação de resposta compatível")
             }
@@ -93,8 +103,12 @@ class OperationalAndroidAdapter(
             throw cancelled
         } catch (_: SecurityException) {
             // Listener momentarily unbound (HyperOS rebind): a race, never a device failure.
+            outboxSend?.trayUnreadable?.set(true)
+            onTrayUnreadable()
             return SendResult.Unavailable("Notificação indisponível")
         } catch (_: RemoteException) {
+            outboxSend?.trayUnreadable?.set(true)
+            onTrayUnreadable()
             return SendResult.Unavailable("Notificação indisponível")
         } catch (_: RuntimeException) {
             // Structural (counts toward the failure pause): a parse/replyAction crash repeats on every message.
