@@ -457,20 +457,78 @@ class KeyVault internal constructor(
             kid.none { it.isWhitespace() || it.code < 0x20 || it == '"' || it == '\\' }
 
     /**
-     * Uma célula por linha: quebras viram espaço; início de fórmula (`=`, `+`, `-`, `@`, `\t`, `\r`)
-     * ganha apóstrofo para evitar CSV Formula Injection; delimitador real e aspas pedem aspas e dobram as aspas.
+     * Uma célula por linha: quebras de linha ASCII/Unicode (`\r\n`, `\r`, `\n`, `\u000B`, `\u000C`,
+     * `\u0085`, `\u2028`, `\u2029`) viram espaço e demais controles C0/DEL/C1 (exceto `\t`) são
+     * removidos; início de fórmula (`=`, `+`, `-`, `@`, `\t`, `\r`), mesmo após espaços Unicode,
+     * BOM (`\uFEFF`) ou marcas invisíveis (`CharCategory.FORMAT`), ganha apóstrofo para evitar
+     * CSV Formula Injection; delimitador real e aspas pedem aspas e dobram as aspas.
      */
     private fun csvCell(value: String, delimiter: Char): String {
-        val rawClean = value.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ')
+        val rawClean = sanitizeCsvValue(value)
         val startsWithFormula =
-            (value.isNotEmpty() && value[0] in FORMULA_TRIGGERS) ||
-                (rawClean.isNotEmpty() && rawClean[0] in FORMULA_TRIGGERS)
+            startsWithFormulaTrigger(value) || startsWithFormulaTrigger(rawClean)
         val clean = if (startsWithFormula) "'$rawClean" else rawClean
         return if (clean.contains(delimiter) || clean.contains('"')) {
             "\"${clean.replace("\"", "\"\"")}\""
         } else {
             clean
         }
+    }
+
+    private fun sanitizeCsvValue(value: String): String {
+        val out = StringBuilder(value.length)
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            when {
+                ch == '\r' -> {
+                    if (i + 1 < value.length && value[i + 1] == '\n') {
+                        i++
+                    }
+                    out.append(' ')
+                }
+                ch == '\n' ||
+                    ch == '\u000B' ||
+                    ch == '\u000C' ||
+                    ch == '\u0085' ||
+                    ch == '\u2028' ||
+                    ch == '\u2029' -> out.append(' ')
+                ch == '\t' -> out.append(ch)
+                ch < '\u0020' || ch == '\u007F' || ch in '\u0080'..'\u009F' -> Unit
+                else -> out.append(ch)
+            }
+            i++
+        }
+        return out.toString()
+    }
+
+    private fun startsWithFormulaTrigger(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val cp = Character.codePointAt(text, i)
+            if (!isIgnoredFormulaPrefix(cp)) {
+                return cp <= 0xFFFF && cp.toChar() in FORMULA_TRIGGERS
+            }
+            i += Character.charCount(cp)
+        }
+        return false
+    }
+
+    private fun isIgnoredFormulaPrefix(codePoint: Int): Boolean {
+        if (codePoint == '\t'.code || codePoint == '\r'.code) return false
+        if (Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint)) return true
+        if (codePoint == 0x00A0 ||
+            codePoint == 0x180E ||
+            codePoint == 0x2007 ||
+            codePoint == 0x202F ||
+            codePoint == 0x2800 ||
+            codePoint == 0x3164 ||
+            codePoint == 0xFEFF ||
+            codePoint == 0xFFA0
+        ) {
+            return true
+        }
+        return Character.getType(codePoint) == Character.FORMAT.toInt()
     }
 
     companion object {

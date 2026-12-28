@@ -2,7 +2,7 @@
 
 ## Continuidade
 
-Estado de conversa, deduplicação, vínculo operacional e outbox são persistidos em Room. A mensageria operacional e o `TestReplyProcessor` (interno, exercitado apenas por testes automatizados e sem controle na interface) ficam separados; o modo real requer consentimento, cliente conferido e licença válida. Três falhas consecutivas pausam o modo e há limite persistente de 12 tentativas por conversa/minuto. Ausência comprovada de efeito admite até três tentativas com esperas de 1 e 5 segundos; resultado incerto nunca é repetido. Após reinício, recuperação exige nova notificação compatível e depende das regras do Android, ainda sem validação física. ADR0010/0011 descrevem snapshots, intervenção humana e limites de recuperação.
+Estado de conversa, deduplicação, vínculo operacional e outbox são persistidos em Room. A mensageria operacional e o `TestReplyProcessor` (interno, exercitado apenas por testes automatizados e sem controle na interface) ficam separados; o modo real requer consentimento, cliente conferido e licença válida. Três falhas consecutivas pausam o modo e há limites persistentes de 12 tentativas por conversa/minuto, 45 respostas por conversa/hora e 300 respostas/hora no total (global). Ausência comprovada de efeito admite até três tentativas com esperas de 1 e 5 segundos; resultado incerto nunca é repetido. Após reinício, recuperação exige nova notificação compatível e depende das regras do Android, ainda sem validação física. ADR0010/0011 descrevem snapshots, intervenção humana e limites de recuperação.
 
 ## Backup e restauração
 

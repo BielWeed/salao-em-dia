@@ -101,9 +101,10 @@ internal object VaultFileSecurity {
     }
 
     /**
-     * Cria atomicamente um arquivo novo (`CREATE_NEW` + `WRITE`) com permissão restrita ao dono e
-     * grava [bytes]. Se algo falhar após a criação, tenta apagar o arquivo recém-criado antes de relançar.
-     * Nunca apaga um arquivo que já existia ([FileAlreadyExistsException]).
+     * Cria atomicamente um arquivo novo (`CREATE_NEW` + `WRITE`) com permissão restrita ao dono,
+     * grava [bytes] e executa `force(true)` antes de fechar. Se algo falhar após a criação, tenta
+     * apagar o arquivo recém-criado antes de relançar. Nunca apaga um arquivo que já existia
+     * ([FileAlreadyExistsException]).
      */
     fun writeRestrictedNewFile(path: Path, bytes: ByteArray) {
         writeRestrictedNewFileWithChannel(path) { ch ->
@@ -111,6 +112,7 @@ internal object VaultFileSecurity {
             while (buffer.hasRemaining()) {
                 ch.write(buffer)
             }
+            ch.force(true)
         }
     }
 

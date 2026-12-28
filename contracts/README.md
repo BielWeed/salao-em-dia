@@ -34,7 +34,7 @@ O código de ativação é um JWS compacto assinado com **ES256** (EC P-256 /
   - **Plano pago com prazo (`--meses <1|3|6>`):** `plan="monthly"`,
     `status="active"` e `expiresAt` preenchido (fim do dia — 23:59:59 em
     `America/Sao_Paulo` — para durações de **1, 3 ou 6 meses**, somando sobre
-    o vencimento pago ainda válido salvo com `--do-zero`).
+    o vencimento pago ainda válido, salvo com `--do-zero`).
   - **Código do revisor do Google Play (`--revisor`):** usa o identificador
     fixo `DeviceCode.REVIEW_DEVICE_ID`
     (`7f4c9a2e-3b1d-4e85-9c6a-2d8f1b4e7a39`, **UUID v4** — nunca colide com
