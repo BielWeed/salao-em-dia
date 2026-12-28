@@ -54,6 +54,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -72,6 +73,7 @@ import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.delay
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.Locale
 import java.util.regex.Pattern
 
 private val WhatsAppHeaderGreen = Color(0xFF075E54)
@@ -225,18 +227,23 @@ internal fun ExemploConversaDialog(
 
                     val textMeasurer = rememberTextMeasurer()
                     val density = LocalDensity.current
+                    val layoutDirection = LocalLayoutDirection.current
                     val buttonTextStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp)
+                    val closeTextWidth = remember(buttonTextStyle, density, layoutDirection, textMeasurer) {
+                        with(density) {
+                            textMeasurer.measure("Fechar", style = buttonTextStyle, maxLines = 1, softWrap = false).size.width.toDp()
+                        }
+                    }
+                    val useTextWidth = remember(buttonTextStyle, density, layoutDirection, textMeasurer) {
+                        with(density) {
+                            textMeasurer.measure("Usar este estilo", style = buttonTextStyle, maxLines = 1, softWrap = false).size.width.toDp()
+                        }
+                    }
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                         // 24.dp de contentPadding + 3.dp de borda + 5.dp de folga evitam corte lado a lado.
                         val availableForButtons = (maxWidth - 10.dp).coerceAtLeast(0.dp)
                         val closeTextMax = (availableForButtons * 0.36f - 32.dp).coerceAtLeast(0.dp)
                         val useTextMax = (availableForButtons * 0.64f - 32.dp).coerceAtLeast(0.dp)
-                        val closeTextWidth = with(density) {
-                            textMeasurer.measure("Fechar", style = buttonTextStyle, maxLines = 1, softWrap = false).size.width.toDp()
-                        }
-                        val useTextWidth = with(density) {
-                            textMeasurer.measure("Usar este estilo", style = buttonTextStyle, maxLines = 1, softWrap = false).size.width.toDp()
-                        }
                         val stackActions = closeTextWidth > closeTextMax || useTextWidth > useTextMax
                         val closeButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                             OutlinedButton(
@@ -475,7 +482,7 @@ private val EXEMPLO_WEEKDAY_ABBR_REGEX = Pattern.compile(
     Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE,
 ).toRegex()
 
-private fun fullWeekdayPtBr(abbr: String): String? = when (abbr.lowercase()) {
+private fun fullWeekdayPtBr(abbr: String): String? = when (abbr.lowercase(Locale.ROOT)) {
     "seg" -> "segunda-feira"
     "ter" -> "terça-feira"
     "qua" -> "quarta-feira"

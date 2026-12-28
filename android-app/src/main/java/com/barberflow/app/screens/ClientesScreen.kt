@@ -352,7 +352,7 @@ internal fun ClientesTela(
     }
 
     val context = LocalContext.current
-    val appContext = context.applicationContext ?: context
+    val appContext = remember(context) { context.applicationContext ?: context }
     // O ouvinte de notificações pode ter caído com a permissão ainda dada: ao abrir Clientes e ao voltar ao primeiro plano, uma vez por
     // entrada, religa fora da thread principal (era feito pelo painel de Conversas). Espera a primeira leitura do estado do robô.
     val robotAgora by rememberUpdatedState(robot)
@@ -478,7 +478,9 @@ internal fun ClientesTela(
             detalheChave = null
         }
     }
-    val clienteEmEdicao = editarClienteId?.let { id -> data.clients.firstOrNull { it.id == id } }
+    val clienteEmEdicao = remember(editarClienteId, data.clients) {
+        editarClienteId?.let { id -> data.clients.firstOrNull { it.id == id } }
+    }
     LaunchedEffect(carregando, editarAberto, editarClienteId, clienteEmEdicao == null) {
         if (!carregando && editarAberto && editarClienteId != null && clienteEmEdicao == null) {
             erroNaFolhaEditar?.takeIf { it.isNotBlank() }?.let { erroPendenteAoFechar = it }
@@ -536,6 +538,37 @@ internal fun ClientesTela(
     val fontScale = LocalDensity.current.fontScale
     val cardBackgroundColor = MaterialTheme.colorScheme.surface
     val cardBorderColor = MaterialTheme.colorScheme.outlineVariant
+    // Com a leitura das conversas falhada (02d) a lista só aparece se há quem mostrar; vazio ali não se afirma.
+    val comVoceCarregando = !carregando && conversasCarregando && filtro == FiltroClientes.COM_VOCE
+    val mostraLista = !carregando && !comVoceCarregando && (
+        modelo.vazio == null ||
+            (modelo.vazio == VazioClientes.ERRO && (modelo.linhas.isNotEmpty() || modelo.queEscreveram.isNotEmpty()))
+        )
+    val itensCartao = remember(
+        mostraLista,
+        modelo.queEscreveram,
+        modelo.queEscreveramNoResumo,
+        modelo.verTodos,
+        modelo.linhas,
+        queEscreveramAberto,
+        query,
+    ) {
+        if (!mostraLista) {
+            emptyList()
+        } else {
+            // Buscando, todos os que escreveram e batem com a busca aparecem (o contador "N resultados" os inclui) e o atalho
+            // "Ver todos" não faz sentido.
+            val buscando = normalizeSearchText(query).isNotEmpty()
+            val estranhos = if (queEscreveramAberto || buscando) modelo.queEscreveram else modelo.queEscreveramNoResumo
+            buildList {
+                estranhos.forEach { add(ItemCartao.Pessoa(it)) }
+                modelo.verTodos?.takeUnless { buscando }?.let {
+                    add(ItemCartao.Atalho(if (queEscreveramAberto) ClientesTextos.MOSTRAR_MENOS else it, abrir = !queEscreveramAberto))
+                }
+                modelo.linhas.forEach { add(ItemCartao.Pessoa(it)) }
+            }
+        }
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val rowWidth = (maxWidth - CLIENTS_LIST_HORIZONTAL_PADDING * 2 - 32.dp).coerceAtLeast(0.dp)
@@ -635,12 +668,6 @@ internal fun ClientesTela(
                     )
                 }
             }
-            // Com a leitura das conversas falhada (02d) a lista só aparece se há quem mostrar; vazio ali não se afirma.
-            val comVoceCarregando = !carregando && conversasCarregando && filtro == FiltroClientes.COM_VOCE
-            val mostraLista = !carregando && !comVoceCarregando && (
-                modelo.vazio == null ||
-                    (modelo.vazio == VazioClientes.ERRO && (modelo.linhas.isNotEmpty() || modelo.queEscreveram.isNotEmpty()))
-                )
             val legenda = if (carregando) {
                 null
             } else {
@@ -701,22 +728,13 @@ internal fun ClientesTela(
             }
 
             if (mostraLista) {
-                // Buscando, todos os que escreveram e batem com a busca aparecem (o contador "N resultados" os inclui) e o atalho
-                // "Ver todos" não faz sentido.
-                val buscando = normalizeSearchText(query).isNotEmpty()
-                val estranhos = if (queEscreveramAberto || buscando) modelo.queEscreveram else modelo.queEscreveramNoResumo
-                val itens = buildList {
-                    estranhos.forEach { add(ItemCartao.Pessoa(it)) }
-                    modelo.verTodos?.takeUnless { buscando }?.let { add(ItemCartao.Atalho(if (queEscreveramAberto) ClientesTextos.MOSTRAR_MENOS else it, abrir = !queEscreveramAberto)) }
-                    modelo.linhas.forEach { add(ItemCartao.Pessoa(it)) }
-                }
                 itemsIndexed(
-                    items = itens,
+                    items = itensCartao,
                     key = { _, item -> item.chave },
                     contentType = { _, item -> item.tipo },
                 ) { index, item ->
                     val isFirst = index == 0
-                    val isLast = index == itens.lastIndex
+                    val isLast = index == itensCartao.lastIndex
                     Column(
                         modifier = lateral
                             .fillMaxWidth()
@@ -735,7 +753,7 @@ internal fun ClientesTela(
                                     erroNaFolhaDetalhe = null
                                     detalheChave = item.linha.chave
                                 },
-                                comDivisoria = !isFirst && itens[index - 1] is ItemCartao.Pessoa,
+                                comDivisoria = !isFirst && itensCartao[index - 1] is ItemCartao.Pessoa,
                             )
                             is ItemCartao.Atalho -> LinhaAtalho(
                                 texto = item.texto,
@@ -867,12 +885,21 @@ internal fun ClientesTela(
     if (editarAberto && (editarClienteId == null || clienteEmEdicao != null)) {
         // Uma folha por cliente (ou a de "novo"): o rascunho digitado numa não pode aparecer na outra.
         key(editarClienteId ?: "novo") {
+            val nomeNoWhatsApp = remember(clienteEmEdicao, data.messagingBindings) {
+                clienteEmEdicao?.let { nomeNoWhatsAppDe(it, data.messagingBindings) }
+            }
+            val conversasDoCliente = remember(data.messagingBindings, editarClienteId) {
+                data.messagingBindings.filter { it.clientId != null && it.clientId == editarClienteId }
+            }
+            val remocao = remember(clienteEmEdicao, data.appointments, nowEpochMs) {
+                clienteEmEdicao?.let { podeRemoverDe(it.id, data.appointments, nowEpochMs) } ?: PodeRemover.Pode
+            }
             ClienteEditarSheet(
                 cliente = clienteEmEdicao,
                 clientes = data.clients,
-                nomeNoWhatsApp = clienteEmEdicao?.let { nomeNoWhatsAppDe(it, data.messagingBindings) },
-                conversasDoCliente = data.messagingBindings.filter { it.clientId != null && it.clientId == editarClienteId },
-                remocao = clienteEmEdicao?.let { podeRemoverDe(it.id, data.appointments, nowEpochMs) } ?: PodeRemover.Pode,
+                nomeNoWhatsApp = nomeNoWhatsApp,
+                conversasDoCliente = conversasDoCliente,
+                remocao = remocao,
                 zone = data.zone,
                 db = db,
                 acoes = acoes,
@@ -1317,6 +1344,7 @@ private fun CarregandoIndicador(modifier: Modifier = Modifier) {
             text = "Carregando…",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
     }
 }

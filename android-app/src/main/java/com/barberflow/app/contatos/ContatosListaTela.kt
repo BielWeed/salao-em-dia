@@ -77,11 +77,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -89,6 +90,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -426,12 +428,18 @@ internal fun ContatosListaTela(
         }
     }
     // O cartão "Marcar os N" e a pergunta dele valem SÓ para quem já conversou: a frase da pergunta afirma isso de todos.
-    val podeMarcarTodos = listaPronta && filtro == FiltroContatos.JA_CONVERSARAM && visiveis.size >= 2 &&
-        // Quem tem dois números só entra pela pergunta da própria linha: sozinho, ele deixaria um cartão que não marca ninguém.
-        visiveis.any { it.aceita(TipoEscolha.CLIENTE) && chaveUiMemorizada(it) !in marcas && !it.perguntaNumero() }
+    val podeMarcarTodos = remember(listaPronta, filtro, visiveis, marcas, chavesPorItem, colididas) {
+        listaPronta && filtro == FiltroContatos.JA_CONVERSARAM && visiveis.size >= 2 &&
+            // Quem tem dois números só entra pela pergunta da própria linha: sozinho, ele deixaria um cartão que não marca ninguém.
+            visiveis.any { it.aceita(TipoEscolha.CLIENTE) && chaveUiMemorizada(it) !in marcas && !it.perguntaNumero() }
+    }
     // Com a lista ainda sem ler, sem banco carregado ou que falhou só se sabe o que as marcas guardadas dizem.
-    val escolhasDeClientes = if (listaPronta) validas.count { it.tipo == TipoEscolha.CLIENTE } else marcas.values.count { it.tipo == TipoEscolha.CLIENTE }
-    val escolhasDeBloqueados = if (listaPronta) validas.count { it.tipo == TipoEscolha.BLOQUEAR } else marcas.values.count { it.tipo == TipoEscolha.BLOQUEAR }
+    val escolhasDeClientes = remember(listaPronta, validas, marcas) {
+        if (listaPronta) validas.count { it.tipo == TipoEscolha.CLIENTE } else marcas.values.count { it.tipo == TipoEscolha.CLIENTE }
+    }
+    val escolhasDeBloqueados = remember(listaPronta, validas, marcas) {
+        if (listaPronta) validas.count { it.tipo == TipoEscolha.BLOQUEAR } else marcas.values.count { it.tipo == TipoEscolha.BLOQUEAR }
+    }
     val totalEscolhido = escolhasDeClientes + escolhasDeBloqueados
     val grupoDoCartao = remember(visiveis, busca) { if (busca.isBlank()) null else grupoRepetidoUnico(visiveis) }
 
@@ -1133,38 +1141,46 @@ private fun FiltroDeContatos(
     }
 }
 
+private val CARTAO_LINHA_RAIO = 16.dp
+private val CARTAO_LINHA_FORMA_UNICA = RoundedCornerShape(CARTAO_LINHA_RAIO)
+private val CARTAO_LINHA_FORMA_TOPO = RoundedCornerShape(topStart = CARTAO_LINHA_RAIO, topEnd = CARTAO_LINHA_RAIO)
+private val CARTAO_LINHA_FORMA_BASE = RoundedCornerShape(bottomStart = CARTAO_LINHA_RAIO, bottomEnd = CARTAO_LINHA_RAIO)
+
 /** O cartão com as linhas: cada linha desenha a sua parte da borda, então a lista pode ser preguiçosa (até 5000 contatos). */
 internal fun Modifier.cartaoDaLinha(primeiro: Boolean, ultimo: Boolean, fundo: Color, borda: Color): Modifier {
-    val raio = 16.dp
-    val forma = RoundedCornerShape(
-        topStart = if (primeiro) raio else 0.dp,
-        topEnd = if (primeiro) raio else 0.dp,
-        bottomStart = if (ultimo) raio else 0.dp,
-        bottomEnd = if (ultimo) raio else 0.dp,
-    )
+    val forma = when {
+        primeiro && ultimo -> CARTAO_LINHA_FORMA_UNICA
+        primeiro -> CARTAO_LINHA_FORMA_TOPO
+        ultimo -> CARTAO_LINHA_FORMA_BASE
+        else -> RectangleShape
+    }
     return this
         .clip(forma)
         .background(fundo)
-        .drawWithContent {
-            drawContent()
+        .drawWithCache {
             val traco = 1.dp.toPx()
             val metade = traco / 2f
-            val r = raio.toPx() - metade
-            val extra = raio.toPx() * 2f
+            val raioPx = CARTAO_LINHA_RAIO.toPx()
+            val r = raioPx - metade
+            val extra = raioPx * 2f
             val largura = size.width
             val altura = size.height
             val estilo = Stroke(traco)
-            clipRect {
-                when {
-                    primeiro && ultimo -> drawRoundRect(borda, Offset(metade, metade), Size(largura - traco, altura - traco), CornerRadius(r), estilo)
-                    primeiro -> drawRoundRect(borda, Offset(metade, metade), Size(largura - traco, altura + extra), CornerRadius(r), estilo)
-                    ultimo -> drawRoundRect(borda, Offset(metade, -extra), Size(largura - traco, altura + extra - metade), CornerRadius(r), estilo)
-                    else -> {
-                        drawLine(borda, Offset(metade, 0f), Offset(metade, altura), traco)
-                        drawLine(borda, Offset(largura - metade, 0f), Offset(largura - metade, altura), traco)
+            val canto = CornerRadius(r)
+            onDrawWithContent {
+                drawContent()
+                clipRect {
+                    when {
+                        primeiro && ultimo -> drawRoundRect(borda, Offset(metade, metade), Size(largura - traco, altura - traco), canto, estilo)
+                        primeiro -> drawRoundRect(borda, Offset(metade, metade), Size(largura - traco, altura + extra), canto, estilo)
+                        ultimo -> drawRoundRect(borda, Offset(metade, -extra), Size(largura - traco, altura + extra - metade), canto, estilo)
+                        else -> {
+                            drawLine(borda, Offset(metade, 0f), Offset(metade, altura), traco)
+                            drawLine(borda, Offset(largura - metade, 0f), Offset(largura - metade, altura), traco)
+                        }
                     }
+                    if (!primeiro) drawLine(borda, Offset(0f, metade), Offset(largura, metade), traco)
                 }
-                if (!primeiro) drawLine(borda, Offset(0f, metade), Offset(largura, metade), traco)
             }
         }
 }
@@ -1249,8 +1265,12 @@ private fun ContatoLinha(
                     fontWeight = if (ehSelo) FontWeight.Medium else FontWeight.Normal,
                 )
                 val medidor = rememberTextMeasurer()
+                val densidade = LocalDensity.current
+                val layoutDirection = LocalLayoutDirection.current
                 val extra = if (ehSelo) 28.dp else 8.dp
-                val larguraSecundaria = with(LocalDensity.current) { medidor.measure(textoSecundario, estiloSecundario).size.width + extra.roundToPx() }
+                val larguraSecundaria = remember(textoSecundario, estiloSecundario, extra, densidade, layoutDirection, medidor) {
+                    with(densidade) { medidor.measure(textoSecundario, estiloSecundario).size.width + extra.roundToPx() }
+                }
                 AoLadoOuEmbaixo(
                     principal = { Box { linha() } },
                     lateral = {
@@ -1282,8 +1302,12 @@ private fun ContatoLinha(
                     fontWeight = if (ehSelo) FontWeight.Medium else FontWeight.Normal,
                 )
                 val medidor = rememberTextMeasurer()
+                val densidade = LocalDensity.current
+                val layoutDirection = LocalLayoutDirection.current
                 val extra = if (ehSelo) 28.dp else 8.dp
-                val larguraSecundaria = with(LocalDensity.current) { medidor.measure(textoSecundario, estiloSecundario).size.width + extra.roundToPx() }
+                val larguraSecundaria = remember(textoSecundario, estiloSecundario, extra, densidade, layoutDirection, medidor) {
+                    with(densidade) { medidor.measure(textoSecundario, estiloSecundario).size.width + extra.roundToPx() }
+                }
                 AoLadoOuEmbaixo(
                     principal = { Box(Modifier.padding(vertical = 6.dp)) { linha() } },
                     lateral = { Seletor(item, marca, descricaoDoNumero, onTocar, Modifier, larguraTotal = false) },
@@ -1790,8 +1814,10 @@ internal fun ConfirmacaoDialogo(
 ) {
     val cores = MaterialTheme.colorScheme
     val medidor = rememberTextMeasurer()
+    val densidade = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val estiloBotao = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium)
-    val empilhaPorLetra = LocalDensity.current.fontScale >= ESCALA_BOTOES_EMPILHADOS
+    val empilhaPorLetra = densidade.fontScale >= ESCALA_BOTOES_EMPILHADOS
     BasicAlertDialog(onDismissRequest = onCancelar, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 560.dp).fillMaxWidth(),
@@ -1821,8 +1847,11 @@ internal fun ConfirmacaoDialogo(
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 24.dp)) {
                     val metade = (maxWidth - 12.dp) / 2
-                    val maiorRotulo = listOf(cancelar, confirmar).maxOf {
-                        with(LocalDensity.current) { medidor.measure(it, estiloBotao).size.width.toDp() }
+                    val maiorRotulo = remember(cancelar, confirmar, estiloBotao, densidade, layoutDirection, medidor) {
+                        maxOf(
+                            with(densidade) { medidor.measure(cancelar, estiloBotao).size.width.toDp() },
+                            with(densidade) { medidor.measure(confirmar, estiloBotao).size.width.toDp() },
+                        )
                     }
                     // 32 dp desconta o respiro horizontal (16 dp de cada lado) dentro da pílula.
                     val empilha = sempreEmpilhado || empilhaPorLetra || maiorRotulo > metade - 32.dp

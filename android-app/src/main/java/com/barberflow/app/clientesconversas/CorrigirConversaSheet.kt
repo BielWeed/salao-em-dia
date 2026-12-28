@@ -34,10 +34,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -112,7 +114,7 @@ internal fun CorrigirConversaConteudo(
         text = ClientesTextos.corrigirEstaConversa(item.nomeNoWhatsApp),
         style = MaterialTheme.typography.labelMedium,
         color = cores.onSurfaceVariant,
-        modifier = Modifier.padding(top = 24.dp, bottom = 8.dp),
+        modifier = Modifier.padding(top = 24.dp, bottom = 8.dp).semantics { heading() },
     )
     OpcaoCorrigir(Icons.Outlined.SwapHoriz, ClientesTextos.OUTRO_CLIENTE, ClientesTextos.OUTRO_CLIENTE_SUB, !ocupado, onOutroCliente)
     if (!item.bloqueada) {
@@ -170,61 +172,80 @@ internal fun EscolherClienteConteudo(
     val scrollState = rememberScrollState()
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val confirmarHabilitado = !ocupado && escolhido != null && candidatos.any { it.id == escolhido }
+    val layoutDirection = LocalLayoutDirection.current
+    val confirmarHabilitado = remember(ocupado, escolhido, candidatos) {
+        !ocupado && escolhido != null && candidatos.any { it.id == escolhido }
+    }
     BoxWithConstraints(Modifier.fillMaxWidth().ladosLivres().navigationBarsPadding()) {
         val alturaDisponivel = maxHeight
         val alturaFinita = alturaDisponivel != Dp.Infinity
+        val titleStyle = MaterialTheme.typography.titleLarge
+        val bodyStyle = MaterialTheme.typography.bodyMedium
+        val candidatosVazios = candidatos.isEmpty()
         // Só rola a folha inteira quando os elementos fixos (cabeçalho, instrução, erro e botões) não deixam ao menos
         // 44 dp úteis para a lista na altura disponível; assim em paisagem normal Confirmar/Voltar/erro ficam à vista sem
         // rolar e, quando o conteúdo passa da altura, a folha toda rola sem esmagar a lista a 0 dp.
-        val rolarFolhaToda = if (!alturaFinita) {
-            false
-        } else {
-            val larguraTextoPx = with(density) { (maxWidth - 48.dp).coerceAtLeast(0.dp).roundToPx() }
-            val larguraTituloPx = with(density) { (maxWidth - 100.dp).coerceAtLeast(0.dp).roundToPx() }
-            val alturaTitulo = with(density) {
-                textMeasurer.measure(
-                    text = titulo,
-                    style = MaterialTheme.typography.titleLarge,
-                    constraints = Constraints(maxWidth = larguraTituloPx),
-                ).size.height.toDp()
-            }
-            val alturaInstrucao = with(density) {
-                textMeasurer.measure(
-                    text = ClientesTextos.ESCOLHER_CLIENTE_TEXTO,
-                    style = MaterialTheme.typography.bodyMedium,
-                    constraints = Constraints(maxWidth = larguraTextoPx),
-                ).size.height.toDp()
-            }
-            val alturaErro = if (erro.isNullOrBlank()) {
-                0.dp
+        val rolarFolhaToda = remember(
+            alturaDisponivel,
+            maxWidth,
+            density,
+            layoutDirection,
+            textMeasurer,
+            titulo,
+            erro,
+            candidatosVazios,
+            titleStyle,
+            bodyStyle,
+        ) {
+            if (!alturaFinita) {
+                false
             } else {
-                12.dp + with(density) {
+                val larguraTextoPx = with(density) { (maxWidth - 48.dp).coerceAtLeast(0.dp).roundToPx() }
+                val larguraTituloPx = with(density) { (maxWidth - 100.dp).coerceAtLeast(0.dp).roundToPx() }
+                val alturaTitulo = with(density) {
                     textMeasurer.measure(
-                        text = erro,
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = titulo,
+                        style = titleStyle,
+                        constraints = Constraints(maxWidth = larguraTituloPx),
+                    ).size.height.toDp()
+                }
+                val alturaInstrucao = with(density) {
+                    textMeasurer.measure(
+                        text = ClientesTextos.ESCOLHER_CLIENTE_TEXTO,
+                        style = bodyStyle,
                         constraints = Constraints(maxWidth = larguraTextoPx),
                     ).size.height.toDp()
                 }
-            }
-            val alturaCabecalho = 4.dp + maxOf(48.dp, alturaTitulo)
-            val alturaRodape = 12.dp + 56.dp + 48.dp + 24.dp
-            val alturaFixa = alturaCabecalho + 16.dp + alturaInstrucao + alturaErro + alturaRodape
-            val alturaMinimaLista = if (candidatos.isEmpty()) {
-                val larguraAvisoPx = with(density) { (maxWidth - 80.dp).coerceAtLeast(0.dp).roundToPx() }
-                val alturaAviso = with(density) {
-                    textMeasurer.measure(
-                        text = SEM_OUTRO_CLIENTE,
-                        style = MaterialTheme.typography.bodyMedium,
-                        constraints = Constraints(maxWidth = larguraAvisoPx),
-                    ).size.height.toDp()
+                val alturaErro = if (erro.isNullOrBlank()) {
+                    0.dp
+                } else {
+                    12.dp + with(density) {
+                        textMeasurer.measure(
+                            text = erro,
+                            style = bodyStyle,
+                            constraints = Constraints(maxWidth = larguraTextoPx),
+                        ).size.height.toDp()
+                    }
                 }
-                // 8 dp de respiro vertical externo (4 + 4) + 24 dp internos do cartão (12 + 12).
-                32.dp + alturaAviso
-            } else {
-                44.dp
+                val alturaCabecalho = 4.dp + maxOf(48.dp, alturaTitulo)
+                val alturaRodape = 12.dp + 56.dp + 48.dp + 24.dp
+                val alturaFixa = alturaCabecalho + 16.dp + alturaInstrucao + alturaErro + alturaRodape
+                val alturaMinimaLista = if (candidatosVazios) {
+                    val larguraAvisoPx = with(density) { (maxWidth - 80.dp).coerceAtLeast(0.dp).roundToPx() }
+                    val alturaAviso = with(density) {
+                        textMeasurer.measure(
+                            text = SEM_OUTRO_CLIENTE,
+                            style = bodyStyle,
+                            constraints = Constraints(maxWidth = larguraAvisoPx),
+                        ).size.height.toDp()
+                    }
+                    // 8 dp de respiro vertical externo (4 + 4) + 24 dp internos do cartão (12 + 12).
+                    32.dp + alturaAviso
+                } else {
+                    44.dp
+                }
+                alturaDisponivel < alturaFixa + alturaMinimaLista
             }
-            alturaDisponivel < alturaFixa + alturaMinimaLista
         }
         val colunaModifier = Modifier
             .fillMaxWidth()

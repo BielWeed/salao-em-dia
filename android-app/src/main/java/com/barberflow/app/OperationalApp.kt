@@ -388,9 +388,10 @@ internal fun OperationalApp(
     onInitialStateConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext ?: context }
     val executionState = rememberOperationalExecutionState()
     // Arquivo danificado: a tela própria toma o lugar de tudo, antes de qualquer leitura.
-    val dano by remember { BancoDanificado.observar(context.applicationContext) }.collectAsState()
+    val dano by remember(appContext) { BancoDanificado.observar(appContext) }.collectAsState()
     dano?.let {
         LaunchedEffect(it, executionState.pendingFeedback) { executionState.clearPendingFeedback() }
         DadosDanificadosTela(db, it)
@@ -440,7 +441,7 @@ internal fun OperationalApp(
     }.collectAsStateWithLifecycle(initialValue = LoadedBotSettings(loaded = false, settings = null), minActiveState = Lifecycle.State.STARTED)
     val botSettings: BotSettingsEntity? = botSettingsState.settings
     val storeZoneLoaded = botSettingsState.loaded
-    val onboardingPreferences = remember { context.getSharedPreferences("onboarding", android.content.Context.MODE_PRIVATE) }
+    val onboardingPreferences = remember(appContext) { appContext.getSharedPreferences("onboarding", android.content.Context.MODE_PRIVATE) }
     var nav by rememberSaveable(stateSaver = AppNavigationState.Saver) {
         mutableStateOf(initialState ?: AppNavigationState(showOnboarding = !onboardingPreferences.getBoolean("completed", false)))
     }
@@ -582,9 +583,8 @@ internal fun OperationalApp(
         }
     }
     // Se a tela de dano liberou o app com limpeza de preferências pendente (inclusive após reabrir o processo), mostra o aviso aqui.
-    LaunchedEffect(context, hostStarted) {
+    LaunchedEffect(appContext, hostStarted) {
         if (!hostStarted) return@LaunchedEffect
-        val appContext = context.applicationContext ?: context
         val notice = withContext(Dispatchers.IO) { AvisoLimpezaPosDano.ler(appContext) }
         if (notice != null) {
             if (hasPendingNotificationNavigation() && deferredNotificationFeedbackSeq < 0) {
@@ -609,7 +609,6 @@ internal fun OperationalApp(
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         try {
             if (uri != null) {
-                val appContext = context.applicationContext ?: context
                 launchExportBackup(
                     scope = scope,
                     executionState = executionState,
@@ -764,8 +763,7 @@ internal fun OperationalApp(
     if (!onboardingCompleted && !nav.showOnboarding && onboardingProgress?.localSchedulingReady == true) {
         val lifecycleOwner = LocalLifecycleOwner.current
         val checkOnboardingSignal = remember { Channel<Unit>(Channel.CONFLATED) }
-        DisposableEffect(context, checkOnboardingSignal) {
-            val appContext = context.applicationContext ?: context
+        DisposableEffect(appContext, checkOnboardingSignal) {
             val messagingPrefs = appContext.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
             val watchPrefs = appContext.getSharedPreferences(RobotWatchState.FILE, Context.MODE_PRIVATE)
             val messagingListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -789,7 +787,7 @@ internal fun OperationalApp(
         LaunchedEffect(nav.destination, checkOnboardingSignal) {
             checkOnboardingSignal.trySend(Unit)
         }
-        LaunchedEffect(context, lifecycleOwner, onboardingProgress, checkOnboardingSignal) {
+        LaunchedEffect(appContext, lifecycleOwner, onboardingProgress, checkOnboardingSignal) {
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 launch {
                     RobotWatchState.listenerConnectedChanges.collect { connected ->
@@ -801,7 +799,7 @@ internal fun OperationalApp(
                     checkOnboardingSignal.receive()
                     if (onboardingCompleted) break
                     val status = try {
-                        readOnboardingRuntimeStatus(context)
+                        readOnboardingRuntimeStatus(appContext)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -870,7 +868,6 @@ internal fun OperationalApp(
         onRestoreConfirm = { uri ->
             restoreUriText = null
             execute {
-                val appContext = context.applicationContext ?: context
                 val messaging = com.barberflow.app.messaging.MessagingSettings(appContext)
                 val transfer = LocalDataTransfer(db, context = appContext)
                 // Read and validate once in streaming: an invalid or newer-version file pauses nothing and changes nothing.
@@ -893,7 +890,6 @@ internal fun OperationalApp(
         },
         onEraseConfirmed = {
             execute {
-                val appContext = context.applicationContext ?: context
                 val messaging = com.barberflow.app.messaging.MessagingSettings(appContext)
                 val maintenancePause = MaintenancePause(messaging)
                 when (eraseAllLocalData(
