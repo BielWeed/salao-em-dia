@@ -298,6 +298,7 @@ internal object RobotWatchdog {
                 watchState.clearKeepAliveRetryFlags()
             } else if (!shouldStartKeepAlive) {
                 watchState.keepAliveStartRefused = false
+                KeepAlive.stop(app)
             } else {
                 val latest = watchState.keepAliveSnapshot()
                 if (!triedKeepAlive &&

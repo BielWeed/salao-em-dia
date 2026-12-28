@@ -1426,4 +1426,74 @@ class RobotWatchdogTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test(timeout = 30_000)
+    fun `watchdog run stops keep-alive when paused manually or by safety while keeping alarm armed`() {
+        val settings = MessagingSettings(context)
+        val state = RobotWatchState(context)
+        val appShadow = shadowOf(RuntimeEnvironment.getApplication())
+        try {
+            // 1) Pausa manual pela dona: vigia para o serviço em primeiro plano, zera recusa e mantém alarme armado.
+            settings.paused = true
+            state.keepAliveStartRefused = true
+            starts.clear()
+            while (appShadow.nextStoppedService != null) Unit
+
+            RobotWatchdog.run(context)
+
+            assertTrue("pausado manualmente não inicia serviço", starts.isEmpty())
+            assertEquals(
+                "vigia deve parar o RoboLigadoService quando pausado manualmente",
+                RoboLigadoService::class.java.name,
+                appShadow.nextStoppedService?.component?.className,
+            )
+            assertFalse("pausado manualmente limpa keepAliveStartRefused", state.keepAliveStartRefused)
+            assertEquals("alarme do vigia permanece armado na pausa manual", 1, alarms().size)
+
+            // 2) Pausa de segurança (ex.: 3 falhas consecutivas em segundo plano): também para o serviço e mantém alarme armado.
+            settings.paused = false
+            settings.pauseForSafety()
+            state.keepAliveStartRefused = true
+            starts.clear()
+            while (appShadow.nextStoppedService != null) Unit
+
+            RobotWatchdog.run(context)
+
+            assertTrue("pausa de segurança não inicia serviço", starts.isEmpty())
+            assertEquals(
+                "vigia deve parar o RoboLigadoService quando pausado por segurança",
+                RoboLigadoService::class.java.name,
+                appShadow.nextStoppedService?.component?.className,
+            )
+            assertFalse("pausa de segurança limpa keepAliveStartRefused", state.keepAliveStartRefused)
+            assertEquals("alarme do vigia permanece armado na pausa de segurança", 1, alarms().size)
+        } finally {
+            KeepAlive.resetPendingForTest()
+            RobotWatchdog.cancel(context)
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `watchdog run keeps keep-alive running when paused only for global hourly limit`() {
+        val settings = MessagingSettings(context)
+        val appShadow = shadowOf(RuntimeEnvironment.getApplication())
+        try {
+            settings.pauseForGlobalHourlyLimit()
+            assertTrue("pausa deve ser exclusiva do limite global por hora", settings.pausedOnlyForHourlyLimit())
+            RoboLigadoService.setRunningForTest(true)
+            while (appShadow.nextStoppedService != null) Unit
+
+            RobotWatchdog.run(context)
+
+            assertNull(
+                "pausa apenas do limite global por hora volta sozinha e não pode parar o KeepAlive",
+                appShadow.nextStoppedService,
+            )
+            assertEquals("alarme do vigia permanece armado durante a pausa da hora", 1, alarms().size)
+        } finally {
+            RoboLigadoService.setRunningForTest(false)
+            KeepAlive.resetPendingForTest()
+            RobotWatchdog.cancel(context)
+        }
+    }
 }

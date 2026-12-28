@@ -29,6 +29,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -327,6 +328,95 @@ class RobotToggleTest {
         } finally {
             BatteryReminder.cancel(context)
             reminderPrefs.edit().clear().commit()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `turning off stops keep-alive service immediately when enabled and skips in play build`() {
+        tudoPronto()
+        val appShadow = shadowOf(RuntimeEnvironment.getApplication())
+        try {
+            // 1) Distribuição APK (KeepAlive ligado): desligar pela chave para o serviço imediatamente.
+            KeepAlive.enabled = { true }
+            settings.paused = false
+            while (appShadow.nextStoppedService != null) Unit
+
+            val resultadoApk = desligar()
+
+            assertEquals(ResultadoRobo("Automação pausada.", aviso = false), resultadoApk)
+            assertTrue(settings.paused)
+            assertEquals(
+                "desligar no APK deve parar o RoboLigadoService imediatamente",
+                RoboLigadoService::class.java.name,
+                appShadow.nextStoppedService?.component?.className,
+            )
+
+            // 2) Distribuição Play (KeepAlive desligado): desligar pausa sem tocar em stopService.
+            KeepAlive.enabled = { false }
+            settings.paused = false
+            while (appShadow.nextStoppedService != null) Unit
+
+            val resultadoPlay = desligar()
+
+            assertEquals(ResultadoRobo("Automação pausada.", aviso = false), resultadoPlay)
+            assertTrue(settings.paused)
+            assertNull(
+                "na Play, desligar não pode chamar stopService",
+                appShadow.nextStoppedService,
+            )
+        } finally {
+            KeepAlive.enabled = originalEnabled
+            KeepAlive.resetPendingForTest()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `turning off while keep-alive start is pending skips stopService and lets service self-stop`() {
+        val originalServiceBackground = RoboLigadoService.background
+        tudoPronto()
+        val appShadow = shadowOf(RuntimeEnvironment.getApplication())
+        try {
+            KeepAlive.enabled = { true }
+            RoboLigadoService.background = { it.run() }
+
+            val ligado = ligar()
+            assertEquals(ResultadoRobo("Robô ligado.", aviso = false), ligado)
+            assertTrue("ligar deve deixar o início do serviço pendente até onStartCommand", KeepAlive.isStartPending())
+            assertEquals(1, pedidosDeServico.size)
+            val startIntent = pedidosDeServico.single()
+
+            appShadow.clearStartedServices()
+            while (appShadow.nextStoppedService != null) Unit
+
+            var pausedWhenStopChecked: Boolean? = null
+            KeepAlive.enabled = {
+                if (pausedWhenStopChecked == null) pausedWhenStopChecked = settings.paused
+                true
+            }
+            val desligado = desligar()
+
+            assertEquals(ResultadoRobo("Automação pausada.", aviso = false), desligado)
+            assertEquals("setPausedByOwner(true) precisa concluir antes de KeepAlive.stop", true, pausedWhenStopChecked)
+            assertTrue(settings.paused)
+            assertNull(
+                "com início pendente não pode chamar stopService antes de startForeground",
+                appShadow.nextStoppedService,
+            )
+            assertTrue("início continua pendente até o serviço cumprir startForeground", KeepAlive.isStartPending())
+
+            val service = Robolectric.buildService(RoboLigadoService::class.java).create().get()
+            service.onStartCommand(startIntent, 0, 1)
+
+            assertTrue("serviço deve se encerrar sozinho após cumprir startForeground", shadowOf(service).isStoppedBySelf)
+            assertTrue("serviço deve remover o modo primeiro plano ao se encerrar", shadowOf(service).isForegroundStopped)
+            assertFalse("token de início pendente deve ter sido baixado após startForeground", KeepAlive.isStartPending())
+            assertFalse("serviço não pode permanecer marcado como ativo", RoboLigadoService.isRunning)
+            assertFalse("pausa manual não marca parada por licença", RobotWatchState(context).keepAliveStoppedForLicense)
+        } finally {
+            RoboLigadoService.background = originalServiceBackground
+            KeepAlive.enabled = originalEnabled
+            KeepAlive.resetPendingForTest()
+            RobotWatchdog.cancel(context)
         }
     }
 }
