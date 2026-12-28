@@ -132,17 +132,23 @@ class InstalacaoStatusA11y05101Test : ClientesHarness() {
     }
 
     @Test(timeout = 30_000)
-    fun `readEtapasPendentes keeps ROBO pending when paused is true and omits it when paused is false`() {
+    fun `readEtapasPendentes treats ROBO as completed when prerequisites are ready even if paused is true`() {
         runBlocking {
             prepareAllPrerequisitesExceptPaused(paused = true)
             assertEquals(
-                listOf(EtapaInstalacao.ROBO),
+                emptyList<EtapaInstalacao>(),
                 readEtapasPendentes(context),
             )
 
             MessagingSettings(context).paused = false
             assertEquals(
                 emptyList<EtapaInstalacao>(),
+                readEtapasPendentes(context),
+            )
+
+            MessagingSettings(context).operationalEnabled = false
+            assertEquals(
+                listOf(EtapaInstalacao.ROBO),
                 readEtapasPendentes(context),
             )
         }
