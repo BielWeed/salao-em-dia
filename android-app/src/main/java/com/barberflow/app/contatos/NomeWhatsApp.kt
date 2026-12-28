@@ -1,6 +1,7 @@
 package com.barberflow.app.contatos
 
 import com.barberflow.app.barbearia.MIN_PHONE_DIGITS
+import com.barberflow.app.barbearia.isUnicodeSpace
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.messaging.safeTake
 import java.security.MessageDigest
@@ -20,8 +21,7 @@ internal fun marcaInvisivel(c: Char): Boolean =
     c == '\u00AD' || c == '\u061C' || c == '\u200B' || c == '\u200C' || c == '\u200E' || c == '\u200F' ||
         c in '\u202A'..'\u202E' || c == '\u2060' || c == '\u2063' || c in '\u2066'..'\u2069' || c == '\uFEFF'
 
-private fun isContactSpace(c: Char): Boolean =
-    c.isWhitespace() || Character.isSpaceChar(c) || c == '\u0085'
+private fun isContactSpace(c: Char): Boolean = isUnicodeSpace(c)
 
 private fun isDisplayNameProbeSpace(c: Char): Boolean =
     c.isWhitespace() || Character.isSpaceChar(c) || c <= '\u0020' || c == '\u0085'

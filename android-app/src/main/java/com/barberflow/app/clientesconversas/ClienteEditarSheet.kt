@@ -68,6 +68,7 @@ import com.barberflow.app.barbearia.hasCatalogNameText
 import com.barberflow.app.barbearia.isValidClientPhone
 import com.barberflow.app.barbearia.limitClientPhone
 import com.barberflow.app.barbearia.stripInvisibleFormatMarks
+import com.barberflow.app.barbearia.trimUnicodeSpaces
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
@@ -211,8 +212,8 @@ internal fun ClienteEditarSheet(
                 val atual = cliente?.takeIf { it.id == alvoId } ?: clientes.firstOrNull { it.id == alvoId }
                 atual != null && (
                     salvandoSemMudanca || (
-                        (salvandoTelefone == telefoneInicial.trim() || atual.phone == salvandoTelefone) &&
-                            (salvandoNome == nomeInicial.trim() || atual.name == salvandoNome)
+                        (salvandoTelefone == telefoneInicial.trimUnicodeSpaces() || atual.phone == salvandoTelefone) &&
+                            (salvandoNome == nomeInicial.trimUnicodeSpaces() || atual.name == salvandoNome)
                         )
                     )
             }
@@ -227,15 +228,16 @@ internal fun ClienteEditarSheet(
     }
 
     fun validarEPrepararCampos(): Pair<String, String>? {
-        val nomeLimpo = if (cliente != null && nome.trim() == nomeInicial.trim()) {
-            nome.trim()
+        val nomeInalterado = cliente != null && nome.trimUnicodeSpaces() == nomeInicial.trimUnicodeSpaces()
+        val nomeLimpo = if (nomeInalterado) {
+            nome.trimUnicodeSpaces()
         } else {
-            limitCatalogName(stripInvisibleFormatMarks(nome, preserveZwj = true)).trim()
+            limitCatalogName(stripInvisibleFormatMarks(nome, preserveZwj = true)).trimUnicodeSpaces()
         }
-        val telefoneInalterado = cliente != null && telefone.trim() == telefoneInicial.trim()
-        val telefoneLimpo = if (telefoneInalterado) telefone.trim() else limitClientPhone(telefone).trim()
+        val telefoneInalterado = cliente != null && telefone.trimUnicodeSpaces() == telefoneInicial.trimUnicodeSpaces()
+        val telefoneLimpo = if (telefoneInalterado) telefone.trimUnicodeSpaces() else limitClientPhone(telefone).trimUnicodeSpaces()
         val nomeOk = hasCatalogNameText(nomeLimpo) ||
-            (cliente != null && nome.trim() == nomeInicial.trim() && nomeLimpo.isNotEmpty())
+            (nomeInalterado && nomeLimpo.isNotEmpty())
         val telefoneOk = telefoneInalterado || isValidClientPhone(telefoneLimpo)
         erroNome = !nomeOk
         erroTelefone = !telefoneOk

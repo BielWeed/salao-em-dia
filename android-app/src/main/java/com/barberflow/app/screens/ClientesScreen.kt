@@ -92,6 +92,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.AppStartup
 import com.barberflow.app.barbearia.nameInitials
 import com.barberflow.app.barbearia.normalizeSearchText
+import com.barberflow.app.barbearia.trimUnicodeSpaces
 import com.barberflow.app.clientesconversas.ClienteDetalheSheet
 import com.barberflow.app.clientesconversas.ClienteEditarSheet
 import com.barberflow.app.clientesconversas.ClienteLinha
@@ -203,7 +204,7 @@ internal const val CLIENT_DELETED_ERROR_MESSAGE = "Este cliente foi apagado. Fec
 
 internal fun resolveSavedClientNameConfirmed(existing: ClientEntity?, submittedName: String): Boolean {
     if (existing == null) return true
-    return if (submittedName.trim() == existing.name.trim()) existing.nameConfirmed else true
+    return if (submittedName.trimUnicodeSpaces() == existing.name.trimUnicodeSpaces()) existing.nameConfirmed else true
 }
 
 internal fun mergeEditedClient(
@@ -214,8 +215,8 @@ internal fun mergeEditedClient(
     targetId: String,
     initialPhone: String? = null,
 ): ClientEntity {
-    val trimmedName = submittedName.trim()
-    val trimmedPhone = submittedPhone.trim()
+    val trimmedName = submittedName.trimUnicodeSpaces()
+    val trimmedPhone = submittedPhone.trimUnicodeSpaces()
     if (existing == null) {
         return ClientEntity(
             id = targetId,
@@ -225,8 +226,8 @@ internal fun mergeEditedClient(
             nameConfirmed = resolveSavedClientNameConfirmed(null, trimmedName),
         )
     }
-    val nameUnchanged = trimmedName == initialName.trim()
-    val phoneUnchanged = initialPhone != null && trimmedPhone == initialPhone.trim()
+    val nameUnchanged = trimmedName == initialName.trimUnicodeSpaces()
+    val phoneUnchanged = initialPhone != null && trimmedPhone == initialPhone.trimUnicodeSpaces()
     val finalName = if (nameUnchanged) existing.name else trimmedName
     val finalPhone = if (phoneUnchanged) existing.phone else trimmedPhone
     val finalNameConfirmed = if (nameUnchanged) {
@@ -295,8 +296,8 @@ internal fun ClientesTela(
     var detalheChave by rememberSaveable { mutableStateOf<String?>(null) }
     var editarAberto by rememberSaveable { mutableStateOf(false) }
     var editarClienteId by rememberSaveable { mutableStateOf<String?>(null) }
-    var erroNaFolhaDetalhe by remember { mutableStateOf<String?>(null) }
-    var erroNaFolhaEditar by remember { mutableStateOf<String?>(null) }
+    var erroNaFolhaDetalhe by rememberSaveable { mutableStateOf<String?>(null) }
+    var erroNaFolhaEditar by rememberSaveable { mutableStateOf<String?>(null) }
     var erroPendenteAoFechar by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(erroPendenteAoFechar, host.busy) {
         val mensagem = erroPendenteAoFechar ?: return@LaunchedEffect

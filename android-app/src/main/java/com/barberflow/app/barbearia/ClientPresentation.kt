@@ -101,6 +101,16 @@ private fun isPhoneDisallowedCodePoint(cp: Int): Boolean {
     return type == Character.FORMAT.toInt() || type == Character.SURROGATE.toInt()
 }
 
+/**
+ * Reconhece espaços ASCII e Unicode (`\u0085`, `\u00A0`, `\u1680`, `\u2000-\u200A`,
+ * `\u2028`, `\u2029`, `\u202F`, `\u205F`, `\u3000` e demais espaços `Char.isWhitespace()`/`isSpaceChar()`).
+ */
+internal fun isUnicodeSpace(ch: Char): Boolean =
+    ch.isWhitespace() || Character.isSpaceChar(ch) || ch == '\u0085'
+
+/** Remove espaços ASCII e Unicode das pontas da string. */
+internal fun String.trimUnicodeSpaces(): String = trim(::isUnicodeSpace)
+
 private fun isPhoneWhitespace(ch: Char): Boolean =
     ch.isWhitespace() || Character.isSpaceChar(ch)
 
