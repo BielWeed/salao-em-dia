@@ -381,12 +381,15 @@ internal fun ContatosListaTela(
             preparadaAsync = null
             return@LaunchedEffect
         }
+        if (preparadaAsync?.chave?.lidos !== chaveCalculo.lidos) {
+            preparadaAsync = null
+        }
         val dados = withContext(calculoDispatcher) {
             prepararListaContatos(chaveCalculo.lidos, chaveCalculo.clientes, chaveCalculo.conversas)
         }
         preparadaAsync = PreparacaoAsync(chaveCalculo, dados)
     }
-    val preparada = preparadaSync ?: preparadaAsync?.takeIf { it.chave === chaveCalculo }?.dados
+    val preparada = preparadaSync ?: preparadaAsync?.takeIf { chaveCalculo != null && it.chave.lidos === chaveCalculo.lidos }?.dados
     val listaPronta = lidos != null && bancoCarregado && preparada != null
     val lista = preparada?.lista.orEmpty()
     val clientesPorId = preparada?.clientesPorId.orEmpty()
