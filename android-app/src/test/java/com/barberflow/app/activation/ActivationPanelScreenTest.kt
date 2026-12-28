@@ -18,9 +18,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
@@ -30,8 +34,10 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.ImeAction
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import com.barberflow.app.messaging.KeepAlive
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotAlertKind
@@ -39,11 +45,13 @@ import com.barberflow.app.messaging.RobotAlerts
 import com.barberflow.app.messaging.RobotWatchdog
 import com.barberflow.app.ui.DOUBLE_TAP_GUARD_MS
 import com.barberflow.app.ui.FreshSandboxRunner
+import com.barberflow.app.ui.theme.BarberColorScheme
 import com.barberflow.app.ui.theme.BarberTheme
 import com.barberflow.licensing.DeviceCode
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -58,6 +66,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import java.io.File
 import java.time.Duration
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -72,10 +82,10 @@ class ActivationPanelTestActivity : ComponentActivity() {
                     val activeKeyboard = keyboardController
                     if (activeKeyboard != null) {
                         CompositionLocalProvider(LocalSoftwareKeyboardController provides activeKeyboard) {
-                            ActivationPanel(playDistribution = playDistribution)
+                            ActivationPanel(zone = zoneState, playDistribution = playDistribution)
                         }
                     } else {
-                        ActivationPanel(playDistribution = playDistribution)
+                        ActivationPanel(zone = zoneState, playDistribution = playDistribution)
                     }
                 }
             }
@@ -89,6 +99,8 @@ class ActivationPanelTestActivity : ComponentActivity() {
 
         @Volatile
         var keyboardController: SoftwareKeyboardController? = null
+
+        var zoneState: ZoneId by mutableStateOf(DEFAULT_STORE_ZONE)
     }
 }
 
@@ -99,6 +111,9 @@ class ActivationPanelScreenTest {
 
     @Before
     fun setUp() {
+        ActivationPanelTestActivity.playDistribution = false
+        ActivationPanelTestActivity.keyboardController = null
+        ActivationPanelTestActivity.zoneState = DEFAULT_STORE_ZONE
         ActivationRuntime.resetForTest()
         ActivationUiAttemptState.resetForTest()
         resetShareDeviceCodeTapGuardForTest()
@@ -110,6 +125,7 @@ class ActivationPanelScreenTest {
         controller = null
         ActivationPanelTestActivity.playDistribution = false
         ActivationPanelTestActivity.keyboardController = null
+        ActivationPanelTestActivity.zoneState = DEFAULT_STORE_ZONE
         ActivationRuntime.resetForTest()
         ActivationUiAttemptState.resetForTest()
         resetShareDeviceCodeTapGuardForTest()
@@ -213,6 +229,17 @@ class ActivationPanelScreenTest {
         } ?: error("nenhum botão '$label' na tela; textos: ${allTexts(activity)}")
         check(node.config[SemanticsActions.OnClick].action!!.invoke()) { "botão '$label' recusou o toque" }
         settle()
+    }
+
+    private fun textColor(activity: ComponentActivity, exactText: String): Color {
+        val node = roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
+            candidate.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == exactText } &&
+                candidate.config.contains(SemanticsActions.GetTextLayoutResult)
+        } ?: error("nenhum texto '$exactText' com TextLayoutResult na tela; textos: ${allTexts(activity)}")
+        val layoutResults = mutableListOf<TextLayoutResult>()
+        val gotLayout = node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layoutResults) == true
+        assertTrue("esperava TextLayoutResult para '$exactText'", gotLayout && layoutResults.isNotEmpty())
+        return layoutResults.first().layoutInput.style.color
     }
 
     @Test(timeout = 30_000)
@@ -890,6 +917,174 @@ class ActivationPanelScreenTest {
             releaseWrite.countDown()
             Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, previousScale)
             keysDir?.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `error feedback uses error color for rejection empty paste and storage errors while success keeps default color`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var keysDir: File? = null
+        try {
+            Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+            keysDir = File(context.cacheDir, "test-keys-feedback-color-${System.nanoTime()}").apply { mkdirs() }
+            val keys = TestKeys(keysDir)
+            val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val validToken = keys.issuer().issue(deviceId)
+            var writeFails = false
+            val store = object : ActivationStore {
+                private var stored: String? = null
+
+                override fun read(): String? = stored
+
+                override fun write(value: String) {
+                    if (writeFails) throw ActivationStorageException()
+                    stored = value
+                }
+
+                override fun clear() {
+                    stored = null
+                }
+            }
+            val activation = ActivationController(store, keys.verifier, { deviceId }, MemoryClockStore())
+            ActivationRuntime.setForTest(activation)
+
+            val activity = launch()
+            awaitLoaded(activity)
+            val defaultTextColor = textColor(activity, "Código deste aparelho")
+            assertNotEquals(
+                "controle negativo: botão Copiar não pode usar cor de erro",
+                BarberColorScheme.error,
+                textColor(activity, "Copiar"),
+            )
+
+            click(activity, "Colar")
+            val emptyPasteMessage = "Nada para colar. Copie o código de ativação primeiro."
+            awaitText(activity, emptyPasteMessage)
+            assertEquals(BarberColorScheme.error, textColor(activity, emptyPasteMessage))
+
+            setText(activity, "Código de ativação", "codigo-invalido")
+            click(activity, "Ativar")
+            val invalidMessage = activationMessage(ActivationResult.INVALID_CODE)
+            awaitText(activity, invalidMessage)
+            assertEquals(BarberColorScheme.error, textColor(activity, invalidMessage))
+
+            writeFails = true
+            setText(activity, "Código de ativação", validToken)
+            click(activity, "Ativar")
+            val storageMessage = activationMessage(ActivationResult.STORAGE)
+            awaitText(activity, storageMessage)
+            assertEquals(BarberColorScheme.error, textColor(activity, storageMessage))
+
+            click(activity, "Copiar")
+            val copiedMessage = "Código do aparelho copiado."
+            awaitText(activity, copiedMessage)
+            assertEquals(defaultTextColor, textColor(activity, copiedMessage))
+            assertNotEquals(BarberColorScheme.error, textColor(activity, copiedMessage))
+
+            writeFails = false
+            click(activity, "Ativar")
+            val activatedMessage = activationMessage(ActivationResult.ACTIVATED)
+            awaitText(activity, activatedMessage)
+            assertEquals(defaultTextColor, textColor(activity, activatedMessage))
+            assertNotEquals(BarberColorScheme.error, textColor(activity, activatedMessage))
+        } finally {
+            keysDir?.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `trial and paid success feedback clears when license expires while keeping freshly emitted feedback`() {
+        withTrialRuntime { keys, deviceId, activation ->
+            kotlinx.coroutines.runBlocking { activation.initialize() }
+            val activity = launch()
+            awaitLoaded(activity)
+
+            setText(activity, "Código de ativação", keys.trialToken(deviceId, trialStart, trialEnd))
+            click(activity, "Ativar")
+            val trialSuccess = "Pronto! Teste grátis ativado até sábado, 26/12."
+            val afterTrialActivation = awaitText(activity, trialSuccess)
+            assertTrue(
+                "feedback recém-emitido do teste deve permanecer visível",
+                afterTrialActivation.any { it == trialSuccess },
+            )
+            assertTrue(afterTrialActivation.any { it == "Teste grátis até sábado, 26/12" })
+
+            trialNow = trialEnd.plusSeconds(5)
+            val afterTrialExpired = awaitText(activity, TRIAL_OVER_STATUS)
+            assertFalse(
+                "feedback de sucesso do teste deve sumir quando o teste vence; textos: $afterTrialExpired",
+                afterTrialExpired.any { it == trialSuccess },
+            )
+            assertTrue(afterTrialExpired.any { it == TRIAL_EXPIRED_MESSAGE })
+
+            val issuedPaid = keys.issuer(issuedAt = trialNow).issuePaid(deviceId, 1, null)
+            setText(activity, "Código de ativação", issuedPaid.token)
+            click(activity, "Ativar")
+            val paidSuccess = "Pronto! Plano pago ativado até terça-feira, 26/01."
+            val afterPaidActivation = awaitText(activity, paidSuccess)
+            assertTrue(
+                "feedback recém-emitido do plano pago deve permanecer visível",
+                afterPaidActivation.any { it == paidSuccess },
+            )
+            assertTrue(afterPaidActivation.any { it == "Plano pago até terça-feira, 26/01" })
+
+            trialNow = issuedPaid.expiresAt.plusSeconds(5)
+            val afterPaidExpired = awaitText(activity, PAID_OVER_STATUS)
+            assertFalse(
+                "feedback de sucesso do plano pago deve sumir quando o plano vence; textos: $afterPaidExpired",
+                afterPaidExpired.any { it == paidSuccess },
+            )
+            assertTrue(
+                afterPaidExpired.any {
+                    it == "Seu plano terminou em 26/01. Seus dados estão salvos. O atendimento automático parou. Para continuar, fale com a gente."
+                },
+            )
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `success feedback clears when zone changes and preserves new feedback on upgrade or error feedback`() {
+        withTrialRuntime { keys, deviceId, activation ->
+            kotlinx.coroutines.runBlocking { activation.initialize() }
+            val activity = launch()
+            awaitLoaded(activity)
+
+            setText(activity, "Código de ativação", keys.trialToken(deviceId, trialStart, trialEnd))
+            click(activity, "Ativar")
+            val trialSuccess = "Pronto! Teste grátis ativado até sábado, 26/12."
+            awaitText(activity, trialSuccess)
+
+            val issuedPaid = keys.issuer(issuedAt = trialStart).issuePaid(deviceId, 1, null)
+            setText(activity, "Código de ativação", issuedPaid.token)
+            click(activity, "Ativar")
+            val paidSuccess = "Pronto! Plano pago ativado até terça-feira, 19/01."
+            val afterUpgrade = awaitText(activity, paidSuccess)
+            assertTrue(
+                "upgrade para plano pago na mesma sessão deve preservar o novo feedback de sucesso",
+                afterUpgrade.any { it == paidSuccess },
+            )
+            assertTrue(afterUpgrade.any { it == "Plano pago até terça-feira, 19/01" })
+
+            ActivationPanelTestActivity.zoneState = ZoneOffset.UTC
+            val afterZoneToUtc = awaitText(activity, "Plano pago até quarta-feira, 20/01")
+            assertFalse(
+                "mudar o fuso deve limpar feedback de sucesso com data do fuso anterior; textos: $afterZoneToUtc",
+                afterZoneToUtc.any { it == paidSuccess },
+            )
+
+            setText(activity, "Código de ativação", "codigo-invalido")
+            click(activity, "Ativar")
+            val invalidMessage = activationMessage(ActivationResult.INVALID_CODE)
+            awaitText(activity, invalidMessage)
+            assertEquals(BarberColorScheme.error, textColor(activity, invalidMessage))
+
+            ActivationPanelTestActivity.zoneState = DEFAULT_STORE_ZONE
+            val afterZoneBack = awaitText(activity, "Plano pago até terça-feira, 19/01")
+            assertTrue(
+                "mudar o fuso não deve apagar feedback de erro; textos: $afterZoneBack",
+                afterZoneBack.any { it == invalidMessage },
+            )
+            assertEquals(BarberColorScheme.error, textColor(activity, invalidMessage))
         }
     }
 }

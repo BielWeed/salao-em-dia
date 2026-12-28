@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import com.barberflow.app.ui.FreshSandboxRunner
 import com.barberflow.licensing.DeviceCode
 import java.io.File
@@ -86,6 +87,7 @@ class ActivationClockUx05100Test {
         ActivationRuntime.resetForTest()
         ActivationPanelTestActivity.playDistribution = false
         ActivationPanelTestActivity.keyboardController = null
+        ActivationPanelTestActivity.zoneState = DEFAULT_STORE_ZONE
     }
 
     @After
@@ -94,6 +96,7 @@ class ActivationClockUx05100Test {
         activityController = null
         ActivationPanelTestActivity.playDistribution = false
         ActivationPanelTestActivity.keyboardController = null
+        ActivationPanelTestActivity.zoneState = DEFAULT_STORE_ZONE
         ActivationRuntime.resetForTest()
     }
 
