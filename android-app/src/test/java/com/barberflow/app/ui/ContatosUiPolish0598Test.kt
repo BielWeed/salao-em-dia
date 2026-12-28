@@ -125,7 +125,7 @@ class ContatosUiPolish0598Test : ClientesScreenTestBase() {
         }
     }
 
-    @Test
+    @Test(timeout = 60_000)
     fun `ContatosResultadoTela shows LinearProgressIndicator with polite Conferindo and Desfazendo liveRegions`() {
         val portaoPrevisao = CompletableDeferred<Unit>()
         val portaoDesfazer = CompletableDeferred<Unit>()

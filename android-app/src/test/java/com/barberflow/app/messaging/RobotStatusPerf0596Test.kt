@@ -461,7 +461,7 @@ class RobotStatusPerf0596Test {
         assertEquals(3, fetchCount.get())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `readConversationStatusCounts recovers from raw execSQL writes via monotonic TTL or refreshVersionsAsync`() = runBlocking {
         val fetchCount = AtomicInteger(0)
         val fetcher: suspend () -> List<RobotStatusAttentionRow> = {

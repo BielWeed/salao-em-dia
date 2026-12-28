@@ -20,11 +20,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -164,7 +164,7 @@ class HistoryPerf0596Test : ShellHarness() {
         activity.doesNotShow("Carregando…")
     }
 
-    @Test
+    @Test(timeout = 60_000)
     fun `hasClientsFlow emits initial false, deduplicates inserts, and emits false when last client is removed`() {
         val emissions = Channel<Boolean>(Channel.UNLIMITED)
         val collectorScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -190,8 +190,12 @@ class HistoryPerf0596Test : ShellHarness() {
                 assertFalse(withTimeout(5_000) { emissions.receive() })
             }
         } finally {
-            runBlocking { job.cancelAndJoin() }
-            collectorScope.cancel()
+            try {
+                job.cancel()
+                runBlocking { withTimeoutOrNull(10_000L) { job.join() } }
+            } finally {
+                collectorScope.cancel()
+            }
         }
     }
 

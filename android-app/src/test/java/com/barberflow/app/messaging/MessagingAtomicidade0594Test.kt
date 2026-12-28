@@ -276,7 +276,7 @@ class MessagingAtomicidade0594Test {
         assertEquals(0, spy.commitCalls.get())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `keepAliveSnapshot never exposes torn license state under concurrent writers`() {
         val state = RobotWatchState(context, now = { clock })
         val stop = AtomicBoolean(false)
@@ -395,7 +395,7 @@ class MessagingAtomicidade0594Test {
         )
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `consumePendingTick never observes torn wall and elapsed pair under concurrency`() {
         val state = RobotWatchState(context, now = { clock })
         val stop = AtomicBoolean(false)
@@ -434,7 +434,7 @@ class MessagingAtomicidade0594Test {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `activeAlertSnapshot recordActiveAlert and clearActiveAlert are atomic and preserve lastSoundAt`() {
         val spy = RecordingPrefsContext(context, "robot_watch")
         val state = RobotWatchState(spy, now = { clock })
@@ -573,7 +573,7 @@ class MessagingAtomicidade0594Test {
         assertEquals(0L, state.blindResumeAt)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `MessagingSettings recordResult serializes concurrent failures and pauses cleanly at three`() {
         val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
         repeat(10) { round ->
@@ -612,7 +612,7 @@ class MessagingAtomicidade0594Test {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `MessagingSettings diagnostic respects pauses and stays consistent with lastDiagnosticAt`() {
         val settings = MessagingSettings(context, now = { clock })
         settings.operationalEnabled = true
@@ -658,7 +658,7 @@ class MessagingAtomicidade0594Test {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `BarberRequestThrottle forget and clear apply on main and commit on background and tolerate concurrency`() {
         val spy = RecordingPrefsContext(context, "barber_request_throttle")
         val throttle = BarberRequestThrottle(spy)

@@ -330,7 +330,7 @@ class PlanReminderRace05100Test {
         assertNull(paidNotifiedId())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `trial cancel waits for in-flight delivery under LOCK and removes posted reminder`() {
         val enteredDelivery = CountDownLatch(1)
         val releaseDelivery = CountDownLatch(1)
@@ -381,7 +381,7 @@ class PlanReminderRace05100Test {
         assertEquals(trialId1.toString(), trialNotifiedId())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `paid cancel waits for in-flight delivery under LOCK and removes posted reminder`() {
         val enteredDelivery = CountDownLatch(1)
         val releaseDelivery = CountDownLatch(1)
@@ -467,7 +467,7 @@ class PlanReminderRace05100Test {
         assertEquals(paidGenBefore, PaidReminder.currentGeneration())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `watchdog PAID to PAID renewal after stale view blocks old 7110 even after cancel`() {
         val p1 = keys.paidToken(device, paidIssuedAt, paidEnd1, paidId1)
         val p2 = keys.paidToken(device, paidNowNear, paidEnd2Far, paidId2)
@@ -481,7 +481,7 @@ class PlanReminderRace05100Test {
         assertNull("nao pode queimar KEY_NOTIFIED_LICENSE para P1 abortado", paidNotifiedId())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `watchdog PAID to PAID renewal without cancel yet still blocks old 7110 via live view`() {
         val p1 = keys.paidToken(device, paidIssuedAt, paidEnd1, paidId1)
         val p2 = keys.paidToken(device, paidNowNear, paidEnd2Far, paidId2)
@@ -494,7 +494,7 @@ class PlanReminderRace05100Test {
         assertNull(paidNotifiedId())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `watchdog TRIAL to TRIAL renewal after stale view blocks old 7109 even after cancel`() {
         val l1 = keys.trialToken(device, trialIssuedAt, trialEnd1, trialId1)
         val l2 = keys.trialToken(device, trialNowNear, trialEnd2Far, trialId2)
@@ -508,7 +508,7 @@ class PlanReminderRace05100Test {
         assertNull("nao pode queimar KEY_NOTIFIED_LICENSE para L1 abortado", trialNotifiedId())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `watchdog PAID to LIFETIME activation after stale view blocks old 7110 even after cancel`() {
         val p1 = keys.paidToken(device, paidIssuedAt, paidEnd1, paidId1)
         val lifetime = keys.handSigned(keys.claims(device, "lifetime", "active", null))
@@ -522,7 +522,7 @@ class PlanReminderRace05100Test {
         assertNull(paidNotifiedId())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `watchdog TRIAL to PAID activation after stale view blocks old 7109 even after cancel`() {
         val l1 = keys.trialToken(device, trialIssuedAt, trialEnd1, trialId1)
         val p1 = keys.paidToken(device, trialNowNear, trialEnd2Far, paidId1)

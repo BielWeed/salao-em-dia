@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -356,7 +357,7 @@ class ContatosResiduos0590Test : ClientesHarness() {
         assertEquals(listOf("k", "k#2", "k%232"), validas.map { it.contato.chave })
     }
 
-    @Test
+    @Test(timeout = 60_000)
     fun `QualNumeroSheet preserves chosen index across rotation while ContatosListaDialogo rereads contacts`() {
         val paulo = contato(
             1L,
@@ -449,7 +450,7 @@ class ContatosResiduos0590Test : ClientesHarness() {
         assertNotNull(dao.messagingBinding(mAna))
     }
 
-    @Test
+    @Test(timeout = 60_000)
     fun `ContatosResultadoTela keeps undo confirmation open when rotated while previsao is running`() {
         val primeira = CompletableDeferred<Unit>()
         val segunda = CompletableDeferred<Unit>()
@@ -483,7 +484,7 @@ class ContatosResiduos0590Test : ClientesHarness() {
         assertEquals(2, previsoes)
     }
 
-    @Test
+    @Test(timeout = 60_000)
     fun `ContatosFluxo keeps ultimasEscolhas and enables retry on ResultadoGravacao EmAndamento`() {
         val primeiro = contato(1L, "k-1", "Primeiro", num("(34) 99111-0001"))
         val segundo = contato(2L, "k-2", "Segundo", num("(34) 99222-0002"))
@@ -498,7 +499,7 @@ class ContatosResiduos0590Test : ClientesHarness() {
         val scopeTrava = CoroutineScope(Dispatchers.IO)
         val travaOcupada = scopeTrava.async { imp.gravar(escPrimeiro) }
         try {
-            runBlocking { lenta.entrou.await() }
+            runBlocking { withTimeout(10_000L) { lenta.entrou.await() } }
 
             fluxo.abrir(ContatosCaminho.TRAZER, jaTemPermissao = true)
             fluxo.salvar(escSegundo, imp)
@@ -507,7 +508,7 @@ class ContatosResiduos0590Test : ClientesHarness() {
             assertEquals(EtapaContatos.LISTA, fluxo.etapa)
 
             lenta.proxima.complete(LeituraContatos.Lidos(agenda, truncado = false))
-            runBlocking { travaOcupada.await() }
+            runBlocking { withTimeout(10_000L) { travaOcupada.await() } }
 
             val impLivre = ContatosImportacao(db, FonteFalsa(LeituraContatos.Lidos(agenda, truncado = false)), agora = { agora }, novoId = { "fluxo-${++sequencia}" })
             fluxo.tentarDeNovo(impLivre)

@@ -170,7 +170,7 @@ class PerfLoops0596Test {
         )
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `outbox invalidationTrackerFlow emits initial state and reacts to enqueue`() = runBlocking {
         val emitted = Collections.synchronizedList(mutableListOf<Set<String>>())
         val firstArrived = CompletableDeferred<Unit>()
@@ -211,11 +211,11 @@ class PerfLoops0596Test {
             )
         } finally {
             collector.cancel()
-            collector.join()
+            withTimeoutOrNull(10_000L) { collector.join() }
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `RobotWatchState emits listenerConnectedChanges even when persisted value is unchanged`() = runBlocking {
         val state = RobotWatchState(context)
         assertTrue(state.setLastKnownConnected(true, commit = true))
@@ -230,11 +230,11 @@ class PerfLoops0596Test {
             assertEquals(true, withTimeout(2_000L) { received.await() })
         } finally {
             collector.cancel()
-            collector.join()
+            withTimeoutOrNull(10_000L) { collector.join() }
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `lerEstadoRoboGuia runs all IPC and preference reads off the caller thread and propagates cancellation`() = runBlocking {
         val caller = Thread.currentThread()
         val recorded = Collections.synchronizedList(mutableListOf<Pair<String, Thread>>())

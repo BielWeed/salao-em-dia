@@ -304,7 +304,7 @@ class UiLoadingEstados0595Test : ClientesTelaHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 60_000)
     fun `barbearia editing new service after savingServiceId was set renews uuid instead of overwriting`() {
         runBlocking { db.dao().saveProfessional(ana) }
         val escopoKill = CoroutineScope(SupervisorJob() + Dispatchers.IO)
