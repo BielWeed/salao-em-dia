@@ -5,6 +5,7 @@ import com.barberflow.app.barbearia.normalizeSearchText
 import com.barberflow.app.barbearia.phoneComparisonKey
 import com.barberflow.app.barbearia.phoneMatchesDigitQuery
 import com.barberflow.app.barbearia.phonesMatchForComparison
+import com.barberflow.app.barbearia.preparePhoneSearchKey
 import com.barberflow.app.clientesconversas.ehProvisorioDoRobo
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
@@ -143,15 +144,15 @@ private class CasamentoPorRotulo(
 private class ProcuraPorRotuloDeTelefone private constructor(
     private val conversasPorSufixo: Map<String, List<Pair<MessagingBindingEntity, NumeroContato>>>,
     private val clientesPorId: Map<String, ClientEntity>,
-    private val contatosComDddPorSufixo: Map<String, List<Pair<String, NumeroContato>>>,
-    private val contatosSemDddPorSufixo: Map<String, List<Pair<String, NumeroContato>>>,
-    private val contatosCurtos: List<Pair<String, NumeroContato>>,
+    private val contatosComDddPorSufixo: Map<String, Map<String, List<NumeroContato>>>,
+    private val contatosSemDddPorSufixo: Map<String, Map<String, List<NumeroContato>>>,
+    private val contatosCurtosPorNome: Map<String, List<NumeroContato>>,
 ) {
     fun buscar(
         contato: ContatoCelular,
         chaveDoNome: String,
-        grupo: List<ContatoCelular>,
         conversasPorCliente: Map<String?, Int>,
+        grupoTemTelefone: (String) -> Boolean,
     ): CasamentoPorRotulo? {
         var donoId: String? = null
         var menorConversaId: String? = null
@@ -184,7 +185,7 @@ private class ProcuraPorRotuloDeTelefone private constructor(
         val ehConfirmadoSemTelefone = dono.nameConfirmed && dono.phone.isBlank() && !dono.ehProvisorioDoRobo()
         val ehProvisorioElegivel = dono.ehProvisorioDoRobo() &&
             conversasPorCliente[dono.id] == 1 &&
-            (dono.phone.isBlank() || grupo.all { it.temOTelefone(dono.phone) })
+            (dono.phone.isBlank() || grupoTemTelefone(dono.phone))
         if (!ehConfirmadoSemTelefone && !ehProvisorioElegivel) return null
         val casados = numerosCasados ?: return null
         if (casados.any { outroContatoComMesmoNumero(it, chaveDoNome) }) return null
@@ -209,15 +210,20 @@ private class ProcuraPorRotuloDeTelefone private constructor(
     }
 
     private fun outroContatoComMesmoNumero(numero: NumeroContato, chaveDoNome: String): Boolean {
-        fun bate(candidatos: List<Pair<String, NumeroContato>>?): Boolean =
-            candidatos?.any { (outraChave, outroNumero) ->
-                outraChave != chaveDoNome && mesmoTelefone(numero, outroNumero)
-            } == true
+        fun bate(candidatosPorNome: Map<String, List<NumeroContato>>?): Boolean {
+            if (candidatosPorNome == null || candidatosPorNome.isEmpty()) return false
+            if (candidatosPorNome.size == 1 && chaveDoNome in candidatosPorNome) return false
+            for ((outraChave, numerosDaOutra) in candidatosPorNome) {
+                if (outraChave == chaveDoNome) continue
+                if (numerosDaOutra.any { mesmoTelefone(numero, it) }) return true
+            }
+            return false
+        }
         for (forma in numero.formasParaComparar()) {
             val key = phoneComparisonKey(forma)
             if (key.isEmpty()) continue
             if (key.length < SUFIXO) {
-                if (bate(contatosCurtos)) return true
+                if (bate(contatosCurtosPorNome)) return true
             } else {
                 val sufixo = sufixoDaChave(key)
                 if (key.length >= DIGITOS_COM_DDD && bate(contatosComDddPorSufixo[sufixo])) return true
@@ -258,30 +264,34 @@ private class ProcuraPorRotuloDeTelefone private constructor(
                 }
             }
 
-            val comDdd = HashMap<String, MutableList<Pair<String, NumeroContato>>>()
-            val semDdd = HashMap<String, MutableList<Pair<String, NumeroContato>>>()
-            val curtos = ArrayList<Pair<String, NumeroContato>>()
+            val comDdd = HashMap<String, HashMap<String, MutableList<NumeroContato>>>()
+            val semDdd = HashMap<String, HashMap<String, MutableList<NumeroContato>>>()
+            val curtos = HashMap<String, MutableList<NumeroContato>>()
             for (contato in contatos) {
                 val chaveDoNome = chaveDe(contato.nome)
                 for (numero in contato.numeros) {
                     val formas = numero.formasParaComparar()
                     if (formas.isEmpty()) continue
                     val temDdd = numero.temDdd()
-                    val entrada = chaveDoNome to numero
                     for (forma in formas) {
                         val key = phoneComparisonKey(forma)
                         if (key.isEmpty()) continue
                         when {
                             temDdd && key.length >= DIGITOS_COM_DDD -> {
-                                val lista = comDdd.getOrPut(sufixoDaChave(key)) { ArrayList(1) }
-                                if (lista.lastOrNull()?.second !== numero) lista += entrada
+                                val lista = comDdd
+                                    .getOrPut(sufixoDaChave(key)) { HashMap(2) }
+                                    .getOrPut(chaveDoNome) { ArrayList(1) }
+                                if (lista.lastOrNull() !== numero) lista += numero
                             }
                             !temDdd && key.length >= SUFIXO -> {
-                                val lista = semDdd.getOrPut(sufixoDaChave(key)) { ArrayList(1) }
-                                if (lista.lastOrNull()?.second !== numero) lista += entrada
+                                val lista = semDdd
+                                    .getOrPut(sufixoDaChave(key)) { HashMap(2) }
+                                    .getOrPut(chaveDoNome) { ArrayList(1) }
+                                if (lista.lastOrNull() !== numero) lista += numero
                             }
                             !temDdd -> {
-                                if (curtos.lastOrNull()?.second !== numero) curtos += entrada
+                                val lista = curtos.getOrPut(chaveDoNome) { ArrayList(1) }
+                                if (lista.lastOrNull() !== numero) lista += numero
                             }
                         }
                     }
@@ -293,21 +303,96 @@ private class ProcuraPorRotuloDeTelefone private constructor(
     }
 }
 
+private class ChavesSemDuvidaDeDdd(
+    val temDdd: Boolean,
+    val chave1: String?,
+    val chave2: String?,
+) {
+    fun contem(chave: String): Boolean = chave == chave1 || chave == chave2
+}
+
+/**
+ * Extrai as chaves canônicas de equivalência de [numero] para [mesmoTelefoneSemDuvidaDeDdd]: quando os dois lados têm
+ * o mesmo `temDdd` (ambos `>= 10` ou ambos `< 10`), `phonesMatchForComparison` reduz-se à igualdade exata da chave
+ * canônica (estrangeiro por `foreignComparisonDigits`, brasileiro por `phoneKey`).
+ */
+private fun chavesSemDuvidaDeDdd(numero: NumeroContato): ChavesSemDuvidaDeDdd {
+    val formas = numero.formasParaComparar()
+    if (formas.isEmpty()) return ChavesSemDuvidaDeDdd(false, null, null)
+    var temDdd = false
+    var len0 = 0
+    var len1 = 0
+    var c0: String? = null
+    var c1: String? = null
+    for (i in formas.indices) {
+        val prepared = preparePhoneSearchKey(formas[i]) ?: continue
+        val compLen = if (prepared.isForeign) prepared.rawDigits.length else prepared.phoneKey.length
+        val canon = when {
+            prepared.isForeign -> "F:${prepared.foreignComparisonDigits}"
+            prepared.phoneKey.isNotEmpty() -> "B:${prepared.phoneKey}"
+            else -> null
+        } ?: continue
+        if (compLen >= DIGITOS_COM_DDD) temDdd = true
+        if (i == 0) {
+            len0 = compLen
+            c0 = canon
+        } else {
+            len1 = compLen
+            c1 = canon
+        }
+    }
+    val k0 = if (!temDdd || len0 >= DIGITOS_COM_DDD) c0 else null
+    val k1 = if (!temDdd || len1 >= DIGITOS_COM_DDD) c1 else null
+    return when {
+        k0 == null -> ChavesSemDuvidaDeDdd(temDdd, k1, null)
+        k1 == null || k1 == k0 -> ChavesSemDuvidaDeDdd(temDdd, k0, null)
+        else -> ChavesSemDuvidaDeDdd(temDdd, k0, k1)
+    }
+}
+
 /**
  * Todos os [contatos] (de um mesmo nome) contam como UMA pessoa: se há mais de um, todos têm exatamente um número e é o mesmo
  * telefone entre todos, comparado par a par com [mesmoTelefoneSemDuvidaDeDdd]. Qualquer outro caso (números diferentes, algum
  * contato com dois números ou sem número, ou um sem DDD contra outro com DDD) devolve falso.
+ *
+ * Como cada número tem no máximo 2 chaves canônicas sob o mesmo `temDdd`, uma família de conjuntos de tamanho 1 ou 2 tem
+ * interseção não-vazia dois a dois se e somente se existe uma chave comum a todos OU todos têm tamanho 2 e a união tem 3
+ * chaves (triângulo), permitindo decidir em O(k) preservando 100% da semântica par a par.
  */
 internal fun saoMesmaPessoa(contatos: List<ContatoCelular>): Boolean {
     if (contatos.isEmpty()) return false
     if (contatos.size == 1) return true
-    val unicos = contatos.map { it.numeros.singleOrNull() ?: return false }
-    for (i in unicos.indices) {
-        for (j in i + 1 until unicos.size) {
-            if (!mesmoTelefoneSemDuvidaDeDdd(unicos[i], unicos[j])) return false
+    val primeiro = contatos[0].numeros.singleOrNull() ?: return false
+    val base = chavesSemDuvidaDeDdd(primeiro)
+    val baseChave1 = base.chave1 ?: return false
+    var comum1: String? = baseChave1
+    var comum2: String? = base.chave2
+    var todosDois = base.chave2 != null
+    var uniao: HashSet<String>? = null
+    for (i in 1 until contatos.size) {
+        val numero = contatos[i].numeros.singleOrNull() ?: return false
+        val atual = chavesSemDuvidaDeDdd(numero)
+        if (atual.temDdd != base.temDdd) return false
+        val atualChave1 = atual.chave1 ?: return false
+        if (comum1 != null && !atual.contem(comum1)) comum1 = null
+        if (comum2 != null && !atual.contem(comum2)) comum2 = null
+        val atualChave2 = atual.chave2
+        if (atualChave2 == null) {
+            todosDois = false
+        } else if (todosDois) {
+            val conjunto = uniao ?: HashSet<String>(4).also {
+                it += baseChave1
+                base.chave2?.let { c2 -> it += c2 }
+                uniao = it
+            }
+            if (conjunto.size <= 3) {
+                conjunto += atualChave1
+                conjunto += atualChave2
+            }
         }
+        if (comum1 == null && comum2 == null && (!todosDois || (uniao?.size ?: 0) > 3)) return false
     }
-    return true
+    return comum1 != null || comum2 != null || (todosDois && uniao?.size == 3)
 }
 
 /**
@@ -381,6 +466,25 @@ internal fun reconhecerContatos(
         .eachCount()
     val contatosPorNome: Map<String, List<ContatoCelular>> = contatos.groupBy { chaveDe(it.nome) }
     val nomesRepetidos: Set<String> = contatosPorNome.filterValues { !saoMesmaPessoa(it) }.keys
+    val donoUnicoDasConversasPorNome: Map<String, ClientEntity?> = conversasPorNome.mapValues { (_, lista) ->
+        val primeiroId = lista.first().clientId
+        if (primeiroId != null && lista.all { it.clientId == primeiroId }) clientesPorId[primeiroId] else null
+    }
+    val grupoTemTelefoneCache = HashMap<Pair<String, String>, Boolean>()
+    fun grupoTemOTelefone(chaveDoNome: String, grupo: List<ContatoCelular>, telefone: String): Boolean =
+        grupoTemTelefoneCache.getOrPut(chaveDoNome to telefone) {
+            val alvo = NumeroContato(telefone, null, 0, null)
+            grupo.all { c -> c.numeros.any { mesmoTelefone(it, alvo) } }
+        }
+    val marcadorDoGrupoCache = HashMap<Pair<String, String?>, String>()
+    fun marcadorDoGrupo(chaveDoNome: String, grupo: List<ContatoCelular>, clienteDoContato: String?): String? {
+        val chaveCache = chaveDoNome to clienteDoContato
+        val emCache = marcadorDoGrupoCache[chaveCache]
+        if (emCache != null) return emCache.ifEmpty { null }
+        val encontrado = grupo.firstNotNullOfOrNull { marcadorDaChave(it, chaveDoNome, clienteDoContato) }
+        marcadorDoGrupoCache[chaveCache] = encontrado ?: ""
+        return encontrado
+    }
 
     return contatos.map { contato ->
         val chaveDoNome = chaveDe(contato.nome)
@@ -388,7 +492,9 @@ internal fun reconhecerContatos(
         val repetido = chaveDoNome in nomesRepetidos
         val conversasDoNome = if (isMatchableLabel(contato.nome)) conversasPorNome[chaveDoNome].orEmpty() else emptyList()
         val casamentoPorRotulo = if (!repetido && conversasDoNome.isEmpty()) {
-            porRotuloDeTelefone?.buscar(contato, chaveDoNome, grupo, conversasPorCliente)
+            porRotuloDeTelefone?.buscar(contato, chaveDoNome, conversasPorCliente) { telefone ->
+                grupoTemOTelefone(chaveDoNome, grupo, telefone)
+            }
         } else {
             null
         }
@@ -398,7 +504,7 @@ internal fun reconhecerContatos(
             candidato?.takeIf {
                 it.ehProvisorioDoRobo() &&
                     conversasPorCliente[it.id] == 1 &&
-                    (it.phone.isBlank() || grupo.all { c -> c.temOTelefone(it.phone) })
+                    (it.phone.isBlank() || grupoTemOTelefone(chaveDoNome, grupo, it.phone))
             }
         }
         val porTelefoneCliente = porTelefone.cliente(contato, exceto = provisorio?.id)
@@ -410,8 +516,7 @@ internal fun reconhecerContatos(
                 else -> Reconhecimento.JaEClientePeloWhatsApp(casamentoPorRotulo.cliente.id)
             }
             else -> {
-                val donos = conversasDoNome.map { it.clientId }.toSet()
-                val dono = donos.singleOrNull()?.let { clientesPorId[it] }
+                val dono = donoUnicoDasConversasPorNome[chaveDoNome]
                 if (!repetido && dono != null && dono.phone.isBlank() && !dono.ehProvisorioDoRobo()) {
                     Reconhecimento.JaEClientePeloWhatsApp(dono.id)
                 } else {
@@ -427,7 +532,7 @@ internal fun reconhecerContatos(
         }
         val marcadorId = if (marcadoresPorId.isEmpty()) null else {
             marcadorDaChave(contato, chaveDoNome, clienteDoContato)
-                ?: (if (!repetido && grupo.size > 1) grupo.firstNotNullOfOrNull { marcadorDaChave(it, chaveDoNome, clienteDoContato) } else null)
+                ?: (if (!repetido && grupo.size > 1) marcadorDoGrupo(chaveDoNome, grupo, clienteDoContato) else null)
                 ?: clienteDoContato?.let { preBlockId("cliente:$it").takeIf { id -> id in marcadoresPorId } ?: marcadoresPorCliente[it] }
                 ?: (if (repetido && isMatchableLabel(contato.nome)) marcadoresPorNome[chaveDoNome] else null)
         }
@@ -443,11 +548,6 @@ internal fun reconhecerContatos(
             numeroDoRotulo = casamentoPorRotulo?.numeroUnico.takeIf { reconhecimento is Reconhecimento.JaEClientePeloWhatsApp },
         )
     }
-}
-
-private fun ContatoCelular.temOTelefone(telefone: String): Boolean {
-    val alvo = NumeroContato(telefone, null, 0, null)
-    return numeros.any { mesmoTelefone(it, alvo) }
 }
 
 /** Quantos telefones diferentes o contato tem (o mesmo telefone com e sem DDD, +55 ou operadora conta uma vez). */

@@ -123,6 +123,9 @@ import com.barberflow.app.ui.maiorPalavraPx
 import com.barberflow.app.ui.rememberLugarDaLinha
 import com.barberflow.app.ui.safeBottomBarPadding
 import com.barberflow.app.ui.theme.BarberColors
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * A lista "Contatos do celular" (telas 09 a 09g). T12 monta a TELA e as ESCOLHAS; salvar é da T13.
@@ -281,6 +284,67 @@ internal fun rememberContatosListaEstado(fluxo: ContatosFluxo = rememberContatos
     return estado
 }
 
+/**
+ * Listas pequenas fecham em < 1 ms na thread principal e evitam piscar o esqueleto ou perder a posição de rolagem em
+ * recomposições imediatas; acima disso o reconhecimento e o índice de busca rodam fora da thread principal ([Dispatchers.Default]).
+ */
+private const val LIMIAR_CALCULO_NA_MAIN = 64
+
+/** Subtítulo e anúncio de acessibilidade quando a agenda já foi lida e o app ainda confere clientes e conversas. */
+internal const val LISTA_CONFERINDO = "Conferindo os contatos…"
+
+private val INDICE_BUSCA_VAZIO = IndiceBuscaContatos(emptyList())
+private val CHAVES_POR_ITEM_VAZIO = IdentityHashMap<ContatoReconhecido, String>(0)
+
+private class ChaveCalculoLista(
+    val lidos: LeituraContatos.Lidos,
+    val clientes: List<ClientEntity>,
+    val conversas: List<MessagingBindingEntity>,
+)
+
+private class ListaContatosPreparada(
+    val lista: List<ContatoReconhecido>,
+    val clientesPorId: Map<String, ClientEntity>,
+    val tamanhoDosGrupos: Map<String, Int>,
+    val colididas: Set<String>,
+    val chavesPorItem: IdentityHashMap<ContatoReconhecido, String>,
+    val chavesUnicas: Boolean,
+    val indiceBusca: IndiceBuscaContatos,
+    val jaConversaramAoTodo: Int,
+)
+
+private class PreparacaoAsync(
+    val chave: ChaveCalculoLista,
+    val dados: ListaContatosPreparada,
+)
+
+private fun prepararListaContatos(
+    lidos: LeituraContatos.Lidos,
+    clientes: List<ClientEntity>,
+    conversas: List<MessagingBindingEntity>,
+): ListaContatosPreparada {
+    val lista = reconhecerContatos(lidos.contatos, clientes, conversas, lidos.truncado)
+    val clientesPorId = clientes.associateBy { it.id }
+    val tamanhoDosGrupos = lista.groupingBy { contactNameKey120(it.contato.nome) }.eachCount()
+    val colididas = chavesColididas(lista)
+    val chavesPorItem = IdentityHashMap<ContatoReconhecido, String>(lista.size).apply {
+        for (item in lista) put(item, item.chaveUi(colididas))
+    }
+    val chavesUnicas = chavesPorItem.values.toHashSet().size == lista.size
+    val indiceBusca = IndiceBuscaContatos(lista)
+    val jaConversaramAoTodo = lista.count { it.conversaId != null }
+    return ListaContatosPreparada(
+        lista = lista,
+        clientesPorId = clientesPorId,
+        tamanhoDosGrupos = tamanhoDosGrupos,
+        colididas = colididas,
+        chavesPorItem = chavesPorItem,
+        chavesUnicas = chavesUnicas,
+        indiceBusca = indiceBusca,
+        jaConversaramAoTodo = jaConversaramAoTodo,
+    )
+}
+
 /** [leitura] nula = lendo (09d). O que a dona escolhe fica em [estado] (sobrevive à rotação). */
 @Composable
 internal fun ContatosListaTela(
@@ -294,29 +358,49 @@ internal fun ContatosListaTela(
     onTentarDeNovo: () -> Unit = {},
     salvando: Boolean = false,
     bancoCarregado: Boolean = true,
+    calculoDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    limiarCalculoNaMain: Int = LIMIAR_CALCULO_NA_MAIN,
 ) {
     val cores = MaterialTheme.colorScheme
     val lidos = leitura as? LeituraContatos.Lidos
-    val listaPronta = lidos != null && bancoCarregado
-    val lista = remember(leitura, clientes, conversas, bancoCarregado) {
-        if (lidos != null && bancoCarregado) reconhecerContatos(lidos.contatos, clientes, conversas, lidos.truncado) else emptyList()
+    val chaveCalculo = remember(lidos, clientes, conversas, bancoCarregado) {
+        if (lidos != null && bancoCarregado) ChaveCalculoLista(lidos, clientes, conversas) else null
     }
-    val clientesPorId = remember(clientes) { clientes.associateBy { it.id } }
-    val tamanhoDosGrupos = remember(lista) { lista.groupingBy { contactNameKey120(it.contato.nome) }.eachCount() }
-    val colididas = remember(lista) { chavesColididas(lista) }
-    val chavesPorItem = remember(lista, colididas) {
-        IdentityHashMap<ContatoReconhecido, String>(lista.size).apply {
-            for (item in lista) put(item, item.chaveUi(colididas))
+    val preparadaSync = remember(chaveCalculo, limiarCalculoNaMain) {
+        if (chaveCalculo != null &&
+            chaveCalculo.lidos.contatos.size + chaveCalculo.clientes.size + chaveCalculo.conversas.size <= limiarCalculoNaMain
+        ) {
+            prepararListaContatos(chaveCalculo.lidos, chaveCalculo.clientes, chaveCalculo.conversas)
+        } else {
+            null
         }
     }
+    var preparadaAsync by remember { mutableStateOf<PreparacaoAsync?>(null) }
+    LaunchedEffect(chaveCalculo, preparadaSync, calculoDispatcher) {
+        if (chaveCalculo == null || preparadaSync != null) {
+            preparadaAsync = null
+            return@LaunchedEffect
+        }
+        val dados = withContext(calculoDispatcher) {
+            prepararListaContatos(chaveCalculo.lidos, chaveCalculo.clientes, chaveCalculo.conversas)
+        }
+        preparadaAsync = PreparacaoAsync(chaveCalculo, dados)
+    }
+    val preparada = preparadaSync ?: preparadaAsync?.takeIf { it.chave === chaveCalculo }?.dados
+    val listaPronta = lidos != null && bancoCarregado && preparada != null
+    val lista = preparada?.lista.orEmpty()
+    val clientesPorId = preparada?.clientesPorId.orEmpty()
+    val tamanhoDosGrupos = preparada?.tamanhoDosGrupos.orEmpty()
+    val colididas = preparada?.colididas.orEmpty()
+    val chavesPorItem = preparada?.chavesPorItem ?: CHAVES_POR_ITEM_VAZIO
     fun chaveUiMemorizada(item: ContatoReconhecido): String = chavesPorItem[item] ?: item.chaveUi(colididas)
-    val chavesUnicas = remember(lista, chavesPorItem) { chavesPorItem.values.toHashSet().size == lista.size }
+    val chavesUnicas = preparada?.chavesUnicas ?: true
     val marcas = estado.marcas
     val validas = remember(lista, marcas, chavesPorItem) { escolhasValidasComChaves(lista, marcas) { chaveUiMemorizada(it) } }
     val chavesEscolhidas = remember(validas, chavesPorItem) { validas.mapTo(HashSet(validas.size)) { chaveUiMemorizada(it.contato) } }
     val busca = estado.busca
     val filtro = estado.filtro
-    val indiceBusca = remember(lista) { IndiceBuscaContatos(lista) }
+    val indiceBusca = preparada?.indiceBusca ?: INDICE_BUSCA_VAZIO
     val buscados = remember(indiceBusca, busca) { indiceBusca.buscar(busca) }
     val jaConversaramBuscados = remember(buscados) { buscados.filter { it.conversaId != null } }
     val totalEscolhidosNaLista = remember(lista, chavesEscolhidas, chavesPorItem) {
@@ -330,7 +414,7 @@ internal fun ContatosListaTela(
         )
     }
     // O subtítulo fala da agenda inteira, como em "Todos": com uma busca sem resultado, "Nenhum contato conversou com você" seria falso.
-    val jaConversaramAoTodo = remember(lista) { lista.count { it.conversaId != null } }
+    val jaConversaramAoTodo = preparada?.jaConversaramAoTodo ?: 0
     val visiveis = remember(buscados, jaConversaramBuscados, filtro, chavesEscolhidas, chavesPorItem) {
         when (filtro) {
             FiltroContatos.TODOS -> buscados
@@ -406,8 +490,8 @@ internal fun ContatosListaTela(
                 Column(Modifier.weight(1f).fillMaxWidth().ladosLivres()) {
                     val subtituloTexto = when {
                         leitura == null -> ContatosTextos.LISTA_LENDO
-                        !bancoCarregado -> ""
                         lidos == null -> ""
+                        !listaPronta -> LISTA_CONFERINDO
                         filtro == FiltroContatos.JA_CONVERSARAM -> ContatosTextos.listaSubtituloJaConversaram(jaConversaramAoTodo)
                         filtro == FiltroContatos.ESCOLHIDOS -> ContatosTextos.listaSubtituloEscolhidos(validas.size)
                         else -> ContatosTextos.listaSubtitulo(lista.size)
@@ -450,7 +534,7 @@ internal fun ContatosListaTela(
                                 botao = ContatosTextos.ERRO_LEITURA_TENTAR,
                                 onBotao = onTentarDeNovo,
                             )
-                            !bancoCarregado -> EsqueletoDaLista(anunciarLeitura = false)
+                            !listaPronta -> EsqueletoDaLista(anunciarLeitura = telaBaixa, textoLeitura = LISTA_CONFERINDO)
                             visiveis.isEmpty() -> when {
                                 busca.isNotBlank() -> EstadoVazio(
                                     icone = Icons.Outlined.Search,
@@ -1401,7 +1485,10 @@ private fun EstadoVazio(icone: ImageVector, titulo: String, texto: String, botao
  * leitura para o leitor de tela.
  */
 @Composable
-private fun EsqueletoDaLista(anunciarLeitura: Boolean = false) {
+private fun EsqueletoDaLista(
+    anunciarLeitura: Boolean = false,
+    textoLeitura: String = ContatosTextos.LISTA_LENDO,
+) {
     val cores = MaterialTheme.colorScheme
     val larguras = listOf(112.dp, 92.dp, 124.dp, 80.dp, 104.dp)
     Column(
@@ -1410,7 +1497,7 @@ private fun EsqueletoDaLista(anunciarLeitura: Boolean = false) {
             .padding(start = 24.dp, end = 24.dp, top = 4.dp)
             .clearAndSetSemantics {
                 if (anunciarLeitura) {
-                    contentDescription = ContatosTextos.LISTA_LENDO
+                    contentDescription = textoLeitura
                     liveRegion = LiveRegionMode.Polite
                 }
             },
