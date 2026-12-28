@@ -36,11 +36,13 @@ import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.screens.AppData
 import com.barberflow.app.screens.BarbeariaScreen
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
@@ -54,6 +56,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
@@ -67,6 +70,41 @@ class BarbeariaEquipeContatosPerfA11y05103Test : ClientesTelaHarness() {
     private val bia = ProfessionalEntity("p2", "Bia", active = false)
     private val corte = ServiceEntity("s1", "Corte", 30, 3_500L, active = true)
     private val barba = ServiceEntity("s2", "Barba", 20, 2_500L, active = false)
+
+    @Volatile
+    private var pauseQueries = false
+    private val pendingQueries = ConcurrentLinkedQueue<Runnable>()
+    private var extraExecutor: ExecutorService? = null
+    private var extraDb: AppDatabase? = null
+    private var panelMounted by mutableStateOf(true)
+
+    @Before
+    fun preparaEstadoPausavel() {
+        pauseQueries = false
+        pendingQueries.clear()
+        panelMounted = true
+    }
+
+    @After
+    fun fechaBancoPausavel() {
+        panelMounted = false
+        if (extraDb != null) {
+            runCatching { settle() }
+        }
+        pauseQueries = false
+        val executor = extraExecutor
+        while (true) {
+            val task = pendingQueries.poll() ?: break
+            if (executor != null && !executor.isShutdown) {
+                runCatching { executor.execute(task) }
+            }
+        }
+        pendingQueries.clear()
+        extraDb?.let { runCatching { it.close() } }
+        extraDb = null
+        extraExecutor?.let { runCatching { it.shutdownNow() } }
+        extraExecutor = null
+    }
 
     private fun appDataVazio() = AppData(
         services = emptyList(),
@@ -413,9 +451,7 @@ class BarbeariaEquipeContatosPerfA11y05103Test : ClientesTelaHarness() {
     @Test(timeout = 30_000)
     fun `team schedule panel loading states expose polite liveRegion`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val backingExecutor = Executors.newSingleThreadExecutor()
-        val pendingQueries = ConcurrentLinkedQueue<Runnable>()
-        @Volatile var pauseQueries = false
+        val backingExecutor = Executors.newSingleThreadExecutor().also { extraExecutor = it }
         val pausableExecutor = Executor { command ->
             if (pauseQueries) {
                 pendingQueries.add(command)
@@ -426,13 +462,14 @@ class BarbeariaEquipeContatosPerfA11y05103Test : ClientesTelaHarness() {
         val openedDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .setQueryExecutor(pausableExecutor)
             .build()
+        extraDb = openedDb
         openedDb.openHelper.writableDatabase
-        try {
-            runBlocking {
-                openedDb.dao().saveProfessional(ana)
-            }
-            pauseQueries = true
-            mostrar {
+        runBlocking {
+            openedDb.dao().saveProfessional(ana)
+        }
+        pauseQueries = true
+        mostrar {
+            if (panelMounted) {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     TeamSchedulePanel(
                         db = openedDb,
@@ -443,33 +480,28 @@ class BarbeariaEquipeContatosPerfA11y05103Test : ClientesTelaHarness() {
                     )
                 }
             }
+        }
 
-            // Jornada semanal já abre expandida; Folgas e bloqueios expande ao tocar.
-            clicar("Folgas e bloqueios")
-            val loadingNodes = allUnmergedNodes().filter {
-                it.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == "Carregando…"
-            }
-            assertEquals(2, loadingNodes.size)
-            assertTrue(
-                "os 2 Carregando… do TeamSchedulePanel devem ter LiveRegionMode.Polite",
-                loadingNodes.all { it.config.getOrNull(SemanticsProperties.LiveRegion) == LiveRegionMode.Polite },
-            )
+        // Jornada semanal já abre expandida; Folgas e bloqueios expande ao tocar.
+        clicar("Folgas e bloqueios")
+        val loadingNodes = allUnmergedNodes().filter {
+            it.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == "Carregando…"
+        }
+        assertEquals(2, loadingNodes.size)
+        assertTrue(
+            "os 2 Carregando… do TeamSchedulePanel devem ter LiveRegionMode.Polite",
+            loadingNodes.all { it.config.getOrNull(SemanticsProperties.LiveRegion) == LiveRegionMode.Polite },
+        )
 
-            pauseQueries = false
-            while (true) {
-                val task = pendingQueries.poll() ?: break
-                backingExecutor.execute(task)
-            }
-            esperar("TeamSchedulePanel deve sair do estado Carregando… após liberar queries") {
-                texts().none { it == "Carregando…" } &&
-                    texts().contains("Nenhum expediente cadastrado para este profissional.") &&
-                    texts().contains("Nenhuma folga ou bloqueio cadastrado.")
-            }
-        } finally {
-            pauseQueries = false
-            pendingQueries.clear()
-            openedDb.close()
-            backingExecutor.shutdownNow()
+        pauseQueries = false
+        while (true) {
+            val task = pendingQueries.poll() ?: break
+            backingExecutor.execute(task)
+        }
+        esperar("TeamSchedulePanel deve sair do estado Carregando… após liberar queries") {
+            texts().none { it == "Carregando…" } &&
+                texts().contains("Nenhum expediente cadastrado para este profissional.") &&
+                texts().contains("Nenhuma folga ou bloqueio cadastrado.")
         }
     }
 
