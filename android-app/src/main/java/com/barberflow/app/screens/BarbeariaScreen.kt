@@ -232,17 +232,22 @@ internal suspend fun insertNewProfessionalIfAbsent(
     NewEntityInsertResult.Saved
 }
 internal const val MAX_CATALOG_NAME_LENGTH = 120
-private val CATALOG_NAME_LINE_BREAKS = Regex("[\r\n\t\u0085\u2028\u2029]+")
+private val CATALOG_NAME_LINE_BREAKS = Regex("[\r\n\t\u000B\u000C\u0085\u2028\u2029]+")
 
 /**
- * Remove caracteres de controle (exceto `\t`, `\n`, `\r`) e marcas invisíveis/bidi (preservando ZWJ
- * para emojis compostos), troca quebras de linha e tabulação por um espaço e limita o nome sem
- * partir grafemas (emojis, ZWJ, bandeiras, acentos) ao meio.
+ * Remove caracteres de controle C0/DEL/C1 (exceto `\t`, `\n`, `\u000B`, `\u000C`, `\r`, `\u0085`)
+ * e marcas invisíveis/bidi (preservando ZWJ para emojis compostos), troca quebras de linha,
+ * tabulação e espaços de controle por um espaço e limita o nome sem partir grafemas (emojis, ZWJ,
+ * bandeiras, acentos) ao meio.
  */
 internal fun limitCatalogName(raw: String, maxChars: Int = MAX_CATALOG_NAME_LENGTH): String {
     if (maxChars <= 0) return ""
     val cleaned = com.barberflow.app.barbearia.stripControlAndInvisibleMarks(raw, preserveZwj = true)
-    val singleLine = if (cleaned.any { it == '\n' || it == '\r' || it == '\t' || it == '\u0085' || it == '\u2028' || it == '\u2029' }) {
+    val singleLine = if (cleaned.any {
+            it == '\n' || it == '\r' || it == '\t' || it == '\u000B' || it == '\u000C' ||
+                it == '\u0085' || it == '\u2028' || it == '\u2029'
+        }
+    ) {
         CATALOG_NAME_LINE_BREAKS.replace(cleaned, " ")
     } else {
         cleaned

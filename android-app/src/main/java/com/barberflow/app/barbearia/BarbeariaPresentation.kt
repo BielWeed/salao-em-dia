@@ -15,16 +15,16 @@ internal const val DUPLICATE_PROFESSIONAL_NAME_MESSAGE = "Já existe um profissi
 
 private val BARBEARIA_LOCALE_PT_BR: Locale = Locale.forLanguageTag("pt-BR")
 private val CATALOG_COMBINING_DIACRITICS = Regex("\\p{InCombiningDiacriticalMarks}+")
-private val CATALOG_WHITESPACE = Regex("[\\s\\u00A0\\u2007\\u202F]+")
+private val CATALOG_WHITESPACE = Regex("[\\s\\u0085\\u00A0\\u2007\\u202F]+")
 private val CATALOG_EXTRA_MARKS = Regex("[\\uFE0E\\uFE0F\\u20E3]+")
 
 private fun isDisallowedControlChar(ch: Char): Boolean =
-    ch <= '\u0008' || ch == '\u000B' || ch == '\u000C' || ch in '\u000E'..'\u001F' || ch == '\u007F'
+    ch <= '\u0008' || ch in '\u000E'..'\u001F' || ch in '\u007F'..'\u0084' || ch in '\u0086'..'\u009F'
 
 /**
- * Remove caracteres de controle C0/DEL (exceto `\t`, `\n`, `\r`) e marcas invisíveis/bidi,
- * delegando as marcas para [stripInvisibleFormatMarks]. Com [preserveZwj] = true (padrão),
- * preserva emojis compostos por ZWJ em nomes.
+ * Remove caracteres de controle C0/DEL/C1 (exceto `\t`, `\n`, `\u000B`, `\u000C`, `\r`, `\u0085`)
+ * e marcas invisíveis/bidi, delegando as marcas para [stripInvisibleFormatMarks]. Com
+ * [preserveZwj] = true (padrão), preserva emojis compostos por ZWJ em nomes.
  */
 internal fun stripControlAndInvisibleMarks(raw: String, preserveZwj: Boolean = true): String {
     val withoutInvisible = stripInvisibleFormatMarks(raw, preserveZwj = preserveZwj)
@@ -54,7 +54,7 @@ private val PRICE_INTEGER = Regex("^\\d+$")
 private val REAIS_PREFIX = Regex("^[Rr]\\$[\\s\\u00A0\\u2007\\u202F]*")
 
 private fun isCatalogWhitespace(ch: Char): Boolean =
-    ch.isWhitespace() || ch == '\u00A0' || ch == '\u2007' || ch == '\u202F'
+    ch.isWhitespace() || ch == '\u0085' || ch == '\u00A0' || ch == '\u2007' || ch == '\u202F'
 
 /** Formata centavos em reais no padrão do desenho ("R$ 35", "R$ 35,50", "R$ 1.250"). */
 internal fun formatPriceReais(priceCents: Long): String {
@@ -125,8 +125,9 @@ internal fun servicePriceErrorMessage(raw: String): String? = when (parsePriceRe
 
 /**
  * Normaliza nome de serviço/profissional/cliente para detecção de duplicidade e validação de branco:
- * remove controles (exceto `\t`, `\n`, `\r`), marcas invisíveis/bidi e seletores de variação,
- * colapsa espaços Unicode (inclusive nas pontas), remove acentos e ignora maiúsculas/minúsculas.
+ * remove controles C0/DEL/C1 (exceto `\t`, `\n`, `\u000B`, `\u000C`, `\r`, `\u0085`), marcas
+ * invisíveis/bidi e seletores de variação, colapsa espaços Unicode (inclusive nas pontas e
+ * `\u000B`/`\u000C`/`\u0085`), remove acentos e ignora maiúsculas/minúsculas.
  */
 internal fun normalizeCatalogName(name: String): String {
     val withoutInvisible = CATALOG_EXTRA_MARKS.replace(
