@@ -43,9 +43,10 @@ internal class BarberRequestAlerts(
      * Devolve `true` só se a notificação saiu de verdade. Nunca lança.
      * [silent]: fica na bandeja (o dono sempre vê quem espera) mas sem som nem vibração, para o celular não tocar de novo.
      * [notUnderstoodReturnsAt]: o robô parou porque não entendeu (o cliente NÃO pediu ninguém) e volta sozinho nessa hora ("11:12").
-     * [stillValid] e [onPosted]: rodam sob [LOCK] em conjunto com [cancel] e [ownerReturned]. Ordem de travas:
-     * Room/`DataMaintenanceLock` são sempre liberados ANTES de adquirir [LOCK] (nunca consultar Room dentro de [LOCK],
-     * porque [ownerReturned] também é chamado pela tela Clientes na thread principal).
+     * [stillValid] e [onPosted]: rodam sob [LOCK] em conjunto com [cancel] e [ownerReturned]. [onPosted] só dispara
+     * quando o aviso saiu com som ([silent] == false e canal audível), para canal silenciado não queimar o throttle.
+     * Ordem de travas: Room/`DataMaintenanceLock` são sempre liberados ANTES de adquirir [LOCK] (nunca consultar Room
+     * dentro de [LOCK], porque [ownerReturned] também é chamado pela tela Clientes na thread principal).
      */
     fun raise(
         conversationId: String,
@@ -80,7 +81,10 @@ internal class BarberRequestAlerts(
                             nowMs = nowMs,
                         ),
                     )
-                    onPosted()
+                    // Canal silenciado (IMPORTANCE_LOW/MIN) ou aviso silencioso: posta na bandeja, mas não queima a guarda de som.
+                    if (!silent && RobotAlerts.isChannelAudible(context, CHANNEL_ID)) {
+                        onPosted()
+                    }
                     true
                 }
             }

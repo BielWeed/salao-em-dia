@@ -1,5 +1,6 @@
 package com.barberflow.app.messaging
 
+import android.os.RemoteException
 import android.os.UserHandle
 import android.content.Context
 import android.service.notification.StatusBarNotification
@@ -67,6 +68,9 @@ class OperationalAndroidAdapter(
             // Listener momentarily unbound (HyperOS rebind): mark unreadable so outbox unclaims without burning attempts.
             outboxSend?.trayUnreadable?.set(true)
             return SendResult.Unavailable("Notificação indisponível")
+        } catch (_: RemoteException) {
+            outboxSend?.trayUnreadable?.set(true)
+            return SendResult.Unavailable("Notificação indisponível")
         } catch (_: RuntimeException) {
             // Structural (counts toward the failure pause): a reader crash repeats on every message.
             return SendResult.Unavailable("Falha ao ler a notificação")
@@ -74,15 +78,23 @@ class OperationalAndroidAdapter(
         val action = try {
             if (current.key != notificationKey) return SendResult.Unavailable("Notificação substituída")
             val serial = profileSerial(current.user)
+            if (serial < 0L) return SendResult.Unavailable("Notificação indisponível")
             val batch = OperationalNotificationParser.parse(current.packageName, serial, current.notification)
                 ?: return SendResult.Unavailable("Notificação sem identidade verificável")
             if (batch.identityHash != expected.identityHash || batch.events != expected.events) return SendResult.Unavailable("Notificação atualizada")
-            OperationalNotificationParser.replyAction(current.packageName, serial, current.notification, profileSerial)
-                ?: return SendResult.Unavailable("Sem ação de resposta compatível")
+            when (val outcome = OperationalNotificationParser.replyActionOutcome(current.packageName, serial, current.notification, profileSerial)) {
+                is OperationalReplyActionOutcome.Found -> outcome.action to outcome.remoteInput
+                OperationalReplyActionOutcome.TransientIpcFailure ->
+                    return SendResult.Unavailable("Notificação indisponível")
+                OperationalReplyActionOutcome.Missing ->
+                    return SendResult.Unavailable("Sem ação de resposta compatível")
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: SecurityException) {
             // Listener momentarily unbound (HyperOS rebind): a race, never a device failure.
+            return SendResult.Unavailable("Notificação indisponível")
+        } catch (_: RemoteException) {
             return SendResult.Unavailable("Notificação indisponível")
         } catch (_: RuntimeException) {
             // Structural (counts toward the failure pause): a parse/replyAction crash repeats on every message.

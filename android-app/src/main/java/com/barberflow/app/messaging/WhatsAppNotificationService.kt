@@ -4,6 +4,7 @@ import android.app.Notification
 import android.content.ComponentName
 import android.os.PowerManager
 import android.os.Process
+import android.os.RemoteException
 import android.os.SystemClock
 import android.os.UserHandle
 import android.os.UserManager
@@ -890,11 +891,11 @@ internal suspend fun deliverOperationalReply(
     )
     return when (quotaOutcome) {
         OperationalQuotaResult.CONVERSATION_MINUTE_LIMIT -> {
-            bindings.pause(conversationId, needsAttention = true, now = now())
+            bindings.pauseIfCurrent(expected, needsAttention = true, now = now())
             SendResult.Unavailable(MessagingSettings.CONVERSATION_MINUTE_PAUSE_REASON)
         }
         OperationalQuotaResult.CONVERSATION_HOURLY_LIMIT -> {
-            bindings.pause(conversationId, needsAttention = true, now = now())
+            bindings.pauseIfCurrent(expected, needsAttention = true, now = now())
             SendResult.Unavailable(MessagingSettings.CONVERSATION_HOURLY_PAUSE_REASON)
         }
         OperationalQuotaResult.GLOBAL_HOURLY_LIMIT ->
@@ -1024,6 +1025,9 @@ internal fun lookupTrayNotification(
     }
 } catch (cancelled: CancellationException) {
     throw cancelled
+} catch (_: RemoteException) {
+    onUnreadable()
+    TrayNotificationLookup.Unreadable
 } catch (_: RuntimeException) {
     onUnreadable()
     TrayNotificationLookup.Unreadable
@@ -1244,6 +1248,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
     private fun readActiveNotificationsOrNull(): Array<StatusBarNotification>? = try {
         val provider = activeNotificationsProvider
         if (provider != null) provider() else activeNotifications
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: RemoteException) {
+        null
     } catch (_: RuntimeException) {
         null
     }
@@ -1287,8 +1295,14 @@ class WhatsAppNotificationService : NotificationListenerService() {
     }
 
     private fun serial(user: UserHandle): Long = profileSerialProvider?.invoke(user) ?: try {
-        getSystemService(UserManager::class.java).getSerialNumberForUser(user)
-    } catch (_: RuntimeException) { -1 }
+        getSystemService(UserManager::class.java)?.getSerialNumberForUser(user) ?: -1L
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: RemoteException) {
+        -1L
+    } catch (_: RuntimeException) {
+        -1L
+    }
     private suspend fun authorized(): Boolean {
         if (!isAndroidSupportedForRobot()) return false
         val activation = ActivationRuntime.get(this)
@@ -1497,15 +1511,26 @@ class WhatsAppNotificationService : NotificationListenerService() {
                         snapshotMismatchSeen.set(true)
                         false
                     } else {
-                        val parsed = OperationalNotificationParser.parse(current.packageName, serial(current.user), current.notification)
-                        val matched = parsed?.identityHash == batch.identityHash && parsed.events == batch.events
-                        if (!matched) snapshotMismatchSeen.set(true)
-                        matched
+                        val userSerial = serial(current.user)
+                        if (userSerial < 0L) {
+                            trayUnreadableSeen.set(true)
+                            settings.diagnostic("Notificações do Android indisponíveis no momento.")
+                            null
+                        } else {
+                            val parsed = OperationalNotificationParser.parse(current.packageName, userSerial, current.notification)
+                            val matched = parsed?.identityHash == batch.identityHash && parsed.events == batch.events
+                            if (!matched) snapshotMismatchSeen.set(true)
+                            matched
+                        }
                     }
                 }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: RemoteException) {
+            trayUnreadableSeen.set(true)
+            settings.diagnostic("Notificações do Android indisponíveis no momento.")
+            null
         } catch (_: RuntimeException) {
             trayUnreadableSeen.set(true)
             settings.diagnostic("Notificações do Android indisponíveis no momento.")
@@ -1522,6 +1547,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
                             ?.identityHash == batch.identityHash
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (_: RemoteException) {
+                        false
                     } catch (_: RuntimeException) {
                         false
                     }
@@ -1786,6 +1813,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 lock.acquire(timeoutMs)
             }
             lock
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RemoteException) {
+            null
         } catch (_: RuntimeException) {
             null
         }
@@ -1795,6 +1826,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
             if (wakeLock != null) {
                 try {
                     if (wakeLock.isHeld) wakeLock.release()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: RemoteException) {
+                    Log.w("BarberFlow", "não consegui soltar wake lock da resposta: ${error.javaClass.simpleName}")
                 } catch (error: RuntimeException) {
                     Log.w("BarberFlow", "não consegui soltar wake lock da resposta: ${error.javaClass.simpleName}")
                 }
@@ -1946,6 +1981,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 // `null` = o sistema falhou ao responder: NÃO é "permissão tirada". Sem prova, não avisa e ainda pede para religar.
                 val hasPermission: Boolean? = try {
                     listenerAccessReader()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: RemoteException) {
+                    null
                 } catch (_: RuntimeException) {
                     null
                 }
@@ -1975,6 +2014,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
                         } else {
                             NotificationListenerService.requestRebind(component)
                         }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: RemoteException) {
+                        Log.w("BarberFlow", "não consegui pedir religação do ouvinte: ${error.javaClass.simpleName}")
                     } catch (error: RuntimeException) {
                         Log.w("BarberFlow", "não consegui pedir religação do ouvinte: ${error.javaClass.simpleName}")
                     }
@@ -2046,6 +2089,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
             }
             val outcome = try {
                 OperationalNotificationParser.parseOutcome(value.packageName, serial(value.user), value.notification)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: RemoteException) {
+                OperationalParseOutcome.Rejected(unsafeIndividualStyle = false)
             } catch (_: RuntimeException) {
                 OperationalParseOutcome.Rejected(unsafeIndividualStyle = false)
             }
