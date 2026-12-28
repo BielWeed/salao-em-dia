@@ -207,7 +207,7 @@ internal fun GuiaStepCard(
             } else {
                 Modifier
                     .fillMaxWidth()
-                    .semantics { stateDescription = "Feito" }
+                    .semantics(mergeDescendants = true) { stateDescription = "Feito" }
             }
             val rowModifier = Modifier
                 .fillMaxWidth()
@@ -248,16 +248,20 @@ internal fun GuiaStepCard(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Text(
-                            text = title,
-                            fontSize = 15.sp,
-                            lineHeight = 20.sp,
-                            fontWeight = FontWeight.Medium,
+                        GuiaCardTitleText(
+                            title = title,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            baseStyle = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 15.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
                             modifier = if (onCompactClick != null && compactContentDescription != null) {
-                                Modifier.clearAndSetSemantics {}
-                            } else {
                                 Modifier
+                                    .fillMaxWidth()
+                                    .clearAndSetSemantics {}
+                            } else {
+                                Modifier.fillMaxWidth()
                             },
                         )
                         Text(
@@ -291,7 +295,10 @@ internal fun GuiaStepCard(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.Top) {
+                    Row(
+                        modifier = Modifier.semantics(mergeDescendants = true) {},
+                        verticalAlignment = Alignment.Top,
+                    ) {
                         GuiaStepNumberBadge(
                             number = number,
                             fontWeight = FontWeight.Bold,
@@ -346,7 +353,7 @@ internal fun GuiaStepCard(
                     }
                 else -> Modifier
                     .fillMaxWidth()
-                    .semantics { stateDescription = "Próximo passo" }
+                    .semantics(mergeDescendants = true) { stateDescription = "Próximo passo" }
             }
             val containerModifier = Modifier
                 .fillMaxWidth()
@@ -396,12 +403,10 @@ internal fun GuiaStepCard(
                                     .padding(top = 3.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Text(
-                                    text = title,
-                                    fontSize = 16.sp,
-                                    lineHeight = 22.sp,
-                                    fontWeight = FontWeight.Medium,
+                                GuiaCardTitleText(
+                                    title = title,
                                     color = GuiaFutureTitleColor,
+                                    baseStyle = MaterialTheme.typography.titleMedium,
                                 )
                                 Text(
                                     text = explanation,
@@ -431,14 +436,14 @@ internal fun GuiaStepCard(
                             },
                         )
                         Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = title,
-                            fontSize = 16.sp,
-                            lineHeight = 22.sp,
-                            fontWeight = FontWeight.Medium,
+                        GuiaCardTitleText(
+                            title = title,
                             color = GuiaFutureTitleColor,
+                            baseStyle = MaterialTheme.typography.titleMedium,
                             modifier = if (clearCompactChildren) {
-                                Modifier.weight(1f).clearAndSetSemantics {}
+                                Modifier
+                                    .weight(1f)
+                                    .clearAndSetSemantics {}
                             } else {
                                 Modifier.weight(1f)
                             },
@@ -454,15 +459,16 @@ internal fun GuiaStepCard(
 private fun GuiaCardTitleText(
     title: String,
     color: Color,
+    baseStyle: TextStyle = MaterialTheme.typography.titleMedium.copy(
+        fontSize = 17.sp,
+        lineHeight = 22.sp,
+        fontWeight = FontWeight.Bold,
+    ),
+    modifier: Modifier = Modifier.fillMaxWidth(),
 ) {
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    BoxWithConstraints(modifier = modifier) {
         val density = LocalDensity.current
         val measurer = rememberTextMeasurer()
-        val baseStyle = MaterialTheme.typography.titleMedium.copy(
-            fontSize = 17.sp,
-            lineHeight = 22.sp,
-            fontWeight = FontWeight.Bold,
-        )
         val availablePx = constraints.maxWidth
         val titleStyle = remember(title, baseStyle, availablePx, density, measurer) {
             estiloSemPartirPalavra(title, baseStyle, availablePx, measurer)

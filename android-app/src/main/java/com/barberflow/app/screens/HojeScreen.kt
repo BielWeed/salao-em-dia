@@ -1,5 +1,6 @@
 package com.barberflow.app.screens
 
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -53,6 +54,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -99,6 +101,7 @@ import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.LocalFeedbackBottomReserve
 import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.maiorPalavraPx
+import com.barberflow.app.ui.tryAcquireTapWindow
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
@@ -109,10 +112,17 @@ import com.barberflow.app.update.UPDATE_BANNER_TITLE
 import com.barberflow.app.update.rememberAvailableUpdate
 import kotlinx.coroutines.delay
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicLong
 
 /** Trilha da barra de progresso e divisória interna sobre o cartão escuro (#2A1E26). */
 private val DarkCardTrack = Color(0xFF4A3844)
-private const val CLOCK_REFRESH_MS = 30_000L
+private const val MINUTE_MS = 60_000L
+private const val MIN_CLOCK_REFRESH_DELAY_MS = 1_000L
+
+internal fun calcularDelayProximoMinuto(agoraMs: Long): Long {
+    val restante = MINUTE_MS - Math.floorMod(agoraMs, MINUTE_MS)
+    return restante.coerceIn(MIN_CLOCK_REFRESH_DELAY_MS, MINUTE_MS)
+}
 
 @Volatile
 internal var hojeNowEpochMs: () -> Long = System::currentTimeMillis
@@ -130,9 +140,14 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
 
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                nowEpochMs = hojeNowEpochMs()
-                delay(CLOCK_REFRESH_MS)
+            var relogioCongelado = false
+            while (!relogioCongelado) {
+                val antes = hojeNowEpochMs()
+                nowEpochMs = antes
+                val delayMs = calcularDelayProximoMinuto(antes)
+                delay(delayMs)
+                val depois = hojeNowEpochMs()
+                relogioCongelado = depois == antes
             }
         }
     }
@@ -485,6 +500,7 @@ private fun RobotStatusBanner(
 ) {
     val model = buildRobotBannerModel(status, zone, bookingGapMessage = bookingGapMessage)
     val context = LocalContext.current
+    val shareTapGuard = remember { AtomicLong(-1L) }
     when (model.kind) {
         RobotBannerKind.CHECKING -> {
             Surface(
@@ -680,7 +696,13 @@ private fun RobotStatusBanner(
                 onClick = {
                     val code = status?.deviceCode
                     // Sem aplicativo para enviar, cai na tela de Ativação, que tem o botão Copiar.
-                    if (!(model.sharesDeviceCode && code != null && shareDeviceCode(context, code))) onOpenAtivacao()
+                    if (model.sharesDeviceCode && code != null) {
+                        if (tryAcquireTapWindow(shareTapGuard, SystemClock.elapsedRealtime())) {
+                            if (!shareDeviceCode(context, code)) onOpenAtivacao()
+                        }
+                    } else {
+                        onOpenAtivacao()
+                    }
                 },
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -968,7 +990,8 @@ private fun ConversationsAttentionCard(model: ConversationsAttentionModel, onCli
                                     .heightIn(min = 36.dp)
                                     .clip(RoundedCornerShape(50))
                                     .background(MaterialTheme.colorScheme.primaryContainer)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .clearAndSetSemantics {},
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
