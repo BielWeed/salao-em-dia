@@ -1921,18 +1921,16 @@ class OperationalMessageProcessor(
                     recordUnsentConfirmationWarning(labelBlockedClientId()?.takeIf { it.isNotBlank() }, unwarned)
                 }
             }
-            try {
-                if (cancelled != null) {
-                    withContext(NonCancellable) { warnBlock() }
-                } else {
-                    warnBlock()
+            if (cancelled != null) {
+                withContext(NonCancellable) {
+                    try {
+                        warnBlock()
+                    } catch (error: Exception) {
+                        if (error !== cancelled) cancelled.addSuppressed(error)
+                    }
                 }
-            } catch (error: Exception) {
-                if (cancelled != null) {
-                    if (error !== cancelled) cancelled.addSuppressed(error)
-                } else {
-                    throw error
-                }
+            } else {
+                warnBlock()
             }
         }
         if (observedLeftWaiting.isNotEmpty()) {
@@ -1940,16 +1938,14 @@ class OperationalMessageProcessor(
             try {
                 if (cancelled != null) {
                     withContext(NonCancellable) {
-                        deliverOwnerNotices(leftWaitingNotices)
+                        try {
+                            deliverOwnerNotices(leftWaitingNotices)
+                        } catch (error: Exception) {
+                            if (error !== cancelled) cancelled.addSuppressed(error)
+                        }
                     }
                 } else {
                     deliverOwnerNotices(leftWaitingNotices)
-                }
-            } catch (error: Exception) {
-                if (cancelled != null) {
-                    if (error !== cancelled) cancelled.addSuppressed(error)
-                } else {
-                    throw error
                 }
             } finally {
                 observedLeftWaiting.clear()

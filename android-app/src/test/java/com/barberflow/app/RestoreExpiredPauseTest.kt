@@ -27,6 +27,7 @@ class RestoreExpiredPauseTest {
 
     private fun withDatabase(block: suspend (AppDatabase) -> Unit) = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+            .also { it.openHelper.writableDatabase }
         try { block(db) } finally { db.close() }
     }
 

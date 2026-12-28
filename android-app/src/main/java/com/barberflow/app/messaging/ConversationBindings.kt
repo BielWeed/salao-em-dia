@@ -151,12 +151,12 @@ class ConversationBindings(
         }
         if (ready && needsPostCommit(result)) {
             if (primaryCancellation != null) {
-                try {
-                    withContext(NonCancellable) {
+                withContext(NonCancellable) {
+                    try {
                         postCommit(result)
+                    } catch (postError: Throwable) {
+                        if (postError !== primaryCancellation) primaryCancellation.addSuppressed(postError)
                     }
-                } catch (postError: Throwable) {
-                    if (postError !== primaryCancellation) primaryCancellation.addSuppressed(postError)
                 }
             } else {
                 withContext(NonCancellable) {

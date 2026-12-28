@@ -371,7 +371,8 @@ class FrenteCBottomBar05100Test : ClientesHarness() {
                 backBlocked = isBackBlocked(busy = true, nav.destination),
             ) {
                 val localBlock = LocalBottomBarBlocked.current
-                SideEffect { localBlock?.value = blockLocal }
+                val blocked = blockLocal
+                SideEffect { localBlock?.value = blocked }
                 Text("Salão stub")
             }
         }

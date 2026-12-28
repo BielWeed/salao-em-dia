@@ -603,6 +603,7 @@ class ReminderBancoLockOrder05100Test {
         val settings = MessagingSettings(context).apply {
             setListenerConnected(true)
             operationalEnabled = true
+            paused = false
             pauseForGlobalHourlyLimit()
         }
         val resumeAt = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)

@@ -16,6 +16,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -319,9 +320,10 @@ class TelaCheiaNavBars05100Test : ClientesHarness() {
         var altComRecuo = -1
 
         mostrar {
-            val minPx = (24f * density).roundToInt()
-            val maxPx = (32f * density).roundToInt()
-            val larguraPx = (200f * density).roundToInt()
+            val localDensity = LocalDensity.current.density
+            val minPx = (24f * localDensity).roundToInt()
+            val maxPx = (32f * localDensity).roundToInt()
+            val larguraPx = (200f * localDensity).roundToInt()
 
             Layout(
                 content = {

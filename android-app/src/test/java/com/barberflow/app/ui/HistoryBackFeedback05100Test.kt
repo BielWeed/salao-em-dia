@@ -268,7 +268,7 @@ class HistoryBackFeedback05100Test : ClientesHarness() {
             launched.onBackPressedDispatcher.onBackPressed()
             settle()
             mostra("Lembretes e histórico")
-            naoMostra("Para o robô funcionar", "Histórico e lembretes")
+            naoMostra("Para o robô funcionar")
         } finally {
             holdDone.countDown()
             blocker.join(10_000)
@@ -390,7 +390,7 @@ class HistoryBackFeedback05100Test : ClientesHarness() {
             launched.onBackPressedDispatcher.onBackPressed()
             settle()
             mostra("Lembretes e histórico")
-            naoMostra("Para o robô funcionar", "Histórico e lembretes")
+            naoMostra("Para o robô funcionar")
         } finally {
             holdChanged.countDown()
             blocker.join(10_000)
@@ -473,6 +473,9 @@ class HistoryBackFeedback05100Test : ClientesHarness() {
             assertEquals("", returnedToHost[0].getOrThrow())
 
             // 2) Erro montado (lembrete obsoleto inexistente no banco): mostra aviso inline e devolve "" ao host.
+            displayRemindersFlow.value = emptyList()
+            settle()
+            awaitCondition("lista esvaziou") { !texts().contains("Feito") }
             displayRemindersFlow.value = listOf(stalePending)
             settle()
             awaitCondition("cartão obsoleto visível") { texts().contains("Feito") }

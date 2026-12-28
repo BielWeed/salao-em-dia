@@ -601,7 +601,8 @@ class SettingsPanelDefectsTest : ShellHarness() {
             Thread.sleep(100)
             activity.onBackPressedDispatcher.onBackPressed()
             settle()
-            activity.shows("Para o robô funcionar", "Mensagens do robô")
+            activity.shows("Contagens neste aparelho")
+            activity.doesNotShow("Para o robô funcionar")
         } finally {
             hold.countDown()
             blocker.join(10_000)
@@ -611,7 +612,12 @@ class SettingsPanelDefectsTest : ShellHarness() {
             { db.dao().conversationPreferences()?.metricsConsent },
             { it == true },
         )
-        assertEquals("sair da tela durante a gravação não pode cancelar o salvamento", true, savedConsent)
+        assertEquals("tentar voltar durante a gravação não pode cancelar o salvamento", true, savedConsent)
+        activity.shows("Contagens neste aparelho ativadas.")
+        settle()
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        activity.shows("Para o robô funcionar", "Mensagens do robô")
     }
 
     @Test

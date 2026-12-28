@@ -645,17 +645,23 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
             Thread.sleep(100)
             activity.onBackPressedDispatcher.onBackPressed()
             settle()
-            activity.shows("Para o robô funcionar", "Histórico e lembretes")
+            activity.shows("Lembretes e histórico")
+            activity.doesNotShow("Para o robô funcionar")
         } finally {
             holdCancel.countDown()
             cancelBlocker.join(10_000)
         }
 
-        awaitCondition("cancelar lembrete e sair da tela não pode abortar a gravação") {
+        awaitCondition("cancelar lembrete durante tentativa de voltar não pode abortar a gravação") {
             runBlocking { db.dao().reminder("r-exit")?.status } == "CANCELLED"
         }
+        activity.shows("Lembrete cancelado.")
+        settle()
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        activity.shows("Para o robô funcionar", "Histórico e lembretes")
 
-        // 2) Criar novo lembrete e sair imediatamente para Instalação: a gravação termina no banco.
+        // 2) Criar novo lembrete com gravação em curso: Voltar fica bloqueado até concluir e grava no banco.
         activity.click("Histórico e lembretes")
         activity.shows("Escolher horário", "Criar lembrete")
         activity.click("Escolher horário")
@@ -672,15 +678,21 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
             Thread.sleep(100)
             activity.onBackPressedDispatcher.onBackPressed()
             settle()
-            activity.shows("Para o robô funcionar", "Histórico e lembretes")
+            activity.shows("Lembretes e histórico")
+            activity.doesNotShow("Para o robô funcionar")
         } finally {
             holdCreate.countDown()
             createBlocker.join(10_000)
         }
 
-        awaitCondition("criar lembrete e sair da tela não pode abortar a gravação") {
+        awaitCondition("criar lembrete durante tentativa de voltar não pode abortar a gravação") {
             runBlocking { db.dao().reminders().first() }.any { it.appointmentId == "a-exit" && it.status == "PENDING" }
         }
+        activity.shows("Lembrete criado. Ele aparece nesta tela.")
+        settle()
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        activity.shows("Para o robô funcionar", "Histórico e lembretes")
     }
 
     @Test

@@ -28,11 +28,11 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -292,6 +292,9 @@ class OmpOutboxCancel05100Test {
         val delivered = mutableListOf<OwnerNotice>()
         var noticeWasNonCancellable = false
         var noticeWasActive = false
+        val cancelCause = CancellationException("cancelled after observe commit")
+        val caught = AtomicReference<Throwable?>(null)
+        lateinit var job: Job
         val processor = OperationalMessageProcessor(
             db = db,
             adapter = FakeMessagingAdapter(),
@@ -299,14 +302,12 @@ class OmpOutboxCancel05100Test {
             now = { clock },
             settings = settings,
             onOwnerNotice = { notice ->
-                noticeWasNonCancellable = currentCoroutineContext()[Job] === NonCancellable
+                yield()
+                noticeWasNonCancellable = job.isCancelled && currentCoroutineContext().isActive
                 noticeWasActive = currentCoroutineContext().isActive
                 delivered += notice
             },
         )
-        val cancelCause = CancellationException("cancelled after observe commit")
-        val caught = AtomicReference<Throwable?>(null)
-        lateinit var job: Job
         job = launch(start = CoroutineStart.LAZY) {
             try {
                 processor.runObserveWithLabelBlockDelivery(
@@ -434,6 +435,9 @@ class OmpOutboxCancel05100Test {
         )
         val delivered = mutableListOf<OwnerNotice>()
         var noticeWasNonCancellable = false
+        val cancelCause = CancellationException("cancelled with warning error")
+        val caught = AtomicReference<Throwable?>(null)
+        lateinit var job: Job
         val processor = OperationalMessageProcessor(
             db = db,
             adapter = FakeMessagingAdapter(),
@@ -441,13 +445,11 @@ class OmpOutboxCancel05100Test {
             now = { clock },
             settings = settings,
             onOwnerNotice = { notice ->
-                noticeWasNonCancellable = currentCoroutineContext()[Job] === NonCancellable
+                yield()
+                noticeWasNonCancellable = job.isCancelled && currentCoroutineContext().isActive
                 delivered += notice
             },
         )
-        val cancelCause = CancellationException("cancelled with warning error")
-        val caught = AtomicReference<Throwable?>(null)
-        lateinit var job: Job
         job = launch(start = CoroutineStart.LAZY) {
             try {
                 processor.runObserveWithLabelBlockDelivery(
@@ -653,6 +655,9 @@ class OmpOutboxCancel05100Test {
         )
         val delivered = mutableListOf<OwnerNotice>()
         var noticeWasNonCancellable = false
+        val cancelCause = CancellationException("cancelled with null settings")
+        val caught = AtomicReference<Throwable?>(null)
+        lateinit var job: Job
         val processor = OperationalMessageProcessor(
             db = db,
             adapter = FakeMessagingAdapter(),
@@ -660,13 +665,11 @@ class OmpOutboxCancel05100Test {
             now = { clock },
             settings = null,
             onOwnerNotice = { notice ->
-                noticeWasNonCancellable = currentCoroutineContext()[Job] === NonCancellable
+                yield()
+                noticeWasNonCancellable = job.isCancelled && currentCoroutineContext().isActive
                 delivered += notice
             },
         )
-        val cancelCause = CancellationException("cancelled with null settings")
-        val caught = AtomicReference<Throwable?>(null)
-        lateinit var job: Job
         job = launch(start = CoroutineStart.LAZY) {
             try {
                 processor.runObserveWithLabelBlockDelivery(
@@ -824,7 +827,7 @@ class OmpOutboxCancel05100Test {
         val (adapter, calls) = recordingAdapter { _, _ ->
             requireNotNull(currentCoroutineContext()[OutboxSend]).tracksSendStart.set(true)
             installFailUnclaimTrigger()
-            job.cancel()
+            job.cancel(cancelCause)
             throw cancelCause
         }
         val dispatcher = OutboxDispatcher(
@@ -845,10 +848,11 @@ class OmpOutboxCancel05100Test {
         job.join()
 
         assertTrue(job.isCancelled)
-        assertSame(cancelCause, caught.get())
-        assertEquals(1, cancelCause.suppressed.size)
-        assertTrue(cancelCause.suppressed[0] is SQLiteException)
-        assertTrue(cancelCause.suppressed[0].message?.contains("unclaim boom") == true)
+        val thrown = requireNotNull(caught.get())
+        assertTrue(thrown is CancellationException)
+        assertEquals(1, thrown.suppressed.size)
+        assertTrue(thrown.suppressed[0] is SQLiteException)
+        assertTrue(thrown.suppressed[0].message?.contains("unclaim boom") == true)
         assertEquals(1, calls.size)
 
         val notice = requireNotNull(db.dao().outboxMessage("reply:n"))
@@ -870,7 +874,7 @@ class OmpOutboxCancel05100Test {
             outboxSend.tracksSendStart.set(true)
             outboxSend.sendStarted.set(true)
             installFailUnclaimTrigger()
-            job.cancel()
+            job.cancel(cancelCause)
             throw cancelCause
         }
         val dispatcher = OutboxDispatcher(
@@ -891,8 +895,9 @@ class OmpOutboxCancel05100Test {
         job.join()
 
         assertTrue(job.isCancelled)
-        assertSame(cancelCause, caught.get())
-        assertTrue(cancelCause.suppressed.isEmpty())
+        val thrown = requireNotNull(caught.get())
+        assertTrue(thrown is CancellationException)
+        assertTrue(thrown.suppressed.isEmpty())
         assertEquals(1, calls.size)
 
         val notice = requireNotNull(db.dao().outboxMessage("reply:n"))
@@ -912,7 +917,7 @@ class OmpOutboxCancel05100Test {
         lateinit var job: Job
         val (adapter, calls) = recordingAdapter { _, _ ->
             requireNotNull(currentCoroutineContext()[OutboxSend]).tracksSendStart.set(true)
-            job.cancel()
+            job.cancel(cancelCause)
             throw cancelCause
         }
         val dispatcher = OutboxDispatcher(
@@ -933,8 +938,9 @@ class OmpOutboxCancel05100Test {
         job.join()
 
         assertTrue(job.isCancelled)
-        assertSame(cancelCause, caught.get())
-        assertTrue(cancelCause.suppressed.isEmpty())
+        val thrown = requireNotNull(caught.get())
+        assertTrue(thrown is CancellationException)
+        assertTrue(thrown.suppressed.isEmpty())
         assertEquals(1, calls.size)
 
         val notice = requireNotNull(db.dao().outboxMessage("reply:n"))

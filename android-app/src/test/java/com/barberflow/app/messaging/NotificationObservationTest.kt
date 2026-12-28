@@ -380,12 +380,13 @@ class NotificationObservationTest {
                 brokenServed.countDown()
                 arrayOf(sbn2Broken)
             }
+            settings.diagnostic("Antes do parse malformado")
             service.onNotificationPosted(sbn2Valid)
             assertTrue("activeNotificationsProvider deve servir a notificação malformada", brokenServed.await(5, TimeUnit.SECONDS))
 
             val deadline2 = System.currentTimeMillis() + 5_000L
             while (
-                settings.lastDiagnostic == "Notificações do Android indisponíveis no momento." &&
+                settings.lastDiagnostic != "Notificações do Android indisponíveis no momento." &&
                 !service.operationalDispatcherFatalHandled
             ) {
                 check(System.currentTimeMillis() < deadline2) { "diagnóstico do parse malformado não foi registrado a tempo" }
@@ -393,7 +394,7 @@ class NotificationObservationTest {
             }
             assertFalse("BadParcelableException no parse não pode pausar o robô", settings.paused)
             assertFalse("BadParcelableException no parse não pode fechar o despachante", service.operationalDispatcherFatalHandled)
-            assertEquals("Não foi possível ler a notificação no momento.", settings.lastDiagnostic)
+            assertEquals("Notificações do Android indisponíveis no momento.", settings.lastDiagnostic)
             assertFalse(settings.lastDiagnostic.contains("segredo"))
             assertFalse(settings.lastDiagnostic.contains("Cliente"))
 

@@ -76,6 +76,7 @@ class BindingsNoticesGuards05100Test {
         return Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)
             .openHelperFactory(factory)
             .build()
+            .also { it.openHelper.writableDatabase }
     }
 
     private fun wrapHelper(delegate: SupportSQLiteOpenHelper): SupportSQLiteOpenHelper {
@@ -108,51 +109,59 @@ class BindingsNoticesGuards05100Test {
     }
 
     private fun wrapDatabase(delegate: SupportSQLiteDatabase): SupportSQLiteDatabase {
-        val lock = Any()
-        val txSuccessStack = ArrayDeque<Boolean>()
-        var abortOnEnd = false
+        val txSuccessStack = ThreadLocal.withInitial { ArrayDeque<Boolean>() }
+        val txExclusiveStack = ThreadLocal.withInitial { ArrayDeque<Boolean>() }
+        val abortOnEnd = ThreadLocal.withInitial { false }
         return Proxy.newProxyInstance(
             SupportSQLiteDatabase::class.java.classLoader,
             arrayOf(SupportSQLiteDatabase::class.java),
         ) { proxy, method, args ->
             when (method.name) {
                 "beginTransaction",
-                "beginTransactionNonExclusive",
                 "beginTransactionWithListener",
+                -> {
+                    val result = invokeTarget(delegate, method, args)
+                    txSuccessStack.get()!!.push(false)
+                    txExclusiveStack.get()!!.push(true)
+                    result
+                }
+                "beginTransactionNonExclusive",
                 "beginTransactionWithListenerNonExclusive",
                 -> {
                     val result = invokeTarget(delegate, method, args)
-                    synchronized(lock) { txSuccessStack.push(false) }
+                    txSuccessStack.get()!!.push(false)
+                    txExclusiveStack.get()!!.push(false)
                     result
                 }
                 "setTransactionSuccessful" -> {
-                    val abort = synchronized(lock) {
-                        val outermost = txSuccessStack.size == 1
-                        if (outermost && failCommitOnce.compareAndSet(true, false)) {
-                            abortOnEnd = true
-                            true
-                        } else {
-                            if (txSuccessStack.isNotEmpty()) {
-                                txSuccessStack.pop()
-                                txSuccessStack.push(true)
-                            }
-                            false
+                    val stack = txSuccessStack.get()!!
+                    val exclStack = txExclusiveStack.get()!!
+                    val outermost = stack.size == 1
+                    val exclusive = exclStack.peek() == true
+                    val abort = if (outermost && exclusive && failCommitOnce.compareAndSet(true, false)) {
+                        abortOnEnd.set(true)
+                        true
+                    } else {
+                        if (stack.isNotEmpty()) {
+                            stack.pop()
+                            stack.push(true)
                         }
+                        false
                     }
                     if (!abort) delegate.setTransactionSuccessful()
                     null
                 }
                 "endTransaction" -> {
-                    val (wasSuccessful, isOutermost, shouldAbort) = synchronized(lock) {
-                        val success = if (txSuccessStack.isNotEmpty()) txSuccessStack.pop() else false
-                        val outermost = txSuccessStack.isEmpty()
-                        val abort = outermost && abortOnEnd
-                        if (abort) abortOnEnd = false
-                        Triple(success, outermost, abort)
-                    }
+                    val stack = txSuccessStack.get()!!
+                    val exclStack = txExclusiveStack.get()!!
+                    val wasSuccessful = if (stack.isNotEmpty()) stack.pop() else false
+                    val wasExclusive = if (exclStack.isNotEmpty()) exclStack.pop() else false
+                    val isOutermost = stack.isEmpty()
+                    val shouldAbort = isOutermost && abortOnEnd.get() == true
+                    if (shouldAbort) abortOnEnd.set(false)
                     delegate.endTransaction()
                     if (shouldAbort) throw SQLiteFullException("simulated commit failure")
-                    if (isOutermost && wasSuccessful) {
+                    if (isOutermost && wasExclusive && wasSuccessful) {
                         afterCommitOnce.getAndSet(null)?.invoke()
                     }
                     null

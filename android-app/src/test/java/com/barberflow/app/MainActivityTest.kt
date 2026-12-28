@@ -7,9 +7,11 @@ import android.content.Intent
 import android.view.WindowManager
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.ui.FreshSandboxRunner
 import com.barberflow.app.update.UpdateBackgroundCheck
 import com.barberflow.app.update.UpdateConfiguration
 import com.barberflow.app.update.UpdateRuntime
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -17,16 +19,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
-import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
-@RunWith(RobolectricTestRunner::class)
+@RunWith(FreshSandboxRunner::class)
 @Config(sdk = [28])
 class MainActivityTest {
+    private var openedDb: AppDatabase? = null
+
+    @After
+    fun tearDown() {
+        openedDb?.close()
+        openedDb = null
+    }
+
     @Test fun `operational activity starts without external credentials`() {
         Robolectric.buildActivity(MainActivity::class.java).setup().use { activity ->
+            openedDb = activity.get().database
             assertFalse(activity.get().isFinishing)
         }
     }
@@ -42,6 +52,7 @@ class MainActivityTest {
             info.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST,
         )
         Robolectric.buildActivity(MainActivity::class.java).create().use { controller ->
+            openedDb = controller.get().database
             val mode = controller.get().window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
             assertEquals("a janela da MainActivity precisa iniciar em adjustResize", ajuste, mode)
         }
@@ -51,6 +62,7 @@ class MainActivityTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         try {
             val activity = controller.get()
+            openedDb = activity.database
             assertSame(AppDatabase.open(activity), activity.database)
         } finally { controller.destroy() }
     }
@@ -89,7 +101,8 @@ class MainActivityTest {
             assertTrue("pré-condição: alarme herdado", alarms.scheduledAlarms.isNotEmpty())
 
             UpdateRuntime.selfUpdateEnabled = { false }
-            Robolectric.buildActivity(MainActivity::class.java).setup().use {
+            Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+                openedDb = controller.get().database
                 val deadline = System.currentTimeMillis() + 10_000
                 while (alarms.scheduledAlarms.isNotEmpty() && System.currentTimeMillis() < deadline) {
                     ShadowLooper.idleMainLooper()
