@@ -542,7 +542,11 @@ internal fun OperationsHistoryPanel(
                                             }
                                         }
                                     },
-                                    onRequestCancel = { cancelId = reminder.id },
+                                    onRequestCancel = {
+                                        if (janela.podeTocar() && lugar.podeTocar() && !busy) {
+                                            cancelId = reminder.id
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -660,9 +664,10 @@ internal fun OperationsHistoryPanel(
                                 execute(onResult = showCreateFeedback) {
                                     // O horário que a tela viu vai junto: se o robô remarcou nesse meio-tempo, o lembrete não nasce com vencimento velho.
                                     val created = store.create(booking.id, due, key, System.currentTimeMillis(), expectedStartsAtEpochMs = booking.startsAtEpochMs)
-                                    val moved = created == null &&
-                                        db.dao().appointment(booking.id)?.let { it.startsAtEpochMs != booking.startsAtEpochMs } == true
-                                    reminderCreateFeedback(created?.status, moved)
+                                    val latest = if (created == null) db.dao().appointment(booking.id) else null
+                                    val unavailable = created == null && (latest == null || latest.status != "CONFIRMED")
+                                    val moved = created == null && !unavailable && latest?.startsAtEpochMs != booking.startsAtEpochMs
+                                    reminderCreateFeedback(created?.status, moved, unavailable)
                                 }
                             }
                         }
@@ -704,7 +709,7 @@ internal fun OperationsHistoryPanel(
         Spacer(Modifier.height(8.dp))
     }
 
-    if (!failed && chooseBooking) {
+    if (!loading && !failed && chooseBooking) {
         BookingPickerDialog(
             bookings = currentModel.visibleBookings,
             selectedId = selectedBookingId,

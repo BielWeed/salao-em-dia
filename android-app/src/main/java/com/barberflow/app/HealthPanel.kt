@@ -16,11 +16,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.activation.ActivationRuntime
@@ -36,6 +38,7 @@ import com.barberflow.app.messaging.RobotDiary
 import com.barberflow.app.messaging.RobotWatchState
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.ui.FeedbackNotice
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.operationalExecute
 import com.barberflow.app.ui.rememberFilePickerGuard
@@ -309,10 +312,21 @@ fun HealthPanel(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (report.outbox.uncertain > 0) {
-                            Text(
-                                text = "Confira as conversas com resultado incerto. Elas não serão repetidas automaticamente.",
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
+                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                val text = "Confira as conversas com resultado incerto. Elas não serão repetidas automaticamente."
+                                val density = LocalDensity.current
+                                val measurer = rememberTextMeasurer()
+                                val baseStyle = MaterialTheme.typography.bodyMedium
+                                val availablePx = constraints.maxWidth
+                                val textStyle = remember(text, baseStyle, availablePx, density, measurer) {
+                                    estiloSemPartirPalavra(text, baseStyle, availablePx, measurer)
+                                }
+                                Text(
+                                    text = text,
+                                    style = textStyle,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
                         }
                         dismissedWarnings.forEach { warning ->
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -410,7 +424,9 @@ fun HealthPanel(
         OutlinedButton(
             onClick = {
                 if (tryAcquireTapWindow(batteryTapGuard, SystemClock.elapsedRealtime())) {
-                    if (!openBatterySettingsFromHealth(context)) {
+                    if (openBatterySettingsFromHealth(context)) {
+                        clearFeedback()
+                    } else {
                         feedback = "Não foi possível abrir as configurações de bateria. Abra Configurações › Apps › Salão em Dia."
                         feedbackIsError = true
                     }
