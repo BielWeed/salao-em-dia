@@ -502,9 +502,9 @@ fun analisarSuite(raizes: Iterable<File>, grupo: String, fatias: Int): AnaliseSu
 }
 
 // Teste que trava não pode mais consumir o CI inteiro em silêncio: no CI (Linux) a tarefa travou 30 min sem
-// imprimir nada. Nome de cada teste ao começar/terminar + teto de 15 min + log de download do Robolectric.
+// imprimir nada. Nome de cada teste ao começar/terminar + teto de 25 min (alinhado aos 30 min do job android-tests) + log de download do Robolectric.
 tasks.withType<Test>().configureEach {
-    timeout.set(Duration.ofMinutes(15))
+    timeout.set(Duration.ofMinutes(25))
     // O worker de teste vem com 512 MB por padrão e cada teste Robolectric de sandbox novo (FreshSandboxRunner) deixa
     // classes carregadas: perto do fim da suíte o heap fica 99% cheio e o GC roda sem parar (1.337 coletas completas
     // vistas no jstack), o teste "trava" até o teto de 15 min. 1 GB dá folga sem mudar nenhum teste.
