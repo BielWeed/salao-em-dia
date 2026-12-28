@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.barberflow.app.MainActivity
@@ -303,11 +304,18 @@ class ReturnToRobotReceiver : BroadcastReceiver() {
         var dispatched = false
         try {
             pending = goAsync()
+            val goAsyncStartedElapsed = elapsedClock()
             val pendingResult = pending
             background(
                 Runnable {
                     try {
-                        runBlocking { withTimeout(TIMEOUT_MS) { handle(app, conversationId) } }
+                        val waitedMs = (elapsedClock() - goAsyncStartedElapsed).coerceAtLeast(0L)
+                        val remainingTimeoutMs = TIMEOUT_MS - waitedMs
+                        if (remainingTimeoutMs <= 0L) {
+                            Log.w(TAG, "devolução ao robô demorou demais")
+                        } else {
+                            runBlocking { withTimeout(remainingTimeoutMs) { handle(app, conversationId) } }
+                        }
                     } catch (cancelled: CancellationException) {
                         Log.w(TAG, "devolução ao robô demorou demais")
                     } catch (error: Exception) {
@@ -354,10 +362,12 @@ class ReturnToRobotReceiver : BroadcastReceiver() {
 
         @Volatile internal var background: (Runnable) -> Unit = { task -> worker.execute(task) }
         @Volatile internal var databaseProvider: (Context) -> AppDatabase = { AppDatabase.open(it) }
+        @Volatile internal var elapsedClock: () -> Long = SystemClock::elapsedRealtime
 
         internal fun resetForTest() {
             background = { task -> worker.execute(task) }
             databaseProvider = { AppDatabase.open(it) }
+            elapsedClock = SystemClock::elapsedRealtime
         }
 
         /** Intenção explícita, com `data` única por conversa (o Android compara por ela e não pelos extras). */
