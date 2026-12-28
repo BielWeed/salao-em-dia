@@ -1,5 +1,7 @@
 package com.barberflow.app.agenda
 
+import com.barberflow.app.contatos.contactDisplayName
+import com.barberflow.app.contatos.isReadableContactName
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
@@ -70,8 +72,10 @@ internal fun formatRescheduleSuccessMessage(cancelledPendingReminder: Boolean): 
 internal fun parseIsoTimeOrNull(raw: String?): LocalTime? =
     raw?.trim()?.takeIf { it.isNotEmpty() }?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
 
-internal fun safeDisplayName(raw: String?, fallback: String): String =
-    raw?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
+internal fun safeDisplayName(raw: String?, fallback: String): String {
+    if (raw == null) return fallback
+    return contactDisplayName(raw).takeIf(::isReadableContactName) ?: fallback
+}
 
 internal data class AgendaDayChip(
     val date: LocalDate,

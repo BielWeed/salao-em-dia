@@ -550,4 +550,45 @@ class HistoryPresentationTest {
         assertEquals("João", byId["e-legacy"]?.clientName)
         assertNull(byId["e-orphan"]?.clientName)
     }
+
+    @Test(timeout = 30_000)
+    fun `buildHistoryScreenModel sanitizes bidi zwj filler and dirty composite emoji client names`() {
+        val now = epochMs(today, LocalTime.of(14, 0))
+        val hiddenClient = ClientEntity("c-hidden", "\u200E\u200D\u3164\u2800\uFE0F", "")
+        val dirtyClient = ClientEntity("c-dirty", "\u200E\u00A0Ana\u0085\u200B \uD83D\uDC69\u200D\uD83D\uDCBB\u202E", "")
+
+        val futureStartHidden = epochMs(today, LocalTime.of(15, 0))
+        val futureStartDirty = epochMs(today, LocalTime.of(16, 0))
+        val bookingHidden = AppointmentEntity("a-hidden", hiddenClient.id, "p1", "s1", futureStartHidden, futureStartHidden + 1_800_000L, "CONFIRMED")
+        val bookingDirty = AppointmentEntity("a-dirty", dirtyClient.id, "p1", "s1", futureStartDirty, futureStartDirty + 1_800_000L, "CONFIRMED")
+
+        val reminderHidden = ReminderEntity("r-hidden", bookingHidden.id, now + 30 * 60_000L, "PENDING", "k-hidden")
+        val reminderDirty = ReminderEntity("r-dirty", bookingDirty.id, now + 60 * 60_000L, "PENDING", "k-dirty")
+
+        val eventHidden = AuditEventEntity("e-hidden", "BOOKED", bookingHidden.id, now - 1_200_000L, clientId = hiddenClient.id)
+        val eventDirty = AuditEventEntity("e-dirty", "BOOKED", bookingDirty.id, now - 600_000L, clientId = dirtyClient.id)
+
+        val model = buildHistoryScreenModel(
+            appointments = listOf(bookingHidden, bookingDirty),
+            reminders = listOf(reminderHidden, reminderDirty),
+            audit = listOf(eventHidden, eventDirty),
+            clients = listOf(hiddenClient, dirtyClient),
+            nowEpochMs = now,
+            zone = zone,
+        )
+
+        val bookingsById = model.futureBookings.associateBy { it.appointmentId }
+        assertEquals("Cliente", bookingsById["a-hidden"]?.clientName)
+        assertEquals("Hoje 15:00 · Cliente", bookingsById["a-hidden"]?.summaryLabel)
+        assertEquals("Ana \uD83D\uDC69\u200D\uD83D\uDCBB", bookingsById["a-dirty"]?.clientName)
+        assertEquals("Hoje 16:00 · Ana \uD83D\uDC69\u200D\uD83D\uDCBB", bookingsById["a-dirty"]?.summaryLabel)
+
+        val remindersById = model.reminders.associateBy { it.id }
+        assertEquals("Cliente", remindersById["r-hidden"]?.clientName)
+        assertEquals("Ana \uD83D\uDC69\u200D\uD83D\uDCBB", remindersById["r-dirty"]?.clientName)
+
+        val eventsById = model.events.associateBy { it.id }
+        assertEquals("Cliente", eventsById["e-hidden"]?.clientName)
+        assertEquals("Ana \uD83D\uDC69\u200D\uD83D\uDCBB", eventsById["e-dirty"]?.clientName)
+    }
 }

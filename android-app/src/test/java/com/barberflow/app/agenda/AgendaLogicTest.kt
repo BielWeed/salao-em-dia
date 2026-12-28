@@ -2003,4 +2003,63 @@ class AgendaLogicTest {
         assertTrue(havGap.endsAtNextDayMidnight)
         assertEquals("24:00", formatEndTimeLabel(havGap.end, havGap.endsAtNextDayMidnight))
     }
+
+    @Test(timeout = 30_000)
+    fun `safeDisplayName rejects null bidi invisibles controls unicode spaces zwj fillers and preserves dirty composite emoji`() {
+        assertEquals("Cliente", safeDisplayName(null, DEFAULT_CLIENT_NAME))
+        assertEquals("Cliente", safeDisplayName("", DEFAULT_CLIENT_NAME))
+        assertEquals("Cliente", safeDisplayName("   ", DEFAULT_CLIENT_NAME))
+        assertEquals("Cliente", safeDisplayName("\u200E\u200B\u202E\u2066\uFEFF\u00AD\u061C", DEFAULT_CLIENT_NAME))
+        assertEquals("Cliente", safeDisplayName("\u0000\u0007\u001F\u007F\u0080\u009F", DEFAULT_CLIENT_NAME))
+        assertEquals("Cliente", safeDisplayName("\u00A0\u2007\u202F\u0085", DEFAULT_CLIENT_NAME))
+        assertEquals("Cliente", safeDisplayName("\u200D", DEFAULT_CLIENT_NAME))
+        assertEquals("Cliente", safeDisplayName("\u3164", DEFAULT_CLIENT_NAME))
+        assertEquals("Cliente", safeDisplayName("\u2800", DEFAULT_CLIENT_NAME))
+        assertEquals("Cliente", safeDisplayName("\uFE0F", DEFAULT_CLIENT_NAME))
+        assertEquals("Cliente", safeDisplayName("\u200E\u200D\u3164\u2800\uFE0F\u00A0", DEFAULT_CLIENT_NAME))
+
+        assertEquals(
+            "Ana \uD83D\uDC69\u200D\uD83D\uDCBB Silva",
+            safeDisplayName("\u200E\u00A0Ana\u0085\u200B  \uD83D\uDC69\u200D\uD83D\uDCBB\u202E Silva\u0007\uFEFF", DEFAULT_CLIENT_NAME),
+        )
+        assertEquals(
+            "\uD83D\uDC69\u200D\uD83D\uDCBB",
+            safeDisplayName("\u200E\uD83D\uDC69\u200D\uD83D\uDCBB\u200B", DEFAULT_CLIENT_NAME),
+        )
+        assertEquals("Corte wa:vip", safeDisplayName("\u200ECorte  wa:vip\u200B", DEFAULT_SERVICE_NAME))
+    }
+
+    @Test(timeout = 30_000)
+    fun `filterAgendaAppointments sanitizes bidi zwj filler and dirty composite emoji names`() {
+        val hiddenClient = ClientEntity("cli-hidden", "\u200E\u200D\u3164\u2800\uFE0F", "")
+        val dirtyClient = ClientEntity("cli-dirty", "\u200E\u00A0Ana\u0085\u200B \uD83D\uDC69\u200D\uD83D\uDCBB\u202E", "")
+        val hiddenPro = ProfessionalEntity("pro-hidden", "\u200D\u3164\u2800")
+        val dirtyPro = ProfessionalEntity("pro-dirty", "\u200F  Rafael\u0007 \uD83D\uDC69\u200D\uD83D\uDCBB\u2066", active = true)
+        val hiddenSvc = ServiceEntity("svc-hidden", "\u200B\u200D\u3164", 30, 3500L)
+        val dirtySvc = ServiceEntity("svc-dirty", "\u200ECorte\u00A0 \uD83D\uDC69\u200D\uD83D\uDCBB\uFEFF", 30, 3500L)
+
+        val entries = listOf(
+            appointment("a-hidden", start = LocalTime.of(9, 0), clientId = hiddenClient.id, professionalId = hiddenPro.id, serviceId = hiddenSvc.id),
+            appointment("a-dirty", start = LocalTime.of(10, 0), clientId = dirtyClient.id, professionalId = dirtyPro.id, serviceId = dirtySvc.id),
+        )
+        val items = filterAgendaAppointments(
+            appointments = entries,
+            clients = listOf(hiddenClient, dirtyClient),
+            professionals = listOf(hiddenPro, dirtyPro),
+            services = listOf(hiddenSvc, dirtySvc),
+            selectedDate = wednesday,
+            mode = AgendaViewMode.DAY,
+            zone = zone,
+            nowEpochMs = epochMs(wednesday, LocalTime.of(8, 0)),
+        )
+
+        assertEquals(2, items.size)
+        assertEquals(DEFAULT_CLIENT_NAME, items[0].clientName)
+        assertEquals(DEFAULT_PROFESSIONAL_NAME, items[0].professionalName)
+        assertEquals(DEFAULT_SERVICE_NAME, items[0].serviceName)
+
+        assertEquals("Ana \uD83D\uDC69\u200D\uD83D\uDCBB", items[1].clientName)
+        assertEquals("Rafael \uD83D\uDC69\u200D\uD83D\uDCBB", items[1].professionalName)
+        assertEquals("Corte \uD83D\uDC69\u200D\uD83D\uDCBB", items[1].serviceName)
+    }
 }

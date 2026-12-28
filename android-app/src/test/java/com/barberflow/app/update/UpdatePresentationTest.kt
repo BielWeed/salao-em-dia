@@ -420,4 +420,65 @@ class UpdatePresentationTest {
             formatInstallFailureMessage(UpdateFailureReason.DOWNLOAD_NETWORK),
         )
     }
+
+    @Test(timeout = 30_000)
+    fun `formatDownloadProgress avoids Long overflow on huge totals and handles bounds safely`() {
+        val (fullMsg, fullFrac) = formatDownloadProgress(Long.MAX_VALUE, Long.MAX_VALUE)
+        assertEquals("Baixando… 100%", fullMsg)
+        assertEquals(1.0f, fullFrac!!, 0.0001f)
+
+        val (almostMsg, almostFrac) = formatDownloadProgress(Long.MAX_VALUE - 1L, Long.MAX_VALUE)
+        assertEquals("Baixando… 99%", almostMsg)
+        assertEquals(0.99f, almostFrac!!, 0.0001f)
+
+        val (halfMsg, halfFrac) = formatDownloadProgress(Long.MAX_VALUE / 2L, Long.MAX_VALUE)
+        assertEquals("Baixando… 49%", halfMsg)
+        assertEquals(0.49f, halfFrac!!, 0.0001f)
+
+        val aboveFastPath = Long.MAX_VALUE / 100L + 1L
+        val (aboveFullMsg, aboveFullFrac) = formatDownloadProgress(aboveFastPath, aboveFastPath)
+        assertEquals("Baixando… 100%", aboveFullMsg)
+        assertEquals(1.0f, aboveFullFrac!!, 0.0001f)
+
+        val (aboveHalfMsg, aboveHalfFrac) = formatDownloadProgress(aboveFastPath, aboveFastPath * 2L)
+        assertEquals("Baixando… 50%", aboveHalfMsg)
+        assertEquals(0.50f, aboveHalfFrac!!, 0.0001f)
+
+        val (aboveOneMsg, aboveOneFrac) = formatDownloadProgress(aboveFastPath, Long.MAX_VALUE)
+        assertEquals("Baixando… 1%", aboveOneMsg)
+        assertEquals(0.01f, aboveOneFrac!!, 0.0001f)
+
+        val (smallMsg, smallFrac) = formatDownloadProgress(29L, 100L)
+        assertEquals("Baixando… 29%", smallMsg)
+        assertEquals(0.29f, smallFrac!!, 0.0001f)
+
+        val (clampedOverMsg, clampedOverFrac) = formatDownloadProgress(Long.MAX_VALUE, 1_000L)
+        assertEquals("Baixando… 100%", clampedOverMsg)
+        assertEquals(1.0f, clampedOverFrac!!, 0.0001f)
+
+        val (clampedNegMsg, clampedNegFrac) = formatDownloadProgress(-10L, Long.MAX_VALUE)
+        assertEquals("Baixando… 0%", clampedNegMsg)
+        assertEquals(0.0f, clampedNegFrac!!, 0.0001f)
+
+        for (invalidTotal in listOf(null, 0L, -5L)) {
+            val (indeterminateMsg, indeterminateFrac) = formatDownloadProgress(500L, invalidTotal)
+            assertEquals("Baixando…", indeterminateMsg)
+            assertNull(indeterminateFrac)
+        }
+
+        val downloadingFull = presentUpdateState(
+            UpdateCheckState.Downloading(sampleUpdate, bytesDownloaded = Long.MAX_VALUE, totalBytes = Long.MAX_VALUE),
+            installedVersionName = "0.4.0",
+        )
+        assertEquals("Baixando… 100%", downloadingFull.statusMessage)
+        assertEquals(1.0f, downloadingFull.progressFraction!!, 0.0001f)
+        assertTrue(downloadingFull.isChecking)
+
+        val downloadingHalf = presentUpdateState(
+            UpdateCheckState.Downloading(sampleUpdate, bytesDownloaded = Long.MAX_VALUE / 2L, totalBytes = Long.MAX_VALUE),
+            installedVersionName = "0.4.0",
+        )
+        assertEquals("Baixando… 49%", downloadingHalf.statusMessage)
+        assertEquals(0.49f, downloadingHalf.progressFraction!!, 0.0001f)
+    }
 }

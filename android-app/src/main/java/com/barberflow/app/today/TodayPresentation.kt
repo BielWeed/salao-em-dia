@@ -1,5 +1,6 @@
 package com.barberflow.app.today
 
+import com.barberflow.app.agenda.safeDisplayName
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
@@ -235,9 +236,9 @@ internal fun buildTodayPresentation(
         } else {
             null
         }
-        val clientName = item.clientName.trim().ifEmpty { DEFAULT_CLIENT_NAME }
-        val professionalName = item.professionalName.trim().ifEmpty { DEFAULT_PROFESSIONAL_NAME }
-        val serviceName = item.serviceName.trim()
+        val clientName = safeDisplayName(item.clientName, DEFAULT_CLIENT_NAME)
+        val professionalName = safeDisplayName(item.professionalName, DEFAULT_PROFESSIONAL_NAME)
+        val serviceName = safeDisplayName(item.serviceName, "")
         val subtitle = if (serviceName.isNotEmpty()) "$serviceName · $professionalName" else professionalName
 
         UpcomingAppointmentCardModel(

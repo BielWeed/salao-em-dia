@@ -1,6 +1,7 @@
 package com.barberflow.app.update
 
 import com.barberflow.app.BuildConfig
+import java.math.BigInteger
 
 /**
  * Texto de apoio exibido antes do botão principal quando há atualização disponível.
@@ -200,7 +201,14 @@ internal fun formatDownloadProgress(bytesDownloaded: Long, totalBytes: Long?): P
         return "Baixando…" to null
     }
     val clamped = bytesDownloaded.coerceIn(0L, totalBytes)
-    val percent = ((clamped * 100L) / totalBytes).toInt().coerceIn(0, 100)
+    val percent = if (clamped <= Long.MAX_VALUE / 100L) {
+        ((clamped * 100L) / totalBytes).toInt()
+    } else {
+        BigInteger.valueOf(clamped)
+            .multiply(BigInteger.valueOf(100L))
+            .divide(BigInteger.valueOf(totalBytes))
+            .toInt()
+    }.coerceIn(0, 100)
     return "Baixando… $percent%" to (percent / 100f)
 }
 

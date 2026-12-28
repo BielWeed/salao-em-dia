@@ -1,5 +1,6 @@
 package com.barberflow.app.history
 
+import com.barberflow.app.agenda.safeDisplayName
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.AuditEventEntity
 import com.barberflow.app.data.ClientEntity
@@ -316,7 +317,7 @@ internal fun buildHistoryScreenModel(
         HashMap<String, String>(neededClientIds.size * 2).apply {
             for (client in clients) {
                 if (client.id in neededClientIds) {
-                    put(client.id, client.name.trim().takeIf { it.isNotEmpty() } ?: DEFAULT_CLIENT_NAME)
+                    put(client.id, safeDisplayName(client.name, DEFAULT_CLIENT_NAME))
                 }
             }
         }

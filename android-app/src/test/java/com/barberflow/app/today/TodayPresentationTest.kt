@@ -456,4 +456,35 @@ class TodayPresentationTest {
         assertTrue(view.upcoming[0].isNext)
         assertEquals("em 15 min", view.upcoming[0].countdownLabel)
     }
+
+    @Test(timeout = 30_000)
+    fun `buildTodayPresentation sanitizes bidi zwj filler and dirty composite emoji names`() {
+        val hiddenClient = ClientEntity("cli-hidden", "\u200E\u200D\u3164\u2800\uFE0F", "+5534991110001")
+        val dirtyClient = ClientEntity("cli-dirty", "\u200E\u00A0Maria\u0085\u200B \uD83D\uDC69\u200D\uD83D\uDCBB\u202E", "+5534991110002")
+        val hiddenPro = ProfessionalEntity("pro-hidden", "\u200D\u3164\u2800")
+        val dirtyPro = ProfessionalEntity("pro-dirty", "\u200F  Bruno\u0007 \uD83D\uDC69\u200D\uD83D\uDCBB\u2066")
+        val hiddenSvc = ServiceEntity("svc-hidden", "\u200B\u200D\u3164", 30, 3500L)
+        val dirtySvc = ServiceEntity("svc-dirty", "\u200EBarba\u00A0 \uD83D\uDC69\u200D\uD83D\uDCBB\uFEFF", 20, 2500L)
+
+        val entries = listOf(
+            appointment("a-hidden", start = LocalTime.of(10, 0), clientId = hiddenClient.id, professionalId = hiddenPro.id, serviceId = hiddenSvc.id),
+            appointment("a-dirty", start = LocalTime.of(11, 0), clientId = dirtyClient.id, professionalId = dirtyPro.id, serviceId = dirtySvc.id),
+        )
+
+        val view = buildTodayPresentation(
+            appointments = entries,
+            services = listOf(hiddenSvc, dirtySvc),
+            clients = listOf(hiddenClient, dirtyClient),
+            professionals = listOf(hiddenPro, dirtyPro),
+            nowEpochMs = epochMs(day, LocalTime.of(9, 0)),
+            zone = zone,
+        )
+
+        assertEquals(2, view.upcoming.size)
+        assertEquals("Cliente", view.upcoming[0].clientName)
+        assertEquals("Profissional", view.upcoming[0].subtitle)
+
+        assertEquals("Maria \uD83D\uDC69\u200D\uD83D\uDCBB", view.upcoming[1].clientName)
+        assertEquals("Barba \uD83D\uDC69\u200D\uD83D\uDCBB · Bruno \uD83D\uDC69\u200D\uD83D\uDCBB", view.upcoming[1].subtitle)
+    }
 }
