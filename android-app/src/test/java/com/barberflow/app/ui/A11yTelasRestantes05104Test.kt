@@ -219,8 +219,7 @@ class A11yTelasRestantes05104Test : ClientesTelaHarness() {
     // ---- 1. Headings em dialogos e secoes ----
 
     @Test(timeout = 30_000)
-    fun `copia dados danificados settings funcionamento e historico expoem heading nos titulos`() {
-        // 1a) CopiaDialogTitle ("Apagar todos os dados?")
+    fun `copia dialog title expoe heading`() {
         mostrar {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 CopiaPanel(
@@ -291,7 +290,7 @@ class A11yTelasRestantes05104Test : ClientesTelaHarness() {
 
         drainPendingQueries()
         esperar("SettingsPanel deve carregar secoes") {
-            texts().contains("Tom das respostas") && texts().contains("Autorizo guardar estas contagens neste aparelho.")
+            texts().contains("Tom das respostas") && texts().contains("Mais opções")
         }
 
         val tomNode = unmergedExact("Tom das respostas")
@@ -310,6 +309,7 @@ class A11yTelasRestantes05104Test : ClientesTelaHarness() {
         settle()
         assertNull("progresso deve sumir quando busy volta para false", findProgressLiveNode())
 
+        clicar("Mais opções")
         clicar("Autorizo guardar estas contagens neste aparelho.")
         val dialogTitle = unmergedExact("Desativar e apagar contagens?")
         assertTrue(
