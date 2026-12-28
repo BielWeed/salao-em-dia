@@ -263,16 +263,36 @@ fun buildFuncionamentoStatusLines(
         )
     }
 
-    if (!diagnosticFailed && outbox != null && outbox.uncertain > 0L) {
-        lines += FuncionamentoStatusLine(
-            id = "uncertain_replies",
-            text = if (outbox.uncertain == 1L) {
-                "1 resposta precisa de conferência nas conversas"
-            } else {
-                "${outbox.uncertain} respostas precisam de conferência nas conversas"
-            },
-            tone = FuncionamentoStatusTone.ERROR,
-        )
+    if (!diagnosticFailed && outbox != null) {
+        if (outbox.uncertain > 0L) {
+            lines += FuncionamentoStatusLine(
+                id = "uncertain_replies",
+                text = if (outbox.uncertain == 1L) {
+                    "1 resposta precisa de conferência nas conversas"
+                } else {
+                    "${outbox.uncertain} respostas precisam de conferência nas conversas"
+                },
+                tone = FuncionamentoStatusTone.ERROR,
+            )
+        }
+        if (outbox.unknown > 0L) {
+            lines += FuncionamentoStatusLine(
+                id = "unknown_replies",
+                text = if (outbox.unknown == 1L) {
+                    "1 registro de resposta não reconhecido — confira em Ferramentas de suporte"
+                } else {
+                    "${outbox.unknown} registros de resposta não reconhecidos — confira em Ferramentas de suporte"
+                },
+                tone = FuncionamentoStatusTone.ATTENTION,
+            )
+        }
+        if (outbox.uncertain < 0L || outbox.unknown < 0L) {
+            lines += FuncionamentoStatusLine(
+                id = "inconsistent_diagnostic",
+                text = "Diagnóstico inconsistente — atualize em Ferramentas de suporte",
+                tone = FuncionamentoStatusTone.ATTENTION,
+            )
+        }
     }
 
     if (dismissedConfirmations > 0) {
