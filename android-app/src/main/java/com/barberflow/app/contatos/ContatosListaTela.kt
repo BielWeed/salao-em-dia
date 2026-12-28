@@ -1406,8 +1406,8 @@ private fun SegmentoDoSeletor(
         !habilitado -> { fundo = CinzaDoFundoDesligado; traco = cores.outlineVariant; tinta = cores.onSurfaceVariant.copy(alpha = 0.8f) }
         selecionado && tipo == TipoEscolha.CLIENTE -> { fundo = BarberColors.ChipSelected; traco = BarberColors.ChipSelected; tinta = cores.onSecondary }
         bloquearMarcado -> { fundo = cores.errorContainer; traco = cores.error; tinta = cores.error }
-        // O contorno do seletor solto é o do tema esmaecido: o desenho usa um cinza-areia que o tema não tem.
-        else -> { fundo = cores.surface; traco = cores.outline.copy(alpha = 0.45f); tinta = cores.onSurfaceVariant }
+        // Contorno sólido do tema (outline >= 3:1 sobre surface para WCAG 1.4.11 de controle ativo).
+        else -> { fundo = cores.surface; traco = cores.outline; tinta = cores.onSurfaceVariant }
     }
     Box(
         modifier = modifier

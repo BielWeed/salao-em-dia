@@ -2,6 +2,7 @@ package com.barberflow.app.ui
 
 import androidx.compose.ui.graphics.Color
 import com.barberflow.app.clientesconversas.AVISO_DESFAZER_OCUPADO_ALPHA
+import com.barberflow.app.mensagens.WhatsAppAvatarBackground
 import com.barberflow.app.mensagens.WhatsAppBotBubbleColor
 import com.barberflow.app.mensagens.WhatsAppBubbleTimeColor
 import com.barberflow.app.mensagens.WhatsAppClientBubbleColor
@@ -88,6 +89,24 @@ class UiContrastTest {
         assertTrue(
             "Estado ocupado deve seguir visualmente mais suave que habilitado",
             AVISO_DESFAZER_OCUPADO_ALPHA < 1f,
+        )
+    }
+
+    @Test
+    fun `ExemploConversaDialog avatar S meets WCAG AA contrast on white text`() {
+        val ratio = contrastRatio(Color.White, WhatsAppAvatarBackground)
+        assertTrue(
+            "Color.White sobre WhatsAppAvatarBackground deveria ser >= 4.5:1; veio $ratio",
+            ratio >= 4.5,
+        )
+    }
+
+    @Test
+    fun `ContatosListaTela SegmentoDoSeletor outline meets WCAG 1_4_11 contrast on surface`() {
+        val ratio = contrastRatio(BarberColorScheme.outline, BarberColorScheme.surface)
+        assertTrue(
+            "BarberColorScheme.outline sobre BarberColorScheme.surface deveria ser >= 3.0:1; veio $ratio",
+            ratio >= 3.0,
         )
     }
 }

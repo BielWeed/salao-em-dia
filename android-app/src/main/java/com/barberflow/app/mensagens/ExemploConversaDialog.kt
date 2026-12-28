@@ -77,7 +77,8 @@ import java.util.Locale
 import java.util.regex.Pattern
 
 private val WhatsAppHeaderGreen = Color(0xFF075E54)
-private val WhatsAppAvatarBackground = Color(0xFF128C7E)
+// #0E7A6D: 5.22:1 sobre #FFFFFF (antes #128C7E: 4.14:1 sobre #FFFFFF), distinto do cabeçalho #075E54.
+internal val WhatsAppAvatarBackground = Color(0xFF0E7A6D)
 private val WhatsAppHeaderSubtitle = Color(0xFFD7EBE8)
 private val WhatsAppChatWallpaper = Color(0xFFECE5DD)
 internal val WhatsAppClientBubbleColor = Color.White
