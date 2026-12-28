@@ -490,7 +490,7 @@ class ConversasPresentationTest {
             assertEquals("Ana Silva", safeClientName(client))
 
             val onlySepBinding = MessagingBindingEntity("wa:ls-only", "$sep  $sep", null, paused = false, lastSeenAt = 100)
-            val onlySepClient = ClientEntity("c-ls-only", sep, "", nameConfirmed = true)
+            val onlySepClient = ClientEntity("c-ls-only", "\u0000$sep", "", nameConfirmed = true)
             assertEquals("Contato", safeConversationName(onlySepBinding, null))
             assertEquals("Contato", safeContactName(onlySepBinding, null))
             assertEquals("atual", safeClientName(onlySepClient))
@@ -511,6 +511,10 @@ class ConversasPresentationTest {
             "\uFE0F\u20E3",
             "\u20E3",
             "\u034F",
+            "\u115F",
+            "\u1160",
+            "\u17B4",
+            "\u17B5",
             "\u180E",
             "\u2800",
             "\u3164",
