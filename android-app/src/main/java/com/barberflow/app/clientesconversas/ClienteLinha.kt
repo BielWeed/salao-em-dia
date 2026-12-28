@@ -86,6 +86,7 @@ internal fun ClienteLinha(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     comDivisoria: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val cores = MaterialTheme.colorScheme
     val densidade = LocalDensity.current
@@ -119,7 +120,7 @@ internal fun ClienteLinha(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = if (linha.terceiraLinha != null) 80.dp else 72.dp)
-                .clickable(role = Role.Button, onClick = onClick)
+                .clickable(enabled = enabled, role = Role.Button, onClick = { if (enabled) onClick() })
                 .semantics { contentDescription = descricao }
                 .padding(start = 16.dp, end = 14.dp, top = 11.dp, bottom = 11.dp),
             verticalAlignment = Alignment.CenterVertically,

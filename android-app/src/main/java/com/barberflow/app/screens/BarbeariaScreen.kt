@@ -655,6 +655,30 @@ private fun BarbeariaScreenContent(
             proNameBeingSaved = null
         }
     }
+    LaunchedEffect(host.busy, proNameBeingSaved, selectedProfessional?.id, selectedProfessional?.name) {
+        if (host.busy) return@LaunchedEffect
+        val pendingName = proNameBeingSaved ?: return@LaunchedEffect
+        val current = selectedProfessional
+        if (current == null) {
+            proNameBeingSaved = null
+            return@LaunchedEffect
+        }
+        if (current.name == pendingName) {
+            lastSavedProName = current.name
+            proNameBeingSaved = null
+            return@LaunchedEffect
+        }
+        val committed = try {
+            withContext(Dispatchers.IO) { dao.professional(current.id)?.name == pendingName }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        if (!committed) {
+            proNameBeingSaved = null
+        }
+    }
 
     LaunchedEffect(
         selectedProfessional?.id,
@@ -1194,25 +1218,28 @@ private fun BarbeariaScreenContent(
                 actionLabel = "+ Adicionar",
                 actionContentDescription = "Adicionar serviço",
                 onAction = {
-                    editingServiceId = null
-                    selectedSuggestionName = null
-                    pendingNewServiceId = UUID.randomUUID().toString()
-                    savingServiceId = null
-                    savingServiceUnchanged = false
-                    serviceName = ""
-                    serviceDuration = DEFAULT_NEW_SERVICE_DURATION
-                    servicePrice = DEFAULT_NEW_SERVICE_PRICE
-                    serviceProfessionalIdsJson = encodeIdSet(professionals.filter { it.active }.map { it.id })
-                    serviceProfessionalsDirty = false
-                    serviceNameError = null
-                    serviceDurationError = false
-                    servicePriceError = null
-                    serviceSheetError = null
-                    serviceSheetNotice = null
-                    confirmDeactivateServiceId = null
-                    confirmDiscardServiceSheet = false
-                    serviceSheetOpen = true
+                    if (!host.busy) {
+                        editingServiceId = null
+                        selectedSuggestionName = null
+                        pendingNewServiceId = UUID.randomUUID().toString()
+                        savingServiceId = null
+                        savingServiceUnchanged = false
+                        serviceName = ""
+                        serviceDuration = DEFAULT_NEW_SERVICE_DURATION
+                        servicePrice = DEFAULT_NEW_SERVICE_PRICE
+                        serviceProfessionalIdsJson = encodeIdSet(professionals.filter { it.active }.map { it.id })
+                        serviceProfessionalsDirty = false
+                        serviceNameError = null
+                        serviceDurationError = false
+                        servicePriceError = null
+                        serviceSheetError = null
+                        serviceSheetNotice = null
+                        confirmDeactivateServiceId = null
+                        confirmDiscardServiceSheet = false
+                        serviceSheetOpen = true
+                    }
                 },
+                enabled = !host.busy,
             )
 
             val servicesWithoutActivePro = remember(
@@ -1263,26 +1290,29 @@ private fun BarbeariaScreenContent(
                                 service = item,
                                 noActiveProfessional = noActiveProfessional,
                                 onClick = {
-                                    editingServiceId = item.id
-                                    selectedSuggestionName = null
-                                    savingServiceId = null
-                                    savingServiceUnchanged = false
-                                    serviceName = item.name
-                                    serviceDuration = item.durationMinutes.toString()
-                                    servicePrice = formatPriceInput(item.priceCents)
-                                    serviceProfessionalIdsJson = encodeIdSet(
-                                        data.professionalServices.filter { it.serviceId == item.id }.map { it.professionalId },
-                                    )
-                                    serviceProfessionalsDirty = false
-                                    serviceNameError = null
-                                    serviceDurationError = false
-                                    servicePriceError = null
-                                    serviceSheetError = null
-                                    serviceSheetNotice = null
-                                    confirmDeactivateServiceId = null
-                                    confirmDiscardServiceSheet = false
-                                    serviceSheetOpen = true
+                                    if (!host.busy) {
+                                        editingServiceId = item.id
+                                        selectedSuggestionName = null
+                                        savingServiceId = null
+                                        savingServiceUnchanged = false
+                                        serviceName = item.name
+                                        serviceDuration = item.durationMinutes.toString()
+                                        servicePrice = formatPriceInput(item.priceCents)
+                                        serviceProfessionalIdsJson = encodeIdSet(
+                                            data.professionalServices.filter { it.serviceId == item.id }.map { it.professionalId },
+                                        )
+                                        serviceProfessionalsDirty = false
+                                        serviceNameError = null
+                                        serviceDurationError = false
+                                        servicePriceError = null
+                                        serviceSheetError = null
+                                        serviceSheetNotice = null
+                                        confirmDeactivateServiceId = null
+                                        confirmDiscardServiceSheet = false
+                                        serviceSheetOpen = true
+                                    }
                                 },
+                                enabled = !host.busy,
                             )
                         }
                     }
@@ -1297,20 +1327,23 @@ private fun BarbeariaScreenContent(
                 actionLabel = "+ Adicionar",
                 actionContentDescription = "Adicionar profissional",
                 onAction = {
-                    newProName = ""
-                    newProServiceIdsJson = encodeIdSet(services.map { it.id })
-                    newProServicesDirty = false
-                    pendingNewProId = UUID.randomUUID().toString()
-                    savingNewProId = null
-                    newProNameError = null
-                    newProSaveError = null
-                    confirmDiscardNewProSheet = false
-                    newProSheetOpen = true
+                    if (!host.busy) {
+                        newProName = ""
+                        newProServiceIdsJson = encodeIdSet(services.map { it.id })
+                        newProServicesDirty = false
+                        pendingNewProId = UUID.randomUUID().toString()
+                        savingNewProId = null
+                        newProNameError = null
+                        newProSaveError = null
+                        confirmDiscardNewProSheet = false
+                        newProSheetOpen = true
+                    }
                 },
                 modifier = Modifier.onGloballyPositioned {
                     equipeTop = it.positionInParent().y.toInt()
                     equipeTopServicesCount = services.size
                 },
+                enabled = !host.busy,
             )
 
             val professionalsWithoutActiveService = remember(
@@ -1368,20 +1401,23 @@ private fun BarbeariaScreenContent(
                                 scheduleSummary = scheduleSummary,
                                 hasNoServices = hasNoServices,
                                 onClick = {
-                                    selectedProfessionalId = person.id
-                                    editProName = person.name
-                                    lastSavedProName = person.name
-                                    proNameBeingSaved = null
-                                    editProNameError = null
-                                    editProServiceIdsJson = encodeIdSet(
-                                        data.professionalServices.filter { it.professionalId == person.id }.map { it.serviceId },
-                                    )
-                                    editProServicesDirty = false
-                                    proServicesJustSavedJson = null
-                                    confirmDeactivateProId = null
-                                    hasUnsavedProSchedule = false
-                                    confirmDiscardProDetail = false
+                                    if (!host.busy) {
+                                        selectedProfessionalId = person.id
+                                        editProName = person.name
+                                        lastSavedProName = person.name
+                                        proNameBeingSaved = null
+                                        editProNameError = null
+                                        editProServiceIdsJson = encodeIdSet(
+                                            data.professionalServices.filter { it.professionalId == person.id }.map { it.serviceId },
+                                        )
+                                        editProServicesDirty = false
+                                        proServicesJustSavedJson = null
+                                        confirmDeactivateProId = null
+                                        hasUnsavedProSchedule = false
+                                        confirmDiscardProDetail = false
+                                    }
                                 },
+                                enabled = !host.busy,
                             )
                         }
                     }
@@ -2602,6 +2638,7 @@ private fun SectionHeader(
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
     actionContentDescription: String? = null,
+    enabled: Boolean = true,
 ) {
     // 16.dp acima + 24.dp do texto + 8.dp abaixo = 48.dp de alvo de toque, deixando exatamente 8.dp até o cartão.
     AoLadoOuEmbaixo(
@@ -2617,7 +2654,8 @@ private fun SectionHeader(
         },
         lateral = {
             TextButton(
-                onClick = onAction,
+                onClick = { if (enabled) onAction() },
+                enabled = enabled,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .let { base ->
@@ -2632,7 +2670,7 @@ private fun SectionHeader(
                 Text(
                     text = actionLabel,
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },
@@ -2647,6 +2685,7 @@ private fun ServiceRow(
     service: ServiceEntity,
     noActiveProfessional: Boolean,
     onClick: () -> Unit,
+    enabled: Boolean = true,
 ) {
     val fontScale = LocalDensity.current.fontScale
     val primaryColor = if (service.active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
@@ -2657,7 +2696,7 @@ private fun ServiceRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = { if (enabled) onClick() })
             .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -2733,13 +2772,14 @@ internal fun ProfessionalRow(
     scheduleSummary: String,
     hasNoServices: Boolean,
     onClick: () -> Unit,
+    enabled: Boolean = true,
 ) {
     val nameColor = if (professional.active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 72.dp)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = { if (enabled) onClick() })
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),

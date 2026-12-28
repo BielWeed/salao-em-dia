@@ -492,12 +492,18 @@ internal fun ClientesTela(
 
     // Os dois atalhos dos contatos do celular abrem o mesmo caminho; muda só a explicação da permissão (07 ou 07b). Com a
     // permissão já dada a lista abre direto.
-    val trazerDosContatos: () -> Unit = { fluxoContatos.abrir(ContatosCaminho.TRAZER, temPermissaoDeContatos(appContext)) }
-    val bloquearDosContatos: () -> Unit = { fluxoContatos.abrir(ContatosCaminho.BLOQUEAR, temPermissaoDeContatos(appContext)) }
+    val trazerDosContatos: () -> Unit = {
+        if (!host.busy) fluxoContatos.abrir(ContatosCaminho.TRAZER, temPermissaoDeContatos(appContext))
+    }
+    val bloquearDosContatos: () -> Unit = {
+        if (!host.busy) fluxoContatos.abrir(ContatosCaminho.BLOQUEAR, temPermissaoDeContatos(appContext))
+    }
     val novoCliente: () -> Unit = {
-        erroNaFolhaEditar = null
-        editarClienteId = null
-        editarAberto = true
+        if (!host.busy) {
+            erroNaFolhaEditar = null
+            editarClienteId = null
+            editarAberto = true
+        }
     }
 
     // O aviso geral do host (FeedbackBanner) sobe acima da faixa Desfazer ou do FAB em vez de cobri-los: a tela diz quanto ocupa no pé.
@@ -697,12 +703,17 @@ internal fun ClientesTela(
                             onTrazerDosContatos = trazerDosContatos,
                             onCadastrarAMao = novoCliente,
                             modifier = lateral,
+                            enabled = !host.busy,
                         )
                         VazioClientes.COM_VOCE -> ClientesVazioComVoce(
                             modifier = lateral,
                             robo = roboAgora,
                         )
-                        VazioClientes.BLOQUEADOS -> ClientesVazioBloqueados(onBloquearDosContatos = bloquearDosContatos, modifier = lateral)
+                        VazioClientes.BLOQUEADOS -> ClientesVazioBloqueados(
+                            onBloquearDosContatos = bloquearDosContatos,
+                            modifier = lateral,
+                            enabled = !host.busy,
+                        )
                         VazioClientes.SEM_RESULTADO -> EmptyClientsCard(
                             title = ClientesTextos.SEM_RESULTADO_TITULO,
                             detail = ClientesTextos.SEM_RESULTADO_TEXTO,
@@ -722,7 +733,11 @@ internal fun ClientesTela(
             if (filtro == FiltroClientes.TODOS && mostraLista) {
                 item(key = "trazer-dos-contatos") {
                     Box(lateral.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                        LinkContatos(ClientesTextos.LINK_TRAZER_DOS_CONTATOS, trazerDosContatos)
+                        LinkContatos(
+                            texto = ClientesTextos.LINK_TRAZER_DOS_CONTATOS,
+                            onClick = trazerDosContatos,
+                            enabled = !host.busy,
+                        )
                     }
                 }
             }
@@ -750,10 +765,13 @@ internal fun ClientesTela(
                             is ItemCartao.Pessoa -> ClienteLinha(
                                 linha = item.linha,
                                 onClick = {
-                                    erroNaFolhaDetalhe = null
-                                    detalheChave = item.linha.chave
+                                    if (!host.busy) {
+                                        erroNaFolhaDetalhe = null
+                                        detalheChave = item.linha.chave
+                                    }
                                 },
                                 comDivisoria = !isFirst && itensCartao[index - 1] is ItemCartao.Pessoa,
+                                enabled = !host.busy,
                             )
                             is ItemCartao.Atalho -> LinhaAtalho(
                                 texto = item.texto,
@@ -766,7 +784,11 @@ internal fun ClientesTela(
                 if (filtro == FiltroClientes.BLOQUEADOS) {
                     item(key = "bloquear-dos-contatos") {
                         Box(lateral.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.CenterEnd) {
-                            LinkContatos(ClientesTextos.LINK_BLOQUEAR_DOS_CONTATOS, bloquearDosContatos)
+                            LinkContatos(
+                                texto = ClientesTextos.LINK_BLOQUEAR_DOS_CONTATOS,
+                                onClick = bloquearDosContatos,
+                                enabled = !host.busy,
+                            )
                         }
                     }
                 }
@@ -820,6 +842,7 @@ internal fun ClientesTela(
                         icon = Icons.Filled.Add,
                         onClick = novoCliente,
                         modifier = Modifier.offset(x = 24.dp, y = 16.dp),
+                        enabled = !host.busy,
                     )
                 },
                 modifier = Modifier
@@ -998,22 +1021,28 @@ private fun LinhaAtalho(texto: String, comChevron: Boolean, onClick: () -> Unit)
 
 /** "Trazer dos contatos" e "Bloquear dos contatos": o texto em cobre com o ícone da agenda, no canto direito. */
 @Composable
-private fun LinkContatos(texto: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun LinkContatos(
+    texto: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
     val cores = MaterialTheme.colorScheme
+    val tom = if (enabled) cores.primary else cores.onSurfaceVariant
     Row(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = { if (enabled) onClick() })
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(Icons.Outlined.Contacts, contentDescription = null, tint = cores.primary, modifier = Modifier.size(20.dp))
+        Icon(Icons.Outlined.Contacts, contentDescription = null, tint = tom, modifier = Modifier.size(20.dp))
         Text(
             text = texto,
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
-            color = cores.primary,
+            color = tom,
         )
     }
 }
