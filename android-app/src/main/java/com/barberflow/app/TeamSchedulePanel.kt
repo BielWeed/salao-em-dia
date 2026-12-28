@@ -58,6 +58,8 @@ private const val DEFAULT_BLOCK_END = 1080
 private val dayNames = listOf("Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado", "Domingo")
 private fun clockLabel(minute: Int) = String.format(Locale.forLanguageTag("pt-BR"), "%02d:%02d", minute / 60, minute % 60)
 private val brazilDate = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.forLanguageTag("pt-BR"))
+private val brazilTime = DateTimeFormatter.ofPattern("HH:mm", Locale.forLanguageTag("pt-BR"))
+private val brazilDateTime = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm", Locale.forLanguageTag("pt-BR"))
 private const val SCHEDULE_SAVED_MESSAGE = "Jornada salva. Agendamentos existentes foram preservados."
 private const val WORKING_HOURS_REMOVED_MESSAGE = "Horário removido."
 private const val BLOCK_SAVED_NOTICE = "Bloqueio salvo. Confira os agendamentos já marcados."
@@ -780,13 +782,14 @@ fun TeamSchedulePanel(
             }
         }) { Text(if (editing == null) "Salvar jornada" else "Salvar alteração") }
         if (editing != null) TextButton(enabled = !busy, onClick = { resetWorkingDraft(); pendingAction = PendingScheduleAction.None }) { Text("Cancelar edição") }
-        val ownHours = hours.filter { it.professionalId == selected }
+        val ownHours = remember(hours, selected) { hours.filter { it.professionalId == selected } }
+        val ownHoursByDay = remember(hours, selected) { ownHours.groupBy { it.dayOfWeek } }
         if (!readError && !hoursLoaded) {
             Text("Carregando…")
         } else if (!readError && ownHours.isEmpty()) {
             Text("Nenhum expediente cadastrado para este profissional.")
         }
-        ownHours.groupBy { it.dayOfWeek }.forEach { (day, rows) ->
+        ownHoursByDay.forEach { (day, rows) ->
             key(day) {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -954,7 +957,7 @@ fun TeamSchedulePanel(
                 }
             }
         }) { Text("Salvar bloqueio") }
-        val ownBlocks = blocks.filter { it.professionalId == selected }
+        val ownBlocks = remember(blocks, selected) { blocks.filter { it.professionalId == selected } }
         if (!readError && !blocksLoaded) {
             Text("Carregando…")
         } else if (!readError && ownBlocks.isEmpty()) {
@@ -967,7 +970,7 @@ fun TeamSchedulePanel(
                         val from = Instant.ofEpochMilli(block.startsAtEpochMs).atZone(zone)
                         val to = Instant.ofEpochMilli(block.endsAtEpochMs).atZone(zone)
                         val blockDate = from.format(brazilDate)
-                        val blockRange = if (from.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalDate() == from.toLocalDate().plusDays(1)) "Dia inteiro" else "${from.format(DateTimeFormatter.ofPattern("HH:mm"))} até ${to.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))}"
+                        val blockRange = if (from.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalDate() == from.toLocalDate().plusDays(1)) "Dia inteiro" else "${from.format(brazilTime)} até ${to.format(brazilDateTime)}"
                         val descricao = "$blockDate, $blockRange"
                         Text(blockDate, style = MaterialTheme.typography.titleSmall)
                         Text(blockRange)

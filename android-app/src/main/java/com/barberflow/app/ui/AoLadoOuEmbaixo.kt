@@ -66,7 +66,9 @@ internal fun AoLadoOuEmbaixo(
                 } else {
                     val corpo = meio.measure(solto.copy(minWidth = largura, maxWidth = largura))
                     val espaco = vaoEmbaixo.roundToPx()
-                    layout(largura, corpo.height + espaco + lado.height) {
+                    val altura = (corpo.height + espaco + lado.height)
+                        .coerceIn(limites.minHeight, limites.maxHeight)
+                    layout(largura, altura) {
                         corpo.placeRelative(0, 0)
                         lado.placeRelative(recuoEmbaixo.roundToPx(), corpo.height + espaco)
                     }
@@ -90,7 +92,9 @@ internal fun AoLadoOuEmbaixo(
                     val corpo = meio.measure(solto.copy(minWidth = largura, maxWidth = largura))
                     val espaco = vaoEmbaixo.roundToPx()
                     val recuoX = recuoPx.coerceIn(0, largura)
-                    layout(largura, corpo.height + espaco + lado.height) {
+                    val altura = (corpo.height + espaco + lado.height)
+                        .coerceIn(limites.minHeight, limites.maxHeight)
+                    layout(largura, altura) {
                         corpo.placeRelative(0, 0)
                         lado.placeRelative(recuoX, corpo.height + espaco)
                     }

@@ -71,7 +71,9 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -109,6 +111,7 @@ import com.barberflow.app.agenda.weekPageForDate
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.LocalFeedbackBottomReserve
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.TabHeader
 import com.barberflow.app.ui.theme.BarberColors
@@ -589,39 +592,54 @@ private fun AgendaModeSelector(
     modifier: Modifier = Modifier,
 ) {
     val options = listOf(AgendaViewMode.DAY to "Dia", AgendaViewMode.WEEK to "Semana")
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .clip(RoundedCornerShape(28.dp))
-            .background(AgendaSegmentedTrackColor)
-            .selectableGroup()
-            .padding(4.dp),
-    ) {
-        options.forEach { (mode, label) ->
-            val isSelected = selectedMode == mode
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent)
-                    .clickable(role = Role.Tab) { onSelect(mode) }
-                    .semantics { selected = isSelected },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val density = LocalDensity.current
+        val textMeasurer = rememberTextMeasurer()
+        val baseStyle = MaterialTheme.typography.labelLarge
+        val tabTextMaxWidthPx = if (constraints.hasBoundedWidth) {
+            with(density) { ((maxWidth - 8.dp) / options.size.toFloat() - 16.dp).coerceAtLeast(0.dp).roundToPx() }
+        } else {
+            Constraints.Infinity
+        }
+        val allLabels = remember(options) { options.joinToString(" ") { it.second } }
+        val labelStyle = remember(allLabels, baseStyle, tabTextMaxWidthPx, density, textMeasurer) {
+            estiloSemPartirPalavra(allLabels, baseStyle, tabTextMaxWidthPx, textMeasurer)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .clip(RoundedCornerShape(28.dp))
+                .background(AgendaSegmentedTrackColor)
+                .selectableGroup()
+                .padding(4.dp),
+        ) {
+            options.forEach { (mode, label) ->
+                val isSelected = selectedMode == mode
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent)
+                        .clickable(role = Role.Tab) { onSelect(mode) }
+                        .semantics { selected = isSelected }
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = labelStyle,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -724,7 +742,9 @@ private fun FreeSlotRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val stackContent = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
+    val density = LocalDensity.current
+    val fontScale = density.fontScale
+    val stackContent = fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
     val startLabel = startTime.format(TIME_FORMATTER)
     val endLabel = formatEndTimeLabel(endTime, endsAtNextDayMidnight)
     Row(
@@ -770,24 +790,36 @@ private fun FreeSlotRow(
             }
             .padding(horizontal = 16.dp, vertical = 12.dp)
         if (stackContent) {
-            Column(
-                modifier = dashedBoxModifier,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = "Livre até $endLabel",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "+ Agendar",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+            val textMeasurer = rememberTextMeasurer()
+            val freeLabel = "Livre até $endLabel"
+            val actionLabel = "+ Agendar"
+            val freeStyleBase = MaterialTheme.typography.bodyMedium
+            val actionStyleBase = MaterialTheme.typography.labelLarge
+            BoxWithConstraints(modifier = dashedBoxModifier) {
+                val maxWidthPx = if (constraints.hasBoundedWidth) constraints.maxWidth else Constraints.Infinity
+                val freeStyle = remember(freeLabel, freeStyleBase, maxWidthPx, density, textMeasurer) {
+                    estiloSemPartirPalavra(freeLabel, freeStyleBase, maxWidthPx, textMeasurer)
+                }
+                val actionStyle = remember(actionLabel, actionStyleBase, maxWidthPx, density, textMeasurer) {
+                    estiloSemPartirPalavra(actionLabel, actionStyleBase, maxWidthPx, textMeasurer)
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = freeLabel,
+                        style = freeStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = if (fontScale > 1f) Int.MAX_VALUE else 2,
+                        overflow = if (fontScale > 1f) TextOverflow.Clip else TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = actionLabel,
+                        style = actionStyle,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
         } else {
             Row(
