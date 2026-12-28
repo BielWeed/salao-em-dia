@@ -4,12 +4,14 @@ import java.io.File
 import java.io.FileInputStream
 import java.net.URI
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Signature
@@ -761,10 +763,21 @@ class UpdateManifestPublisher(
             ?: throw IllegalArgumentException("Caminho de saída inválido: ${request.outputFile.path}")
         Files.createDirectories(parentPath)
 
-        // Grava em temporário, reabre do disco e auto-confere com a pública antes de substituir `--saida`.
+        // Grava em temporário com fsync (`force(true)`), reabre do disco e auto-confere com a pública antes de substituir `--saida`.
         val tempPath = Files.createTempFile(parentPath, "manifest-", ".tmp")
         try {
-            Files.writeString(tempPath, envelopeJson, Charsets.UTF_8)
+            val envelopeBytes = envelopeJson.toByteArray(Charsets.UTF_8)
+            FileChannel.open(
+                tempPath,
+                StandardOpenOption.WRITE,
+                StandardOpenOption.TRUNCATE_EXISTING,
+            ).use { ch ->
+                val buffer = ByteBuffer.wrap(envelopeBytes)
+                while (buffer.hasRemaining()) {
+                    ch.write(buffer)
+                }
+                ch.force(true)
+            }
             val reopenedTemp = decodeStrictUtf8(
                 Files.readAllBytes(tempPath),
                 "temporário do manifesto",

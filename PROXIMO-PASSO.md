@@ -36,8 +36,8 @@ O histórico anterior continua no git (`git log -- PROXIMO-PASSO.md`).
 6. No celular do salão, copie a mensagem, abra **Instalação › Ativação**, toque em **Colar** e
    depois em **Ativar**. Pode colar a mensagem inteira, com "Pronto, tá liberado" junto: o app acha
    o código sozinho. Deve aparecer **"Pronto! Salão em Dia ativado neste aparelho."**
-7. Cada código emitido fica anotado em `SalaoEmDia-Licencas\registro.csv` (data, cliente, código
-   do aparelho e código de ativação).
+7. Cada código emitido fica anotado em `SalaoEmDia-Licencas\registro.csv` (`data`, `cliente`,
+   `codigo_aparelho`, `license_id`, `codigo_ativacao`, `tipo` e `vence`).
 
 Se aparecer **"Este código é de outro aparelho"**: o código de ativação foi feito para outro
 celular. Peça o código do aparelho de novo (em **Instalação › Ativação** do celular certo) e gere outro.

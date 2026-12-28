@@ -53,28 +53,51 @@ exit /b 1
 
 :java_ok
 
-rem ---- 2. Instalar a ferramenta em SalaoEmDia-Licencas\bin; se o projeto tiver uma versao diferente, atualizar ----
+rem ---- 2. Instalar a ferramenta em SalaoEmDia-Licencas\bin; se o projeto tiver codigo mais novo ou versao diferente, reconstruir e atualizar ----
 set "REPO_TOOL=%ROOT%license-tool\build\install\license-tool"
 if not exist "%TOOL_LIB%\license-tool.jar" goto :tool_first
-rem Sem build no projeto: usa a que ja esta instalada.
+if not exist "%ROOT%gradlew.bat" goto :tool_check_dist
+if not exist "%REPO_TOOL%\lib\license-tool.jar" goto :tool_rebuild
+set "SED_ROOT=%ROOT%"
+set "SED_REPO_JAR=%REPO_TOOL%\lib\license-tool.jar"
+set "PS_EXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if not exist "%PS_EXE%" set "PS_EXE=powershell"
+"%PS_EXE%" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $jar = (Get-Item -LiteralPath $env:SED_REPO_JAR).LastWriteTimeUtc; $targets = @('license-tool\src','license-tool\build.gradle.kts','licensing-core\src','licensing-core\build.gradle.kts'); foreach ($rel in $targets) { $p = Join-Path $env:SED_ROOT $rel; if (Test-Path -LiteralPath $p) { $it = Get-Item -LiteralPath $p; if ($it.PSIsContainer) { $newer = Get-ChildItem -LiteralPath $p -Recurse -File | Where-Object { $_.LastWriteTimeUtc -gt $jar } | Select-Object -First 1; if ($newer) { exit 10 } } elseif ($it.LastWriteTimeUtc -gt $jar) { exit 10 } } }; exit 0" >nul 2>&1
+if errorlevel 1 goto :tool_rebuild
+
+:tool_check_dist
+rem Sem build no projeto (modo standalone): usa a que ja esta instalada.
 if not exist "%REPO_TOOL%\lib\license-tool.jar" goto :tool_ok
 fc /b "%REPO_TOOL%\lib\license-tool.jar" "%TOOL_LIB%\license-tool.jar" >nul 2>&1
 if errorlevel 1 goto :tool_update
+if not exist "%REPO_TOOL%\lib\licensing-core.jar" goto :tool_check_core_stale
 fc /b "%REPO_TOOL%\lib\licensing-core.jar" "%TOOL_LIB%\licensing-core.jar" >nul 2>&1
 if errorlevel 1 goto :tool_update
 goto :tool_ok
 
+:tool_check_core_stale
+if exist "%TOOL_LIB%\licensing-core.jar" goto :tool_update
+goto :tool_ok
+
+:tool_rebuild
+echo Reconstruindo a ferramenta a partir do projeto. Aguarde...
+goto :tool_build
+
 :tool_update
 echo Atualizando a ferramenta para a versao do projeto...
+if not exist "%REPO_TOOL%\lib\license-tool.jar" goto :tool_fail
+if exist "%TOOL_LIB%" rmdir /s /q "%TOOL_LIB%" >nul 2>&1
+if exist "%TOOL_LIB%" goto :tool_fail
 xcopy "%REPO_TOOL%" "%TOOL_HOME%" /E /I /Y /Q >nul
 if errorlevel 1 goto :tool_fail
+if not exist "%TOOL_LIB%\license-tool.jar" goto :tool_fail
 goto :tool_ok
 
 :tool_first
 echo Preparando a ferramenta pela primeira vez. Isso demora um pouco, aguarde...
 if exist "%ROOT%gradlew.bat" goto :tool_build
 echo.
-echo Nao achei o gradlew.bat ao lado deste arquivo. Abra este arquivo a partir da pasta do projeto salao-app.
+echo Nao achei o gradlew.bat ao lado deste arquivo. Abra este arquivo a partir da pasta do projeto salao-em-dia.
 echo.
 pause
 exit /b 1
@@ -86,8 +109,10 @@ call "%ROOT%gradlew.bat" --no-daemon -q :license-tool:installDist
 set "BUILD_EXIT=%ERRORLEVEL%"
 popd
 if not "%BUILD_EXIT%"=="0" goto :tool_fail
-if not exist "%ROOT%license-tool\build\install\license-tool\lib\license-tool.jar" goto :tool_fail
-xcopy "%ROOT%license-tool\build\install\license-tool" "%TOOL_HOME%" /E /I /Y /Q >nul
+if not exist "%REPO_TOOL%\lib\license-tool.jar" goto :tool_fail
+if exist "%TOOL_LIB%" rmdir /s /q "%TOOL_LIB%" >nul 2>&1
+if exist "%TOOL_LIB%" goto :tool_fail
+xcopy "%REPO_TOOL%" "%TOOL_HOME%" /E /I /Y /Q >nul
 if errorlevel 1 goto :tool_fail
 if not exist "%TOOL_LIB%\license-tool.jar" goto :tool_fail
 goto :tool_ok
