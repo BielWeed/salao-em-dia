@@ -350,7 +350,7 @@ data class ConversationSessionEntity(
     suspend fun futureConfirmedAppointmentCountForService(serviceId: String, now: Long): Int
     @Query("SELECT * FROM appointments WHERE id=:id") suspend fun appointment(id: String): AppointmentEntity?
     @Query("SELECT * FROM appointments WHERE clientId=:clientId AND status='CONFIRMED' AND startsAtEpochMs>=:now ORDER BY startsAtEpochMs,id") suspend fun upcoming(clientId: String, now: Long): List<AppointmentEntity>
-    @Query("SELECT COUNT(*) FROM appointments WHERE id != :exceptId AND professionalId=:professionalId AND status='CONFIRMED' AND startsAtEpochMs<:end AND endsAtEpochMs>:start") suspend fun conflicting(professionalId: String, start: Long, end: Long, exceptId: String): Int
+    @Query("SELECT COUNT(*) FROM appointments WHERE id != :exceptId AND professionalId=:professionalId AND status='CONFIRMED' AND +startsAtEpochMs < :end AND endsAtEpochMs > :start") suspend fun conflicting(professionalId: String, start: Long, end: Long, exceptId: String): Int
     @Update suspend fun updateAppointment(value: AppointmentEntity)
     @Query("SELECT * FROM services ORDER BY name,id") fun services(): Flow<List<ServiceEntity>>
     @Query("SELECT * FROM services ORDER BY name,id") suspend fun allServices(): List<ServiceEntity>
