@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -151,8 +152,16 @@ internal fun RoboGeralCard(
     busy: Boolean = false,
     // Avisa a tela que a pergunta abriu ou fechou: ela some no primeiro toque e deixa a lista sob o dedo.
     onConfirmando: (Boolean) -> Unit = {},
+    fecharConfirmacaoSeq: Int = 0,
 ) {
     var confirmando by rememberSaveable { mutableStateOf(false) }
+    var ultimoFecharSeq by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(fecharConfirmacaoSeq) {
+        if (fecharConfirmacaoSeq > ultimoFecharSeq) {
+            ultimoFecharSeq = fecharConfirmacaoSeq
+            confirmando = false
+        }
+    }
     val podeDesligarAgora = when (estado) {
         is RoboGeralEstado.Ligado -> true
         is RoboGeralEstado.FaltaPasso -> estado.podeDesligar

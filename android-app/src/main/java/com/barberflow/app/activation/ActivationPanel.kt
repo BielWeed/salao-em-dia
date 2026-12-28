@@ -6,11 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -18,6 +20,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -128,11 +131,25 @@ internal fun activationStatusLine(view: ActivationView, zone: ZoneId): String {
     }
 }
 
+private val shareDeviceCodeTapGuard = AtomicLong(-1L)
+
+internal fun resetShareDeviceCodeTapGuardForTest() {
+    shareDeviceCodeTapGuard.set(-1L)
+}
+
 /**
  * Abre o "Enviar pelo WhatsApp" com o código do aparelho. `false` se não há aplicativo para receber: quem chamou
  * mostra o caminho de reserva (o botão Copiar da tela de Ativação). Nunca lança.
+ * Duplo-toque rápido dentro da janela de guarda é ignorado silenciosamente (retorna `true` sem disparar segundo chooser).
  */
-internal fun shareDeviceCode(context: Context, deviceCode: String): Boolean {
+internal fun shareDeviceCode(
+    context: Context,
+    deviceCode: String,
+    nowMs: () -> Long = SystemClock::elapsedRealtime,
+    tapGuard: AtomicLong = shareDeviceCodeTapGuard,
+): Boolean {
+    val now = nowMs()
+    if (!tryAcquireTapWindow(tapGuard, now)) return true
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, deviceShareText(deviceCode))
@@ -141,8 +158,10 @@ internal fun shareDeviceCode(context: Context, deviceCode: String): Boolean {
         context.startActivity(Intent.createChooser(send, "Enviar pelo WhatsApp"))
         true
     } catch (_: ActivityNotFoundException) {
+        tapGuard.compareAndSet(now, -1L)
         false
     } catch (_: RuntimeException) {
+        tapGuard.compareAndSet(now, -1L)
         false
     }
 }
@@ -189,6 +208,7 @@ fun ActivationPanel(
     zone: ZoneId = DEFAULT_STORE_ZONE,
     /** Versão Google Play (`-Pdistribuicao=play`): sem o botão de enviar, com o texto de contato. */
     playDistribution: Boolean = BuildConfig.PLAY_DISTRIBUTION,
+    onBusyChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -201,12 +221,16 @@ fun ActivationPanel(
     var controller by remember { mutableStateOf<ActivationController?>(null) }
     var view by remember { mutableStateOf<ActivationView?>(null) }
     var input by rememberSaveable { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
+    var pendingAttemptId by rememberSaveable { mutableStateOf(0L) }
+    var busy by remember { mutableStateOf(pendingAttemptId > 0L) }
+    val currentOnBusyChange by rememberUpdatedState(onBusyChange)
+    BackHandler(enabled = busy) {}
+    LaunchedEffect(busy) { currentOnBusyChange(busy) }
+    DisposableEffect(Unit) { onDispose { currentOnBusyChange(false) } }
     var feedback by rememberSaveable { mutableStateOf("") }
     var feedbackIsError by rememberSaveable { mutableStateOf(false) }
     var activationBaselineReady by rememberSaveable { mutableStateOf(false) }
     var lastActiveLicenseKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingAttemptId by rememberSaveable { mutableStateOf(0L) }
     val whatsappTapGuard = remember { AtomicLong(-1L) }
     val finalButtonTapGuard = remember { AtomicLong(-1L) }
 
@@ -317,21 +341,27 @@ fun ActivationPanel(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(onClick = {
-                    clipboard.setText(AnnotatedString(deviceCode))
-                    feedback = "Código do aparelho copiado."
-                    feedbackIsError = false
-                }) { Text("Copiar") }
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(deviceCode))
+                        feedback = "Código do aparelho copiado."
+                        feedbackIsError = false
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Copiar") }
                 // Versão Play: sem botão que leva à compra fora da loja (regra do Google); fica só o Copiar + o texto.
                 if (!playDistribution) {
-                    OutlinedButton(onClick = {
-                        if (tryAcquireTapWindow(whatsappTapGuard, SystemClock.elapsedRealtime())) {
-                            if (!shareDeviceCode(context, deviceCode)) {
-                                feedback = "Nenhum aplicativo disponível para enviar. Use o botão Copiar."
-                                feedbackIsError = true
+                    OutlinedButton(
+                        onClick = {
+                            if (tryAcquireTapWindow(whatsappTapGuard, SystemClock.elapsedRealtime())) {
+                                if (!shareDeviceCode(context, deviceCode)) {
+                                    feedback = "Nenhum aplicativo disponível para enviar. Use o botão Copiar."
+                                    feedbackIsError = true
+                                }
                             }
-                        }
-                    }) { Text("Enviar pelo WhatsApp") }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Enviar pelo WhatsApp") }
                 }
             }
             Text(activationDeviceCodeHint(playDistribution))
@@ -372,18 +402,25 @@ fun ActivationPanel(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(enabled = !busy, onClick = {
-                    val pasted = clipboard.getText()?.text.orEmpty()
-                    if (!hasVisibleActivationChars(pasted)) {
-                        feedback = "Nada para colar. Copie o código de ativação primeiro."
-                        feedbackIsError = true
-                    } else {
-                        input = pasted
-                        feedback = ""
-                        feedbackIsError = false
-                    }
-                }) { Text("Colar") }
-                Button(enabled = !busy && hasVisibleActivationChars(input), onClick = ativar@{
+                OutlinedButton(
+                    enabled = !busy,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = {
+                        val pasted = clipboard.getText()?.text.orEmpty()
+                        if (!hasVisibleActivationChars(pasted)) {
+                            feedback = "Nada para colar. Copie o código de ativação primeiro."
+                            feedbackIsError = true
+                        } else {
+                            input = pasted
+                            feedback = ""
+                            feedbackIsError = false
+                        }
+                    },
+                ) { Text("Colar") }
+                Button(
+                    enabled = !busy && hasVisibleActivationChars(input),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = ativar@{
                     val active = controller ?: return@ativar
                     val candidate = input
                     if (busy || !hasVisibleActivationChars(candidate)) return@ativar
@@ -444,7 +481,13 @@ fun ActivationPanel(
                 }) { Text("Ativar") }
             }
         }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (busy) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
         if (feedback.isNotBlank()) {
             Text(
                 text = feedback,

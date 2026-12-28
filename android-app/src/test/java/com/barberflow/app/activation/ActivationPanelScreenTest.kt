@@ -3,7 +3,9 @@ package com.barberflow.app.activation
 import android.Manifest
 import android.app.AlarmManager
 import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
@@ -22,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -34,6 +37,7 @@ import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotAlertKind
 import com.barberflow.app.messaging.RobotAlerts
 import com.barberflow.app.messaging.RobotWatchdog
+import com.barberflow.app.ui.DOUBLE_TAP_GUARD_MS
 import com.barberflow.app.ui.FreshSandboxRunner
 import com.barberflow.app.ui.theme.BarberTheme
 import com.barberflow.licensing.DeviceCode
@@ -55,6 +59,9 @@ import org.robolectric.shadows.ShadowDialog
 import java.io.File
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class ActivationPanelTestActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -93,6 +100,8 @@ class ActivationPanelScreenTest {
     @Before
     fun setUp() {
         ActivationRuntime.resetForTest()
+        ActivationUiAttemptState.resetForTest()
+        resetShareDeviceCodeTapGuardForTest()
     }
 
     @After
@@ -102,6 +111,8 @@ class ActivationPanelScreenTest {
         ActivationPanelTestActivity.playDistribution = false
         ActivationPanelTestActivity.keyboardController = null
         ActivationRuntime.resetForTest()
+        ActivationUiAttemptState.resetForTest()
+        resetShareDeviceCodeTapGuardForTest()
     }
 
     private fun launch(): ActivationPanelTestActivity {
@@ -725,6 +736,159 @@ class ActivationPanelScreenTest {
             awaitText(activity, TRIAL_OVER_STATUS)
             assertTrue("polling deve retomar quando a tela volta a RESUMED", clockCalls.get() > callsWhenStopped)
         } finally {
+            keysDir?.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `shareDeviceCode debounces rapid double taps and keeps 2-arg compatibility and failure fallback`() {
+        val baseContext = ApplicationProvider.getApplicationContext<Context>()
+        val startedIntents = mutableListOf<Intent>()
+        val recordingContext = object : ContextWrapper(baseContext) {
+            override fun startActivity(intent: Intent?) {
+                if (intent != null) startedIntents += intent
+            }
+        }
+        val failingContext = object : ContextWrapper(baseContext) {
+            override fun startActivity(intent: Intent?) {
+                throw ActivityNotFoundException("no chooser")
+            }
+        }
+
+        // Chamada de 2 argumentos (contrato de HojeScreen.kt) protege contra duplo-toque rápido.
+        resetShareDeviceCodeTapGuardForTest()
+        assertTrue(shareDeviceCode(recordingContext, "ABCD-1234"))
+        assertTrue(shareDeviceCode(recordingContext, "ABCD-1234"))
+        assertEquals("duplo-toque imediato não deve abrir segundo chooser", 1, startedIntents.size)
+        assertEquals(Intent.ACTION_CHOOSER, startedIntents[0].action)
+
+        // Relógio controlado: bloqueia abaixo de DOUBLE_TAP_GUARD_MS e libera ao atingir a janela.
+        startedIntents.clear()
+        val guard = AtomicLong(-1L)
+        var now = 1_000L
+        assertTrue(shareDeviceCode(recordingContext, "WXYZ-5678", nowMs = { now }, tapGuard = guard))
+        assertEquals(1, startedIntents.size)
+
+        now = 1_000L + DOUBLE_TAP_GUARD_MS - 1L
+        assertTrue(
+            "duplo-toque absorvido deve retornar true para não disparar fallback de erro ou navegação",
+            shareDeviceCode(recordingContext, "WXYZ-5678", nowMs = { now }, tapGuard = guard),
+        )
+        assertEquals(1, startedIntents.size)
+
+        now = 1_000L + DOUBLE_TAP_GUARD_MS
+        assertTrue(shareDeviceCode(recordingContext, "WXYZ-5678", nowMs = { now }, tapGuard = guard))
+        assertEquals(2, startedIntents.size)
+
+        // Falha real ao abrir chooser retorna false e não trava a tentativa seguinte como falso sucesso.
+        val failureGuard = AtomicLong(-1L)
+        assertFalse(shareDeviceCode(failingContext, "WXYZ-5678", nowMs = { now }, tapGuard = failureGuard))
+        assertFalse(shareDeviceCode(failingContext, "WXYZ-5678", nowMs = { now }, tapGuard = failureGuard))
+    }
+
+    @Test(timeout = 30_000)
+    fun `action buttons in ActivationPanel meet 48dp minimum touch height`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+
+        val activity = launch()
+        awaitLoaded(activity)
+        setText(activity, "Código de ativação", "TOKEN-DE-TESTE")
+        val density = activity.resources.displayMetrics.density
+
+        for (label in listOf("Copiar", "Enviar pelo WhatsApp", "Colar", "Ativar")) {
+            val buttonNode = roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.walk().any { child ->
+                        child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label }
+                    }
+            } ?: error("botão '$label' não encontrado; textos: ${allTexts(activity)}")
+            val heightDp = buttonNode.size.height / density
+            assertTrue(
+                "botão '$label' precisa ter altura mínima de 48dp (teve ${heightDp}dp)",
+                heightDp >= 47.9f,
+            )
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `standalone ActivationPanel blocks system back and marks busy progress as polite live region`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val previousScale = Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        )
+        Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+        val writeEntered = CountDownLatch(1)
+        val releaseWrite = CountDownLatch(1)
+        var keysDir: File? = null
+        try {
+            Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+            keysDir = File(context.cacheDir, "test-keys-busy-${System.nanoTime()}").apply { mkdirs() }
+            val keys = TestKeys(keysDir)
+            val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val validToken = keys.issuer().issue(deviceId)
+            val blockingStore = object : ActivationStore {
+                @Volatile
+                private var stored: String? = null
+
+                override fun read(): String? = stored
+
+                override fun write(value: String) {
+                    writeEntered.countDown()
+                    check(releaseWrite.await(15, TimeUnit.SECONDS)) { "releaseWrite expirou" }
+                    stored = value
+                }
+
+                override fun clear() {
+                    stored = null
+                }
+            }
+            val activation = ActivationController(
+                blockingStore,
+                keys.verifier,
+                { deviceId },
+                MemoryClockStore(),
+            )
+            ActivationRuntime.setForTest(activation)
+
+            val activity = launch()
+            awaitLoaded(activity)
+            setText(activity, "Código de ativação", validToken)
+            click(activity, "Ativar")
+
+            assertTrue("ativação deve entrar em store.write", writeEntered.await(10, TimeUnit.SECONDS))
+            settle()
+
+            val busyProgress = roots(activity).flatMap { it.walk().toList() }.firstOrNull { node ->
+                node.config.contains(SemanticsProperties.ProgressBarRangeInfo) &&
+                    node.config.getOrNull(SemanticsProperties.LiveRegion) == LiveRegionMode.Polite
+            }
+            assertNotNull(
+                "LinearProgressIndicator durante ativação deve expor LiveRegionMode.Polite",
+                busyProgress,
+            )
+
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            assertFalse(
+                "BackHandler standalone de ActivationPanel deve absorver Voltar enquanto busy=true",
+                activity.isFinishing,
+            )
+
+            releaseWrite.countDown()
+            awaitText(activity, activationMessage(ActivationResult.ACTIVATED))
+
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            assertTrue(
+                "Voltar standalone deve encerrar normalmente após concluir a ativação",
+                activity.isFinishing,
+            )
+        } finally {
+            releaseWrite.countDown()
+            Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, previousScale)
             keysDir?.deleteRecursively()
         }
     }

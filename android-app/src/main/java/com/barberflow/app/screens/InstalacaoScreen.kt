@@ -651,8 +651,11 @@ internal fun InstalacaoItemScreen(
     etapasPendentes: List<EtapaInstalacao>? = emptyList(),
     onProximoEtapa: ((EtapaInstalacao) -> Unit)? = null,
     backBlocked: Boolean = false,
+    onActivationBusyChange: (Boolean) -> Unit = {},
 ) {
-    val effectiveBackBlocked = backBlocked || (
+    var activationBusy by remember(item) { mutableStateOf(false) }
+    val effectiveBackBlocked = backBlocked ||
+        (item == InstallItem.ATIVACAO && activationBusy) || (
         host.busy && (
             item == InstallItem.COPIA ||
                 item == InstallItem.FUNCIONAMENTO ||
@@ -681,6 +684,10 @@ internal fun InstalacaoItemScreen(
                         onProximo = onProximoEtapa,
                         onVoltar = safeOnBack,
                         zone = data.zone,
+                        onBusyChange = { busy ->
+                            activationBusy = busy
+                            onActivationBusyChange(busy)
+                        },
                     )
                     InstallItem.MENSAGENS -> SettingsPanel(db, onBack = safeOnBack, hostBusy = host.busy, hostExecute = host.execute)
                     InstallItem.FUNCIONAMENTO -> FuncionamentoPanel(db, data.zone, host.busy, host.execute)

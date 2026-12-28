@@ -257,11 +257,13 @@ internal fun ClientesScreen(
     onComVoceAtendido: () -> Unit = {},
     // O "Tentar de novo" da 02d: o app relê tudo (o mesmo `dbRetry` da tela de erro de leitura).
     onTentarDeNovo: () -> Unit = {},
+    dismissOverlaysSeq: Int = 0,
 ) {
     val robot by rememberRobotStatus(db)
     ClientesTela(
         db = db, data = data, host = host, robot = robot,
         abrirComVoce = abrirComVoce, onComVoceAtendido = onComVoceAtendido, onTentarDeNovo = onTentarDeNovo,
+        dismissOverlaysSeq = dismissOverlaysSeq,
     )
 }
 
@@ -286,6 +288,7 @@ internal fun ClientesTela(
     fonteDeContatos: ContatosFonte? = null,
     // O "Tentar de novo" da 02d (leitura das conversas falhou): o app relê tudo.
     onTentarDeNovo: () -> Unit = {},
+    dismissOverlaysSeq: Int = 0,
 ) {
     var filtro by rememberSaveable { mutableStateOf(FiltroClientes.TODOS) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -337,7 +340,7 @@ internal fun ClientesTela(
     }
 
     val context = LocalContext.current
-    val appContext = context.applicationContext
+    val appContext = context.applicationContext ?: context
     // O ouvinte de notificações pode ter caído com a permissão ainda dada: ao abrir Clientes e ao voltar ao primeiro plano, uma vez por
     // entrada, religa fora da thread principal (era feito pelo painel de Conversas). Espera a primeira leitura do estado do robô.
     val robotAgora by rememberUpdatedState(robot)
@@ -437,7 +440,9 @@ internal fun ClientesTela(
     fun alternarRobo(ligar: Boolean) {
         // A mesma porta da Instalação (messaging/RobotToggle.kt); o estado novo chega sozinho pelo rememberRobotStatus.
         host.execute {
-            val resultado = if (ligar) ligarRobo(context) else desligarRobo(context)
+            val resultado = finishDespiteRotation {
+                if (ligar) ligarRobo(appContext) else desligarRobo(appContext)
+            }
             if (resultado.aviso) throw FeedbackNotice(resultado.mensagem)
             resultado.mensagem
         }
@@ -491,6 +496,17 @@ internal fun ClientesTela(
 
     // Folha ou pergunta que fecha no primeiro toque: o segundo não pode devolver ao robô a pessoa que ficou embaixo.
     var confirmandoDesligar by remember { mutableStateOf(false) }
+    var handledDismissOverlaysSeq by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(dismissOverlaysSeq) {
+        if (dismissOverlaysSeq > handledDismissOverlaysSeq) {
+            handledDismissOverlaysSeq = dismissOverlaysSeq
+            detalheChave = null
+            editarAberto = false
+            editarClienteId = null
+            confirmandoDesligar = false
+            fluxoContatos.fecharParaNotificacao()
+        }
+    }
     val janela = rememberLugarDaLinha(
         if (detalheChave != null || editarAberto || confirmandoDesligar || fluxoContatos.etapa != EtapaContatos.FECHADO) 1 else 0,
     )
@@ -534,6 +550,7 @@ internal fun ClientesTela(
                     onResolver = host.navigate,
                     busy = host.busy,
                     onConfirmando = { confirmandoDesligar = it },
+                    fecharConfirmacaoSeq = dismissOverlaysSeq,
                     modifier = lateral.padding(top = 4.dp),
                 )
             }

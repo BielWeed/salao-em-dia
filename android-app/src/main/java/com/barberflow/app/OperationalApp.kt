@@ -636,6 +636,7 @@ internal fun OperationalApp(
         inFlight = executeInFlight,
     )
     var barbeariaSectionRequest by rememberSaveable { mutableIntStateOf(0) }
+    var dismissClientesOverlaysSeq by rememberSaveable { mutableIntStateOf(0) }
     var onboardingCompleted by remember(onboardingPreferences) {
         mutableStateOf(onboardingPreferences.getBoolean("completed", false))
     }
@@ -650,6 +651,9 @@ internal fun OperationalApp(
     fun applyNotificationNavigation(target: AppNavigationState) {
         appointmentActionsId = null
         restoreUriText = null
+        if (target.destination == Destination.Tab(MainTab.CLIENTES)) {
+            dismissClientesOverlaysSeq += 1
+        }
         val keepErrorFeedback = deferredNotificationFeedbackSeq >= 0 &&
             feedbackSeq > deferredNotificationFeedbackSeq &&
             feedback.isNotEmpty() &&
@@ -910,10 +914,19 @@ internal fun OperationalApp(
     val destination = nav.destination
     // Cada aba guarda o próprio estado (filtro, dia, Dia/Semana) quando o usuário sai para outra tela e volta.
     val tabStates = rememberSaveableStateHolder()
+    var activationBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(destination) {
+        if (destination != Destination.InstalacaoItem(InstallItem.ATIVACAO)) {
+            activationBusy = false
+        }
+    }
     // Exportar, restaurar, apagar ou salvar agendamento em andamento: o voltar não tira o usuário no meio.
-    val backBlocked = isBackBlocked(busy, destination)
+    val backBlocked = isBackBlocked(busy, destination) ||
+        (destination == Destination.InstalacaoItem(InstallItem.ATIVACAO) && activationBusy)
     fun backFrom(expected: Destination) {
-        if (!isBackBlocked(busy, nav.destination)) {
+        val currentBlocked = isBackBlocked(busy, nav.destination) ||
+            (nav.destination == Destination.InstalacaoItem(InstallItem.ATIVACAO) && activationBusy)
+        if (!currentBlocked) {
             backTargetFrom(nav, expected)?.let(go)
         }
     }
@@ -962,6 +975,7 @@ internal fun OperationalApp(
                                 dbRetry += 1
                             }
                         },
+                        dismissOverlaysSeq = dismissClientesOverlaysSeq,
                     )
                     MainTab.BARBEARIA -> BarbeariaScreen(db, data, host, nav.barbeariaSection, barbeariaSectionRequest)
                 } }
@@ -1006,6 +1020,7 @@ internal fun OperationalApp(
                         onboardingNavigate = navigate, onOpenBarbearia = openBarbeariaSection, onboardingFinish = finishOnboarding,
                         etapasPendentes = etapasPendentes, onProximoEtapa = openEtapaInstalacao,
                         backBlocked = backBlocked,
+                        onActivationBusyChange = { activationBusy = it },
                     )
                 }
             }
