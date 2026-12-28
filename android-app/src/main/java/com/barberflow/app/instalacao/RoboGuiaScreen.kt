@@ -182,8 +182,6 @@ fun RoboGuiaScreen(
     onProximo: ((EtapaInstalacao) -> Unit)? = null,
     onOpenActivation: (() -> Unit)? = null,
 ) {
-    BackHandler(onBack = onBack)
-
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext ?: context }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -205,6 +203,8 @@ fun RoboGuiaScreen(
     // `atualizarEstados`, fora da thread principal: antes era recalculado a cada recomposição e lia o SharedPreferences toda vez (K4i).
     var acaoAvisos by remember(context) { mutableStateOf(currentAlertsAction(context, avisosLigados)) }
     val actionState = rememberRoboGuiaActionState()
+    val backBlocked = actionState.salvandoTermo || actionState.ligandoRobo
+    BackHandler { if (!backBlocked) onBack() }
     // Identifica esta visita à tela: sobrevive à rotação (mesmo id), muda ao sair com Voltar e reabrir.
     val visitId = rememberSaveable { UUID.randomUUID().toString() }
     var demorandoConectar by rememberSaveable { mutableStateOf(false) }
@@ -481,7 +481,7 @@ fun RoboGuiaScreen(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
         ) {
-            GuiaBackRow(onBack = onBack)
+            GuiaBackRow(onBack = onBack, enabled = !backBlocked)
 
             Column(
                 modifier = Modifier
