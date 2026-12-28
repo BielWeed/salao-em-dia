@@ -310,6 +310,29 @@ internal suspend fun deleteWorkingHoursCheckingConflicts(
 }
 
 /**
+ * Verdadeiro quando `[from, to)` começa e termina exatamente no início do dia local em [zone]
+ * (um ou mais dias inteiros). Compara [Instant] diretamente para evitar overflow de `toEpochMilli()`
+ * em timestamps próximos de `Long.MIN_VALUE` ou `Long.MAX_VALUE`.
+ */
+internal fun isAllDayBlock(from: Instant, to: Instant, zone: ZoneId): Boolean {
+    val startDate = from.atZone(zone).toLocalDate()
+    val endDate = to.atZone(zone).toLocalDate()
+    if (!endDate.isAfter(startDate)) return false
+    return from == startDate.atStartOfDay(zone).toInstant() &&
+        to == endDate.atStartOfDay(zone).toInstant()
+}
+
+/**
+ * Verdadeiro quando `[from, to)` cobre exatamente um único dia inteiro local em [zone]
+ * (do início do dia de [from] ao início do dia seguinte, preservando a semântica de DST).
+ */
+internal fun isSingleDayAllDayBlock(from: Instant, to: Instant, zone: ZoneId): Boolean {
+    val startDate = from.atZone(zone).toLocalDate()
+    return from == startDate.atStartOfDay(zone).toInstant() &&
+        to == startDate.plusDays(1).atStartOfDay(zone).toInstant()
+}
+
+/**
  * Se [block] começa e termina exatamente no início do dia local em [oldZone] (folga de dia inteiro,
  * de um ou vários dias), devolve uma cópia reancorada nas mesmas datas locais em [newZone];
  * bloqueios com hora definida (ou quando o instante não muda) devolvem `null`.
@@ -320,16 +343,13 @@ fun reanchorAllDayTimeBlock(
     newZone: ZoneId,
 ): TimeBlockEntity? {
     if (oldZone == newZone) return null
-    val startZoned = Instant.ofEpochMilli(block.startsAtEpochMs).atZone(oldZone)
-    val endZoned = Instant.ofEpochMilli(block.endsAtEpochMs).atZone(oldZone)
-    val startDate = startZoned.toLocalDate()
-    val endDate = endZoned.toLocalDate()
-    if (!endDate.isAfter(startDate)) return null
-    val expectedStartMs = startDate.atStartOfDay(oldZone).toInstant().toEpochMilli()
-    val expectedEndMs = endDate.atStartOfDay(oldZone).toInstant().toEpochMilli()
-    if (block.startsAtEpochMs != expectedStartMs || block.endsAtEpochMs != expectedEndMs) return null
-    val newStartMs = startDate.atStartOfDay(newZone).toInstant().toEpochMilli()
-    val newEndMs = endDate.atStartOfDay(newZone).toInstant().toEpochMilli()
+    val startInstant = Instant.ofEpochMilli(block.startsAtEpochMs)
+    val endInstant = Instant.ofEpochMilli(block.endsAtEpochMs)
+    if (!isAllDayBlock(startInstant, endInstant, oldZone)) return null
+    val startDate = startInstant.atZone(oldZone).toLocalDate()
+    val endDate = endInstant.atZone(oldZone).toLocalDate()
+    val newStartMs = runCatching { startDate.atStartOfDay(newZone).toInstant().toEpochMilli() }.getOrNull() ?: return null
+    val newEndMs = runCatching { endDate.atStartOfDay(newZone).toInstant().toEpochMilli() }.getOrNull() ?: return null
     if (newEndMs <= newStartMs) return null
     if (newStartMs == block.startsAtEpochMs && newEndMs == block.endsAtEpochMs) return null
     return block.copy(startsAtEpochMs = newStartMs, endsAtEpochMs = newEndMs)

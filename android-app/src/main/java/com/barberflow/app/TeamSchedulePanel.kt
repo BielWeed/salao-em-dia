@@ -66,12 +66,31 @@ private const val SCHEDULE_SAVED_MESSAGE = "Jornada salva. Agendamentos existent
 private const val WORKING_HOURS_REMOVED_MESSAGE = "Horário removido."
 private const val BLOCK_SAVED_NOTICE = "Bloqueio salvo. Confira os agendamentos já marcados."
 
-private data class FormattedTimeBlock(
+internal data class FormattedTimeBlock(
     val id: String,
     val blockDate: String,
     val blockRange: String,
     val removeContentDescription: String,
 )
+
+internal fun formatTimeBlockForPanel(block: TimeBlockEntity, zone: ZoneId): FormattedTimeBlock {
+    val fromInstant = Instant.ofEpochMilli(block.startsAtEpochMs)
+    val toInstant = Instant.ofEpochMilli(block.endsAtEpochMs)
+    val from = fromInstant.atZone(zone)
+    val to = toInstant.atZone(zone)
+    val blockDate = from.format(brazilDate)
+    val blockRange = if (isSingleDayAllDayBlock(fromInstant, toInstant, zone)) {
+        "Dia inteiro"
+    } else {
+        "${from.format(brazilTime)} até ${to.format(brazilDateTime)}"
+    }
+    return FormattedTimeBlock(
+        id = block.id,
+        blockDate = blockDate,
+        blockRange = blockRange,
+        removeContentDescription = "Remover bloqueio de $blockDate, $blockRange",
+    )
+}
 
 private fun daysFromMask(mask: Int): Set<Int> =
     (1..7).filter { mask and (1 shl (it - 1)) != 0 }.toSet()
@@ -974,20 +993,7 @@ fun TeamSchedulePanel(
         }) { Text("Salvar bloqueio") }
         val ownBlocks = remember(blocks, selected) { blocks.filter { it.professionalId == selected } }
         val formattedOwnBlocks = remember(ownBlocks, zone) {
-            ownBlocks.map { block ->
-                val from = Instant.ofEpochMilli(block.startsAtEpochMs).atZone(zone)
-                val to = Instant.ofEpochMilli(block.endsAtEpochMs).atZone(zone)
-                val blockDate = from.format(brazilDate)
-                val dayStart = from.toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
-                val nextDayStart = from.toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-                val blockRange = if (block.startsAtEpochMs == dayStart && block.endsAtEpochMs == nextDayStart) "Dia inteiro" else "${from.format(brazilTime)} até ${to.format(brazilDateTime)}"
-                FormattedTimeBlock(
-                    id = block.id,
-                    blockDate = blockDate,
-                    blockRange = blockRange,
-                    removeContentDescription = "Remover bloqueio de $blockDate, $blockRange",
-                )
-            }
+            ownBlocks.map { block -> formatTimeBlockForPanel(block, zone) }
         }
         if (!readError && !blocksLoaded) {
             Text(

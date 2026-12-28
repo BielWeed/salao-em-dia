@@ -218,6 +218,15 @@ private fun statusCountsCacheFor(db: AppDatabase): StatusCountsCache =
         statusCountsCaches.getOrPut(db) { StatusCountsCache() }
     }
 
+internal fun invalidateStatusCountsCache() {
+    synchronized(statusCountsCaches) {
+        for (cache in statusCountsCaches.values) {
+            cache.generation.incrementAndGet()
+            cache.entry = null
+        }
+    }
+}
+
 private fun ensureObserverRegistered(db: AppDatabase, cache: StatusCountsCache) {
     if (cache.observerRegistered.get()) return
     synchronized(cache.observerLock) {
@@ -453,7 +462,12 @@ suspend fun readRobotStatus(
         throw cancelled
     } catch (_: Exception) {
         // A contagem das conversas é acessória: falha só nela não pode travar o estado nem a chave do robô.
-        synchronized(statusCountsCaches) { statusCountsCaches[db]?.entry = null }
+        synchronized(statusCountsCaches) {
+            statusCountsCaches[db]?.let {
+                it.generation.incrementAndGet()
+                it.entry = null
+            }
+        }
         ConversationStatusCounts() to false
     }
     val alertsState = RobotAlerts.alertsState(context)

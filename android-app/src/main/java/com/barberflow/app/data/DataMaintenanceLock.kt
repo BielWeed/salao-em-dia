@@ -1,6 +1,7 @@
 package com.barberflow.app.data
 
 import android.util.Log
+import com.barberflow.app.messaging.invalidateStatusCountsCache
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -50,6 +51,7 @@ object DataMaintenanceLock {
     }
 
     internal fun notifyMaintenanceReset() {
+        invalidateStatusCountsCache()
         for (hook in maintenanceHooks) {
             try {
                 hook()

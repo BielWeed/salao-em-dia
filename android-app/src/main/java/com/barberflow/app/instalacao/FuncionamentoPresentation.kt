@@ -3,6 +3,7 @@ package com.barberflow.app.instalacao
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.diagnostics.DiagnosticOutboxCounts
+import com.barberflow.app.isAllDayBlock
 import com.barberflow.app.messaging.RobotAlertsState
 import com.barberflow.app.messaging.RobotStatus
 import com.barberflow.app.messaging.StoppedWithoutWarningCounts
@@ -456,14 +457,12 @@ internal fun timezoneChangeConfirmationMessage(impact: TimezoneChangeImpact): St
         "Seus bloqueios de horário vão aparecer com outra hora no app."
 }
 
-private fun isAllDayTimeBlockInZone(block: TimeBlockEntity, zone: ZoneId): Boolean {
-    val startDate = Instant.ofEpochMilli(block.startsAtEpochMs).atZone(zone).toLocalDate()
-    val endDate = Instant.ofEpochMilli(block.endsAtEpochMs).atZone(zone).toLocalDate()
-    if (!endDate.isAfter(startDate)) return false
-    val expectedStartMs = startDate.atStartOfDay(zone).toInstant().toEpochMilli()
-    val expectedEndMs = endDate.atStartOfDay(zone).toInstant().toEpochMilli()
-    return block.startsAtEpochMs == expectedStartMs && block.endsAtEpochMs == expectedEndMs
-}
+private fun isAllDayTimeBlockInZone(block: TimeBlockEntity, zone: ZoneId): Boolean =
+    isAllDayBlock(
+        from = Instant.ofEpochMilli(block.startsAtEpochMs),
+        to = Instant.ofEpochMilli(block.endsAtEpochMs),
+        zone = zone,
+    )
 
 private fun intervalLocalDateTimeChanges(
     startsAtEpochMs: Long,
