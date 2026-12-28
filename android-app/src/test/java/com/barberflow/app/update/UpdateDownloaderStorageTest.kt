@@ -62,7 +62,7 @@ class UpdateDownloaderStorageTest {
             assertEquals(UpdateDownloadFailure.STORAGE_ERROR, error.failure)
             assertEquals(UpdateFailureReason.STORAGE_FULL, classifyDownloadFailure(error))
             assertEquals(
-                "Não deu certo: falta espaço livre no celular.",
+                "Não deu certo: falta espaço livre no celular. Libere espaço e tente de novo.",
                 formatInstallFailureMessage(classifyDownloadFailure(error)),
             )
         }

@@ -2157,7 +2157,7 @@ object UpdateRuntime {
                 coroutineContext.ensureActive()
                 var shouldAbortBeforeInstall = false
                 val preInstallAbandoned = synchronized(scopeLock) {
-                    if (activeJob !== self) {
+                    if (activeJob !== self || self?.isActive == false) {
                         shouldAbortBeforeInstall = true
                         return@synchronized null
                     }
@@ -2291,6 +2291,9 @@ object UpdateRuntime {
                     if (activeJob === self) {
                         downloadActive.set(false)
                         activeJob = null
+                        if (activeSessionId == -1) {
+                            activeInstallUpdate = null
+                        }
                         if (isBusyState(_state.value)) {
                             _state.value = UpdateCheckState.Available(update)
                         }
@@ -2359,6 +2362,9 @@ object UpdateRuntime {
         var abandoned: AbandonedSession? = null
         val rejected = synchronized(scopeLock) {
             if (activeJob !== self || self?.isActive == false) {
+                if (activeJob === self && activeSessionId == -1) {
+                    activeInstallUpdate = null
+                }
                 return@synchronized true
             }
             if (isUpdateExpired(update, clockMillis())) {
@@ -2545,6 +2551,18 @@ object UpdateRuntime {
 
     /** Costura de teste: informa se `downloadActive` está marcado como ativo. */
     internal fun isDownloadActiveForTest(): Boolean = downloadActive.get()
+
+    /** Costura de teste: informa qual atualização está marcada como instalação ativa sob [scopeLock]. */
+    internal fun activeInstallUpdateForTest(): VerifiedUpdate? = synchronized(scopeLock) {
+        activeInstallUpdate
+    }
+
+    /** Costura de teste: cancela [activeJob] mantendo ponteiros, reproduzindo cancelamento antes do `finally`. */
+    internal fun cancelActiveJobForTest() {
+        synchronized(scopeLock) {
+            activeJob?.cancel()
+        }
+    }
 
     /**
      * Costura de teste: aguarda até que todas as corrotinas em voo no [workScope] atual (inclusive
