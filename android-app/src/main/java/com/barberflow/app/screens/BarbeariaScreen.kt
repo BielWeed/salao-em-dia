@@ -119,7 +119,6 @@ import com.barberflow.app.currentRobotLinkGap
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
-import com.barberflow.app.data.eligibleProfessionals
 import com.barberflow.app.data.replaceServicesForProfessional
 import com.barberflow.app.data.saveProfessionalWithServices
 import com.barberflow.app.data.saveServiceWithProfessionals
@@ -482,44 +481,73 @@ internal fun BarbeariaScreen(
     var pendingSectionScrollOnDiscard by rememberSaveable { mutableStateOf(false) }
 
     // O que está gravado (serviço existente) ou o padrão (serviço novo: todas as ativas); nulo enquanto não chegou do banco.
-    val savedServiceProfessionalIds: Set<String>? = when (val svcId = editingServiceId) {
-        null -> if (data.professionalsLoaded) professionals.filter { it.active }.mapTo(HashSet()) { it.id } else null
-        else -> if (data.professionalServicesLoaded) {
-            data.professionalServices.filter { it.serviceId == svcId }.mapTo(HashSet()) { it.professionalId }
-        } else {
-            null
+    val savedServiceProfessionalIds: Set<String>? = remember(
+        editingServiceId,
+        data.professionalsLoaded,
+        professionals,
+        data.professionalServicesLoaded,
+        data.professionalServices,
+    ) {
+        when (val svcId = editingServiceId) {
+            null -> if (data.professionalsLoaded) professionals.filter { it.active }.mapTo(HashSet()) { it.id } else null
+            else -> if (data.professionalServicesLoaded) {
+                data.professionalServices.filter { it.serviceId == svcId }.mapTo(HashSet()) { it.professionalId }
+            } else {
+                null
+            }
         }
     }
     // Profissional nova começa com todos os serviços, inclusive quando a lista chega do banco depois de a folha abrir.
-    val defaultNewProServiceIds: Set<String>? = if (data.servicesLoaded) services.mapTo(HashSet()) { it.id } else null
+    val defaultNewProServiceIds: Set<String>? = remember(data.servicesLoaded, services) {
+        if (data.servicesLoaded) services.mapTo(HashSet()) { it.id } else null
+    }
+    val decodedServiceProIds = remember(serviceProfessionalIdsJson) { decodeIdSet(serviceProfessionalIdsJson) }
     // Só do Salão: quem faz o serviço também é alteração por salvar. Voltar ao que está gravado (ou ao padrão do novo), não.
     // Ainda chegando do banco (logo depois de girar): não há com o que comparar, então a marca de mudança vale.
     val hasUnsavedServiceProfessionals = serviceProfessionalsDirty &&
-        decodeIdSet(serviceProfessionalIdsJson) != savedServiceProfessionalIds
+        decodedServiceProIds != savedServiceProfessionalIds
 
-    val editingService = editingServiceId?.let { id -> services.find { it.id == id } }
+    val editingService = remember(editingServiceId, services) {
+        editingServiceId?.let { id -> services.find { it.id == id } }
+    }
     val hasUnsavedServiceChanges = serviceSheetOpen && when {
         editingServiceId == null -> hasUnsavedServiceProfessionals || hasUnsavedServiceEdits(null, serviceName, serviceDuration, servicePrice)
         editingService != null ->
             hasUnsavedServiceProfessionals || hasUnsavedServiceEdits(editingService, serviceName, serviceDuration, servicePrice)
         else -> hasUnsavedServiceProfessionals
     }
+    val decodedNewProServiceIds = remember(newProServiceIdsJson) { decodeIdSet(newProServiceIdsJson) }
     val hasUnsavedNewProChanges = newProSheetOpen && (
         newProName.isNotBlank() ||
-            (newProServicesDirty && decodeIdSet(newProServiceIdsJson) != defaultNewProServiceIds)
+            (newProServicesDirty && decodedNewProServiceIds != defaultNewProServiceIds)
         )
 
-    val rawSelectedProfessional = selectedProfessionalId?.let { id -> professionals.find { it.id == id } }
+    val rawSelectedProfessional = remember(selectedProfessionalId, professionals) {
+        selectedProfessionalId?.let { id -> professionals.find { it.id == id } }
+    }
     // Um nome que esta tela está gravando não conta como alteração não salva. Só enquanto grava: se falhar com giro no meio, a marca sobra.
     val effectiveSavedProName = proNameBeingSaved?.takeIf { host.busy } ?: lastSavedProName ?: rawSelectedProfessional?.name.orEmpty()
     val hasUnsavedProName = rawSelectedProfessional != null && editProName.trim() != effectiveSavedProName.trim()
+    val decodedEditProServiceIds = remember(editProServiceIdsJson) { decodeIdSet(editProServiceIdsJson) }
+    val decodedProServicesJustSaved = remember(proServicesJustSavedJson) {
+        proServicesJustSavedJson?.let(::decodeIdSet)
+    }
+    val savedSelectedProServiceIds = remember(
+        rawSelectedProfessional?.id,
+        data.professionalServicesLoaded,
+        data.professionalServices,
+    ) {
+        val proId = rawSelectedProfessional?.id
+        if (proId != null && data.professionalServicesLoaded) {
+            data.professionalServices.filter { it.professionalId == proId }.mapTo(HashSet()) { it.serviceId }
+        } else {
+            null
+        }
+    }
     // Só do Salão: marcar ou desmarcar um serviço que ela faz também conta. Voltar ao que está gravado, não.
     val hasUnsavedProServices = rawSelectedProfessional != null && editProServicesDirty && (
-        proServicesJustSavedJson?.let { decodeIdSet(editProServiceIdsJson) != decodeIdSet(it) } ?: (
-            !data.professionalServicesLoaded ||
-                decodeIdSet(editProServiceIdsJson) !=
-                data.professionalServices.filter { it.professionalId == rawSelectedProfessional.id }.mapTo(HashSet()) { it.serviceId }
-            )
+        decodedProServicesJustSaved?.let { decodedEditProServiceIds != it }
+            ?: (savedSelectedProServiceIds == null || decodedEditProServiceIds != savedSelectedProServiceIds)
         )
     val hasUnsavedProDetail = rawSelectedProfessional != null &&
         (hasUnsavedProName || hasUnsavedProSchedule || hasUnsavedProServices)
@@ -584,8 +612,7 @@ internal fun BarbeariaScreen(
         }
     }
 
-    val activeSelectedProfessionalId = if (clearForSectionRequest) null else selectedProfessionalId
-    val selectedProfessional = activeSelectedProfessionalId?.let { id -> professionals.find { it.id == id } }
+    val selectedProfessional = if (clearForSectionRequest) null else rawSelectedProfessional
     LaunchedEffect(data.professionalsLoaded, selectedProfessionalId, professionals) {
         if (data.professionalsLoaded && selectedProfessionalId != null && professionals.none { it.id == selectedProfessionalId }) {
             selectedProfessionalId = null
@@ -627,15 +654,15 @@ internal fun BarbeariaScreen(
         val proId = selectedProfessional?.id ?: return@LaunchedEffect
         // Gravando: a lista ainda pode ser a antiga; quem decide é o fim da gravação.
         if (!data.professionalServicesLoaded || host.busy) return@LaunchedEffect
-        val saved = data.professionalServices.filter { it.professionalId == proId }.mapTo(HashSet()) { it.serviceId }
-        proServicesJustSavedJson?.let { justSaved ->
-            if (decodeIdSet(justSaved) != saved) return@LaunchedEffect
+        val saved = savedSelectedProServiceIds ?: return@LaunchedEffect
+        decodedProServicesJustSaved?.let { justSaved ->
+            if (justSaved != saved) return@LaunchedEffect
             proServicesJustSavedJson = null
         }
         // Marcar e desmarcar volta a ser "nada mudou": a tela volta a acompanhar o banco.
         if (!editProServicesDirty) {
             editProServiceIdsJson = encodeIdSet(saved)
-        } else if (decodeIdSet(editProServiceIdsJson) == saved) {
+        } else if (decodedEditProServiceIds == saved) {
             editProServicesDirty = false
         }
     }
@@ -821,7 +848,7 @@ internal fun BarbeariaScreen(
         if (!serviceSheetOpen || savedServiceProfessionalIds == null) return@LaunchedEffect
         if (!serviceProfessionalsDirty) {
             serviceProfessionalIdsJson = encodeIdSet(savedServiceProfessionalIds)
-        } else if (decodeIdSet(serviceProfessionalIdsJson) == savedServiceProfessionalIds) {
+        } else if (decodedServiceProIds == savedServiceProfessionalIds) {
             serviceProfessionalsDirty = false
         }
     }
@@ -830,7 +857,7 @@ internal fun BarbeariaScreen(
         if (!newProSheetOpen || defaultNewProServiceIds == null) return@LaunchedEffect
         if (!newProServicesDirty) {
             newProServiceIdsJson = encodeIdSet(defaultNewProServiceIds)
-        } else if (decodeIdSet(newProServiceIdsJson) == defaultNewProServiceIds) {
+        } else if (decodedNewProServiceIds == defaultNewProServiceIds) {
             newProServicesDirty = false
         }
     }
@@ -1017,7 +1044,7 @@ internal fun BarbeariaScreen(
     }
 
     if (selectedProfessional != null) {
-        val selectedProServiceIds = remember(editProServiceIdsJson) { decodeIdSet(editProServiceIdsJson) }
+        val selectedProServiceIds = decodedEditProServiceIds
         ProfessionalDetailView(
             db = db,
             data = data,
@@ -1092,7 +1119,7 @@ internal fun BarbeariaScreen(
             },
             onSaveServices = {
                 val targetId = selectedProfessional.id
-                val idsToSave = decodeIdSet(editProServiceIdsJson)
+                val idsToSave = decodedEditProServiceIds
                 // Enquanto grava, a escolha conta como mudança: se girar no meio, a tela recriada compara com o que chegar do banco.
                 editProServicesDirty = true
                 proServicesJustSavedJson = null
@@ -1130,7 +1157,7 @@ internal fun BarbeariaScreen(
             },
             onBack = { requestCloseProfessionalDetail() },
         )
-    } else if (activeSelectedProfessionalId != null && !data.professionalsLoaded) {
+    } else if (!clearForSectionRequest && selectedProfessionalId != null && !data.professionalsLoaded) {
         Box(Modifier.fillMaxSize())
     } else {
         Column(
@@ -1174,8 +1201,30 @@ internal fun BarbeariaScreen(
                 },
             )
 
+            val servicesWithoutActivePro = remember(
+                services,
+                professionals,
+                data.professionalServices,
+                data.professionalsLoaded,
+                data.professionalServicesLoaded,
+            ) {
+                if (!data.professionalsLoaded || !data.professionalServicesLoaded) {
+                    emptySet()
+                } else {
+                    val activeProIds = professionals.asSequence()
+                        .filter { it.active }
+                        .mapTo(HashSet()) { it.id }
+                    val coveredServiceIds = data.professionalServices.asSequence()
+                        .filter { it.serviceId.isNotBlank() && it.professionalId in activeProIds }
+                        .mapTo(HashSet()) { it.serviceId }
+                    services.asSequence()
+                        .filter { it.active && it.id !in coveredServiceIds }
+                        .mapTo(HashSet()) { it.id }
+                }
+            }
+
             if (!data.servicesLoaded) {
-                EmptySectionCard(message = "Carregando…")
+                EmptySectionCard(message = "Carregando…", liveRegion = LiveRegionMode.Polite)
             } else if (services.isEmpty()) {
                 EmptySectionCard(
                     message = "Nenhum serviço ainda. Toque em + Adicionar e escolha um dos mais comuns.",
@@ -1195,10 +1244,7 @@ internal fun BarbeariaScreen(
                                     color = MaterialTheme.colorScheme.surfaceVariant,
                                 )
                             }
-                            val noActiveProfessional = item.active &&
-                                data.professionalsLoaded &&
-                                data.professionalServicesLoaded &&
-                                eligibleProfessionals(professionals, item.id, data.professionalServices).isEmpty()
+                            val noActiveProfessional = item.id in servicesWithoutActivePro
                             ServiceRow(
                                 service = item,
                                 noActiveProfessional = noActiveProfessional,
@@ -1253,11 +1299,29 @@ internal fun BarbeariaScreen(
                 },
             )
 
-            val activeServiceIds = remember(services) {
-                services.filter { it.active }.mapTo(HashSet()) { it.id }
+            val professionalsWithoutActiveService = remember(
+                services,
+                professionals,
+                data.professionalServices,
+                data.servicesLoaded,
+                data.professionalServicesLoaded,
+            ) {
+                if (!data.servicesLoaded || !data.professionalServicesLoaded) {
+                    emptySet()
+                } else {
+                    val activeServiceIds = services.asSequence()
+                        .filter { it.active }
+                        .mapTo(HashSet()) { it.id }
+                    val coveredProIds = data.professionalServices.asSequence()
+                        .filter { it.serviceId in activeServiceIds }
+                        .mapTo(HashSet()) { it.professionalId }
+                    professionals.asSequence()
+                        .filter { it.id !in coveredProIds }
+                        .mapTo(HashSet()) { it.id }
+                }
             }
             if (!data.professionalsLoaded) {
-                EmptySectionCard(message = "Carregando…")
+                EmptySectionCard(message = "Carregando…", liveRegion = LiveRegionMode.Polite)
             } else if (professionals.isEmpty()) {
                 EmptySectionCard(
                     message = "Nenhum profissional cadastrado ainda. Toque em + Adicionar para começar.",
@@ -1284,9 +1348,7 @@ internal fun BarbeariaScreen(
                                     formatWorkingHoursSummary(person.id, data.workingHours)
                                 }
                             }
-                            val hasNoServices = data.servicesLoaded &&
-                                data.professionalServicesLoaded &&
-                                data.professionalServices.none { it.professionalId == person.id && it.serviceId in activeServiceIds }
+                            val hasNoServices = person.id in professionalsWithoutActiveService
                             ProfessionalRow(
                                 professional = person,
                                 scheduleSummary = scheduleSummary,
@@ -1578,7 +1640,7 @@ internal fun BarbeariaScreen(
                     modifier = Modifier.fillMaxWidth().campoDeErro(serviceErrorScroll, "preco"),
                 )
 
-                val selectedServiceProIds = remember(serviceProfessionalIdsJson) { decodeIdSet(serviceProfessionalIdsJson) }
+                val selectedServiceProIds = decodedServiceProIds
                 // Novo serviço espera serviços e equipe chegarem (para fechar se já gravou e não apagar vínculos ao editar).
                 val linksReady = data.servicesLoaded && data.professionalsLoaded && (editingServiceId == null || data.professionalServicesLoaded)
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
@@ -1587,12 +1649,14 @@ internal fun BarbeariaScreen(
                         text = "Quem faz este serviço",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.semantics { heading() },
                     )
                     if (!data.professionalsLoaded) {
                         Text(
                             text = "Carregando…",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         )
                     } else if (professionals.isEmpty()) {
                         Text(
@@ -1621,6 +1685,7 @@ internal fun BarbeariaScreen(
                                 text = "Ninguém faz este serviço — o robô não oferece",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             )
                         }
                     }
@@ -1706,7 +1771,7 @@ internal fun BarbeariaScreen(
                         if (nameError == null && parsedDuration != null && parsedCents != null && priceError == null) {
                             val existingId = editingServiceId
                             val targetId = existingId ?: pendingNewServiceId
-                            val selectedProIds = decodeIdSet(serviceProfessionalIdsJson)
+                            val selectedProIds = decodedServiceProIds
                             val currentService = existingId?.let { id -> services.find { it.id == id } }
                             val unchangedExistingService = existingId != null &&
                                 currentService != null &&
@@ -1957,7 +2022,7 @@ internal fun BarbeariaScreen(
                     modifier = Modifier.fillMaxWidth().campoDeErro(newProErrorScroll, "nome"),
                 )
 
-                val selectedNewProServiceIds = remember(newProServiceIdsJson) { decodeIdSet(newProServiceIdsJson) }
+                val selectedNewProServiceIds = decodedNewProServiceIds
                 // Novo profissional espera serviços e equipe chegarem (para não gravar com zero vínculos nem antes de fechar se já gravou).
                 val newProLinksReady = data.servicesLoaded && data.professionalsLoaded
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
@@ -1966,12 +2031,14 @@ internal fun BarbeariaScreen(
                         text = "Serviços que faz",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.semantics { heading() },
                     )
                     if (!data.servicesLoaded) {
                         Text(
                             text = "Carregando…",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         )
                     } else if (services.isEmpty()) {
                         Text(
@@ -2000,6 +2067,7 @@ internal fun BarbeariaScreen(
                                 text = "Não faz nenhum serviço ainda",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             )
                         }
                     }
@@ -2026,7 +2094,7 @@ internal fun BarbeariaScreen(
                         newProNameError = error
                         newProSaveError = null
                         if (error == null) {
-                            val selectedServiceIds = decodeIdSet(newProServiceIdsJson)
+                            val selectedServiceIds = decodedNewProServiceIds
                             val targetId = pendingNewProId
                             savingNewProFailureSeq = executionState?.failureSeq ?: 0
                             savingNewProId = targetId
@@ -2457,6 +2525,7 @@ private fun ProfessionalDetailView(
                             text = "Carregando…",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         )
                     } else if (data.services.isEmpty()) {
                         Text(
@@ -2479,6 +2548,7 @@ private fun ProfessionalDetailView(
                                 text = "Não faz nenhum serviço ainda",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             )
                         }
                         Button(
@@ -2858,6 +2928,7 @@ private fun ServiceSuggestionsStrip(
             text = "SUGESTÕES PARA SALÃO",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.semantics { heading() },
         )
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val maxChipWidth = maxWidth
@@ -2934,7 +3005,10 @@ private fun ServiceSuggestionsStrip(
 }
 
 @Composable
-private fun EmptySectionCard(message: String) {
+private fun EmptySectionCard(
+    message: String,
+    liveRegion: LiveRegionMode? = null,
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -2945,7 +3019,15 @@ private fun EmptySectionCard(message: String) {
             text = message,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(20.dp),
+            modifier = Modifier
+                .padding(20.dp)
+                .let { base ->
+                    if (liveRegion != null) {
+                        base.semantics { this.liveRegion = liveRegion }
+                    } else {
+                        base
+                    }
+                },
         )
     }
 }

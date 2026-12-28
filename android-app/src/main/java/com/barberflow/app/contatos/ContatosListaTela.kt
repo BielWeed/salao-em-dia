@@ -529,6 +529,7 @@ internal fun ContatosListaTela(
                                 texto = ContatosTextos.SEM_ACESSO_TEXTO,
                                 botao = ContatosTextos.FECHAR,
                                 onBotao = onFechar,
+                                liveRegion = LiveRegionMode.Polite,
                             )
                             leitura is LeituraContatos.Falhou -> EstadoVazio(
                                 icone = Icons.Outlined.WarningAmber,
@@ -536,6 +537,7 @@ internal fun ContatosListaTela(
                                 texto = ContatosTextos.ERRO_LEITURA_TEXTO,
                                 botao = ContatosTextos.ERRO_LEITURA_TENTAR,
                                 onBotao = onTentarDeNovo,
+                                liveRegion = LiveRegionMode.Assertive,
                             )
                             !listaPronta -> EsqueletoDaLista(anunciarLeitura = telaBaixa, textoLeitura = LISTA_CONFERINDO)
                             visiveis.isEmpty() -> when {
@@ -1457,7 +1459,14 @@ private fun CartaoMarcarTodos(quantos: Int, onClick: () -> Unit, modifier: Modif
 
 /** O meio da tela quando não há lista: ícone, título, texto e (se houver) um botão. */
 @Composable
-private fun EstadoVazio(icone: ImageVector, titulo: String, texto: String, botao: String? = null, onBotao: () -> Unit = {}) {
+private fun EstadoVazio(
+    icone: ImageVector,
+    titulo: String,
+    texto: String,
+    botao: String? = null,
+    onBotao: () -> Unit = {},
+    liveRegion: LiveRegionMode? = null,
+) {
     val cores = MaterialTheme.colorScheme
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, top = 56.dp, bottom = 24.dp),
@@ -1469,7 +1478,13 @@ private fun EstadoVazio(icone: ImageVector, titulo: String, texto: String, botao
             style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold),
             color = cores.onSurface,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(top = 20.dp).semantics { heading() },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 20.dp)
+                .semantics {
+                    heading()
+                    if (liveRegion != null) this.liveRegion = liveRegion
+                },
         )
         Text(
             text = texto,

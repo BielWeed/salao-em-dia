@@ -66,6 +66,13 @@ private const val SCHEDULE_SAVED_MESSAGE = "Jornada salva. Agendamentos existent
 private const val WORKING_HOURS_REMOVED_MESSAGE = "Horário removido."
 private const val BLOCK_SAVED_NOTICE = "Bloqueio salvo. Confira os agendamentos já marcados."
 
+private data class FormattedTimeBlock(
+    val id: String,
+    val blockDate: String,
+    val blockRange: String,
+    val removeContentDescription: String,
+)
+
 private fun daysFromMask(mask: Int): Set<Int> =
     (1..7).filter { mask and (1 shl (it - 1)) != 0 }.toSet()
 
@@ -790,7 +797,10 @@ fun TeamSchedulePanel(
         val ownHours = remember(hours, selected) { hours.filter { it.professionalId == selected } }
         val ownHoursByDay = remember(hours, selected) { ownHours.groupBy { it.dayOfWeek } }
         if (!readError && !hoursLoaded) {
-            Text("Carregando…")
+            Text(
+                text = "Carregando…",
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
         } else if (!readError && ownHours.isEmpty()) {
             Text("Nenhum expediente cadastrado para este profissional.")
         }
@@ -963,29 +973,41 @@ fun TeamSchedulePanel(
             }
         }) { Text("Salvar bloqueio") }
         val ownBlocks = remember(blocks, selected) { blocks.filter { it.professionalId == selected } }
+        val formattedOwnBlocks = remember(ownBlocks, zone) {
+            ownBlocks.map { block ->
+                val from = Instant.ofEpochMilli(block.startsAtEpochMs).atZone(zone)
+                val to = Instant.ofEpochMilli(block.endsAtEpochMs).atZone(zone)
+                val blockDate = from.format(brazilDate)
+                val dayStart = from.toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
+                val nextDayStart = from.toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                val blockRange = if (block.startsAtEpochMs == dayStart && block.endsAtEpochMs == nextDayStart) "Dia inteiro" else "${from.format(brazilTime)} até ${to.format(brazilDateTime)}"
+                FormattedTimeBlock(
+                    id = block.id,
+                    blockDate = blockDate,
+                    blockRange = blockRange,
+                    removeContentDescription = "Remover bloqueio de $blockDate, $blockRange",
+                )
+            }
+        }
         if (!readError && !blocksLoaded) {
-            Text("Carregando…")
+            Text(
+                text = "Carregando…",
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
         } else if (!readError && ownBlocks.isEmpty()) {
             Text("Nenhuma folga ou bloqueio cadastrado.")
         }
-        ownBlocks.forEach { block ->
+        formattedOwnBlocks.forEach { block ->
             key(block.id) {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
-                        val from = Instant.ofEpochMilli(block.startsAtEpochMs).atZone(zone)
-                        val to = Instant.ofEpochMilli(block.endsAtEpochMs).atZone(zone)
-                        val blockDate = from.format(brazilDate)
-                        val dayStart = from.toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
-                        val nextDayStart = from.toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-                        val blockRange = if (block.startsAtEpochMs == dayStart && block.endsAtEpochMs == nextDayStart) "Dia inteiro" else "${from.format(brazilTime)} até ${to.format(brazilDateTime)}"
-                        val descricao = "$blockDate, $blockRange"
-                        Text(blockDate, style = MaterialTheme.typography.titleSmall)
-                        Text(blockRange)
+                        Text(block.blockDate, style = MaterialTheme.typography.titleSmall)
+                        Text(block.blockRange)
                         ScheduleRemove(
                             label = "Remover bloqueio",
                             detail = "Este período ficará disponível conforme a jornada do profissional.",
                             enabled = !busy,
-                            contentDescription = "Remover bloqueio de $descricao",
+                            contentDescription = block.removeContentDescription,
                         ) { executeTracked { finishDespiteRotation { db.dao().deleteTimeBlock(block.id) }; "Bloqueio removido." } }
                     }
                 }
