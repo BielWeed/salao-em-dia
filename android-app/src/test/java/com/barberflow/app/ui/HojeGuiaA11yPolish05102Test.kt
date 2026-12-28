@@ -265,7 +265,7 @@ class HojeGuiaA11yPolish05102Test : ClientesHarness() {
     }
 
     @Test(timeout = 30_000)
-    fun `HojeScreen stops clock ticker when relogioCongelado and updates on minute boundary when clock advances`() {
+    fun `HojeScreen stops clock ticker after first aligned check when relogioCongelado`() {
         val database = openInMemoryDb()
         var clockReads = 0
         val frozenAt = epoch(day, 9, 0) + 45_000L
@@ -278,17 +278,23 @@ class HojeGuiaA11yPolish05102Test : ClientesHarness() {
             HojeScreen(db = database, data = readyAppData(), host = hostIdle())
         }
         val readsAfterMount = clockReads
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(15_000L))
+        settle()
         repeat(10) {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(30))
             settle()
         }
-        assertTrue(
-            "relógio congelado deve encerrar o loop após a 1ª verificação (mount=$readsAfterMount, final=$clockReads)",
-            clockReads <= readsAfterMount + 2,
+        assertEquals(
+            "relógio congelado deve encerrar o loop após a 1ª checagem alinhada sem queimar ticks",
+            readsAfterMount + 1,
+            clockReads,
         )
+    }
 
-        fechaHarness()
-
+    @Test(timeout = 30_000)
+    fun `HojeScreen updates countdown at exact minute boundary when clock advances`() {
+        val database = openInMemoryDb()
         var currentNow = epoch(day, 9, 0) + 45_000L
         hojeNowEpochMs = { currentNow }
         val start0901 = epoch(day, 9, 1)

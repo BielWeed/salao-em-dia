@@ -110,7 +110,9 @@ import com.barberflow.app.ui.theme.BarberColors
 import com.barberflow.app.update.UPDATE_ALERTS_SETTINGS_UNAVAILABLE_TEXT
 import com.barberflow.app.update.UPDATE_BANNER_TITLE
 import com.barberflow.app.update.rememberAvailableUpdate
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicLong
 
@@ -140,14 +142,16 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
 
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var relogioCongelado = false
-            while (!relogioCongelado) {
-                val antes = hojeNowEpochMs()
-                nowEpochMs = antes
-                val delayMs = calcularDelayProximoMinuto(antes)
-                delay(delayMs)
-                val depois = hojeNowEpochMs()
-                relogioCongelado = depois == antes
+            withContext(Dispatchers.Main.immediate) {
+                var relogioCongelado = false
+                while (!relogioCongelado) {
+                    val antes = hojeNowEpochMs()
+                    nowEpochMs = antes
+                    val delayMs = calcularDelayProximoMinuto(antes)
+                    delay(delayMs)
+                    val depois = hojeNowEpochMs()
+                    relogioCongelado = depois == antes
+                }
             }
         }
     }
