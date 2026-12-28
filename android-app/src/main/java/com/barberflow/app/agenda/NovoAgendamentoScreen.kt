@@ -285,7 +285,9 @@ internal fun NovoAgendamentoScreen(
     val activeProfessionals = remember(data.professionals) { data.professionals.filter { it.active } }
     val activeServices = remember(data.services) { data.services.filter { it.active } }
     val catalogLoaded = data.servicesLoaded && data.professionalsLoaded && data.professionalServicesLoaded
-    val selectedActiveProfessional = activeProfessionals.find { it.id == professionalId }
+    val selectedActiveProfessional = remember(activeProfessionals, professionalId) {
+        if (professionalId.isEmpty()) null else activeProfessionals.find { it.id == professionalId }
+    }
     // Filtro nos dois sentidos sem beco sem saída: quando há seleção ativa de profissional (vinda da
     // Agenda ou de toque na tela), os serviços ficam restritos ao que essa pessoa faz e "Com quem"
     // mantém toda a equipe ativa (tocar em quem não faz o serviço atual limpa o serviço; tocar de novo
@@ -303,7 +305,9 @@ internal fun NovoAgendamentoScreen(
             activeServices
         }
     }
-    val selectedService = visibleServices.find { it.id == serviceId }
+    val selectedService = remember(visibleServices, serviceId) {
+        if (serviceId.isEmpty()) null else visibleServices.find { it.id == serviceId }
+    }
     val eligibleProfessionalsForService = remember(
         activeProfessionals,
         selectedService,
@@ -366,8 +370,12 @@ internal fun NovoAgendamentoScreen(
         }
     }
 
-    val selectedClient = data.clients.find { it.id == clientId }
-    val selectedProfessional = visibleProfessionals.find { it.id == professionalId }
+    val selectedClient = remember(data.clients, clientId) {
+        if (clientId.isEmpty()) null else data.clients.find { it.id == clientId }
+    }
+    val selectedProfessional = remember(visibleProfessionals, professionalId) {
+        if (professionalId.isEmpty()) null else visibleProfessionals.find { it.id == professionalId }
+    }
     val selectedDate = maxOf(today, parseIsoDateOrDefault(selectedDateText, initialDate))
     val selectedLocalTime = parseIsoTimeOrNull(selectedTimeText)
 
@@ -432,8 +440,9 @@ internal fun NovoAgendamentoScreen(
     val selectedEncaixe = readySlot?.takeIf { it !in availableSlots }
 
     val initialPrefilledTime = remember { parseIsoTimeOrNull(args.time)?.format(TIME_FORMATTER).orEmpty() }
-    val selectedProfessionalHasHours = selectedProfessional != null &&
-        data.workingHours.any { it.professionalId == selectedProfessional.id }
+    val selectedProfessionalHasHours = remember(selectedProfessional?.id, data.workingHours) {
+        selectedProfessional != null && data.workingHours.any { it.professionalId == selectedProfessional.id }
+    }
     // Preserva o horário trazido pelo toque inicial (args.time + args.professionalId) enquanto o expediente
     // ainda não carregou pela primeira vez; quando workingHoursLoaded vira true (mesmo sem nenhuma jornada
     // para esse profissional), desliga awaitingPrefillHours para que selectedTimeText seja limpo se inválido.
@@ -874,7 +883,7 @@ internal fun NovoAgendamentoScreen(
             ) {
                 AgendaSectionLabel("Serviço")
                 if (!data.servicesLoaded) {
-                    EmptySelectionHint("Carregando…")
+                    EmptySelectionHint("Carregando…", liveRegion = LiveRegionMode.Polite)
                 } else if (activeServices.isEmpty()) {
                     EmptySelectionHint("Nenhum serviço ativo cadastrado. Cadastre em Salão.")
                 } else if (visibleServices.isEmpty()) {
@@ -961,7 +970,7 @@ internal fun NovoAgendamentoScreen(
             ) {
                 AgendaSectionLabel("Com quem")
                 if (!data.professionalsLoaded) {
-                    EmptySelectionHint("Carregando…")
+                    EmptySelectionHint("Carregando…", liveRegion = LiveRegionMode.Polite)
                 } else if (activeProfessionals.isEmpty()) {
                     EmptySelectionHint("Nenhum profissional ativo cadastrado. Cadastre em Salão.")
                 } else if (!filterServicesByProfessional && selectedService != null && eligibleProfessionalsForService.isEmpty()) {
@@ -1098,7 +1107,7 @@ internal fun NovoAgendamentoScreen(
                         )
                         val slotsDataLoaded = data.workingHoursLoaded && data.timeBlocksLoaded && data.appointmentsLoaded
                         if (!slotsDataLoaded) {
-                            EmptySelectionHint("Carregando…")
+                            EmptySelectionHint("Carregando…", liveRegion = LiveRegionMode.Polite)
                         } else {
                             TimeSlotGrid(
                                 slots = availableSlots,
@@ -1236,7 +1245,9 @@ internal fun NovoAgendamentoScreen(
     }
 
     if (showNewClientDialog) {
-        val duplicateNewClient = duplicateNewClientId?.let { id -> allSortedClients.find { it.id == id } }
+        val duplicateNewClient = remember(allSortedClients, duplicateNewClientId) {
+            duplicateNewClientId?.let { id -> allSortedClients.find { it.id == id } }
+        }
         fun saveNewClient() {
             if (host.busy) return
             val trimmedName = limitCatalogName(newClientName).trim()
@@ -1718,7 +1729,7 @@ private fun ClientPickerSection(
         } else if (totalClients > 0) {
             EmptySelectionHint("Nenhum cliente encontrado para \"$searchQuery\".")
         } else if (!clientsLoaded) {
-            EmptySelectionHint("Carregando…")
+            EmptySelectionHint("Carregando…", liveRegion = LiveRegionMode.Polite)
         } else {
             EmptySelectionHint("Nenhum cliente cadastrado ainda.")
         }
@@ -1808,7 +1819,10 @@ private fun ClientPickerRow(
 }
 
 @Composable
-private fun EmptySelectionHint(text: String) {
+private fun EmptySelectionHint(
+    text: String,
+    liveRegion: LiveRegionMode? = null,
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.small,
@@ -1819,7 +1833,15 @@ private fun EmptySelectionHint(text: String) {
             text = text,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier
+                .padding(14.dp)
+                .then(
+                    if (liveRegion != null) {
+                        Modifier.semantics { this.liveRegion = liveRegion }
+                    } else {
+                        Modifier
+                    },
+                ),
         )
     }
 }

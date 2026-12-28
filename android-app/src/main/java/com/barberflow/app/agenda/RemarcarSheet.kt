@@ -119,7 +119,9 @@ internal fun RemarcarSheet(
     onDismiss: () -> Unit,
     appointmentsLoaded: Boolean = true,
 ) {
-    val appointment = data.appointments.find { it.id == appointmentId }
+    val appointment = remember(data.appointments, appointmentId) {
+        data.appointments.find { it.id == appointmentId }
+    }
     if (appointment == null) {
         if (appointmentsLoaded) {
             LaunchedEffect(appointmentId) { onDismiss() }
@@ -254,16 +256,24 @@ internal fun RemarcarSheet(
     val targetDate = maxOf(today, parseIsoDateOrDefault(targetDateText, initialTargetDate))
     val selectedLocalTime = parseIsoTimeOrNull(selectedTimeText)
 
-    val client = data.clients.find { it.id == appointment.clientId }
-    val professional = data.professionals.find { it.id == appointment.professionalId }
-    val service = data.services.find { it.id == appointment.serviceId }
+    val client = remember(data.clients, appointment.clientId) {
+        data.clients.find { it.id == appointment.clientId }
+    }
+    val professional = remember(data.professionals, appointment.professionalId) {
+        data.professionals.find { it.id == appointment.professionalId }
+    }
+    val service = remember(data.services, appointment.serviceId) {
+        data.services.find { it.id == appointment.serviceId }
+    }
 
     val clientName = safeDisplayName(client?.name, DEFAULT_CLIENT_NAME)
     val professionalName = safeDisplayName(professional?.name, DEFAULT_PROFESSIONAL_NAME)
     val serviceName = safeDisplayName(service?.name, DEFAULT_SERVICE_NAME)
     val clientPhone = formatPhone(client?.phone.orEmpty())
     val isConfirmed = appointment.status == STATUS_CONFIRMED
-    val canReschedule = canRescheduleAppointment(appointment, data.services, data.professionals, data.clients)
+    val canReschedule = remember(appointment, data.services, data.professionals, data.clients) {
+        canRescheduleAppointment(appointment, data.services, data.professionals, data.clients)
+    }
 
     val availableSlots = remember(
         appointment,
@@ -332,7 +342,9 @@ internal fun RemarcarSheet(
     val changeClientCandidates = remember(data.clients, data.messagingBindings) {
         candidatosDeCliente(data.clients, data.messagingBindings)
     }
-    val pendingNewClient = pendingNewClientId?.let { id -> changeClientCandidates.find { it.id == id } }
+    val pendingNewClient = remember(changeClientCandidates, pendingNewClientId) {
+        pendingNewClientId?.let { id -> changeClientCandidates.find { it.id == id } }
+    }
 
     LaunchedEffect(availableSlots, selectedEncaixeValid, permitirEncaixe, canReschedule, isConfirmed, sheetStep, storeZoneLoaded, host.busy) {
         if (storeZoneLoaded && !host.busy && selectedLocalTime != null && readySlot == null) {

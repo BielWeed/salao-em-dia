@@ -64,9 +64,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -488,7 +490,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             if (viewMode == AgendaViewMode.DAY) {
                 if (!data.appointmentsLoaded || (dayTimeline.isEmpty() && !canShowFreeSlots)) {
                     item(key = "loading-day") {
-                        EmptyAgendaCard("Carregando…")
+                        EmptyAgendaCard("Carregando…", liveRegion = LiveRegionMode.Polite)
                     }
                 } else if (dayTimeline.isEmpty()) {
                     item(key = "empty-day") {
@@ -530,7 +532,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             } else {
                 if (!data.appointmentsLoaded) {
                     item(key = "loading-week") {
-                        EmptyAgendaCard("Carregando…")
+                        EmptyAgendaCard("Carregando…", liveRegion = LiveRegionMode.Polite)
                     }
                 } else if (weekGroups.isEmpty()) {
                     item(key = "empty-week") {
@@ -849,7 +851,11 @@ private fun FreeSlotRow(
 }
 
 @Composable
-private fun EmptyAgendaCard(message: String, modifier: Modifier = Modifier) {
+private fun EmptyAgendaCard(
+    message: String,
+    modifier: Modifier = Modifier,
+    liveRegion: LiveRegionMode? = null,
+) {
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -860,7 +866,15 @@ private fun EmptyAgendaCard(message: String, modifier: Modifier = Modifier) {
             text = message,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .padding(16.dp)
+                .then(
+                    if (liveRegion != null) {
+                        Modifier.semantics { this.liveRegion = liveRegion }
+                    } else {
+                        Modifier
+                    },
+                ),
         )
     }
 }
