@@ -331,10 +331,13 @@ internal fun OperationalApp(
     }
     LaunchedEffect(feedback, feedbackKind, feedbackSeq) {
         if (feedback.isNotEmpty()) {
+            val expectedSeq = feedbackSeq
             val dismissMs = feedbackAutoDismissMs(feedbackKind)
             if (dismissMs != null) {
                 delay(dismissMs)
-                clearFeedback()
+                if (feedbackSeq == expectedSeq) {
+                    clearFeedback()
+                }
             }
         }
     }
@@ -751,6 +754,7 @@ internal fun OperationalApp(
         LocalOperationalExecutionState provides executionState,
         LocalStoreZoneLoaded provides storeZoneLoaded,
         LocalPendingNotificationNavigation provides pendingNotificationNavigation,
+        LocalFeedbackBottomReserve provides feedbackBottomReserve,
     ) {
         AppShell(state = nav, onStateChange = onShellStateChange, backBlocked = backBlocked) {
         if (busy) {
@@ -776,21 +780,19 @@ internal fun OperationalApp(
                 is Destination.Tab -> tabStates.SaveableStateProvider("tab-${destination.tab.name}") { when (destination.tab) {
                     MainTab.HOJE -> HojeScreen(db, data, host)
                     MainTab.AGENDA -> AgendaScreen(db, data, host)
-                    MainTab.CLIENTES -> CompositionLocalProvider(LocalFeedbackBottomReserve provides feedbackBottomReserve) {
-                        ClientesScreen(
-                            db, data, host,
-                            abrirComVoce = nav.clientesComVoce,
-                            // Direto em `nav` (não por `go`): atender o pedido não é navegar e não pode apagar o aviso na tela.
-                            onComVoceAtendido = { nav = nav.consumeClientesComVoce() },
-                            // 02d: relê tudo; a falha das conversas só sai depois da primeira leitura boa da nova tentativa.
-                            onTentarDeNovo = {
-                                if (!isRetryingConversations()) {
-                                    retrySeq += 1
-                                    dbRetry += 1
-                                }
-                            },
-                        )
-                    }
+                    MainTab.CLIENTES -> ClientesScreen(
+                        db, data, host,
+                        abrirComVoce = nav.clientesComVoce,
+                        // Direto em `nav` (não por `go`): atender o pedido não é navegar e não pode apagar o aviso na tela.
+                        onComVoceAtendido = { nav = nav.consumeClientesComVoce() },
+                        // 02d: relê tudo; a falha das conversas só sai depois da primeira leitura boa da nova tentativa.
+                        onTentarDeNovo = {
+                            if (!isRetryingConversations()) {
+                                retrySeq += 1
+                                dbRetry += 1
+                            }
+                        },
+                    )
                     MainTab.BARBEARIA -> BarbeariaScreen(db, data, host, nav.barbeariaSection, barbeariaSectionRequest)
                 } }
                 is Destination.NovoAgendamento -> NovoAgendamentoScreen(

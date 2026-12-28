@@ -120,10 +120,12 @@ internal var notificationSettingsOpener: (Context) -> Boolean = ::openAppNotific
 internal fun rememberEnableAlerts(
     onOpenSettingsFailed: () -> Unit = {},
     onAnswered: () -> Unit = {},
+    onTapAccepted: () -> Unit = {},
 ): () -> Unit {
     val context = LocalContext.current
     val currentOnAnswered by rememberUpdatedState(onAnswered)
     val currentOnOpenSettingsFailed by rememberUpdatedState(onOpenSettingsFailed)
+    val currentOnTapAccepted by rememberUpdatedState(onTapAccepted)
     val tapGuard = remember { AtomicLong(-1L) }
     val askInFlight = remember { AtomicBoolean(false) }
     val ask = rememberAskAlertsPermission(
@@ -142,6 +144,7 @@ internal fun rememberEnableAlerts(
         onTap@{
             if (askInFlight.get()) return@onTap
             if (!tryAcquireTapWindow(tapGuard, SystemClock.elapsedRealtime())) return@onTap
+            currentOnTapAccepted()
             when (currentAlertsAction(context, alertsEnabled = false)) {
                 AlertsAction.ASK -> {
                     askInFlight.set(true)

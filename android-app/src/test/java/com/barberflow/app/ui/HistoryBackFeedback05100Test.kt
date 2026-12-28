@@ -205,7 +205,7 @@ class HistoryBackFeedback05100Test : ClientesHarness() {
                 texts().containsAll(listOf("Escolher horário", "Criar lembrete"))
             }
             clicar("Escolher horário")
-            awaitCondition("diálogo de horário abriu") { texts().contains("Caio Prado") }
+            awaitCondition("diálogo de horário abriu") { roots().size == 2 && dialogTexts().contains("Caio Prado") }
             clicar("Caio Prado")
             awaitCondition("horário escolhido exibido") { texts().contains("Horário escolhido") }
 
@@ -239,7 +239,7 @@ class HistoryBackFeedback05100Test : ClientesHarness() {
     }
 
     @Test(timeout = 30_000)
-    fun `pressing back during reminder save shows success banner on instalacao`() {
+    fun `pressing back during reminder save is blocked and finishes on history screen`() {
         val database = openInMemoryDb()
         seedReminderAndFutureBooking(database, reminderId = "r-back-ok")
 
@@ -267,13 +267,14 @@ class HistoryBackFeedback05100Test : ClientesHarness() {
             Thread.sleep(100)
             launched.onBackPressedDispatcher.onBackPressed()
             settle()
-            mostra("Para o robô funcionar", "Histórico e lembretes")
+            mostra("Lembretes e histórico")
+            naoMostra("Para o robô funcionar", "Histórico e lembretes")
         } finally {
             holdDone.countDown()
             blocker.join(10_000)
         }
 
-        awaitCondition("gravação termina e banner de sucesso aparece na tela Instalação") {
+        awaitCondition("gravação termina e aviso aparece mantendo tela Histórico") {
             runBlocking { database.dao().reminder("r-back-ok")?.status } == "DONE" &&
                 texts().contains("Lembrete marcado como feito.")
         }
@@ -357,7 +358,7 @@ class HistoryBackFeedback05100Test : ClientesHarness() {
     }
 
     @Test(timeout = 30_000)
-    fun `pressing back during failing reminder action shows error banner`() {
+    fun `pressing back during failing reminder action is blocked and shows error inline`() {
         val database = openInMemoryDb()
         seedReminderAndFutureBooking(database, reminderId = "r-back-err")
 
@@ -388,13 +389,14 @@ class HistoryBackFeedback05100Test : ClientesHarness() {
             Thread.sleep(100)
             launched.onBackPressedDispatcher.onBackPressed()
             settle()
-            mostra("Para o robô funcionar", "Histórico e lembretes")
+            mostra("Lembretes e histórico")
+            naoMostra("Para o robô funcionar", "Histórico e lembretes")
         } finally {
             holdChanged.countDown()
             blocker.join(10_000)
         }
 
-        awaitCondition("banner de aviso aparece na tela Instalação após erro em segundo plano") {
+        awaitCondition("aviso aparece na tela Histórico após erro em segundo plano") {
             texts().contains("Esse lembrete já mudou de estado.")
         }
     }

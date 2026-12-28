@@ -198,6 +198,15 @@ class DatabaseReadFailureDefectsTest {
         }
     }
 
+    private fun DatabaseFailureTestActivity.doesNotShowDescriptionPrefix(prefix: String) {
+        val descriptions = roots(this).flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+        assertFalse(
+            "não esperava descrição começando com '$prefix'; tem: $descriptions",
+            descriptions.any { it.startsWith(prefix) },
+        )
+    }
+
     private fun DatabaseFailureTestActivity.click(label: String) {
         val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
             node.config.contains(SemanticsActions.OnClick) &&
@@ -500,6 +509,7 @@ class DatabaseReadFailureDefectsTest {
 
             activity.shows("Não deu para carregar agora", "Tentar de novo")
             activity.doesNotShow("Devolver ao robô")
+            activity.doesNotShowDescriptionPrefix("Devolver ao robô:")
             assertEquals(1, attempts.get())
 
             // Com 0 cadastrados, o filtro escolhido também não pode se perder enquanto a releitura não responde.
@@ -520,6 +530,7 @@ class DatabaseReadFailureDefectsTest {
             settle()
             activity.shows("Não deu para carregar agora", "Tentando…")
             activity.doesNotShow("Tentar de novo", "Devolver ao robô", "Ninguém esperando você")
+            activity.doesNotShowDescriptionPrefix("Devolver ao robô:")
             activity.assertPolite("Tentando…")
             val tentandoNode = roots(activity).flatMap { it.walk().toList() }.first { node ->
                 node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Tentando…" }
@@ -536,6 +547,7 @@ class DatabaseReadFailureDefectsTest {
             releaseSecondRead.complete(Unit)
             awaitCondition { texts(activity).none { it == "Não deu para carregar agora" } }
             activity.doesNotShow("Não deu para carregar agora", "Tentar de novo", "Tentando…", "Devolver ao robô")
+            activity.doesNotShowDescriptionPrefix("Devolver ao robô:")
         } finally {
             releaseSecondRead.complete(Unit)
         }

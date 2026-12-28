@@ -1,6 +1,5 @@
 package com.barberflow.app.update
 
-import android.os.SystemClock
 import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -32,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,13 +55,11 @@ import com.barberflow.app.instalacao.GuiaCardShape
 import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.instalacao.InstalacaoCard
 import com.barberflow.app.messaging.rememberEnableAlerts
-import com.barberflow.app.ui.tryAcquireTapWindow
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicLong
 
 @Composable
 fun UpdatePanel() {
@@ -72,10 +70,9 @@ fun UpdatePanel() {
     var updateAlertsEnabled by remember(context) {
         mutableStateOf(true)
     }
-    var alertsSettingsUnavailable by remember(context) {
+    var alertsSettingsUnavailable by rememberSaveable {
         mutableStateOf(false)
     }
-    val alertsTapGuard = remember { AtomicLong(-1L) }
     LaunchedEffect(context) {
         val enabled = withContext(Dispatchers.IO) {
             UpdateNotification.areAlertsEnabled(context)
@@ -94,6 +91,7 @@ fun UpdatePanel() {
                 if (enabled) alertsSettingsUnavailable = false
             }
         },
+        onTapAccepted = { alertsSettingsUnavailable = false },
     )
 
     LaunchedEffect(Unit) {
@@ -147,12 +145,7 @@ fun UpdatePanel() {
             statusLiveRegion = statusLiveRegion(state),
             showAlertsOffNotice = showUpdateAlertsOffNotice(updateAlertsEnabled),
             alertsSettingsUnavailable = alertsSettingsUnavailable,
-            onEnableAlerts = {
-                if (tryAcquireTapWindow(alertsTapGuard, SystemClock.elapsedRealtime())) {
-                    alertsSettingsUnavailable = false
-                    enableAlerts()
-                }
-            },
+            onEnableAlerts = enableAlerts,
         )
 
         val installAction = presentation.installAction

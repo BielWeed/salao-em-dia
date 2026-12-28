@@ -1,6 +1,5 @@
 package com.barberflow.app.screens
 
-import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,6 +42,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,7 +99,6 @@ import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.LocalFeedbackBottomReserve
 import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.maiorPalavraPx
-import com.barberflow.app.ui.tryAcquireTapWindow
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
@@ -110,7 +109,6 @@ import com.barberflow.app.update.UPDATE_BANNER_TITLE
 import com.barberflow.app.update.rememberAvailableUpdate
 import kotlinx.coroutines.delay
 import java.time.ZoneId
-import java.util.concurrent.atomic.AtomicLong
 
 /** Trilha da barra de progresso e divisória interna sobre o cartão escuro (#2A1E26). */
 private val DarkCardTrack = Color(0xFF4A3844)
@@ -158,8 +156,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     }
 
     val context = LocalContext.current
-    var alertsSettingsUnavailable by remember(context) { mutableStateOf(false) }
-    val alertsTapGuard = remember { AtomicLong(-1L) }
+    var alertsSettingsUnavailable by rememberSaveable { mutableStateOf(false) }
     val enableAlerts = rememberEnableAlerts(
         onOpenSettingsFailed = { alertsSettingsUnavailable = true },
         onAnswered = {
@@ -167,6 +164,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 alertsSettingsUnavailable = false
             }
         },
+        onTapAccepted = { alertsSettingsUnavailable = false },
     )
     val currentRobot = robot
     val showAlertsOff = currentRobot != null &&
@@ -177,8 +175,8 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             is RobotAlertsState.ChannelsOff -> alerts.includesBarberRequest
             else -> false
         }
-    LaunchedEffect(showAlertsOff) {
-        if (!showAlertsOff) alertsSettingsUnavailable = false
+    LaunchedEffect(currentRobot != null, showAlertsOff) {
+        if (currentRobot != null && !showAlertsOff) alertsSettingsUnavailable = false
     }
     val openAtivacao = { host.navigate(Destination.InstalacaoItem(InstallItem.ATIVACAO)) }
     // As conversas moraram na Instalação; agora ficam em Clientes. O cartão "Conversas esperando você" abre o filtro "Com você" (o
@@ -256,12 +254,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     onOpenConversas = openClientes,
                     onOpenRoboGuia = openRoboGuia,
                     alertsSettingsUnavailable = alertsSettingsUnavailable,
-                    onEnableAlerts = {
-                        if (tryAcquireTapWindow(alertsTapGuard, SystemClock.elapsedRealtime())) {
-                            alertsSettingsUnavailable = false
-                            enableAlerts()
-                        }
-                    },
+                    onEnableAlerts = enableAlerts,
                 )
             }
 
