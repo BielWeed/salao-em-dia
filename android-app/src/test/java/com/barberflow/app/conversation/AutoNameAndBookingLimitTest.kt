@@ -313,9 +313,9 @@ class AutoNameAndBookingLimitTest {
 
         // Caminho de confirm() com corrida: opções 2 e 3 funcionam direto após a recusa.
         db.dao().saveClient(ClientEntity("wa-race-2", "Lucas", "", source = "whatsapp", nameConfirmed = true))
-        assertTrue(BookingStore(db).reserve(AppointmentEntity("r2-1", "wa-race-2", "barber", "cut", now + 120 * minute, now + 150 * minute, "CONFIRMED")))
+        assertTrue(BookingStore(db).reserve(AppointmentEntity("r2-1", "wa-race-2", "barber", "cut", now + 180 * minute, now + 210 * minute, "CONFIRMED")))
         listOf("oi", "1", "1", "1", "1", "1").forEach { send("wa-race-chat-2", "wa-race-2", it) }
-        assertTrue(BookingStore(db).reserve(AppointmentEntity("r2-2", "wa-race-2", "barber", "cut", now + 180 * minute, now + 210 * minute, "CONFIRMED")))
+        assertTrue(BookingStore(db).reserve(AppointmentEntity("r2-2", "wa-race-2", "barber", "cut", now + 240 * minute, now + 270 * minute, "CONFIRMED")))
         val blocked = send("wa-race-chat-2", "wa-race-2", "1")
         assertEquals(Step.SERVICE, blocked.session.step)
         assertEquals(limitRefusalReply, blocked.reply)
@@ -325,9 +325,9 @@ class AutoNameAndBookingLimitTest {
         assertTrue(raceAppts.reply!!.contains("2️⃣ Corte com João"))
 
         db.dao().saveClient(ClientEntity("wa-race-3", "Paula", "", source = "whatsapp", nameConfirmed = true))
-        assertTrue(BookingStore(db).reserve(AppointmentEntity("r3-1", "wa-race-3", "barber", "cut", now + 240 * minute, now + 270 * minute, "CONFIRMED")))
+        assertTrue(BookingStore(db).reserve(AppointmentEntity("r3-1", "wa-race-3", "barber", "cut", now + 300 * minute, now + 330 * minute, "CONFIRMED")))
         listOf("oi", "1", "1", "1", "1", "1").forEach { send("wa-race-chat-3", "wa-race-3", it) }
-        assertTrue(BookingStore(db).reserve(AppointmentEntity("r3-2", "wa-race-3", "barber", "cut", now + 300 * minute, now + 330 * minute, "CONFIRMED")))
+        assertTrue(BookingStore(db).reserve(AppointmentEntity("r3-2", "wa-race-3", "barber", "cut", now + 360 * minute, now + 390 * minute, "CONFIRMED")))
         assertEquals(Step.SERVICE, send("wa-race-chat-3", "wa-race-3", "1").session.step)
         assertEquals(Step.HUMAN, send("wa-race-chat-3", "wa-race-3", "3").session.step)
     }

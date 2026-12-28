@@ -403,7 +403,8 @@ class ConversationBugFixesTest {
         assertEquals(Step.COMPLETE, send("1").session.step)
     }
 
-    // Defeito 8: Após recusa por limite de 2 agendamentos ou horário já começado em confirmExisting, próxima mensagem reabre menu principal.
+    // Defeito 8: Após recusa por limite de 2 agendamentos, MAIN permanece ativo e texto inválido reexibe MAIN_LINES;
+    // em confirmExisting (horário já começado, defect 8b), próxima mensagem reabre o menu principal limpo.
     @Test
     fun `defect 8 - after booking limit or started appointment refusal next message reopens main menu cleanly`() = runBlocking {
         // Subcaso A: recusa pelo limite de 2 agendamentos.
