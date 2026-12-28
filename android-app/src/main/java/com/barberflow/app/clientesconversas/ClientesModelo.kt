@@ -161,7 +161,7 @@ internal class PessoaBase(
 }
 
 /** Parte estática de uma pessoa (não depende de `now`): calculada uma vez por mudança dos dados. */
-private class PessoaEstatica(
+internal class PessoaEstatica(
     val chave: String,
     val clientId: String?,
     val conversationIds: List<String>,
@@ -191,7 +191,7 @@ private class PessoaEstatica(
  * normaliza textos, pré-computa chaves de telefone, iniciais e chaves de ordenação pt-BR, e guarda a ordem fixa dos
  * filtros Todos, Escreveram e Bloqueados. No tick do relógio, apenas [paraInstante] recalcula os campos dependentes de `now`.
  */
-internal class IndiceClientes private constructor(
+internal class IndiceClientes internal constructor(
     private val cadastrados: Int,
     private val cadastradosTexto: String,
     private val totalBloqueados: Int,
