@@ -36,6 +36,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -727,7 +728,7 @@ internal fun OperationsHistoryPanel(
         cancelId?.let { id ->
             AlertDialog(
                 onDismissRequest = { cancelId = null },
-                title = { Text("Cancelar este lembrete?") },
+                title = { DialogTitleSemPartirPalavra("Cancelar este lembrete?") },
                 text = {
                     Text(
                         text = "O horário do cliente continua marcado. Só o lembrete será cancelado.",
@@ -737,6 +738,7 @@ internal fun OperationsHistoryPanel(
                 confirmButton = {
                     TextButton(
                         enabled = !busy,
+                        modifier = Modifier.heightIn(min = 48.dp),
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         onClick = {
                             cancelId = null
@@ -751,7 +753,10 @@ internal fun OperationsHistoryPanel(
                     ) { Text("Cancelar lembrete") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { cancelId = null }) { Text("Manter") }
+                    TextButton(
+                        onClick = { cancelId = null },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Manter") }
                 },
             )
         }
@@ -1462,7 +1467,7 @@ private fun BookingPickerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Escolher horário") },
+        title = { DialogTitleSemPartirPalavra("Escolher horário") },
         text = {
             Column(
                 modifier = Modifier
@@ -1541,7 +1546,28 @@ private fun BookingPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Fechar") }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text("Fechar") }
         },
     )
+}
+
+@Composable
+private fun DialogTitleSemPartirPalavra(text: String) {
+    BoxWithConstraints {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val baseStyle = LocalTextStyle.current
+        val availablePx = constraints.maxWidth
+        val fittedStyle = remember(text, baseStyle, availablePx, density, measurer) {
+            estiloSemPartirPalavra(text, baseStyle, availablePx, measurer)
+        }
+        Text(
+            text = text,
+            style = fittedStyle,
+            maxLines = Int.MAX_VALUE,
+        )
+    }
 }

@@ -2,6 +2,7 @@ package com.barberflow.app.instalacao
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -27,15 +29,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.barberflow.app.screens.CopiaActions
+import com.barberflow.app.ui.estiloSemPartirPalavra
 
 /**
  * Tela Cópia de segurança no visual aprovado da Bateria:
@@ -146,7 +152,7 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
     if (restoreUri != null) {
         AlertDialog(
             onDismissRequest = { if (!busy) actions.onRestoreDismiss() },
-            title = { Text("Restaurar substitui a agenda atual. Continuar?") },
+            title = { CopiaDialogTitle("Restaurar substitui a agenda atual. Continuar?") },
             text = {
                 Text(
                     text = "Os clientes, serviços, equipe e agendamentos deste celular serão substituídos pelo arquivo escolhido. Lembretes, histórico e conversas atuais serão apagados. O jeito de falar do robô e o pagamento vêm da cópia, e o robô fica pausado. O arquivo deve ser uma cópia do Salão em Dia de até 25 MB.",
@@ -158,6 +164,7 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
             confirmButton = {
                 TextButton(
                     enabled = !busy,
+                    modifier = Modifier.heightIn(min = 48.dp),
                     onClick = { actions.onRestoreConfirm(restoreUri) },
                 ) {
                     Text("Restaurar")
@@ -166,6 +173,7 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
             dismissButton = {
                 TextButton(
                     enabled = !busy,
+                    modifier = Modifier.heightIn(min = 48.dp),
                     onClick = actions.onRestoreDismiss,
                 ) {
                     Text("Cancelar")
@@ -215,7 +223,7 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
     if (eraseDialog && restoreUri == null) {
         AlertDialog(
             onDismissRequest = { if (!busy) eraseDialog = false },
-            title = { Text("Apagar todos os dados?") },
+            title = { CopiaDialogTitle("Apagar todos os dados?") },
             text = {
                 Text(
                     text = "Clientes, serviços, equipe, horários e agendamentos serão apagados deste aparelho. Faça uma cópia antes se precisar guardar.",
@@ -225,6 +233,7 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
             confirmButton = {
                 TextButton(
                     enabled = !busy,
+                    modifier = Modifier.heightIn(min = 48.dp),
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     onClick = {
                         eraseDialog = false
@@ -235,6 +244,7 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
             dismissButton = {
                 TextButton(
                     enabled = !busy,
+                    modifier = Modifier.heightIn(min = 48.dp),
                     onClick = { eraseDialog = false },
                 ) {
                     Text("Cancelar")
@@ -244,4 +254,22 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
     }
 
     Spacer(Modifier.height(16.dp))
+}
+
+@Composable
+private fun CopiaDialogTitle(text: String) {
+    BoxWithConstraints {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val baseStyle = LocalTextStyle.current
+        val availablePx = constraints.maxWidth
+        val fittedStyle = remember(text, baseStyle, availablePx, density, measurer) {
+            estiloSemPartirPalavra(text, baseStyle, availablePx, measurer)
+        }
+        Text(
+            text = text,
+            style = fittedStyle,
+            maxLines = Int.MAX_VALUE,
+        )
+    }
 }

@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import com.barberflow.app.ui.estiloSemPartirPalavra
 
 /** A partir daqui os dois botões vão um embaixo do outro (o desenho empilha quando o texto não cabe lado a lado). */
 internal const val ESCALA_BOTOES_EMPILHADOS = 1.3f
@@ -71,18 +73,35 @@ internal fun ConfirmacaoPilula(
             modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 560.dp).fillMaxWidth(),
         ) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 24.dp)) {
-                Text(
-                    text = titulo,
-                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
-                    color = cores.onSurface,
-                    modifier = Modifier.semantics { heading() },
-                )
-                Text(
-                    text = mensagem,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                    color = cores.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 24.dp),
-                )
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val larguraPx = constraints.maxWidth
+                    val densidade = LocalDensity.current
+                    val estiloBase = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp)
+                    val estiloTitulo = remember(titulo, estiloBase, larguraPx, densidade, medidor) {
+                        estiloSemPartirPalavra(titulo, estiloBase, larguraPx, medidor)
+                    }
+                    Text(
+                        text = titulo,
+                        style = estiloTitulo,
+                        color = cores.onSurface,
+                        maxLines = Int.MAX_VALUE,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                }
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 24.dp)) {
+                    val larguraPx = constraints.maxWidth
+                    val densidade = LocalDensity.current
+                    val estiloBase = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp)
+                    val estiloMensagem = remember(mensagem, estiloBase, larguraPx, densidade, medidor) {
+                        estiloSemPartirPalavra(mensagem, estiloBase, larguraPx, medidor)
+                    }
+                    Text(
+                        text = mensagem,
+                        style = estiloMensagem,
+                        color = cores.onSurfaceVariant,
+                        maxLines = Int.MAX_VALUE,
+                    )
+                }
                 val cancelar: @Composable (Modifier) -> Unit = { modificador ->
                     Pilula(ClientesTextos.CANCELAR, !ocupado, modificador, onCancelar, cores.surface, cores.onSurface, BorderStroke(1.dp, cores.outline))
                 }
@@ -144,12 +163,22 @@ private fun Pilula(
             modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = rotulo,
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                color = tom,
-                textAlign = TextAlign.Center,
-            )
+            BoxWithConstraints {
+                val medidorRotulo = rememberTextMeasurer()
+                val densidade = LocalDensity.current
+                val larguraPx = constraints.maxWidth
+                val estiloBase = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                val estiloRotulo = remember(rotulo, estiloBase, larguraPx, densidade, medidorRotulo) {
+                    estiloSemPartirPalavra(rotulo, estiloBase, larguraPx, medidorRotulo)
+                }
+                Text(
+                    text = rotulo,
+                    style = estiloRotulo,
+                    color = tom,
+                    textAlign = TextAlign.Center,
+                    maxLines = Int.MAX_VALUE,
+                )
+            }
         }
     }
 }
