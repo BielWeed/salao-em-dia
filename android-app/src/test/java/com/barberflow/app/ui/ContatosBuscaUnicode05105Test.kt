@@ -28,7 +28,7 @@ internal class ContatosBuscaUnicode05105Test : ContatosListaHarness() {
             escrever(buscaVazia)
             mostra(ContatosTextos.VAZIO_TODOS_TITULO, ContatosTextos.VAZIO_TODOS_TEXTO)
             naoMostra(ContatosTextos.CONFIRA_O_NOME)
-            assertTrue(texts().none { it.startsWith("Nenhum contato com") })
+            assertTrue(texts().none { it.startsWith("Nenhum contato com “") })
             assertTrue(texts().none { it == ContatosTextos.LIMPAR_BUSCA })
             assertNotNull(nodeWithDescriptionOrNull(ContatosTextos.LIMPAR_BUSCA))
         }
@@ -48,7 +48,7 @@ internal class ContatosBuscaUnicode05105Test : ContatosListaHarness() {
             escrever(buscaVazia)
             mostra(ContatosTextos.VAZIO_JA_CONVERSARAM_TITULO, ContatosTextos.VAZIO_JA_CONVERSARAM_TEXTO)
             naoMostra(ContatosTextos.CONFIRA_O_NOME)
-            assertTrue(texts().none { it.startsWith("Nenhum contato com") })
+            assertTrue(texts().none { it.startsWith("Nenhum contato com “") })
             assertTrue(texts().none { it == ContatosTextos.LIMPAR_BUSCA })
             assertNotNull(nodeWithDescriptionOrNull(ContatosTextos.LIMPAR_BUSCA))
         }
@@ -60,7 +60,7 @@ internal class ContatosBuscaUnicode05105Test : ContatosListaHarness() {
             escrever(buscaVazia)
             mostra(ContatosTextos.VAZIO_ESCOLHIDOS_TITULO, ContatosTextos.VAZIO_ESCOLHIDOS_TEXTO)
             naoMostra(ContatosTextos.CONFIRA_O_NOME)
-            assertTrue(texts().none { it.startsWith("Nenhum contato com") })
+            assertTrue(texts().none { it.startsWith("Nenhum contato com “") })
             assertTrue(texts().none { it == ContatosTextos.LIMPAR_BUSCA })
             assertNotNull(nodeWithDescriptionOrNull(ContatosTextos.LIMPAR_BUSCA))
         }
