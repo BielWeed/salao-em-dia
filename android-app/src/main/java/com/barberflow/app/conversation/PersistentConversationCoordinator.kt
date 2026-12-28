@@ -825,7 +825,7 @@ class PersistentConversationCoordinator(
                     }
                     return when {
                         optionNumber == 1 || commandInput == "agendar" -> if (bookingLimitReached(clientId, now)) {
-                            bookingLimitRefusal(conversationId)
+                            bookingLimitRefusal(conversationId, now, menusOnly)
                         } else {
                             servicesMenu(conversationId, now, menusOnly)
                         }
@@ -1752,7 +1752,7 @@ class PersistentConversationCoordinator(
     ): Transition {
         val session = transition.session
         if (bookingLimitReached(clientId, now, exceptId = bookingKey)) {
-            return bookingLimitRefusal(conversationId)
+            return bookingLimitRefusal(conversationId, now, menusOnly)
         }
         val service = db.dao().service(session.service.orEmpty())
         val expected = MenuSnapshot.read(db.menus().get(conversationId))
@@ -1907,12 +1907,21 @@ class PersistentConversationCoordinator(
         return db.dao().upcoming(clientId, now).count { exceptId == null || it.id != exceptId } >= 2
     }
 
-    private suspend fun bookingLimitRefusal(conversationId: String): Transition {
-        db.menus().delete(conversationId)
-        return Transition(
-            Session(step = Step.START),
-            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.",
-        )
+    private suspend fun bookingLimitRefusal(conversationId: String, now: Long, menusOnly: Boolean): Transition {
+        saveMenu(conversationId, now, MenuSnapshot("MAIN"))
+        val reply = if (menusOnly) {
+            joinBlocks(
+                "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.",
+                MenuCopy.BOOKING_LIMIT_OPTIONS + MenuCopy.menusFooter(true),
+            )
+        } else {
+            joinBlocks(
+                "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.",
+                MenuCopy.BOOKING_LIMIT_OPTIONS,
+                "Responda com o *número* da opção ou digite *menu* para voltar.",
+            )
+        }
+        return Transition(Session(step = Step.SERVICE), reply, menuRebuilt = true)
     }
 
     private suspend fun confirmedClientName(clientId: String): String? =

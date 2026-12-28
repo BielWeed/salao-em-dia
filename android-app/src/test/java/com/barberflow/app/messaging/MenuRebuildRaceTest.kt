@@ -549,7 +549,9 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
                 snapshotCurrent = { snapshotValid },
             ).process(batch(evOne)),
         )
-        assertEquals("START", db.dao().conversation(chat)?.step)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertEquals("reply:bl2", MenuSnapshot.read(db.menus().get(chat))?.rebuiltOutboxId)
         assertEquals("PENDING", db.dao().outboxMessage("reply:bl2")?.state)
         assertEquals(before, sent().size)
 
@@ -562,7 +564,7 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
                 snapshotCurrent = { snapshotValid },
             ).process(batch(evOne, evExtra)),
         )
-        assertEquals("START", db.dao().conversation(chat)?.step)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
         assertEquals("PENDING", db.dao().outboxMessage("reply:bl2")?.state)
         assertNull(db.dao().outboxMessage("reply:bl3"))
         assertEquals(before, sent().size)
@@ -571,11 +573,81 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         assertEquals("SENT", db.dao().outboxMessage("reply:bl2")?.state)
         assertEquals(before + 1, sent().size)
         assertTrue(sent().last(), sent().last().contains("Você já tem 2 horários"))
+        assertTrue(sent().last(), sent().last().contains("2️⃣ *Consultar ou alterar agendamento*"))
+        assertTrue(sent().last(), sent().last().contains("3️⃣ *Falar com atendente*"))
+        assertTrue(sent().last(), sent().last().contains("0️⃣ Menu principal"))
         assertFalse(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
 
-        clientSays("bl4", "oi", 2)
+        clientSays("bl4", "2", 2)
+        assertEquals("APPOINTMENTS", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ Corte com João"))
+
+        clientSays("bl5", "0", 3)
         assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
         assertTrue(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
+
+        clientSays("bl6", "1", 4)
+        assertTrue(sent().last(), sent().last().contains("Você já tem 2 horários"))
+        clientSays("bl7", "menu", 5)
+        assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
+
+        clientSays("bl8", "1", 6)
+        assertTrue(sent().last(), sent().last().contains("Você já tem 2 horários"))
+        clientSays("bl9", "3", 7)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+    }
+
+    @Test fun `burst 2 or 3 after booking-limit refusal is ignored until refusal reaches client`() = runBlocking {
+        db.dao().saveClient(ClientEntity("client", "João Silva", "", source = "whatsapp", nameConfirmed = true))
+        val start1 = clock + 60 * 60_000L
+        val start2 = clock + 120 * 60_000L
+        db.dao().insertAppointment(AppointmentEntity("lim-b1", "client", "barber", "cut", start1, start1 + 30 * 60_000L, "CONFIRMED"))
+        db.dao().insertAppointment(AppointmentEntity("lim-b2", "client", "barber", "cut", start2, start2 + 30 * 60_000L, "CONFIRMED"))
+
+        clientSays("blb1", "oi", 0)
+        val before = sent().size
+        var snapshotValid = true
+        t = clock + 60_000L
+        val evOne = event("blb2", "1", t)
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(evOne)),
+        )
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertEquals("reply:blb2", MenuSnapshot.read(db.menus().get(chat))?.rebuiltOutboxId)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:blb2")?.state)
+
+        // Com reply:blb2 ainda PENDING, rajada "2" e "3" não abrem agendamentos nem chamam atendente.
+        val evTwo = event("blb3", "2", t + 300L)
+        val evThree = event("blb4", "3", t + 600L)
+        snapshotValid = true
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(evOne, evTwo, evThree)),
+        )
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:blb2")?.state)
+        assertNull(db.dao().outboxMessage("reply:blb3"))
+        assertNull(db.dao().outboxMessage("reply:blb4"))
+        assertEquals(before, sent().size)
+
+        assertEquals(SendResult.Sent, proc().process(batch(evOne, evTwo, evThree)))
+        assertEquals("SENT", db.dao().outboxMessage("reply:blb2")?.state)
+        assertEquals(before + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("Você já tem 2 horários"))
+        assertFalse(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
+
+        // Depois que o menu reconstruído chegou ao cliente, "2" funciona direto.
+        clientSays("blb5", "2", 2)
+        assertEquals("APPOINTMENTS", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ Corte com João"))
     }
 
     @Test fun `burst 2 after correct never picks from the reopened time list`() = runBlocking {

@@ -7,6 +7,7 @@ package com.barberflow.app.conversation
  */
 object MenuCopy {
     const val MAIN_LINES = "1️⃣ *Agendar horário*\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*"
+    const val BOOKING_LIMIT_OPTIONS = "2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*"
     const val MAIN_FOOTER = "Responda com o *número* da opção."
     const val MAX_TIME_OPTIONS = 10
     const val FIRST_PAGE_TIME_SLOTS = 9

@@ -21,6 +21,11 @@ class AutoNameAndBookingLimitTest {
     private lateinit var db: AppDatabase
     private val now = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
     private var seq = 0
+    private val limitRefusalReply =
+        "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.\n\n" +
+            "2️⃣ *Consultar ou alterar agendamento*\n" +
+            "3️⃣ *Falar com atendente*\n" +
+            "0️⃣ Menu principal"
     private suspend fun send(chat: String, clientId: String, text: String, at: Long = now) =
         PersistentConversationCoordinator(db).process("auto-${seq++}", chat, clientId, text, at)
 
@@ -97,13 +102,11 @@ class AutoNameAndBookingLimitTest {
         // 3º horário futuro é recusado logo ao escolher agendar no menu.
         send("wa-chat", "wa-client", "menu")
         val third = send("wa-chat", "wa-client", "1")
-        assertEquals(Step.START, third.session.step)
-        assertNull(db.menus().get("wa-chat"))
-        assertEquals(
-            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.",
-            third.reply,
-        )
+        assertEquals(Step.SERVICE, third.session.step)
+        assertEquals("MAIN", db.menus().get("wa-chat")?.kind)
+        assertEquals(limitRefusalReply, third.reply)
         assertFalse(third.reply!!.contains("Corte"))
+        assertFalse(third.reply!!.contains("1️⃣ *Agendar horário*"))
         assertEquals(2, db.dao().upcoming("wa-client", now).size)
 
         // Remarcar um dos 2 horários continua permitido.
@@ -159,25 +162,21 @@ class AutoNameAndBookingLimitTest {
         assertTrue(menu.reply!!.contains("1️⃣ *Agendar horário*"))
 
         val refused = send("wa-chat", "wa-client", "1")
-        assertEquals(Step.START, refused.session.step)
-        assertNull(db.menus().get("wa-chat"))
-        assertEquals(
-            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.",
-            refused.reply,
-        )
+        assertEquals(Step.SERVICE, refused.session.step)
+        assertEquals("MAIN", db.menus().get("wa-chat")?.kind)
+        assertEquals(limitRefusalReply, refused.reply)
         assertFalse(refused.reply!!.contains("Corte"))
+        assertFalse(refused.reply!!.contains("1️⃣ *Agendar horário*"))
         assertFalse(refused.reply.contains("Qual serviço"))
         assertEquals(2, db.dao().upcoming("wa-client", now).size)
 
         send("wa-chat", "wa-client", "menu")
         val refusedByWord = send("wa-chat", "wa-client", "agendar")
-        assertEquals(Step.START, refusedByWord.session.step)
-        assertNull(db.menus().get("wa-chat"))
-        assertEquals(
-            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.",
-            refusedByWord.reply,
-        )
+        assertEquals(Step.SERVICE, refusedByWord.session.step)
+        assertEquals("MAIN", db.menus().get("wa-chat")?.kind)
+        assertEquals(limitRefusalReply, refusedByWord.reply)
         assertFalse(refusedByWord.reply!!.contains("Corte"))
+        assertFalse(refusedByWord.reply!!.contains("1️⃣ *Agendar horário*"))
         assertEquals(2, db.dao().upcoming("wa-client", now).size)
     }
 
@@ -189,11 +188,11 @@ class AutoNameAndBookingLimitTest {
 
         send("wa-chat", "wa-client", "oi")
         val refused = send("wa-chat", "wa-client", "1")
-        assertEquals(Step.START, refused.session.step)
-        assertNull(db.menus().get("wa-chat"))
+        assertEquals(Step.SERVICE, refused.session.step)
+        assertEquals("MAIN", db.menus().get("wa-chat")?.kind)
+        assertEquals(limitRefusalReply, refused.reply)
 
-        // Abre o menu, vai em "2" (seus agendamentos) e cancela um horário.
-        send("wa-chat", "wa-client", "oi")
+        // Logo após a recusa, "2" abre os agendamentos direto (sem precisar mandar "oi" ou "menu").
         val bookings = send("wa-chat", "wa-client", "2")
         assertEquals("APPOINTMENTS", db.menus().get("wa-chat")?.kind)
         assertTrue(bookings.reply!!.contains("1️⃣ Corte com João"))
@@ -254,13 +253,83 @@ class AutoNameAndBookingLimitTest {
 
         assertTrue(BookingStore(db).reserve(AppointmentEntity("race-2", "wa-race", "barber", "cut", now + 180 * minute, now + 210 * minute, "CONFIRMED")))
         val blockedAtConfirm = send("wa-race-chat", "wa-race", "1")
-        assertEquals(Step.START, blockedAtConfirm.session.step)
-        assertNull(db.menus().get("wa-race-chat"))
-        assertEquals(
-            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.",
-            blockedAtConfirm.reply,
-        )
+        assertEquals(Step.SERVICE, blockedAtConfirm.session.step)
+        val raceMenu = MenuSnapshot.read(db.menus().get("wa-race-chat"))
+        assertEquals("MAIN", raceMenu?.kind)
+        assertEquals(blockedAtConfirm.outboxId, raceMenu?.rebuiltOutboxId)
+        assertEquals(limitRefusalReply, blockedAtConfirm.reply)
+        assertFalse(blockedAtConfirm.reply!!.contains("1️⃣ *Agendar horário*"))
         assertEquals(2, db.dao().upcoming("wa-race", now).size)
+    }
+
+    @Test fun `after booking limit refusal options 2 3 1 menu and 0 work immediately from both entry points`() = runBlocking {
+        val minute = 60_000L
+        db.dao().saveClient(ClientEntity("wa-menu", "Marcos", "", source = "whatsapp", nameConfirmed = true))
+        assertTrue(BookingStore(db).reserve(AppointmentEntity("m-1", "wa-menu", "barber", "cut", now + 60 * minute, now + 90 * minute, "CONFIRMED")))
+        assertTrue(BookingStore(db).reserve(AppointmentEntity("m-2", "wa-menu", "barber", "cut", now + 120 * minute, now + 150 * minute, "CONFIRMED")))
+
+        // Caminho do menu principal ("1"): recusa mantém MAIN com rebuiltOutboxId preenchido.
+        send("wa-menu-chat", "wa-menu", "oi")
+        val refused = send("wa-menu-chat", "wa-menu", "1")
+        assertEquals(Step.SERVICE, refused.session.step)
+        assertEquals("MAIN", MenuSnapshot.read(db.menus().get("wa-menu-chat"))?.kind)
+        assertEquals(refused.outboxId, MenuSnapshot.read(db.menus().get("wa-menu-chat"))?.rebuiltOutboxId)
+        assertEquals(limitRefusalReply, refused.reply)
+
+        // "1" logo após a recusa recusa de novo sem abrir serviços nem criar 3º agendamento.
+        val refusedAgain = send("wa-menu-chat", "wa-menu", "1")
+        assertEquals(Step.SERVICE, refusedAgain.session.step)
+        assertEquals("MAIN", MenuSnapshot.read(db.menus().get("wa-menu-chat"))?.kind)
+        assertEquals(limitRefusalReply, refusedAgain.reply)
+        assertFalse(refusedAgain.reply!!.contains("Corte"))
+        assertEquals(2, db.dao().upcoming("wa-menu", now).size)
+
+        // "2" abre diretamente a lista com os 2 agendamentos.
+        val appts = send("wa-menu-chat", "wa-menu", "2")
+        assertEquals("APPOINTMENTS", db.menus().get("wa-menu-chat")?.kind)
+        assertTrue(appts.reply!!.contains("1️⃣ Corte com João"))
+        assertTrue(appts.reply!!.contains("2️⃣ Corte com João"))
+
+        // "menu" e "0" reabrem o menu principal completo (1, 2 e 3).
+        send("wa-menu-chat", "wa-menu", "0")
+        send("wa-menu-chat", "wa-menu", "1")
+        val mainByWord = send("wa-menu-chat", "wa-menu", "menu")
+        assertEquals(Step.SERVICE, mainByWord.session.step)
+        assertTrue(mainByWord.reply!!.contains("1️⃣ *Agendar horário*"))
+        assertTrue(mainByWord.reply!!.contains("2️⃣ *Consultar ou alterar agendamento*"))
+        assertTrue(mainByWord.reply!!.contains("3️⃣ *Falar com atendente*"))
+
+        send("wa-menu-chat", "wa-menu", "1")
+        val mainByZero = send("wa-menu-chat", "wa-menu", "0")
+        assertEquals(Step.SERVICE, mainByZero.session.step)
+        assertTrue(mainByZero.reply!!.contains("1️⃣ *Agendar horário*"))
+        assertTrue(mainByZero.reply!!.contains("2️⃣ *Consultar ou alterar agendamento*"))
+        assertTrue(mainByZero.reply!!.contains("3️⃣ *Falar com atendente*"))
+
+        // "3" transfere diretamente para atendimento humano.
+        send("wa-menu-chat", "wa-menu", "1")
+        val human = send("wa-menu-chat", "wa-menu", "3")
+        assertEquals(Step.HUMAN, human.session.step)
+
+        // Caminho de confirm() com corrida: opções 2 e 3 funcionam direto após a recusa.
+        db.dao().saveClient(ClientEntity("wa-race-2", "Lucas", "", source = "whatsapp", nameConfirmed = true))
+        assertTrue(BookingStore(db).reserve(AppointmentEntity("r2-1", "wa-race-2", "barber", "cut", now + 120 * minute, now + 150 * minute, "CONFIRMED")))
+        listOf("oi", "1", "1", "1", "1", "1").forEach { send("wa-race-chat-2", "wa-race-2", it) }
+        assertTrue(BookingStore(db).reserve(AppointmentEntity("r2-2", "wa-race-2", "barber", "cut", now + 180 * minute, now + 210 * minute, "CONFIRMED")))
+        val blocked = send("wa-race-chat-2", "wa-race-2", "1")
+        assertEquals(Step.SERVICE, blocked.session.step)
+        assertEquals(limitRefusalReply, blocked.reply)
+        val raceAppts = send("wa-race-chat-2", "wa-race-2", "2")
+        assertEquals("APPOINTMENTS", db.menus().get("wa-race-chat-2")?.kind)
+        assertTrue(raceAppts.reply!!.contains("1️⃣ Corte com João"))
+        assertTrue(raceAppts.reply!!.contains("2️⃣ Corte com João"))
+
+        db.dao().saveClient(ClientEntity("wa-race-3", "Paula", "", source = "whatsapp", nameConfirmed = true))
+        assertTrue(BookingStore(db).reserve(AppointmentEntity("r3-1", "wa-race-3", "barber", "cut", now + 240 * minute, now + 270 * minute, "CONFIRMED")))
+        listOf("oi", "1", "1", "1", "1", "1").forEach { send("wa-race-chat-3", "wa-race-3", it) }
+        assertTrue(BookingStore(db).reserve(AppointmentEntity("r3-2", "wa-race-3", "barber", "cut", now + 300 * minute, now + 330 * minute, "CONFIRMED")))
+        assertEquals(Step.SERVICE, send("wa-race-chat-3", "wa-race-3", "1").session.step)
+        assertEquals(Step.HUMAN, send("wa-race-chat-3", "wa-race-3", "3").session.step)
     }
 
     @Test fun `saved greeting edit is ignored and never leaks provisional alias`() = runBlocking {

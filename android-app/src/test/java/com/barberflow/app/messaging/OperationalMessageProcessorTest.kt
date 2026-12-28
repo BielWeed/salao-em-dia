@@ -433,10 +433,15 @@ class OperationalMessageProcessorTest {
         val waClientId = requireNotNull(bindings.get(waChat)!!.clientId)
         assertEquals(2, db.dao().upcoming(waClientId, t).size)
 
-        // 3º horário futuro do cliente WhatsApp é recusado com a frase exata, já no "1" (Agendar).
+        // 3º horário futuro do cliente WhatsApp é recusado com o menu de opções, já no "1" (Agendar).
         listOf("menu", "1").forEach { sendTo(waChat, "Bruno", it) }
+        assertEquals("SERVICE", db.dao().conversation(waChat)?.step)
+        assertEquals("MAIN", db.menus().get(waChat)?.kind)
         assertEquals(
-            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.",
+            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.\n\n" +
+                "2️⃣ *Consultar ou alterar agendamento*\n" +
+                "3️⃣ *Falar com atendente*\n" +
+                "0️⃣ Menu principal",
             fake.sent.last().second,
         )
         assertEquals(2, db.dao().upcoming(waClientId, t).size)

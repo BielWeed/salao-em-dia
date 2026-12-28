@@ -122,9 +122,13 @@ class ConversationBugFixesTest {
         val third = listOf("0", "1")
             .map { send(it, chat = "wa-chat", clientId = "wa-client") }
             .last()
-        assertEquals(Step.START, third.session.step)
+        assertEquals(Step.SERVICE, third.session.step)
+        assertEquals("MAIN", db.menus().get("wa-chat")?.kind)
         assertEquals(
-            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.",
+            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.\n\n" +
+                "2️⃣ *Consultar ou alterar agendamento*\n" +
+                "3️⃣ *Falar com atendente*\n" +
+                "0️⃣ Menu principal",
             third.reply,
         )
         assertEquals(2, db.dao().upcoming("wa-client", now).size)
@@ -412,19 +416,43 @@ class ConversationBugFixesTest {
         val limited = listOf("menu", "1")
             .map { send(it, chat = "limit-chat", clientId = "wa-client") }
             .last()
-        assertEquals(Step.START, limited.session.step)
-        assertNull(db.menus().get("limit-chat"))
+        assertEquals(Step.SERVICE, limited.session.step)
+        assertEquals("MAIN", db.menus().get("limit-chat")?.kind)
         assertEquals(
-            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.",
+            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.\n\n" +
+                "2️⃣ *Consultar ou alterar agendamento*\n" +
+                "3️⃣ *Falar com atendente*\n" +
+                "0️⃣ Menu principal",
             limited.reply,
         )
 
+        // Com o menu MAIN mantido ativo após a recusa, texto inválido ("ok") reexibe MAIN sem perder o estado.
         val nextAfterLimit = send("ok", chat = "limit-chat", clientId = "wa-client")
         assertEquals(Step.SERVICE, nextAfterLimit.session.step)
-        assertFalse(nextAfterLimit.unrecognizedInput)
+        assertTrue(nextAfterLimit.unrecognizedInput)
         assertEquals("MAIN", db.menus().get("limit-chat")?.kind)
         assertTrue(nextAfterLimit.reply!!.contains("1️⃣ *Agendar horário*"))
         assertFalse(nextAfterLimit.reply!!.contains("Escolha um serviço"))
+
+        // Logo após a recusa, "2", "menu", "0" e "3" funcionam diretamente.
+        assertEquals(Step.SERVICE, send("1", chat = "limit-chat", clientId = "wa-client").session.step)
+        val appts = send("2", chat = "limit-chat", clientId = "wa-client")
+        assertEquals("APPOINTMENTS", db.menus().get("limit-chat")?.kind)
+        assertTrue(appts.reply!!.contains("1️⃣ Corte com João"))
+
+        send("0", chat = "limit-chat", clientId = "wa-client")
+        assertEquals(Step.SERVICE, send("1", chat = "limit-chat", clientId = "wa-client").session.step)
+        val mainByWord = send("menu", chat = "limit-chat", clientId = "wa-client")
+        assertEquals(Step.SERVICE, mainByWord.session.step)
+        assertTrue(mainByWord.reply!!.contains("1️⃣ *Agendar horário*"))
+
+        assertEquals(Step.SERVICE, send("1", chat = "limit-chat", clientId = "wa-client").session.step)
+        val mainByZero = send("0", chat = "limit-chat", clientId = "wa-client")
+        assertEquals(Step.SERVICE, mainByZero.session.step)
+        assertTrue(mainByZero.reply!!.contains("1️⃣ *Agendar horário*"))
+
+        assertEquals(Step.SERVICE, send("1", chat = "limit-chat", clientId = "wa-client").session.step)
+        assertEquals(Step.HUMAN, send("3", chat = "limit-chat", clientId = "wa-client").session.step)
 
     }
 
