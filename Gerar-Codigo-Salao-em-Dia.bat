@@ -62,7 +62,7 @@ set "SED_ROOT=%ROOT%"
 set "SED_REPO_JAR=%REPO_TOOL%\lib\license-tool.jar"
 set "PS_EXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 if not exist "%PS_EXE%" set "PS_EXE=powershell"
-"%PS_EXE%" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $jar = (Get-Item -LiteralPath $env:SED_REPO_JAR).LastWriteTimeUtc; $targets = @('license-tool\src','license-tool\build.gradle.kts','licensing-core\src','licensing-core\build.gradle.kts'); foreach ($rel in $targets) { $p = Join-Path $env:SED_ROOT $rel; if (Test-Path -LiteralPath $p) { $it = Get-Item -LiteralPath $p; if ($it.PSIsContainer) { $newer = Get-ChildItem -LiteralPath $p -Recurse -File | Where-Object { $_.LastWriteTimeUtc -gt $jar } | Select-Object -First 1; if ($newer) { exit 10 } } elseif ($it.LastWriteTimeUtc -gt $jar) { exit 10 } } }; exit 0" >nul 2>&1
+"%PS_EXE%" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $jar = (Get-Item -LiteralPath $env:SED_REPO_JAR).LastWriteTimeUtc; $targets = @('license-tool\src\main','license-tool\build.gradle.kts','licensing-core\src\main','licensing-core\build.gradle.kts'); foreach ($rel in $targets) { $p = Join-Path $env:SED_ROOT $rel; if (Test-Path -LiteralPath $p) { $it = Get-Item -LiteralPath $p; if ($it.PSIsContainer) { $newer = Get-ChildItem -LiteralPath $p -Recurse -File | Where-Object { $_.LastWriteTimeUtc -gt $jar } | Select-Object -First 1; if ($newer) { exit 10 } } elseif ($it.LastWriteTimeUtc -gt $jar) { exit 10 } } }; exit 0" >nul 2>&1
 if errorlevel 1 goto :tool_rebuild
 
 :tool_check_dist
