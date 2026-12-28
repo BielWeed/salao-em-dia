@@ -496,8 +496,8 @@ class MainActivityDeepLinkAndHost05101Test {
 
     @Test(timeout = 30_000)
     fun `OperationalApp tolerates consecutive identical root flow emissions and reflects subsequent changes`() {
-        val servicesFlow = MutableSharedFlow<List<ServiceEntity>>(replay = 1)
-        val settingsFlow = MutableSharedFlow<BotSettingsEntity?>(replay = 1)
+        val servicesFlow = MutableSharedFlow<List<ServiceEntity>>(replay = 1, extraBufferCapacity = 4)
+        val settingsFlow = MutableSharedFlow<BotSettingsEntity?>(replay = 1, extraBufferCapacity = 4)
         val cut = ServiceEntity("s1", "Corte Clássico", 30, 3_500L, active = true)
         val beard = ServiceEntity("s2", "Barba Navalhada", 20, 2_500L, active = true)
         assertTrue(servicesFlow.tryEmit(listOf(cut)))

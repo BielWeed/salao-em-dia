@@ -312,10 +312,15 @@ class IpcAndMutedAlertsGuard05101Test {
     }
 
     private fun setBarberChannelImportance(importance: Int) {
-        manager.deleteNotificationChannel(BarberRequestAlerts.CHANNEL_ID)
-        manager.createNotificationChannel(
-            NotificationChannel(BarberRequestAlerts.CHANNEL_ID, BarberRequestAlerts.CHANNEL_NAME, importance),
-        )
+        val existing = manager.getNotificationChannel(BarberRequestAlerts.CHANNEL_ID)
+        if (existing != null) {
+            existing.importance = importance
+        } else {
+            manager.createNotificationChannel(
+                NotificationChannel(BarberRequestAlerts.CHANNEL_ID, BarberRequestAlerts.CHANNEL_NAME, importance),
+            )
+            manager.getNotificationChannel(BarberRequestAlerts.CHANNEL_ID)?.importance = importance
+        }
     }
 
     // ---------- 1) IPC em OperationalNotificationParser + OperationalAndroidAdapter ----------

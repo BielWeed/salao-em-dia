@@ -326,7 +326,7 @@ internal class ContatosPerfLock05101Test : ClientesHarness() {
         val outroComMesmoNumero = contato(9999L, "k-outro", "Outro Nome", num("(34) 99000-1111"))
         val comConflito = reconhecerContatos(
             contatos = grupo + outroComMesmoNumero,
-            clientes = listOf(provisorio),
+            clientes = listOf(provisorio.copy(phone = "")),
             conversas = listOf(chatRotulo, marcadorUltimo),
             truncado = false,
         )
@@ -448,9 +448,22 @@ internal class ContatosPerfLock05101Test : ClientesHarness() {
         dispatcher.executarTudoForaDaMain()
         settle()
 
+        fun nomesVisiveisNaLista(): List<String> {
+            val lista = roots().first().walk().first {
+                it.config.contains(SemanticsActions.ScrollBy) &&
+                    it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
+            }
+            val listaBounds = lista.boundsInRoot
+            return lista.walk()
+                .filter { it.layoutInfo.isPlaced && !it.boundsInRoot.isEmpty && it.boundsInRoot.overlaps(listaBounds) }
+                .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().asSequence().map { text -> text.text } }
+                .filter { it in nomesDeContato }
+                .toList()
+        }
+
         // Rola a lista e abre QualNumeroSheet em um contato atualmente visível.
         rolarLista(400f * density)
-        val visiveisAntes = texts().filter { it in nomesDeContato }
+        val visiveisAntes = nomesVisiveisNaLista()
         assertTrue("a lista rolou para além do primeiro item: $visiveisAntes", visiveisAntes.isNotEmpty() && "Contato 01" !in visiveisAntes)
         assertTrue("Contato 80 está abaixo da área visível: $visiveisAntes", "Contato 80" !in visiveisAntes)
         val alvo = visiveisAntes.first()
@@ -468,21 +481,21 @@ internal class ContatosPerfLock05101Test : ClientesHarness() {
             descriptions().none { it.contains(LISTA_CONFERINDO) },
         )
         mostra(ContatosTextos.QUAL_NUMERO_TITULO, ContatosTextos.qualNumeroTexto(alvo, 2))
-        assertEquals(visiveisAntes, texts().filter { it in nomesDeContato })
+        assertEquals(visiveisAntes, nomesVisiveisNaLista())
 
         // Quando o recálculo em segundo plano conclui, as contagens atualizam preservando rolagem e diálogo aberto.
         dispatcher.executarTudoForaDaMain()
         settle()
         naoMostra(LISTA_CONFERINDO)
         mostra(ContatosTextos.QUAL_NUMERO_TITULO, ContatosTextos.qualNumeroTexto(alvo, 2))
-        assertEquals(visiveisAntes, texts().filter { it in nomesDeContato })
+        assertEquals(visiveisAntes, nomesVisiveisNaLista())
         assertTrue("Já conversaram, 1" in descriptions())
 
         // O diálogo que sobreviveu à atualização continua funcional para concluir a escolha.
         clicar(ContatosTextos.USAR_ESTE_NUMERO)
         naoMostra(ContatosTextos.QUAL_NUMERO_TITULO)
         mostra("1 cliente")
-        assertEquals(visiveisAntes, texts().filter { it in nomesDeContato })
+        assertEquals(visiveisAntes, nomesVisiveisNaLista())
 
         // Quando chega uma NOVA leitura (lidos distinto), volta ao esqueleto + LISTA_CONFERINDO até o recálculo concluir.
         val loteNovo = (1..70).map { i ->

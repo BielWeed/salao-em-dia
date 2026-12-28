@@ -15,6 +15,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -138,8 +139,9 @@ class Ui2x320dp05101Test : ClientesHarness() {
         var lateralTopComRecuo = -1f
 
         mostrar {
-            val larguraPx = (100f * density).roundToInt()
-            val minPx = (64f * density).roundToInt()
+            val localDensity = LocalDensity.current.density
+            val larguraPx = (100f * localDensity).roundToInt()
+            val minPx = (64f * localDensity).roundToInt()
 
             Layout(
                 content = {
@@ -209,9 +211,10 @@ class Ui2x320dp05101Test : ClientesHarness() {
         var lateralTopComRecuo = -1f
 
         mostrar {
-            val larguraPx = (100f * density).roundToInt()
-            val minPx = (20f * density).roundToInt()
-            val maxPx = (48f * density).roundToInt()
+            val localDensity = LocalDensity.current.density
+            val larguraPx = (100f * localDensity).roundToInt()
+            val minPx = (20f * localDensity).roundToInt()
+            val maxPx = (48f * localDensity).roundToInt()
 
             Layout(
                 content = {

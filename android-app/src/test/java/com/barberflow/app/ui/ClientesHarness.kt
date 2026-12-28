@@ -140,9 +140,10 @@ abstract class ClientesHarness {
     protected fun mostrar(fontScale: Float? = null, content: @Composable () -> Unit): ClientesHarnessActivity {
         ClientesHarnessActivity.fontScale = fontScale
         ClientesHarnessActivity.contentProvider = content
-        val started = Robolectric.buildActivity(ClientesHarnessActivity::class.java).setup()
+        val started = Robolectric.buildActivity(ClientesHarnessActivity::class.java)
         controller = started
         activity = started.get()
+        started.setup()
         settle()
         return activity
     }
