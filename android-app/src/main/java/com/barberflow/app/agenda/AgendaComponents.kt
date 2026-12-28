@@ -52,6 +52,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
@@ -89,14 +90,18 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.theme.BarberColors
 import java.time.Instant
 import java.time.LocalDate
@@ -645,13 +650,13 @@ internal fun AgendaDatePickerDialog(
                         enabled = canConfirm,
                         onClick = onConfirm,
                         modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("Selecionar") }
+                    ) { AgendaDialogButtonText("Selecionar") }
                 },
                 dismissButton = {
                     TextButton(
                         onClick = onDismiss,
                         modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("Cancelar") }
+                    ) { AgendaDialogButtonText("Cancelar") }
                 },
             ) {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
@@ -749,14 +754,13 @@ private fun CompactDatePickerDialog(
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState()),
                 ) {
-                    Text(
+                    AgendaDialogTitleText(
                         text = "Selecione a data",
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 4.dp),
                         style = baseTypography.labelLarge,
                         color = pickerColors.titleContentColor,
-                        maxLines = 2,
-                        modifier = Modifier
-                            .padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 4.dp)
-                            .semantics { heading() },
+                        maxLines = if (safeScale > 1f) Int.MAX_VALUE else 2,
+                        textModifier = Modifier.semantics { heading() },
                     )
                     Text(
                         text = selectedDate?.format(DATE_BR_FORMATTER) ?: "Escolha uma data",
@@ -948,24 +952,34 @@ private fun CompactDatePickerDialog(
                         }
                     }
                 }
-                FlowRow(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
-                    ) { Text("Cancelar") }
-                    TextButton(
-                        enabled = canConfirm,
-                        onClick = onConfirm,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
-                    ) { Text("Selecionar") }
+                    val density = LocalDensity.current
+                    val buttonMaxTextPx = if (constraints.hasBoundedWidth) {
+                        (constraints.maxWidth - with(density) { 24.dp.roundToPx() }).coerceAtLeast(1)
+                    } else {
+                        null
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+                        ) { AgendaDialogButtonText("Cancelar", maxWidthPx = buttonMaxTextPx) }
+                        TextButton(
+                            enabled = canConfirm,
+                            onClick = onConfirm,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+                        ) { AgendaDialogButtonText("Selecionar", maxWidthPx = buttonMaxTextPx) }
+                    }
                 }
             }
         }
@@ -1137,11 +1151,11 @@ internal fun AgendaTimePickerDialog(
             }
         }
         val tituloDaHora: @Composable () -> Unit = {
-            Text(
+            AgendaDialogTitleText(
                 text = title,
                 style = if (ladoALado) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.semantics { heading() },
+                textModifier = Modifier.semantics { heading() },
             )
         }
         val resultadoEBotoes: @Composable () -> Unit = {
@@ -1154,19 +1168,27 @@ internal fun AgendaTimePickerDialog(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Cancelar") }
-                TextButton(
-                    onClick = { onSelect(typed) },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Selecionar") }
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val density = LocalDensity.current
+                val buttonMaxTextPx = if (constraints.hasBoundedWidth) {
+                    (constraints.maxWidth - with(density) { 24.dp.roundToPx() }).coerceAtLeast(1)
+                } else {
+                    null
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { AgendaDialogButtonText("Cancelar", maxWidthPx = buttonMaxTextPx) }
+                    TextButton(
+                        onClick = { onSelect(typed) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { AgendaDialogButtonText("Selecionar", maxWidthPx = buttonMaxTextPx) }
+                }
             }
         }
         BasicAlertDialog(
@@ -1229,7 +1251,7 @@ internal fun AgendaTimePickerDialog(
     } else {
         AlertDialog(
             onDismissRequest = onDismiss,
-            title = { Text(title, modifier = Modifier.semantics { heading() }) },
+            title = { AgendaDialogTitleText(title, textModifier = Modifier.semantics { heading() }) },
             text = {
                 Column(
                     modifier = Modifier
@@ -1252,12 +1274,61 @@ internal fun AgendaTimePickerDialog(
             },
             confirmButton = {
                 TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp),
                     onClick = { onSelect(LocalTime.of(state.hour.coerceIn(0, 23), state.minute.coerceIn(0, 59))) },
-                ) { Text("Selecionar") }
+                ) { AgendaDialogButtonText("Selecionar") }
             },
             dismissButton = {
-                TextButton(onClick = onDismiss) { Text("Cancelar") }
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = onDismiss,
+                ) { AgendaDialogButtonText("Cancelar") }
             },
         )
     }
+}
+
+@Composable
+internal fun AgendaDialogTitleText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    color: Color = Color.Unspecified,
+    maxLines: Int = Int.MAX_VALUE,
+    textModifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier = modifier) {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val availablePx = if (constraints.hasBoundedWidth) constraints.maxWidth else Constraints.Infinity
+        val fittedStyle = remember(text, style, availablePx, density, measurer) {
+            estiloSemPartirPalavra(text, style, availablePx, measurer)
+        }
+        Text(
+            text = text,
+            style = fittedStyle,
+            color = color,
+            maxLines = maxLines,
+            modifier = textModifier,
+        )
+    }
+}
+
+@Composable
+internal fun AgendaDialogButtonText(
+    text: String,
+    maxWidthPx: Int? = null,
+) {
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val baseStyle = LocalTextStyle.current
+    val fallbackMaxWidthDp = (LocalConfiguration.current.screenWidthDp.dp - 112.dp).coerceIn(160.dp, 488.dp)
+    val availablePx = maxWidthPx ?: with(density) { fallbackMaxWidthDp.roundToPx() }
+    val fittedStyle = remember(text, baseStyle, availablePx, density, measurer) {
+        estiloSemPartirPalavra(text, baseStyle, availablePx, measurer)
+    }
+    Text(
+        text = text,
+        style = fittedStyle,
+    )
 }

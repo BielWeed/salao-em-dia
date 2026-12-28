@@ -1113,7 +1113,7 @@ internal fun RemarcarSheet(
     if (confirmCancel && isConfirmed) {
         AlertDialog(
             onDismissRequest = { if (!host.busy) confirmCancel = false },
-            title = { Text("Cancelar este agendamento?") },
+            title = { AgendaDialogTitleText("Cancelar este agendamento?") },
             text = {
                 Text(
                     text = "O horário será liberado na agenda.",
@@ -1123,6 +1123,7 @@ internal fun RemarcarSheet(
             confirmButton = {
                 TextButton(
                     enabled = !host.busy,
+                    modifier = Modifier.heightIn(min = 48.dp),
                     onClick = confirmCancelClick@{
                         if (host.busy) return@confirmCancelClick
                         val apptId = appointment.id
@@ -1218,17 +1219,18 @@ internal fun RemarcarSheet(
                         }
                     },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                ) { Text("Confirmar cancelamento") }
+                ) { AgendaDialogButtonText("Confirmar cancelamento") }
             },
             dismissButton = {
                 TextButton(
                     enabled = !host.busy,
+                    modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
                         if (host.busy) return@TextButton
                         confirmCancel = false
                         savingCancel = false
                     },
-                ) { Text("Voltar") }
+                ) { AgendaDialogButtonText("Voltar") }
             },
         )
     }

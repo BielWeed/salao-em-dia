@@ -597,7 +597,7 @@ internal fun TrocarClienteConfirmDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Trocar cliente?") },
+        title = { AgendaDialogTitleText("Trocar cliente?") },
         text = {
             val confirmDescription = formatChangeClientConfirmDescription(
                 startsAtEpochMs = startsAtEpochMs,
@@ -622,17 +622,19 @@ internal fun TrocarClienteConfirmDialog(
         confirmButton = {
             TextButton(
                 enabled = enabled,
+                modifier = Modifier.heightIn(min = 48.dp),
                 onClick = onConfirm,
             ) {
-                Text("Passar horário")
+                AgendaDialogButtonText("Passar horário")
             }
         },
         dismissButton = {
             TextButton(
                 enabled = enabled,
+                modifier = Modifier.heightIn(min = 48.dp),
                 onClick = onDismiss,
             ) {
-                Text("Cancelar")
+                AgendaDialogButtonText("Cancelar")
             }
         },
     )

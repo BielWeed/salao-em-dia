@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -37,6 +38,7 @@ import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.*
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.askOnScreen
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.updateScreenAfterSave
 import kotlinx.coroutines.CancellationException
@@ -359,12 +361,15 @@ fun TeamSchedulePanel(
             }
         }
     }
+    val storeZoneLoaded = LocalStoreZoneLoaded.current
     val today = scheduleToday(zone, nowEpochMs)
     var dateValue by rememberSaveable { mutableStateOf(today.toString()) }
     // Enquanto o barbeiro não escolheu outra data, acompanha o "hoje" do fuso salvo
     // (inclusive na chegada do fuso do banco e na virada da meia-noite).
     var datePicked by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(zone, today) {
+    LaunchedEffect(zone, today, storeZoneLoaded) {
+        // Sem fuso salvo ainda, o fallback de São Paulo não pode apagar a data futura escolhida.
+        if (!storeZoneLoaded) return@LaunchedEffect
         // A data escolhida chegou ou já passou: volta a acompanhar hoje.
         if (!LocalDate.parse(dateValue).isAfter(today)) datePicked = false
         if (!datePicked) {
@@ -970,7 +975,9 @@ fun TeamSchedulePanel(
                         val from = Instant.ofEpochMilli(block.startsAtEpochMs).atZone(zone)
                         val to = Instant.ofEpochMilli(block.endsAtEpochMs).atZone(zone)
                         val blockDate = from.format(brazilDate)
-                        val blockRange = if (from.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalDate() == from.toLocalDate().plusDays(1)) "Dia inteiro" else "${from.format(brazilTime)} até ${to.format(brazilDateTime)}"
+                        val dayStart = from.toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
+                        val nextDayStart = from.toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                        val blockRange = if (block.startsAtEpochMs == dayStart && block.endsAtEpochMs == nextDayStart) "Dia inteiro" else "${from.format(brazilTime)} até ${to.format(brazilDateTime)}"
                         val descricao = "$blockDate, $blockRange"
                         Text(blockDate, style = MaterialTheme.typography.titleSmall)
                         Text(blockRange)
@@ -1003,7 +1010,7 @@ fun TeamSchedulePanel(
             is PendingScheduleAction.RemoveWorkingHours -> if (activePending.affectedCount <= 0) {
                 AlertDialog(
                     onDismissRequest = { pendingAction = PendingScheduleAction.None },
-                    title = { Text("Confirmar remoção") },
+                    title = { ScheduleDialogTitleText("Confirmar remoção") },
                     text = {
                         Text(
                             text = "Remover este horário? Os agendamentos existentes serão mantidos.",
@@ -1013,6 +1020,7 @@ fun TeamSchedulePanel(
                     confirmButton = {
                         TextButton(
                             enabled = !busy,
+                            modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
                                 pendingAction = PendingScheduleAction.None
                                 executeTracked {
@@ -1042,14 +1050,19 @@ fun TeamSchedulePanel(
                                     }
                                 }
                             },
-                        ) { Text("Remover") }
+                        ) { ScheduleDialogButtonText("Remover") }
                     },
-                    dismissButton = { TextButton(onClick = { pendingAction = PendingScheduleAction.None }) { Text("Cancelar") } },
+                    dismissButton = {
+                        TextButton(
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            onClick = { pendingAction = PendingScheduleAction.None },
+                        ) { ScheduleDialogButtonText("Cancelar") }
+                    },
                 )
             } else {
                 AlertDialog(
                     onDismissRequest = { pendingAction = PendingScheduleAction.None },
-                    title = { Text(scheduleConflictTitle(ScheduleConflictKind.REMOVE_HOURS)) },
+                    title = { ScheduleDialogTitleText(scheduleConflictTitle(ScheduleConflictKind.REMOVE_HOURS)) },
                     text = {
                         Text(
                             text = scheduleConflictMessage(ScheduleConflictKind.REMOVE_HOURS, activePending.affectedCount),
@@ -1059,6 +1072,7 @@ fun TeamSchedulePanel(
                     confirmButton = {
                         TextButton(
                             enabled = !busy,
+                            modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
                                 pendingAction = PendingScheduleAction.None
                                 executeTracked {
@@ -1078,15 +1092,20 @@ fun TeamSchedulePanel(
                                     savedOrWarn(WORKING_HOURS_REMOVED_MESSAGE, bookingGapWarning)
                                 }
                             },
-                        ) { Text("Confirmar") }
+                        ) { ScheduleDialogButtonText("Confirmar") }
                     },
-                    dismissButton = { TextButton(onClick = { pendingAction = PendingScheduleAction.None }) { Text("Voltar") } },
+                    dismissButton = {
+                        TextButton(
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            onClick = { pendingAction = PendingScheduleAction.None },
+                        ) { ScheduleDialogButtonText("Voltar") }
+                    },
                 )
             }
 
             is PendingScheduleAction.SaveDraft -> AlertDialog(
                 onDismissRequest = { pendingAction = PendingScheduleAction.None },
-                title = { Text(scheduleConflictTitle(ScheduleConflictKind.SHORTEN_OR_CHANGE_HOURS)) },
+                title = { ScheduleDialogTitleText(scheduleConflictTitle(ScheduleConflictKind.SHORTEN_OR_CHANGE_HOURS)) },
                 text = {
                     Text(
                         text = scheduleConflictMessage(ScheduleConflictKind.SHORTEN_OR_CHANGE_HOURS, activePending.affectedCount),
@@ -1096,6 +1115,7 @@ fun TeamSchedulePanel(
                 confirmButton = {
                     TextButton(
                         enabled = !busy,
+                        modifier = Modifier.heightIn(min = 48.dp),
                         onClick = {
                             pendingAction = PendingScheduleAction.None
                             val draft = ScheduleDraft(
@@ -1157,14 +1177,19 @@ fun TeamSchedulePanel(
                                 savedOrWarn(SCHEDULE_SAVED_MESSAGE, bookingGapWarning)
                             }
                         },
-                    ) { Text("Confirmar") }
+                    ) { ScheduleDialogButtonText("Confirmar") }
                 },
-                dismissButton = { TextButton(onClick = { pendingAction = PendingScheduleAction.None }) { Text("Voltar") } },
+                dismissButton = {
+                    TextButton(
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        onClick = { pendingAction = PendingScheduleAction.None },
+                    ) { ScheduleDialogButtonText("Voltar") }
+                },
             )
 
             is PendingScheduleAction.SaveBlock -> AlertDialog(
                 onDismissRequest = { pendingAction = PendingScheduleAction.None },
-                title = { Text(scheduleConflictTitle(ScheduleConflictKind.BLOCK)) },
+                title = { ScheduleDialogTitleText(scheduleConflictTitle(ScheduleConflictKind.BLOCK)) },
                 text = {
                     Text(
                         text = scheduleConflictMessage(ScheduleConflictKind.BLOCK, activePending.affectedCount),
@@ -1174,6 +1199,7 @@ fun TeamSchedulePanel(
                 confirmButton = {
                     TextButton(
                         enabled = !busy,
+                        modifier = Modifier.heightIn(min = 48.dp),
                         onClick = {
                             pendingAction = PendingScheduleAction.None
                             val expectedBlockSignature =
@@ -1212,9 +1238,14 @@ fun TeamSchedulePanel(
                                 throw FeedbackNotice(BLOCK_SAVED_NOTICE)
                             }
                         },
-                    ) { Text("Confirmar") }
+                    ) { ScheduleDialogButtonText("Confirmar") }
                 },
-                dismissButton = { TextButton(onClick = { pendingAction = PendingScheduleAction.None }) { Text("Voltar") } },
+                dismissButton = {
+                    TextButton(
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        onClick = { pendingAction = PendingScheduleAction.None },
+                    ) { ScheduleDialogButtonText("Voltar") }
+                },
             )
         }
     }
@@ -1344,10 +1375,58 @@ private fun ScheduleRemove(
     ) { Text(label) }
     if (ask) AlertDialog(
         onDismissRequest = { ask = false },
-        title = { Text("Confirmar remoção") },
+        title = { ScheduleDialogTitleText("Confirmar remoção") },
         text = { Text(detail, modifier = Modifier.verticalScroll(rememberScrollState())) },
-        confirmButton = { TextButton(enabled = enabled, onClick = { ask = false; remove() }) { Text("Remover") } },
-        dismissButton = { TextButton(onClick = { ask = false }) { Text("Cancelar") } },
+        confirmButton = {
+            TextButton(
+                enabled = enabled,
+                modifier = Modifier.heightIn(min = 48.dp),
+                onClick = { ask = false; remove() },
+            ) { ScheduleDialogButtonText("Remover") }
+        },
+        dismissButton = {
+            TextButton(
+                modifier = Modifier.heightIn(min = 48.dp),
+                onClick = { ask = false },
+            ) { ScheduleDialogButtonText("Cancelar") }
+        },
+    )
+}
+
+@Composable
+private fun ScheduleDialogTitleText(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val baseStyle = LocalTextStyle.current
+        val availablePx = if (constraints.hasBoundedWidth) constraints.maxWidth else Constraints.Infinity
+        val fittedStyle = remember(text, baseStyle, availablePx, density, measurer) {
+            estiloSemPartirPalavra(text, baseStyle, availablePx, measurer)
+        }
+        Text(
+            text = text,
+            style = fittedStyle,
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
+private fun ScheduleDialogButtonText(text: String) {
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val baseStyle = LocalTextStyle.current
+    val maxTextWidthDp = (LocalConfiguration.current.screenWidthDp.dp - 112.dp).coerceIn(160.dp, 488.dp)
+    val availablePx = with(density) { maxTextWidthDp.roundToPx() }
+    val fittedStyle = remember(text, baseStyle, availablePx, density, measurer) {
+        estiloSemPartirPalavra(text, baseStyle, availablePx, measurer)
+    }
+    Text(
+        text = text,
+        style = fittedStyle,
     )
 }
 

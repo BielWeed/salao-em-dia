@@ -45,6 +45,7 @@ import com.barberflow.app.agenda.AppointmentCard
 import com.barberflow.app.agenda.NovoAgendamentoScreen
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.barbearia.formatPhone
+import com.barberflow.app.barbearia.salonServiceSuggestions
 import com.barberflow.app.clientesconversas.ClientesTextos
 import com.barberflow.app.clientesconversas.ConfirmacaoPilula
 import com.barberflow.app.data.AppDatabase
@@ -875,6 +876,133 @@ class BotoesInteirosTest : ClientesHarness() {
         clicar(cliente)
         esperar("cliente escolhido") { texts().any { it == "Trocar" } }
         confereTextoNaTela(::janelaPrincipal, cliente, "$onde (escolhido)")
+    }
+
+    private fun rolavelHorizontal(raiz: SemanticsNode): SemanticsNode? =
+        raiz.walk().firstOrNull { no ->
+            no.config.contains(SemanticsActions.ScrollBy) &&
+                no.config.contains(SemanticsProperties.HorizontalScrollAxisRange)
+        }
+
+    private fun chipDaJanelaOuNulo(janela: JanelaMedida, rotulo: String): SemanticsNode? =
+        janela.root.walk().firstOrNull { no ->
+            no.config.contains(SemanticsActions.OnClick) &&
+                no.config.contains(SemanticsProperties.Selected) &&
+                no.walk().any { filho ->
+                    filho.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == rotulo }
+                }
+        }
+
+    private fun rolarHorizontalAteChipVisivel(
+        obterJanela: () -> JanelaMedida,
+        rotulo: String,
+    ): JanelaMedida {
+        for (passo in 0 until 20) {
+            val janela = obterJanela()
+            val chip = chipDaJanelaOuNulo(janela, rotulo) ?: break
+            val rolavel = rolavelHorizontal(janela.root)
+            val dentroDeRolavel = rolavel != null && descendenteOuProprio(rolavel, chip)
+            val visivelEsq = if (dentroDeRolavel) maxOf(0f, rolavel!!.positionInRoot.x) else 0f
+            val visivelDir = if (dentroDeRolavel) {
+                minOf(janela.larguraJanela, rolavel!!.positionInRoot.x + rolavel.size.width)
+            } else {
+                janela.larguraJanela
+            }
+            val esq = chip.positionInRoot.x
+            val dir = esq + chip.size.width
+            if (chip.size.width > 0 && esq >= visivelEsq - 1f && dir <= visivelDir + 1f) {
+                return janela
+            }
+            if (!dentroDeRolavel) break
+            val eixo = rolavel!!.config[SemanticsProperties.HorizontalScrollAxisRange]
+            val delta = if (esq < visivelEsq - 1f) {
+                if (eixo.value() <= 0.01f) break
+                -maxOf(64f * density, visivelEsq - esq + 16f * density)
+            } else {
+                if (eixo.maxValue() - eixo.value() <= 0.01f) break
+                maxOf(64f * density, dir - visivelDir + 16f * density)
+            }
+            val rolou = rolavel.config[SemanticsActions.ScrollBy].action?.invoke(delta, 0f) == true
+            if (!rolou) break
+            settle()
+        }
+        return obterJanela()
+    }
+
+    private fun confereChipSugestaoInteiro(nome: String, momento: String) {
+        val obterJanela = { janelaDoDialogo("Novo serviço") }
+        rolarAteNoVisivel(obterJanela) { chipDaJanelaOuNulo(it, nome) }
+        val janela = rolarHorizontalAteChipVisivel(obterJanela, nome)
+        val chip = chipDaJanelaOuNulo(janela, nome)
+            ?: error("nenhum chip '$nome' na folha Novo serviço ($momento); textos: ${texts()}")
+        confereDentroDaTela(janela, chip, "ServiceSuggestionsStrip $momento (chip '$nome')")
+        assertTrue(
+            "ServiceSuggestionsStrip $momento: chip '$nome' precisa ter altura >= 48dp (altura=${chip.size.height / density}dp)",
+            chip.size.height >= 47.5f * density,
+        )
+        val textoNo = textoDoBotao(janela, chip, nome)
+        confereTextoInteiro(textoNo, "ServiceSuggestionsStrip $momento ('$nome')")
+        confereDentroDoBotao(chip, textoNo, "ServiceSuggestionsStrip $momento ('$nome')")
+    }
+
+    @Test(timeout = 30_000)
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `sugestoes de servico em 320dp com letra 2_0x ficam inteiras antes e depois de selecionar`() {
+        val banco = abreBanco()
+        val alvos = setOf("Sobrancelha com henna", "Depilação perna inteira")
+        val jaCadastrados = salonServiceSuggestions()
+            .filter { it.name !in alvos }
+            .mapIndexed { idx, sug -> ServiceEntity("s-pre-$idx", sug.name, sug.durationMinutes, 5_000L, active = true) }
+        val dados = dadosProntos().copy(
+            services = jaCadastrados,
+            professionalServicesLoaded = true,
+        )
+        mostrar(fontScale = 2.0f) {
+            BarbeariaScreen(db = banco, data = dados, host = hostAgora(), section = BarbeariaSection.SERVICOS)
+        }
+        esperar("botão + Adicionar apareceu") { texts().any { it == "+ Adicionar" } }
+        clicar("+ Adicionar")
+        esperar("folha Novo serviço abriu") {
+            texts().any { it == "Novo serviço" } && texts().any { it == "Sobrancelha com henna" }
+        }
+
+        listOf("Sobrancelha com henna", "Depilação perna inteira").forEach { sugestao ->
+            confereChipSugestaoInteiro(sugestao, "antes de selecionar")
+            val janelaAntes = rolarHorizontalAteChipVisivel({ janelaDoDialogo("Novo serviço") }, sugestao)
+            val chipAntes = checkNotNull(chipDaJanelaOuNulo(janelaAntes, sugestao))
+            tocar(chipAntes, sugestao)
+            val janelaDepois = rolarHorizontalAteChipVisivel({ janelaDoDialogo("Novo serviço") }, sugestao)
+            val chipDepois = checkNotNull(chipDaJanelaOuNulo(janelaDepois, sugestao))
+            assertEquals(
+                "chip '$sugestao' precisa ficar selecionado após o toque",
+                true,
+                chipDepois.config.getOrNull(SemanticsProperties.Selected),
+            )
+            confereChipSugestaoInteiro(sugestao, "depois de selecionar")
+        }
+    }
+
+    @Test(timeout = 30_000)
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `novo agendamento horarios livres de profissional longa em 320dp com letra 2_0x aparece inteiro`() {
+        val banco = abreBanco()
+        val profissional = "Maria Clara de Oliveira Albuquerque"
+        val dados = dadosProntos().copy(
+            professionals = listOf(ProfessionalEntity("p1", profissional, active = true)),
+            professionalServicesLoaded = true,
+        )
+        mostrar(fontScale = 2.0f) {
+            NovoAgendamentoScreen(
+                db = banco,
+                data = dados,
+                host = hostAgora(),
+                args = Destination.NovoAgendamento(professionalId = "p1"),
+                onBack = {},
+            )
+        }
+        val esperado = "Horários livres de $profissional"
+        esperar("cabeçalho de horários livres apareceu") { texts().any { it == esperado } }
+        confereTextoNaTela(::janelaPrincipal, esperado, "NovoAgendamento horários livres 320dp 2,0x")
     }
 
     @Test

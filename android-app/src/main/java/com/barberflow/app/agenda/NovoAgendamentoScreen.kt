@@ -1088,12 +1088,13 @@ internal fun NovoAgendamentoScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (selectedProfessional != null && selectedService != null) {
+                        val allowFullProfessionalName = density.fontScale > 1f
                         Text(
                             text = "Horários livres de ${safeDisplayName(selectedProfessional.name, DEFAULT_PROFESSIONAL_NAME)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                            maxLines = if (allowFullProfessionalName) Int.MAX_VALUE else 2,
+                            overflow = if (allowFullProfessionalName) TextOverflow.Clip else TextOverflow.Ellipsis,
                         )
                         val slotsDataLoaded = data.workingHoursLoaded && data.timeBlocksLoaded && data.appointmentsLoaded
                         if (!slotsDataLoaded) {

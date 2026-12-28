@@ -11,6 +11,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.ERASE_COMPLETE_MESSAGE
+import com.barberflow.app.OperationalDataFlows
 import com.barberflow.app.activation.ActivationController
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.ActivationStore
@@ -35,7 +36,10 @@ import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.licensing.DeviceCode
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -964,6 +968,126 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             assertTrue(
                 "fim em 00:30 do dia seguinte não deve aparecer como 24:00; textos: ${afterMidnight.topWindowTexts()}",
                 afterMidnight.topWindowTexts().none { "24:00" in it },
+            )
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `TeamSchedulePanel preserves future block date across rotation when Rio Branco timezone loads after fallback`() {
+        // 2031-02-04T03:30:00Z = 03/02 22:30 em Rio Branco (UTC-5), mas já 04/02 00:30 no fallback São Paulo (UTC-3).
+        val fakeNow = Instant.parse("2031-02-04T03:30:00Z").toEpochMilli()
+        val releaseRotatedSettings = CompletableDeferred<Unit>()
+        var settingsCollectCount = 0
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveSettings(BotSettingsEntity(timezone = "America/Rio_Branco"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            }
+            val flows = OperationalDataFlows(
+                services = { db.dao().services() },
+                professionals = { db.dao().professionals() },
+                clients = { db.dao().clients() },
+                appointments = { db.dao().appointments() },
+                workingHours = { db.dao().workingHours() },
+                timeBlocks = { db.dao().timeBlocks() },
+                messagingBindings = { db.dao().messagingBindings() },
+                settings = {
+                    flow {
+                        if (++settingsCollectCount >= 2) releaseRotatedSettings.await()
+                        emitAll(db.dao().settings())
+                    }
+                },
+                professionalServices = { db.dao().professionalServices() },
+                conversations = { db.dao().humanConversationsFlow() },
+            )
+
+            val activity = launchWithFlows(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)), flows)
+            activity.shows("Rafael")
+            activity.click("Rafael")
+            activity.click("Folgas e bloqueios")
+            activity.shows("Data: 03/02/2031")
+
+            // Escolhe amanhã (04/02/2031) no fuso de Rio Branco.
+            activity.clickPrefix("Data: ")
+            activity.shows("Selecione a data", "Selecionar")
+            val day4 = activity.awaitDatePickerDay(4, 2031)
+            check(day4.config[SemanticsActions.OnClick].action!!.invoke()) { "dia 4 recusou o toque" }
+            settle()
+            activity.click("Selecionar")
+            activity.shows("Data: 04/02/2031")
+
+            // Gira o aparelho: no primeiro quadro o fuso ainda não chegou (LocalStoreZoneLoaded == false, fallback São Paulo).
+            val rotated = recreateActivity()
+            settle()
+
+            // Solta o fuso de Rio Branco após a rotação: a data futura 04/02/2031 não pode ser rebaixada para 03/02/2031.
+            releaseRotatedSettings.complete(Unit)
+            settle()
+            rotated.shows("Data: 04/02/2031")
+            rotated.doesNotShow("Data: 03/02/2031")
+        } finally {
+            releaseRotatedSettings.complete(Unit)
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `TeamSchedulePanel labels all-day block as Dia inteiro on midnight DST start in Asuncion and Havana`() {
+        val asuncion = ZoneId.of("America/Asuncion")
+        val asuncionDay = LocalDate.of(2026, 10, 4)
+        val asuncionStart = asuncionDay.atStartOfDay(asuncion).toInstant().toEpochMilli()
+        val asuncionEnd = asuncionDay.plusDays(1).atStartOfDay(asuncion).toInstant().toEpochMilli()
+        val partialStart = LocalDateTime.of(asuncionDay, LocalTime.of(9, 0)).atZone(asuncion).toInstant().toEpochMilli()
+        val partialEnd = LocalDateTime.of(asuncionDay, LocalTime.of(12, 0)).atZone(asuncion).toInstant().toEpochMilli()
+        val havana = ZoneId.of("America/Havana")
+        val havanaDay = LocalDate.of(2026, 3, 8)
+        val havanaStart = havanaDay.atStartOfDay(havana).toInstant().toEpochMilli()
+        val havanaEnd = havanaDay.plusDays(1).atStartOfDay(havana).toInstant().toEpochMilli()
+        var fakeNow = LocalDateTime.of(asuncionDay, LocalTime.of(10, 0)).atZone(asuncion).toInstant().toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveSettings(BotSettingsEntity(timezone = "America/Asuncion"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveTimeBlock(TimeBlockEntity("b-asuncion-full", "p1", asuncionStart, asuncionEnd, "Folga — dia inteiro"))
+                db.dao().saveTimeBlock(TimeBlockEntity("b-asuncion-part", "p1", partialStart, partialEnd, "Bloqueio manual"))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+            activity.shows("Rafael")
+            activity.click("Rafael")
+            activity.click("Folgas e bloqueios")
+            activity.shows("04/10/2026", "09:00 até 04/10/2026 12:00")
+            awaitCondition("esperava 'Dia inteiro' no checkbox e no cartão do bloqueio de 04/10/2026 em Asuncion") {
+                texts(activity).count { it == "Dia inteiro" } == 2
+            }
+            assertTrue(
+                "bloqueio de dia inteiro em Asuncion não deve aparecer como intervalo até 05/10/2026; textos: ${texts(activity)}",
+                texts(activity).none { "até 05/10/2026" in it },
+            )
+
+            // Também valida America/Havana em 08/03/2026 (spring-forward 00:00 -> 01:00 ativo em qualquer tzdata).
+            runBlocking {
+                db.dao().deleteTimeBlock("b-asuncion-full")
+                db.dao().deleteTimeBlock("b-asuncion-part")
+                db.dao().saveSettings(BotSettingsEntity(timezone = "America/Havana"))
+                db.dao().saveTimeBlock(TimeBlockEntity("b-havana-full", "p1", havanaStart, havanaEnd, "Folga — dia inteiro"))
+            }
+            fakeNow = LocalDateTime.of(havanaDay, LocalTime.of(10, 0)).atZone(havana).toInstant().toEpochMilli()
+            val havanaActivity = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+            havanaActivity.shows("Rafael")
+            havanaActivity.click("Rafael")
+            havanaActivity.click("Folgas e bloqueios")
+            havanaActivity.shows("08/03/2026")
+            awaitCondition("esperava 'Dia inteiro' no checkbox e no cartão do bloqueio DST de 08/03/2026 em Havana") {
+                texts(havanaActivity).count { it == "Dia inteiro" } == 2
+            }
+            assertTrue(
+                "bloqueio de dia inteiro no início do DST em Havana não deve aparecer como intervalo até 09/03/2026; textos: ${texts(havanaActivity)}",
+                texts(havanaActivity).none { "até 09/03/2026" in it },
             )
         } finally {
             agendaNowEpochMs = System::currentTimeMillis

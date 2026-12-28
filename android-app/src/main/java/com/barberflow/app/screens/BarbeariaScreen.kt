@@ -40,6 +40,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -67,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -82,6 +84,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.room.withTransaction
@@ -2088,7 +2091,7 @@ internal fun BarbeariaScreen(
     if (confirmDeactivateService != null && serviceSheetOpen && !clearForSectionRequest) {
         AlertDialog(
             onDismissRequest = { confirmDeactivateServiceId = null },
-            title = { Text("Desativar serviço?") },
+            title = { BarbeariaDialogTitleText("Desativar serviço?") },
             text = {
                 Text(
                     text = deactivateWithFutureAppointmentsMessage(
@@ -2101,18 +2104,22 @@ internal fun BarbeariaScreen(
             confirmButton = {
                 TextButton(
                     enabled = !host.busy,
+                    modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
                         val target = confirmDeactivateService
                         confirmDeactivateServiceId = null
                         saveServiceActive(target.id, active = false, force = true)
                     },
                 ) {
-                    Text("Desativar")
+                    BarbeariaDialogButtonText("Desativar")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDeactivateServiceId = null }) {
-                    Text("Cancelar")
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = { confirmDeactivateServiceId = null },
+                ) {
+                    BarbeariaDialogButtonText("Cancelar")
                 }
             },
         )
@@ -2121,7 +2128,7 @@ internal fun BarbeariaScreen(
     if (confirmDeactivatePro != null && selectedProfessional?.id == confirmDeactivatePro.id && !clearForSectionRequest) {
         AlertDialog(
             onDismissRequest = { confirmDeactivateProId = null },
-            title = { Text("Desativar profissional?") },
+            title = { BarbeariaDialogTitleText("Desativar profissional?") },
             text = {
                 Text(
                     text = deactivateWithFutureAppointmentsMessage(
@@ -2134,18 +2141,22 @@ internal fun BarbeariaScreen(
             confirmButton = {
                 TextButton(
                     enabled = !host.busy,
+                    modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
                         val target = confirmDeactivatePro
                         confirmDeactivateProId = null
                         saveProfessionalActive(target.id, active = false, force = true)
                     },
                 ) {
-                    Text("Desativar")
+                    BarbeariaDialogButtonText("Desativar")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDeactivateProId = null }) {
-                    Text("Cancelar")
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = { confirmDeactivateProId = null },
+                ) {
+                    BarbeariaDialogButtonText("Cancelar")
                 }
             },
         )
@@ -2231,7 +2242,7 @@ private fun ConfirmDiscardChangesDialog(
 ) {
     AlertDialog(
         onDismissRequest = onContinueEditing,
-        title = { Text("Sair sem salvar?") },
+        title = { BarbeariaDialogTitleText("Sair sem salvar?") },
         text = {
             Text(
                 text = "Você fez alterações que ainda não foram salvas. Se sair agora, elas serão perdidas.",
@@ -2241,17 +2252,58 @@ private fun ConfirmDiscardChangesDialog(
         confirmButton = {
             TextButton(
                 enabled = !busy,
+                modifier = Modifier.heightIn(min = 48.dp),
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                 onClick = onDiscard,
             ) {
-                Text("Sair sem salvar")
+                BarbeariaDialogButtonText("Sair sem salvar")
             }
         },
         dismissButton = {
-            TextButton(onClick = onContinueEditing) {
-                Text("Continuar editando")
+            TextButton(
+                modifier = Modifier.heightIn(min = 48.dp),
+                onClick = onContinueEditing,
+            ) {
+                BarbeariaDialogButtonText("Continuar editando")
             }
         },
+    )
+}
+
+@Composable
+private fun BarbeariaDialogTitleText(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val baseStyle = LocalTextStyle.current
+        val availablePx = if (constraints.hasBoundedWidth) constraints.maxWidth else Constraints.Infinity
+        val fittedStyle = remember(text, baseStyle, availablePx, density, measurer) {
+            estiloSemPartirPalavra(text, baseStyle, availablePx, measurer)
+        }
+        Text(
+            text = text,
+            style = fittedStyle,
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
+private fun BarbeariaDialogButtonText(text: String) {
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val baseStyle = LocalTextStyle.current
+    val maxTextWidthDp = (LocalConfiguration.current.screenWidthDp.dp - 112.dp).coerceIn(160.dp, 488.dp)
+    val availablePx = with(density) { maxTextWidthDp.roundToPx() }
+    val fittedStyle = remember(text, baseStyle, availablePx, density, measurer) {
+        estiloSemPartirPalavra(text, baseStyle, availablePx, measurer)
+    }
+    Text(
+        text = text,
+        style = fittedStyle,
     )
 }
 
@@ -2794,6 +2846,10 @@ private fun ServiceSuggestionsStrip(
     enabled: Boolean,
     onSelect: (ServiceSuggestion) -> Unit,
 ) {
+    val density = LocalDensity.current
+    val allowWrap = density.fontScale > 1f
+    val measurer = rememberTextMeasurer()
+    val labelBaseStyle = MaterialTheme.typography.labelLarge
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2803,56 +2859,75 @@ private fun ServiceSuggestionsStrip(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            suggestions.forEach { suggestion ->
-                val isSelected = suggestion.name == selectedName
-                FilterChip(
-                    selected = isSelected,
-                    onClick = { onSelect(suggestion) },
-                    enabled = enabled,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    shape = MaterialTheme.shapes.small,
-                    leadingIcon = if (isSelected) {
-                        {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val maxChipWidth = maxWidth
+            val maxChipWidthPx = constraints.maxWidth
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                suggestions.forEach { suggestion ->
+                    key(suggestion.name) {
+                        val isSelected = suggestion.name == selectedName
+                        val chipChromePx = with(density) { (if (isSelected) 56.dp else 32.dp).roundToPx() }
+                        val availableTextPx = (maxChipWidthPx - chipChromePx).coerceAtLeast(1)
+                        val labelStyle = remember(suggestion.name, allowWrap, labelBaseStyle, availableTextPx, density, measurer) {
+                            if (allowWrap) {
+                                estiloSemPartirPalavra(suggestion.name, labelBaseStyle, availableTextPx, measurer)
+                            } else {
+                                labelBaseStyle
+                            }
                         }
-                    } else {
-                        null
-                    },
-                    label = {
-                        Text(
-                            text = suggestion.name,
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { onSelect(suggestion) },
+                            enabled = enabled,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .widthIn(max = maxChipWidth),
+                            shape = MaterialTheme.shapes.small,
+                            leadingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            label = {
+                                Text(
+                                    text = suggestion.name,
+                                    style = labelStyle,
+                                    maxLines = if (allowWrap) Int.MAX_VALUE else 1,
+                                    overflow = if (allowWrap) TextOverflow.Clip else TextOverflow.Ellipsis,
+                                    modifier = if (allowWrap) Modifier.padding(vertical = 8.dp) else Modifier,
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                labelColor = MaterialTheme.colorScheme.onSurface,
+                                iconColor = MaterialTheme.colorScheme.onSurface,
+                                selectedContainerColor = BarberColors.ChipSelected,
+                                selectedLabelColor = MaterialTheme.colorScheme.onSecondary,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondary,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = enabled,
+                                selected = isSelected,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                selectedBorderColor = BarberColors.ChipSelected,
+                                borderWidth = 1.dp,
+                                selectedBorderWidth = 1.dp,
+                            ),
                         )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        labelColor = MaterialTheme.colorScheme.onSurface,
-                        iconColor = MaterialTheme.colorScheme.onSurface,
-                        selectedContainerColor = BarberColors.ChipSelected,
-                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary,
-                        selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondary,
-                    ),
-                    border = FilterChipDefaults.filterChipBorder(
-                        enabled = enabled,
-                        selected = isSelected,
-                        borderColor = MaterialTheme.colorScheme.outlineVariant,
-                        selectedBorderColor = BarberColors.ChipSelected,
-                        borderWidth = 1.dp,
-                        selectedBorderWidth = 1.dp,
-                    ),
-                )
+                    }
+                }
             }
         }
     }
