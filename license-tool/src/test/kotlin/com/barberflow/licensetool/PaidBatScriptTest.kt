@@ -41,7 +41,19 @@ class PaidBatScriptTest {
         assertFalse("nenhuma quebra de linha solta (LF sem CR)", Regex("(?<!\r)\n").containsMatchIn(text))
         assertFalse("nenhum CR solto", Regex("\r(?!\n)").containsMatchIn(text))
         assertTrue(text.contains("setlocal EnableExtensions DisableDelayedExpansion"))
-        assertFalse("expansão atrasada ligada quebraria o nome do cliente com !", text.contains("EnableDelayedExpansion"))
+        val isolatedDelayedBlock =
+            "setlocal EnableDelayedExpansion\r\necho Fica anotado em: !VAULT!\\registro.csv\r\nendlocal"
+        assertEquals(
+            "EnableDelayedExpansion deve aparecer apenas nos 2 blocos isolados de echo !VAULT!",
+            2,
+            text.split(isolatedDelayedBlock).size - 1,
+        )
+        assertEquals(
+            "EnableDelayedExpansion não pode aparecer fora dos 2 blocos isolados",
+            2,
+            Regex("EnableDelayedExpansion", RegexOption.IGNORE_CASE).findAll(text).count(),
+        )
+        assertFalse(text.contains("echo Fica anotado em: %VAULT%"))
     }
 
     @Test
@@ -241,6 +253,22 @@ class PaidBatScriptTest {
         assertFalse(env.registerFile.exists())
     }
 
+    @Test(timeout = 30_000)
+    fun run_userProfileWithCmdMetacharactersPrintsVaultPathAndPreservesBangInClientName() {
+        val env = windowsEnv(homeName = "home & ^ ! (test)")
+        val result = env.run("1", deviceCode, "Salao ! Top")
+
+        assertEquals(result.output, 0, result.exit)
+        val expectedVaultLine = "Fica anotado em: ${env.registerFile.absolutePath}"
+        assertTrue(
+            "esperava linha '$expectedVaultLine' na saída:\n${result.output}",
+            result.output.lines().any { it.trimEnd('\r') == expectedVaultLine },
+        )
+        val rows = env.registerRows()
+        assertEquals(1, rows.size)
+        assertEquals("Salao ! Top", rows[0][1])
+    }
+
     // ---------------------------------------------------------------- apoio
 
     private fun batText(): String = String(batFile.readBytes(), Charsets.US_ASCII)
@@ -273,8 +301,8 @@ class PaidBatScriptTest {
      * transferência falhar e o .bat mostrar o código na tela (caminho `clip_fail`): assim o teste nunca mexe na área
      * de transferência de quem roda, e lê o código impresso.
      */
-    private inner class WindowsEnv(val root: File) {
-        val home = File(root, "home")
+    private inner class WindowsEnv(val root: File, homeName: String = "home") {
+        val home = File(root, homeName)
         val vaultDir = File(home, "Documents\\SalaoEmDia-Licencas")
         val lib = File(vaultDir, "bin\\lib")
         val work = File(root, "work")
@@ -365,9 +393,9 @@ class PaidBatScriptTest {
         }
     }
 
-    private fun windowsEnv(): WindowsEnv {
+    private fun windowsEnv(homeName: String = "home"): WindowsEnv {
         Assume.assumeTrue("o fluxo do .bat só roda no Windows", System.getProperty("os.name").startsWith("Windows"))
-        return WindowsEnv(File(tempFolder.root, "env-${UUID.randomUUID()}"))
+        return WindowsEnv(File(tempFolder.root, "env-${UUID.randomUUID()}"), homeName = homeName)
     }
 
     /** Copia os jars do classpath do teste e empacota as pastas de classes, para o `-cp "lib\*"` do .bat achar tudo. */

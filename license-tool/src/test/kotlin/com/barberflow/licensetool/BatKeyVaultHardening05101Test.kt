@@ -193,12 +193,26 @@ class BatKeyVaultHardening05101Test {
         val text = String(bytes, Charsets.US_ASCII)
         assertFalse("nenhum LF solto", Regex("(?<!\r)\n").containsMatchIn(text))
         assertTrue(text.contains("setlocal EnableExtensions DisableDelayedExpansion"))
-        assertFalse(text.contains("EnableDelayedExpansion"))
+        val isolatedDelayedBlock =
+            "setlocal EnableDelayedExpansion\r\necho Fica anotado em: !VAULT!\\registro.csv\r\nendlocal"
+        assertEquals(
+            "EnableDelayedExpansion deve aparecer apenas nos 2 blocos isolados de echo !VAULT!",
+            2,
+            text.split(isolatedDelayedBlock).size - 1,
+        )
+        assertEquals(
+            "EnableDelayedExpansion não pode aparecer fora dos 2 blocos isolados",
+            2,
+            Regex("EnableDelayedExpansion", RegexOption.IGNORE_CASE).findAll(text).count(),
+        )
+        assertFalse(text.contains("echo Fica anotado em: %VAULT%"))
         assertTrue(text.contains("fc /b \"%REPO_TOOL%\\lib\\license-tool.jar\" \"%TOOL_LIB%\\license-tool.jar\""))
         assertTrue(text.contains("fc /b \"%REPO_TOOL%\\lib\\licensing-core.jar\" \"%TOOL_LIB%\\licensing-core.jar\""))
         assertTrue(text.contains("if exist \"%TOOL_LIB%\" rmdir /s /q \"%TOOL_LIB%\""))
         assertTrue(text.contains("if exist \"%TOOL_LIB%\" goto :tool_fail"))
-        assertTrue(text.contains("call \"%ROOT%gradlew.bat\" --no-daemon -q :license-tool:installDist"))
+        assertTrue(text.contains("pushd \"%ROOT%\" || goto :tool_fail"))
+        assertTrue(text.contains("call \".\\gradlew.bat\" --no-daemon -q :license-tool:installDist"))
+        assertFalse(text.contains("call \"%ROOT%gradlew.bat\""))
         for (watched in listOf(
             "license-tool\\src\\main",
             "license-tool\\build.gradle.kts",
@@ -365,6 +379,45 @@ class BatKeyVaultHardening05101Test {
         assertEquals("same-tool", File(toolLib, "license-tool.jar").readText(Charsets.US_ASCII).trim())
     }
 
+    @Test(timeout = 30_000)
+    fun bat_rebuildsWhenProjectPathHasCmdMetacharactersAndPercentVar() {
+        Assume.assumeTrue("teste cmd.exe só roda no Windows", System.getProperty("os.name").startsWith("Windows"))
+        val sandbox = File(tempFolder.root, "bat-special-root").apply { mkdirs() }
+        val home = File(sandbox, "home")
+        val toolLib = File(home, "Documents\\SalaoEmDia-Licencas\\bin\\lib").apply { mkdirs() }
+        val project = File(sandbox, "proj ^ %TEMP% ! & dir").apply { mkdirs() }
+        val fakeJava = createFakeJava(sandbox)
+
+        locateBat().copyTo(File(project, "Gerar-Codigo-Salao-em-Dia.bat"))
+        val srcFile = File(project, "license-tool\\src\\main\\kotlin\\Dummy.kt").apply {
+            parentFile.mkdirs()
+            writeText("// newer", Charsets.US_ASCII)
+        }
+        val distLib = File(project, "license-tool\\build\\install\\license-tool\\lib").apply { mkdirs() }
+        File(distLib, "license-tool.jar").apply {
+            writeText("old-dist", Charsets.US_ASCII)
+            setLastModified(System.currentTimeMillis() - 120_000L)
+        }
+        srcFile.setLastModified(System.currentTimeMillis())
+
+        File(toolLib, "license-tool.jar").writeText("old-tool", Charsets.US_ASCII)
+        File(toolLib, "licensing-core.jar").writeText("old-core", Charsets.US_ASCII)
+        writeFakeSuccessGradlew(project, "new-tool", "new-core")
+
+        val builder = ProcessBuilder("cmd.exe", "/d", "/c", "Gerar-Codigo-Salao-em-Dia.bat")
+            .directory(project)
+            .redirectErrorStream(true)
+        val result = runBatProcess(builder, home, fakeJava, "1", "")
+
+        assertEquals(result.output, 2, result.exit)
+        assertTrue("deve reconstruir em pasta com metacaracteres: ${result.output}", result.output.contains("Reconstruindo a ferramenta"))
+        val calledFile = File(project, "gradle-called.txt")
+        assertTrue("gradlew.bat simulado deve ter sido chamado", calledFile.isFile)
+        assertTrue(calledFile.readText(Charsets.US_ASCII).contains(":license-tool:installDist"))
+        assertEquals("new-tool", File(toolLib, "license-tool.jar").readText(Charsets.US_ASCII).trim())
+        assertEquals("new-core", File(toolLib, "licensing-core.jar").readText(Charsets.US_ASCII).trim())
+    }
+
     private fun createFakeJava(sandbox: File): File {
         val javaHome = File(sandbox, "fake-java")
         File(javaHome, "bin\\java.exe").apply {
@@ -393,12 +446,22 @@ class BatKeyVaultHardening05101Test {
         val builder = ProcessBuilder("cmd.exe", "/c", bat.absolutePath)
             .directory(project)
             .redirectErrorStream(true)
+        return runBatProcess(builder, home, fakeJava, *answers)
+    }
+
+    private fun runBatProcess(
+        builder: ProcessBuilder,
+        home: File,
+        fakeJava: File,
+        vararg answers: String,
+    ): BatOutput {
         val env = builder.environment()
         val systemRoot = System.getenv("SystemRoot") ?: "C:\\Windows"
         env["USERPROFILE"] = home.absolutePath
         env["JAVA_HOME"] = fakeJava.absolutePath
         env["SystemRoot"] = systemRoot
         env["PATH"] = "$systemRoot\\System32;$systemRoot"
+        env.putIfAbsent("TEMP", tempFolder.root.absolutePath)
 
         val process = builder.start()
         val text = StringBuffer()

@@ -433,7 +433,7 @@ object UpdateManifestValidator {
         throw IllegalArgumentException("Campo '$field' em Base64 inválido no $label.")
     }
 
-    private fun decodeCanonicalBase64(value: String): ByteArray {
+    internal fun decodeCanonicalBase64(value: String): ByteArray {
         require(value.isNotEmpty() && value.length % 4 == 0)
         require(value.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '=' })
         val decoded = Base64.getDecoder().decode(value)

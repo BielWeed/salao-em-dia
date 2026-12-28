@@ -104,8 +104,8 @@ exit /b 1
 
 :tool_build
 if not defined ANDROID_HOME if exist "%LOCALAPPDATA%\Android\Sdk" set "ANDROID_HOME=%LOCALAPPDATA%\Android\Sdk"
-pushd "%ROOT%"
-call "%ROOT%gradlew.bat" --no-daemon -q :license-tool:installDist
+pushd "%ROOT%" || goto :tool_fail
+call ".\gradlew.bat" --no-daemon -q :license-tool:installDist
 set "BUILD_EXIT=%ERRORLEVEL%"
 popd
 if not "%BUILD_EXIT%"=="0" goto :tool_fail
@@ -352,7 +352,9 @@ if "%MODE%"=="trial" echo.
 if "%MODE%"=="paid" echo ATENCAO: o cliente precisa do app na versao 0.5.19 ou mais nova.
 if "%MODE%"=="paid" echo Em versao mais antiga o codigo de plano com prazo e recusado.
 if "%MODE%"=="paid" echo.
-echo Fica anotado em: %VAULT%\registro.csv
+setlocal EnableDelayedExpansion
+echo Fica anotado em: !VAULT!\registro.csv
+endlocal
 echo.
 pause
 exit /b 0
@@ -369,7 +371,9 @@ if "%MODE%"=="trial" echo.
 if "%MODE%"=="paid" echo ATENCAO: o cliente precisa do app na versao 0.5.19 ou mais nova.
 if "%MODE%"=="paid" echo Em versao mais antiga o codigo de plano com prazo e recusado.
 if "%MODE%"=="paid" echo.
-echo Fica anotado em: %VAULT%\registro.csv
+setlocal EnableDelayedExpansion
+echo Fica anotado em: !VAULT!\registro.csv
+endlocal
 echo.
 pause
 exit /b 0

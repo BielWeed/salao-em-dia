@@ -168,7 +168,7 @@ class UpdateKeyVault internal constructor(
 
         val publicKey = try {
             require(raw.length in 1..MAX_PUBLIC_KEY_BASE64_LENGTH && raw.none { it.isWhitespace() || it.code < 32 })
-            val decoded = Base64.getDecoder().decode(raw)
+            val decoded = UpdateManifestValidator.decodeCanonicalBase64(raw)
             val generated = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decoded))
             val ecKey = generated as? ECPublicKey
                 ?: throw IllegalStateException("O arquivo $PUBLIC_KEY_FILE não contém uma chave pública EC válida.")

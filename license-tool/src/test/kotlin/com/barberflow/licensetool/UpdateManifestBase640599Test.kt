@@ -538,6 +538,34 @@ class UpdateManifestBase640599Test {
         assertFalse(outBadKey.exists())
     }
 
+    @Test(timeout = 30_000)
+    fun updateKeyVault_loadPublicKeyAcceptsCanonicalAndRejectsTrailingBitsOrUnpaddedWithoutLeakingEnglish() {
+        val vaultDir = File(tempFolder.root, "cofre-vault-canonical-pub")
+        val vault = UpdateKeyVault(vaultDir)
+        val publicBase64 = vault.create()
+        assertTrue(publicBase64.endsWith("=="))
+
+        val loaded = vault.loadPublicKey()
+        assertEquals(publicBase64, Base64.getEncoder().encodeToString(loaded.encoded))
+
+        val publicKeyFile = File(vaultDir, UpdateKeyVault.PUBLIC_KEY_FILE)
+        for (badKey in listOf(malleateBase64TrailingBits(publicBase64), publicBase64.trimEnd('='))) {
+            publicKeyFile.writeText(badKey, Charsets.UTF_8)
+            val err = assertThrows(IllegalStateException::class.java) {
+                vault.loadPublicKey()
+            }
+            assertTrue(
+                "esperava mensagem com 'X.509 SPKI em base64', veio: ${err.message}",
+                err.message!!.contains("X.509 SPKI em base64"),
+            )
+            assertFalse(
+                "não deve vazar inglês do JDK: ${err.message}",
+                err.message!!.contains("Illegal base64", ignoreCase = true),
+            )
+            assertNull("não deve expor causa crua do JDK", err.cause)
+        }
+    }
+
     private fun malleateBase64TrailingBits(canonicalBase64: String): String {
         val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
         val targetIdx = when {
