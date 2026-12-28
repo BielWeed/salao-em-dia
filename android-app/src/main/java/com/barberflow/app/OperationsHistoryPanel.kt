@@ -737,7 +737,7 @@ internal fun OperationsHistoryPanel(
         )
     }
 
-    if (!failed) {
+    if (!loading && !failed) {
         cancelId?.let { id ->
             AlertDialog(
                 onDismissRequest = { cancelId = null },
@@ -750,7 +750,7 @@ internal fun OperationsHistoryPanel(
                 },
                 confirmButton = {
                     TextButton(
-                        enabled = !busy,
+                        enabled = !busy && !loading,
                         modifier = Modifier.heightIn(min = 48.dp),
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         onClick = {

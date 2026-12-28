@@ -174,6 +174,11 @@ fun HealthPanel(
     var previousHostBusy by remember { mutableStateOf<Boolean?>(null) }
     var hostBusyReloadKey by remember { mutableIntStateOf(0) }
     val batteryTapGuard = remember { AtomicLong(-1L) }
+    val panelMounted = remember { AtomicBoolean(true) }
+    DisposableEffect(panelMounted) {
+        panelMounted.set(true)
+        onDispose { panelMounted.set(false) }
+    }
     val acknowledgeInFlight = remember { AtomicBoolean(false) }
     val acknowledgeRunner = hostExecute ?: remember(scope) {
         operationalExecute(
@@ -240,6 +245,7 @@ fun HealthPanel(
                             feedback = message
                             feedbackIsError = true
                         },
+                        isActive = panelMounted::get,
                     ) {
                         val report = try {
                             writeDiagnosticJsonToUri(
@@ -256,7 +262,7 @@ fun HealthPanel(
                         }
                         val savedMessage = "Diagnóstico salvo no destino escolhido. Nenhum arquivo foi enviado ao suporte."
                         if (
-                            updateScreenAfterSave {
+                            updateScreenAfterSave(isActive = panelMounted::get) {
                                 snapshot = report
                                 feedback = savedMessage
                                 feedbackIsError = false
@@ -370,6 +376,7 @@ fun HealthPanel(
                                             feedback = message
                                             feedbackIsError = true
                                         },
+                                        isActive = panelMounted::get,
                                     ) {
                                         val (updated, clearedDismissed) = try {
                                             finishDespiteRotation {
@@ -397,7 +404,7 @@ fun HealthPanel(
                                                 "Nenhuma resposta incerta pendente."
                                         }
                                         if (
-                                            updateScreenAfterSave {
+                                            updateScreenAfterSave(isActive = panelMounted::get) {
                                                 dismissedWarnings = emptyList()
                                                 onAcknowledged()
                                                 feedback = successMessage
@@ -406,7 +413,7 @@ fun HealthPanel(
                                         ) {
                                             val nextSnapshot = captureSnapshotAfterAcknowledge { capture() }
                                             if (nextSnapshot != null) {
-                                                updateScreenAfterSave { snapshot = nextSnapshot }
+                                                updateScreenAfterSave(isActive = panelMounted::get) { snapshot = nextSnapshot }
                                             }
                                             ""
                                         } else {

@@ -98,7 +98,7 @@ import com.barberflow.app.messaging.RobotStatus
 import com.barberflow.app.messaging.desligarRobo
 import com.barberflow.app.messaging.ligarRobo
 import com.barberflow.app.messaging.readRobotStatus
-import com.barberflow.app.messaging.rememberRobotStatus
+import com.barberflow.app.messaging.rememberRobotStatusSamples
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.tryAcquireTapWindow
@@ -153,6 +153,11 @@ private data class DeviceHealthState(
     val dismissedConfirmations: Int = 0,
     val failed: Boolean = false,
     val loaded: Boolean = false,
+)
+
+private data class ToggledRobotOverride(
+    val clearAfterPollSeq: Long,
+    val status: RobotStatus,
 )
 
 internal fun readDeviceHealthSnapshot(context: Context): DeviceHealthSnapshot {
@@ -251,12 +256,17 @@ internal fun InstalacaoScreen(
     val owner = LocalLifecycleOwner.current
     val storeZoneLoaded = LocalStoreZoneLoaded.current
 
-    val polledRobot by rememberRobotStatus(db)
-    var toggledRobot by remember(db) { mutableStateOf<RobotStatus?>(null) }
-    LaunchedEffect(polledRobot) {
-        if (polledRobot != null) toggledRobot = null
+    val robotPoll = rememberRobotStatusSamples(db)
+    val polledSample by robotPoll.sample
+    val polledRobot = polledSample.status
+    var toggledRobot by remember(db) { mutableStateOf<ToggledRobotOverride?>(null) }
+    LaunchedEffect(polledSample, toggledRobot) {
+        val currentToggle = toggledRobot ?: return@LaunchedEffect
+        if (polledRobot != null && polledSample.pollTick > currentToggle.clearAfterPollSeq) {
+            toggledRobot = null
+        }
     }
-    val robot = toggledRobot ?: polledRobot
+    val robot = toggledRobot?.status ?: polledRobot
 
     var outboxState by remember(db) { mutableStateOf(OutboxHealthState()) }
     var deviceState by remember(db, context) { mutableStateOf(DeviceHealthState()) }
@@ -416,7 +426,12 @@ internal fun InstalacaoScreen(
                 null
             }
             updateScreenAfterSave {
-                toggledRobot = refreshed
+                toggledRobot = refreshed?.let {
+                    ToggledRobotOverride(
+                        clearAfterPollSeq = robotPoll.currentStartedSeq(),
+                        status = it,
+                    )
+                }
                 healthRefresh++
             }
             if (resultado.aviso) throw FeedbackNotice(resultado.mensagem)

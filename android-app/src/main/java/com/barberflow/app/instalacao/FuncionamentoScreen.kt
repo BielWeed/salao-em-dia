@@ -548,7 +548,9 @@ internal fun FuncionamentoPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 56.dp)
-                    .clickable(role = Role.Button) { supportToolsOpen = !supportToolsOpen }
+                    .clickable(enabled = !busy, role = Role.Button) {
+                        if (!busy) supportToolsOpen = !supportToolsOpen
+                    }
                     .semantics { stateDescription = if (supportToolsOpen) "Expandido" else "Recolhido" }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
