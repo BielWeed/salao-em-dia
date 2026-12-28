@@ -700,6 +700,32 @@ class DadosDanificadosTelaTest {
         assertEquals("BackHandler precisa liberar Voltar quando ocupado volta a false", 2, voltarPai)
     }
 
+    private fun assertTextoDialogoSemCorte(
+        node: SemanticsNode,
+        layout: TextLayoutResult,
+        texto: String,
+        rotulo: String,
+    ) {
+        assertTrue("$rotulo precisa de ao menos uma linha", layout.lineCount > 0)
+        val linhas = 0 until layout.lineCount
+        val maiorLinha = linhas.maxOf { layout.getLineRight(it) - layout.getLineLeft(it) }
+        val larguraCaixa = minOf(layout.size.width, node.size.width)
+        assertTrue(
+            "$rotulo estourou largura (caixa=$larguraCaixa, maiorLinha=$maiorLinha)",
+            maiorLinha <= larguraCaixa + 1f,
+        )
+        assertFalse("$rotulo não pode estourar na altura", layout.didOverflowHeight)
+        assertEquals(texto.length, layout.getLineEnd(layout.lineCount - 1))
+        assertFalse(linhas.any { layout.isLineEllipsized(it) })
+        for (linha in 0 until layout.lineCount - 1) {
+            val fim = layout.getLineEnd(linha)
+            assertFalse(
+                "$rotulo partiu palavra em '$texto' na posição $fim",
+                fim in 1 until texto.length && texto[fim - 1].isLetterOrDigit() && texto[fim].isLetterOrDigit(),
+            )
+        }
+    }
+
     @OptIn(InternalComposeUiApi::class)
     @Test(timeout = 30_000)
     @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
@@ -740,11 +766,7 @@ class DadosDanificadosTelaTest {
                 titleLayouts.isNotEmpty(),
         )
         val titleLayout = titleLayouts.first()
-        assertTrue("título precisa de ao menos uma linha", titleLayout.lineCount > 0)
-        assertFalse("título não pode estourar na altura", titleLayout.didOverflowHeight)
-        assertFalse("título não pode estourar na largura", titleLayout.didOverflowWidth)
-        assertEquals(titulo.length, titleLayout.getLineEnd(titleLayout.lineCount - 1))
-        assertFalse((0 until titleLayout.lineCount).any { titleLayout.isLineEllipsized(it) })
+        assertTextoDialogoSemCorte(titleNode, titleLayout, titulo, "título")
 
         val corpo = "A agenda, os clientes e os serviços começam vazios. O arquivo danificado continua guardado."
         val bodyNode = unmergedRoot.arvore().firstOrNull { no ->
@@ -778,11 +800,7 @@ class DadosDanificadosTelaTest {
                     layouts.isNotEmpty(),
             )
             val layout = layouts.first()
-            assertTrue("botão '$rotulo' precisa de ao menos uma linha", layout.lineCount > 0)
-            assertFalse("botão '$rotulo' não pode estourar na altura", layout.didOverflowHeight)
-            assertFalse("botão '$rotulo' não pode estourar na largura", layout.didOverflowWidth)
-            assertEquals(rotulo.length, layout.getLineEnd(layout.lineCount - 1))
-            assertFalse((0 until layout.lineCount).any { layout.isLineEllipsized(it) })
+            assertTextoDialogoSemCorte(textoNo, layout, rotulo, "botão '$rotulo'")
         }
 
         tela.tocar("Voltar")

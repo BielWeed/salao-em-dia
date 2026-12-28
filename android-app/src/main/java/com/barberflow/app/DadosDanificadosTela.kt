@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.barberflow.app.agenda.limparPermitirEncaixe
 import com.barberflow.app.agenda.salvarPermitirEncaixe
@@ -348,17 +349,18 @@ internal fun DadosDanificadosTela(
 
 @Composable
 private fun DadosDanificadosDialogTitle(title: String) {
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    BoxWithConstraints {
         val density = LocalDensity.current
         val measurer = rememberTextMeasurer()
-        val baseStyle = MaterialTheme.typography.headlineSmall
-        val availablePx = constraints.maxWidth
+        val baseStyle = LocalTextStyle.current
+        val availablePx = if (constraints.hasBoundedWidth) constraints.maxWidth else Constraints.Infinity
         val titleStyle = remember(title, baseStyle, availablePx, density, measurer) {
             estiloSemPartirPalavra(title, baseStyle, availablePx, measurer)
         }
         Text(
             text = title,
             style = titleStyle,
+            maxLines = Int.MAX_VALUE,
         )
     }
 }

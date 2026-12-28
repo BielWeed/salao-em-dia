@@ -251,6 +251,8 @@ class ActivationController internal constructor(
      * novo a cada chamada (o armazenamento pode ter voltado).
      */
     suspend fun initialize() {
+        val snapshot = state
+        if (snapshot.initialized && !snapshot.storageProblem) return
         mutex.withLock {
             val current = state
             if (current.initialized && !current.storageProblem) return@withLock
