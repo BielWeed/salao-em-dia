@@ -12,6 +12,7 @@ import android.content.SharedPreferences
 import com.barberflow.app.MainActivity
 import com.barberflow.app.R
 import java.util.concurrent.atomic.AtomicInteger
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -52,6 +53,10 @@ class RobotAlertsTest {
         context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
         MessagingSettings(context).apply { operationalEnabled = true; paused = false }
         shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    @After fun tearDown() {
+        MessagingSettings(context).setListenerConnected(false)
     }
 
     // ---------- textos, canal e forma (spec A) ----------
@@ -427,23 +432,26 @@ class RobotAlertsTest {
 
     @Test fun `clearIfRunning clears only when the robot is on and connected`() {
         val settings = MessagingSettings(context)
-        val alerts = alerts()
-        alerts.raise(RobotAlertKind.DESCONECTADO)
+        try {
+            val alerts = alerts()
+            alerts.raise(RobotAlertKind.DESCONECTADO)
 
-        settings.paused = true
-        settings.setListenerConnected(true)
-        alerts.clearIfRunning(settings)
-        assertNotNull("pausado: o aviso continua", posted())
+            settings.paused = true
+            settings.setListenerConnected(true)
+            alerts.clearIfRunning(settings)
+            assertNotNull("pausado: o aviso continua", posted())
 
-        settings.paused = false
-        settings.setListenerConnected(false)
-        alerts.clearIfRunning(settings)
-        assertNotNull("ligado mas desconectado: o aviso continua", posted())
+            settings.paused = false
+            settings.setListenerConnected(false)
+            alerts.clearIfRunning(settings)
+            assertNotNull("ligado mas desconectado: o aviso continua", posted())
 
-        settings.setListenerConnected(true)
-        alerts.clearIfRunning(settings)
-        assertNull("ligado e conectado: o robô voltou", posted())
-        settings.setListenerConnected(false)
+            settings.setListenerConnected(true)
+            alerts.clearIfRunning(settings)
+            assertNull("ligado e conectado: o robô voltou", posted())
+        } finally {
+            settings.setListenerConnected(false)
+        }
     }
 
     @Test fun `clearIfRunning with storedOnly avoids hourly pause commit while clearing active and hourly down alerts`() {
@@ -481,55 +489,58 @@ class RobotAlertsTest {
         val spySettings = MessagingSettings(spyContext, now = { nowMs })
         val spyAlerts = RobotAlerts(spyContext, now = { nowMs }, zone = { saoPaulo })
 
-        // 1) Pausa da hora vencida + PAUSA_HORA: mantém o aviso quieto sem commit() e sem liberar a pausa.
-        spySettings.pauseForGlobalHourlyLimit()
-        spyAlerts.drain(spySettings)
-        nowMs += MessagingSettings.HOUR_WINDOW_MS + 60_000L
-        spySettings.setListenerConnected(true)
-        RobotWatchState(context).recordAlive(clock, force = true)
-        commitCalls.set(0)
-        spyAlerts.clearIfRunning(spySettings, storedOnly = true)
-        assertEquals("storedOnly não pode liberar pausa horária com commit()", 0, commitCalls.get())
-        assertEquals(RobotAlertKind.PAUSA_HORA.name, RobotWatchState(context).activeAlertKind)
-        assertNotNull(posted())
-        assertTrue("pausa vencida continua gravada", prefs.getBoolean("paused", false))
-        assertTrue(prefs.getBoolean("op_hourly_limit_paused", false))
+        try {
+            // 1) Pausa da hora vencida + PAUSA_HORA: mantém o aviso quieto sem commit() e sem liberar a pausa.
+            spySettings.pauseForGlobalHourlyLimit()
+            spyAlerts.drain(spySettings)
+            nowMs += MessagingSettings.HOUR_WINDOW_MS + 60_000L
+            spySettings.setListenerConnected(true)
+            RobotWatchState(context).recordAlive(clock, force = true)
+            commitCalls.set(0)
+            spyAlerts.clearIfRunning(spySettings, storedOnly = true)
+            assertEquals("storedOnly não pode liberar pausa horária com commit()", 0, commitCalls.get())
+            assertEquals(RobotAlertKind.PAUSA_HORA.name, RobotWatchState(context).activeAlertKind)
+            assertNotNull(posted())
+            assertTrue("pausa vencida continua gravada", prefs.getBoolean("paused", false))
+            assertTrue(prefs.getBoolean("op_hourly_limit_paused", false))
 
-        // Mesmo com DESCONECTADO ativo na pausa horária vencida, limpa o aviso de queda sem commit().
-        spyAlerts.clear()
-        assertTrue(spyAlerts.raise(RobotAlertKind.DESCONECTADO))
-        commitCalls.set(0)
-        spyAlerts.clearIfRunning(spySettings, storedOnly = true)
-        assertEquals(0, commitCalls.get())
-        assertNull("aviso de queda sai na pausa da hora sem commit()", posted())
-        assertTrue(prefs.getBoolean("paused", false))
+            // Mesmo com DESCONECTADO ativo na pausa horária vencida, limpa o aviso de queda sem commit().
+            spyAlerts.clear()
+            assertTrue(spyAlerts.raise(RobotAlertKind.DESCONECTADO))
+            commitCalls.set(0)
+            spyAlerts.clearIfRunning(spySettings, storedOnly = true)
+            assertEquals(0, commitCalls.get())
+            assertNull("aviso de queda sai na pausa da hora sem commit()", posted())
+            assertTrue(prefs.getBoolean("paused", false))
 
-        // 2) Pausa manual + DESCONECTADO: mantém aviso sem commit().
-        prefs.edit().putBoolean("op_hourly_limit_paused", false).commit()
-        assertTrue(spyAlerts.raise(RobotAlertKind.DESCONECTADO))
-        commitCalls.set(0)
-        spyAlerts.clearIfRunning(spySettings, storedOnly = true)
-        assertEquals(0, commitCalls.get())
-        assertNotNull("pausa manual mantém aviso", posted())
+            // 2) Pausa manual + DESCONECTADO: mantém aviso sem commit().
+            prefs.edit().putBoolean("op_hourly_limit_paused", false).commit()
+            assertTrue(spyAlerts.raise(RobotAlertKind.DESCONECTADO))
+            commitCalls.set(0)
+            spyAlerts.clearIfRunning(spySettings, storedOnly = true)
+            assertEquals(0, commitCalls.get())
+            assertNotNull("pausa manual mantém aviso", posted())
 
-        // 3) Ativo + DESCONECTADO: limpa aviso sem commit().
-        prefs.edit().putBoolean("paused", false).commit()
-        commitCalls.set(0)
-        spyAlerts.clearIfRunning(spySettings, storedOnly = true)
-        assertEquals(0, commitCalls.get())
-        assertNull(posted())
+            // 3) Ativo + DESCONECTADO: limpa aviso sem commit().
+            prefs.edit().putBoolean("paused", false).commit()
+            commitCalls.set(0)
+            spyAlerts.clearIfRunning(spySettings, storedOnly = true)
+            assertEquals(0, commitCalls.get())
+            assertNull(posted())
 
-        // 4) Controle storedOnly = false: libera pausa da hora vencida em background.
-        prefs.edit()
-            .putBoolean("paused", true)
-            .putBoolean("op_hourly_limit_paused", true)
-            .putLong("op_hourly_limit_resume_at", nowMs - 60_000L)
-            .commit()
-        commitCalls.set(0)
-        spyAlerts.clearIfRunning(spySettings, storedOnly = false)
-        assertTrue("em background storedOnly=false continua liberando pausa vencida", commitCalls.get() > 0)
-        assertFalse(prefs.getBoolean("paused", true))
-        spySettings.setListenerConnected(false)
+            // 4) Controle storedOnly = false: libera pausa da hora vencida em background.
+            prefs.edit()
+                .putBoolean("paused", true)
+                .putBoolean("op_hourly_limit_paused", true)
+                .putLong("op_hourly_limit_resume_at", nowMs - 60_000L)
+                .commit()
+            commitCalls.set(0)
+            spyAlerts.clearIfRunning(spySettings, storedOnly = false)
+            assertTrue("em background storedOnly=false continua liberando pausa vencida", commitCalls.get() > 0)
+            assertFalse(prefs.getBoolean("paused", true))
+        } finally {
+            spySettings.setListenerConnected(false)
+        }
     }
 
     @Test fun `setPausedByOwner clears the alert both ways but the plain paused setter does not`() {

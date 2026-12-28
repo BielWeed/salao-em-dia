@@ -22,6 +22,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -494,23 +495,30 @@ class ContatosResiduos0590Test : ClientesHarness() {
         mostrar {}
         val fluxo = ViewModelProvider(activity)[ContatosFluxo::class.java]
 
-        val travaOcupada = CoroutineScope(Dispatchers.IO).async { imp.gravar(escPrimeiro) }
-        runBlocking { lenta.entrou.await() }
+        val scopeTrava = CoroutineScope(Dispatchers.IO)
+        val travaOcupada = scopeTrava.async { imp.gravar(escPrimeiro) }
+        try {
+            runBlocking { lenta.entrou.await() }
 
-        fluxo.abrir(ContatosCaminho.TRAZER, jaTemPermissao = true)
-        fluxo.salvar(escSegundo, imp)
-        esperar("tentativa concorrente voltou EmAndamento") { !fluxo.salvando }
-        assertTrue("EmAndamento não pode ser engolido em silêncio", fluxo.falhouAoSalvar)
-        assertEquals(EtapaContatos.LISTA, fluxo.etapa)
+            fluxo.abrir(ContatosCaminho.TRAZER, jaTemPermissao = true)
+            fluxo.salvar(escSegundo, imp)
+            esperar("tentativa concorrente voltou EmAndamento") { !fluxo.salvando }
+            assertTrue("EmAndamento não pode ser engolido em silêncio", fluxo.falhouAoSalvar)
+            assertEquals(EtapaContatos.LISTA, fluxo.etapa)
 
-        lenta.proxima.complete(LeituraContatos.Lidos(agenda, truncado = false))
-        runBlocking { travaOcupada.await() }
+            lenta.proxima.complete(LeituraContatos.Lidos(agenda, truncado = false))
+            runBlocking { travaOcupada.await() }
 
-        val impLivre = ContatosImportacao(db, FonteFalsa(LeituraContatos.Lidos(agenda, truncado = false)), agora = { agora }, novoId = { "fluxo-${++sequencia}" })
-        fluxo.tentarDeNovo(impLivre)
-        esperar("tentarDeNovo salvou ultimasEscolhas preservadas") { fluxo.etapa == EtapaContatos.RESULTADO }
-        assertFalse(fluxo.falhouAoSalvar)
-        val nomes = runBlocking { clientes.allClients().map { it.name } }
-        assertTrue("Segundo deve ser salvo via tentarDeNovo", "Segundo" in nomes)
+            val impLivre = ContatosImportacao(db, FonteFalsa(LeituraContatos.Lidos(agenda, truncado = false)), agora = { agora }, novoId = { "fluxo-${++sequencia}" })
+            fluxo.tentarDeNovo(impLivre)
+            esperar("tentarDeNovo salvou ultimasEscolhas preservadas") { fluxo.etapa == EtapaContatos.RESULTADO }
+            assertFalse(fluxo.falhouAoSalvar)
+            val nomes = runBlocking { clientes.allClients().map { it.name } }
+            assertTrue("Segundo deve ser salvo via tentarDeNovo", "Segundo" in nomes)
+        } finally {
+            lenta.proxima.complete(LeituraContatos.Falhou)
+            travaOcupada.cancel()
+            scopeTrava.cancel()
+        }
     }
 }

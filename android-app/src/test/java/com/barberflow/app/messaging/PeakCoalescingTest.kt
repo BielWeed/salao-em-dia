@@ -76,7 +76,9 @@ class PeakCoalescingTest {
     }
 
     @After fun teardown() {
-        db.close()
+        runCatching { MessagingSettings(context).setListenerConnected(false) }
+        runCatching { MessagingSettings(context).clearLocalData() }
+        runCatching { db.close() }
         context.deleteDatabase("pk.db")
     }
 

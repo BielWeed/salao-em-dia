@@ -81,9 +81,14 @@ class PeakRaceHolesTest {
     }
 
     @After fun teardown() {
-        WhatsAppNotificationService.background = originalListenerBackground
-        db.close()
-        context.deleteDatabase("rh.db")
+        try {
+            runCatching { MessagingSettings(context).setListenerConnected(false) }
+            runCatching { MessagingSettings(context).clearLocalData() }
+        } finally {
+            WhatsAppNotificationService.background = originalListenerBackground
+            runCatching { db.close() }
+            context.deleteDatabase("rh.db")
+        }
     }
 
     // ---------- helpers ----------
