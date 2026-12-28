@@ -829,6 +829,39 @@ class SettingsPanelDefectsTest : ShellHarness() {
         } ?: error("botão '$label' não encontrado na janela do diálogo")
     }
 
+    private fun assertDialogTextReadable(
+        node: SemanticsNode,
+        layout: TextLayoutResult,
+        text: String,
+        label: String,
+    ) {
+        assertTrue("$label precisa de ao menos uma linha", layout.lineCount > 0)
+        val lines = 0 until layout.lineCount
+        val maxLineWidth = lines.maxOf { layout.getLineRight(it) - layout.getLineLeft(it) }
+        val boxWidth = minOf(layout.size.width, node.size.width)
+        assertTrue(
+            "$label estourou largura (caixa=$boxWidth, maiorLinha=$maxLineWidth)",
+            maxLineWidth <= boxWidth + 1f,
+        )
+        assertFalse("$label não pode estourar na altura", layout.didOverflowHeight)
+        assertEquals(
+            "$label deve renderizar todo o texto sem corte",
+            text.length,
+            layout.getLineEnd(layout.lineCount - 1),
+        )
+        assertFalse(
+            "$label não pode ter elipse",
+            lines.any { layout.isLineEllipsized(it) },
+        )
+        for (line in 0 until layout.lineCount - 1) {
+            val end = layout.getLineEnd(line)
+            assertFalse(
+                "$label partiu palavra em '$text' na posição $end",
+                end in 1 until text.length && text[end - 1].isLetterOrDigit() && text[end].isLetterOrDigit(),
+            )
+        }
+    }
+
     private fun assertDialogReadableAt2x(
         activity: ShellTestActivity,
         title: String,
@@ -850,18 +883,7 @@ class SettingsPanelDefectsTest : ShellHarness() {
                 titleLayouts.isNotEmpty(),
         )
         val titleLayout = titleLayouts.first()
-        assertTrue("título '$title' precisa de ao menos uma linha", titleLayout.lineCount > 0)
-        assertFalse("título '$title' não pode estourar na altura", titleLayout.didOverflowHeight)
-        assertFalse("título '$title' não pode estourar na largura", titleLayout.didOverflowWidth)
-        assertEquals(
-            "título '$title' deve renderizar todo o texto sem corte",
-            title.length,
-            titleLayout.getLineEnd(titleLayout.lineCount - 1),
-        )
-        assertFalse(
-            "título '$title' não pode ter elipse",
-            (0 until titleLayout.lineCount).any { titleLayout.isLineEllipsized(it) },
-        )
+        assertDialogTextReadable(titleNode, titleLayout, title, "título '$title'")
 
         val bodyNode = unmergedRoot.walk().firstOrNull { node ->
             node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == body }
@@ -891,18 +913,7 @@ class SettingsPanelDefectsTest : ShellHarness() {
                     buttonLayouts.isNotEmpty(),
             )
             val buttonLayout = buttonLayouts.first()
-            assertTrue("botão '$label' precisa de ao menos uma linha", buttonLayout.lineCount > 0)
-            assertFalse("botão '$label' não pode estourar na altura", buttonLayout.didOverflowHeight)
-            assertFalse("botão '$label' não pode estourar na largura", buttonLayout.didOverflowWidth)
-            assertEquals(
-                "botão '$label' deve renderizar todo o texto sem corte",
-                label.length,
-                buttonLayout.getLineEnd(buttonLayout.lineCount - 1),
-            )
-            assertFalse(
-                "botão '$label' não pode ter elipse",
-                (0 until buttonLayout.lineCount).any { buttonLayout.isLineEllipsized(it) },
-            )
+            assertDialogTextReadable(buttonTextNode, buttonLayout, label, "botão '$label'")
         }
     }
 

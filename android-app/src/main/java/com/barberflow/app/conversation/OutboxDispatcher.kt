@@ -114,13 +114,20 @@ class OutboxDispatcher(
                 action(id)
                 for (partner in claimedPartners) action(partner.id)
             }
-            suspend fun unclaimGroup(targetPartners: List<OutboxEntity>) {
+            suspend fun unclaimGroup(
+                targetPartners: List<OutboxEntity>,
+                onError: ((Exception) -> Unit)?,
+            ) {
                 withContext(NonCancellable) {
-                    db.withTransaction {
-                        val dao = db.dao()
-                        if (bodyOverwritten) dao.setClaimedOutboxBody(id, message.body)
-                        dao.unclaimOutbox(id)
-                        for (partner in targetPartners) dao.unclaimOutbox(partner.id)
+                    try {
+                        db.withTransaction {
+                            val dao = db.dao()
+                            if (bodyOverwritten) dao.setClaimedOutboxBody(id, message.body)
+                            dao.unclaimOutbox(id)
+                            for (partner in targetPartners) dao.unclaimOutbox(partner.id)
+                        }
+                    } catch (error: Exception) {
+                        if (onError != null) onError(error) else throw error
                     }
                 }
             }
@@ -136,7 +143,7 @@ class OutboxDispatcher(
             val result = try {
                 // Consent/license may have changed while the durable claim was being committed.
                 if (DataMaintenanceLock.isMaintenanceActive) {
-                    unclaimGroup(claimedPartners)
+                    unclaimGroup(claimedPartners, onError = null)
                     return null
                 }
                 val conversation = db.dao().conversation(message.conversationId)
@@ -151,7 +158,7 @@ class OutboxDispatcher(
                     return null
                 }
                 if (deferGate(message.conversationId) || DataMaintenanceLock.isMaintenanceActive) {
-                    unclaimGroup(claimedPartners)
+                    unclaimGroup(claimedPartners, onError = null)
                     return null
                 }
                 if (db.dao().outboxMessage(id)?.state != "UNCERTAIN") {
@@ -177,9 +184,11 @@ class OutboxDispatcher(
                     (!enteredAdapter || tracksSendStart)
                 if (safeToUnclaimBeforeSend) {
                     try {
-                        unclaimGroup(partners)
-                    } catch (unclaimError: Exception) {
-                        if (unclaimError !== cancelled) cancelled.addSuppressed(unclaimError)
+                        unclaimGroup(partners) { unclaimError ->
+                            if (unclaimError !== cancelled) cancelled.addSuppressed(unclaimError)
+                        }
+                    } catch (_: CancellationException) {
+                        // Na saída de withContext(NonCancellable), o stack-trace recovery pode relançar um clone do cancelamento.
                     }
                     throw cancelled
                 }
@@ -189,9 +198,11 @@ class OutboxDispatcher(
                     // Antes de chamar o adaptador, nada saiu: desfaz o claim (salvo cancelamento já decidido) sem mascarar o erro.
                     if (!finishDecisionStarted) {
                         try {
-                            unclaimGroup(partners)
-                        } catch (cleanupError: Exception) {
-                            if (cleanupError !== error) error.addSuppressed(cleanupError)
+                            unclaimGroup(partners) { cleanupError ->
+                                if (cleanupError !== error) error.addSuppressed(cleanupError)
+                            }
+                        } catch (_: CancellationException) {
+                            // Não mascara o erro original se a corrotina cancelar concorrentemente durante o unclaim.
                         }
                     }
                     throw error

@@ -23,6 +23,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -51,6 +52,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.barberflow.app.conversation.ConversationStyles
 import com.barberflow.app.data.AppDatabase
@@ -1276,17 +1278,18 @@ fun SettingsPanel(
 
 @Composable
 private fun SettingsDialogTitle(title: String) {
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    BoxWithConstraints {
         val density = LocalDensity.current
         val measurer = rememberTextMeasurer()
-        val baseStyle = MaterialTheme.typography.headlineSmall
-        val availablePx = constraints.maxWidth
+        val baseStyle = LocalTextStyle.current
+        val availablePx = if (constraints.hasBoundedWidth) constraints.maxWidth else Constraints.Infinity
         val titleStyle = remember(title, baseStyle, availablePx, density, measurer) {
             estiloSemPartirPalavra(title, baseStyle, availablePx, measurer)
         }
         Text(
             text = title,
             style = titleStyle,
+            maxLines = Int.MAX_VALUE,
         )
     }
 }

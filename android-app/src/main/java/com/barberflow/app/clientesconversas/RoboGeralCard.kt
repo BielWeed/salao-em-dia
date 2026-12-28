@@ -167,8 +167,15 @@ internal fun RoboGeralCard(
         is RoboGeralEstado.FaltaPasso -> estado.podeDesligar
         RoboGeralEstado.Desligado, RoboGeralEstado.Conferindo -> false
     }
+    // Em rotação, rememberRobotStatus começa nulo (Conferindo) no 1º frame antes de re-emitir o estado real;
+    // preserva o diálogo restaurado por rememberSaveable até receber o primeiro estado resolvido desta composição,
+    // mas fecha normalmente se o estado transitar para Conferindo depois de já resolvido.
+    val viuEstadoResolvido = remember { booleanArrayOf(false) }
     LaunchedEffect(estado, busy) {
-        if (confirmando && (busy || !podeDesligarAgora)) {
+        if (estado !is RoboGeralEstado.Conferindo) {
+            viuEstadoResolvido[0] = true
+        }
+        if (confirmando && (busy || (!podeDesligarAgora && (estado !is RoboGeralEstado.Conferindo || viuEstadoResolvido[0])))) {
             confirmando = false
         }
     }
