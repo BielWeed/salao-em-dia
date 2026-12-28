@@ -2081,22 +2081,12 @@ class OperationalMessageProcessor(
                     row.attempts > 0 &&
                     (row.deduplicationKey.startsWith(PersistentConversationCoordinator.CONFIRMATION_DEDUP_PREFIX) ||
                         HumanWaiting.isNotice(row.deduplicationKey)))
-            echoCandidate && (
-                normalizeBody(row.body) == normalized ||
-                    (row.body.length > MAX_OUTBOUND_BODY_LENGTH && normalizeBody(truncateOutboundBody(row.body)) == normalized)
-                )
+            if (!echoCandidate) return@any false
+            val sentDelivered = if (row.body.length > MAX_OUTBOUND_BODY_LENGTH) truncateOutboundBody(row.body) else row.body
+            matchesNormalizedOutboundEcho(normalized, normalizeBody(sentDelivered)) ||
+                (row.body.length > MAX_OUTBOUND_BODY_LENGTH && normalizeBody(row.body) == normalized)
         }
     }
-
-    private fun normalizeBody(body: String): String =
-        body
-            .replace("\r\n", "\n")
-            .replace("\r", "\n")
-            .filterNot { it == '*' || it == '_' || it == '~' || it == '`' || it == '\uFE0F' }
-            .split('\n')
-            .joinToString("\n") { line -> line.replace(HORIZONTAL_SPACES, " ").trim() }
-            .replace(REPEATED_BLANK_LINES, "\n\n")
-            .trim()
 
     /** "1", "1." e "opção 1" são a mesma escolha: contam como repetição. */
     private fun normalizeRepeatBody(body: String): String =
@@ -2280,9 +2270,66 @@ class OperationalMessageProcessor(
         internal const val FUTURE_TIMESTAMP_SILENCE_REASON =
             "Mensagem com horário adiantado em relação ao relógio; o robô não respondeu"
         private const val ROBOT_ECHO_LOOKBACK = 30
+        private const val MIN_TRUNCATED_ECHO_EXPAND_PREFIX_LENGTH = 60
+        private const val MIN_TRUNCATED_ECHO_ELLIPSIS_PREFIX_LENGTH = 120
         private val IDENTITY_HASH_REGEX = Regex("wa:[0-9a-f]{64}")
         private val HORIZONTAL_SPACES = Regex("[ \\t\\u00A0\\u202F]+")
         private val REPEATED_BLANK_LINES = Regex("\n{3,}")
+        private val EXPAND_TRUNCATION_SUFFIX = Regex(
+            "(?i)(?:\\.{3}|\\u2026)\\s*(?:ler\\s+mais|read\\s+more|ver\\s+mais|see\\s+more|leer\\s+m[aáAÁ]s)\\z",
+        )
+
+        /**
+         * Confere se [receivedBody] (vindo da notificação como fala própria) corresponde ao [sentBody] entregue
+         * pelo robô: aceita igualdade exata após normalização e também o truncamento aplicado pelo Android/WhatsApp
+         * em mensagens longas (`"… Ler mais"`, `"... Read more"`, `"… Ver mais"`, etc. com piso de 60 chars, ou
+         * reticências puras `"..."` / `"…"` com piso de 120 chars), protegendo contra falso eco em falas do dono.
+         */
+        internal fun matchesOutboundEcho(receivedBody: String, sentBody: String): Boolean =
+            matchesNormalizedOutboundEcho(normalizeBody(receivedBody), normalizeBody(sentBody))
+
+        private fun matchesNormalizedOutboundEcho(received: String, sent: String): Boolean {
+            if (received.isEmpty() || sent.isEmpty()) return false
+            if (received == sent) return true
+            if (sent.length <= received.length) return false
+
+            val expandMatch = EXPAND_TRUNCATION_SUFFIX.find(received)
+            if (expandMatch != null) {
+                val prefix = stripTrailingTruncationArtifacts(received.substring(0, expandMatch.range.first))
+                return prefix.length >= MIN_TRUNCATED_ECHO_EXPAND_PREFIX_LENGTH && sent.startsWith(prefix)
+            }
+
+            val ellipsisTrimmed = when {
+                received.endsWith("...") -> received.dropLast(3)
+                received.endsWith("\u2026") -> received.dropLast(1)
+                else -> return false
+            }
+            val prefix = stripTrailingTruncationArtifacts(ellipsisTrimmed)
+            return prefix.length >= MIN_TRUNCATED_ECHO_ELLIPSIS_PREFIX_LENGTH && sent.startsWith(prefix)
+        }
+
+        private fun stripTrailingTruncationArtifacts(text: String): String {
+            var end = text.length
+            while (end > 0) {
+                val ch = text[end - 1]
+                if (ch.isWhitespace() || ch.isHighSurrogate() || ch == '\uFFFD') {
+                    end--
+                } else {
+                    break
+                }
+            }
+            return if (end == text.length) text else text.substring(0, end)
+        }
+
+        private fun normalizeBody(body: String): String =
+            body
+                .replace("\r\n", "\n")
+                .replace("\r", "\n")
+                .filterNot { it == '*' || it == '_' || it == '~' || it == '`' || it == '\uFE0F' }
+                .split('\n')
+                .joinToString("\n") { line -> line.replace(HORIZONTAL_SPACES, " ").trim() }
+                .replace(REPEATED_BLANK_LINES, "\n\n")
+                .trim()
     }
 }
 
