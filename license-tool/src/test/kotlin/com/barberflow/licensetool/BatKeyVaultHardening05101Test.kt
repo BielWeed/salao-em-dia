@@ -195,13 +195,15 @@ class BatKeyVaultHardening05101Test {
         assertTrue(text.contains("if exist \"%TOOL_LIB%\" goto :tool_fail"))
         assertTrue(text.contains("call \"%ROOT%gradlew.bat\" --no-daemon -q :license-tool:installDist"))
         for (watched in listOf(
-            "license-tool\\src",
+            "license-tool\\src\\main",
             "license-tool\\build.gradle.kts",
-            "licensing-core\\src",
+            "licensing-core\\src\\main",
             "licensing-core\\build.gradle.kts",
         )) {
             assertTrue("deve monitorar $watched", text.contains(watched))
         }
+        assertFalse("não deve monitorar src\\test (causaria loop de rebuild)", text.contains("'license-tool\\src'"))
+        assertFalse("não deve monitorar src\\test de core", text.contains("'licensing-core\\src'"))
         assertFalse("não deve mais referenciar salao-app", text.contains("salao-app"))
     }
 
@@ -254,7 +256,7 @@ class BatKeyVaultHardening05101Test {
         val fakeJava = createFakeJava(sandbox)
 
         locateBat().copyTo(File(project, "Gerar-Codigo-Salao-em-Dia.bat"))
-        val srcFile = File(project, "licensing-core\\src\\Core.kt").apply {
+        val srcFile = File(project, "licensing-core\\src\\main\\Core.kt").apply {
             parentFile.mkdirs()
             writeText("// newer core", Charsets.US_ASCII)
         }
@@ -286,7 +288,7 @@ class BatKeyVaultHardening05101Test {
         val fakeJava = createFakeJava(sandbox)
 
         locateBat().copyTo(File(project, "Gerar-Codigo-Salao-em-Dia.bat"))
-        val srcFile = File(project, "license-tool\\src\\Old.kt").apply {
+        val srcFile = File(project, "license-tool\\src\\main\\Old.kt").apply {
             parentFile.mkdirs()
             writeText("// old", Charsets.US_ASCII)
             setLastModified(System.currentTimeMillis() - 300_000L)
@@ -309,6 +311,53 @@ class BatKeyVaultHardening05101Test {
         assertTrue("deve atualizar ao detectar diferença em licensing-core.jar: ${result.output}", result.output.contains("Atualizando a ferramenta"))
         assertEquals("new-core-v2", File(toolLib, "licensing-core.jar").readText(Charsets.US_ASCII).trim())
         assertFalse("jar obsoleto precisa ser limpo em :tool_update", obsoleteJar.exists())
+    }
+
+    @Test(timeout = 30_000)
+    fun bat_withNewerFileOnlyInSrcTestDoesNotTriggerRebuild() {
+        Assume.assumeTrue("teste cmd.exe só roda no Windows", System.getProperty("os.name").startsWith("Windows"))
+        val sandbox = File(tempFolder.root, "bat-src-test-only").apply { mkdirs() }
+        val home = File(sandbox, "home")
+        val toolLib = File(home, "Documents\\SalaoEmDia-Licencas\\bin\\lib").apply { mkdirs() }
+        val project = File(sandbox, "proj").apply { mkdirs() }
+        val fakeJava = createFakeJava(sandbox)
+
+        locateBat().copyTo(File(project, "Gerar-Codigo-Salao-em-Dia.bat"))
+        val oldMain = File(project, "license-tool\\src\\main\\kotlin\\Main.kt").apply {
+            parentFile.mkdirs()
+            writeText("// old main", Charsets.US_ASCII)
+            setLastModified(System.currentTimeMillis() - 300_000L)
+        }
+        val distLib = File(project, "license-tool\\build\\install\\license-tool\\lib").apply { mkdirs() }
+        val distTool = File(distLib, "license-tool.jar").apply {
+            writeText("same-tool", Charsets.US_ASCII)
+            setLastModified(System.currentTimeMillis() - 120_000L)
+        }
+        File(distLib, "licensing-core.jar").writeText("same-core", Charsets.US_ASCII)
+        val newerToolTest = File(project, "license-tool\\src\\test\\kotlin\\NewTest.kt").apply {
+            parentFile.mkdirs()
+            writeText("// newer test", Charsets.US_ASCII)
+            setLastModified(System.currentTimeMillis())
+        }
+        val newerCoreTest = File(project, "licensing-core\\src\\test\\kotlin\\CoreTest.kt").apply {
+            parentFile.mkdirs()
+            writeText("// newer core test", Charsets.US_ASCII)
+            setLastModified(System.currentTimeMillis())
+        }
+        assertTrue(oldMain.lastModified() < distTool.lastModified())
+        assertTrue(newerToolTest.lastModified() > distTool.lastModified())
+        assertTrue(newerCoreTest.lastModified() > distTool.lastModified())
+
+        File(toolLib, "license-tool.jar").writeText("same-tool", Charsets.US_ASCII)
+        File(toolLib, "licensing-core.jar").writeText("same-core", Charsets.US_ASCII)
+        writeFakeSuccessGradlew(project, "rebuilt-tool", "rebuilt-core")
+
+        val result = runBat(project, home, fakeJava, "1", "")
+
+        assertEquals(result.output, 2, result.exit)
+        assertFalse("arquivo mais novo só em src\\test nunca deve disparar gradlew", File(project, "gradle-called.txt").exists())
+        assertFalse("não deve reconstruir quando só src\\test mudou: ${result.output}", result.output.contains("Reconstruindo a ferramenta"))
+        assertEquals("same-tool", File(toolLib, "license-tool.jar").readText(Charsets.US_ASCII).trim())
     }
 
     private fun createFakeJava(sandbox: File): File {
