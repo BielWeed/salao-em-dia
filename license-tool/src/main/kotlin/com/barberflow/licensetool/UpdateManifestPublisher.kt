@@ -88,7 +88,7 @@ object UpdateManifestValidator {
     fun parsePublicKey(publicKeyBase64: String): ECPublicKey = try {
         require(publicKeyBase64.length in 1..1024)
         val key = KeyFactory.getInstance("EC").generatePublic(
-            X509EncodedKeySpec(Base64.getDecoder().decode(publicKeyBase64)),
+            X509EncodedKeySpec(decodeCanonicalBase64(publicKeyBase64)),
         ) as ECPublicKey
         requireP256(key.params)
         key
@@ -428,9 +428,17 @@ object UpdateManifestValidator {
     }
 
     private fun decodeBase64Strict(value: String, field: String, label: String): ByteArray = try {
-        Base64.getDecoder().decode(value)
+        decodeCanonicalBase64(value)
     } catch (_: IllegalArgumentException) {
         throw IllegalArgumentException("Campo '$field' em Base64 inválido no $label.")
+    }
+
+    private fun decodeCanonicalBase64(value: String): ByteArray {
+        require(value.isNotEmpty() && value.length % 4 == 0)
+        require(value.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '=' })
+        val decoded = Base64.getDecoder().decode(value)
+        require(Base64.getEncoder().encodeToString(decoded) == value)
+        return decoded
     }
 
     private fun verifySignatureBytes(

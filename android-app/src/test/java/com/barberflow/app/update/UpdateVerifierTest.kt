@@ -217,4 +217,157 @@ class UpdateVerifierTest {
             markerBytes.copyOfRange(idx + markerPattern.size, markerBytes.size)
         rejectsSecurity { verifier.verify(signedRawBytes(badUtf8Bytes), "com.barberflow.app", 1, 1500) }
     }
+    private fun malleateBase64TrailingBits(canonicalBase64: String): String {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        val targetIdx = when {
+            canonicalBase64.endsWith("==") -> canonicalBase64.length - 3
+            canonicalBase64.endsWith("=") -> canonicalBase64.length - 2
+            else -> error("Expected padded Base64: $canonicalBase64")
+        }
+        val charIdx = alphabet.indexOf(canonicalBase64[targetIdx])
+        check(charIdx >= 0) { "Invalid Base64 char at $targetIdx" }
+        val malleated = canonicalBase64.substring(0, targetIdx) +
+            alphabet[charIdx xor 1] +
+            canonicalBase64.substring(targetIdx + 1)
+        assertNotEquals(canonicalBase64, malleated)
+        assertArrayEquals(Base64.getDecoder().decode(canonicalBase64), Base64.getDecoder().decode(malleated))
+        return malleated
+    }
+    private fun payloadWithRemainder(targetRemainder: Int): ByteArray {
+        val base = payload().toString()
+        val baseLen = base.toByteArray(Charsets.UTF_8).size
+        val extraSpaces = (targetRemainder - (baseLen % 3) + 3) % 3
+        val bytes = (base + " ".repeat(extraSpaces)).toByteArray(Charsets.UTF_8)
+        assertEquals(targetRemainder, bytes.size % 3)
+        return bytes
+    }
+    private fun signWithPadding(payloadBytes: ByteArray, expectedPadding: String): String {
+        val signer = Signature.getInstance("SHA256withECDSA")
+        repeat(256) {
+            signer.initSign(keys.private)
+            signer.update(payloadBytes)
+            val encoded = Base64.getEncoder().encodeToString(signer.sign())
+            val padding = when {
+                encoded.endsWith("==") -> "=="
+                encoded.endsWith("=") -> "="
+                else -> ""
+            }
+            if (padding == expectedPadding) return encoded
+        }
+        error("Could not generate ECDSA signature with padding '$expectedPadding'")
+    }
+    @Test(timeout = 30_000) fun canonicalBase64RequiredForPublicKeyPayloadAndSignature() {
+        val canonicalPub = Base64.getEncoder().encodeToString(keys.public.encoded)
+        assertTrue(canonicalPub.endsWith("=="))
+        assertEquals(
+            canonicalPub,
+            UpdateConfiguration(config.manifestUrl, canonicalPub).publicKey,
+        )
+
+        val unpaddedPub = canonicalPub.trimEnd('=')
+        assertArrayEquals(keys.public.encoded, Base64.getDecoder().decode(unpaddedPub))
+        listOf(
+            malleateBase64TrailingBits(canonicalPub),
+            unpaddedPub,
+            " $canonicalPub",
+            "$canonicalPub ",
+            "${canonicalPub.take(8)} ${canonicalPub.drop(8)}",
+            "${canonicalPub.take(8)}\n${canonicalPub.drop(8)}",
+            "${canonicalPub.take(8)}\r\n${canonicalPub.drop(8)}",
+            "${canonicalPub.dropLast(1)}A",
+            "$canonicalPub=",
+        ).forEach { badPub ->
+            rejects { UpdateConfiguration(config.manifestUrl, badPub) }
+        }
+
+        val verifier = UpdateVerifier(config)
+        for ((rem, expectedPadding) in listOf(1 to "==", 2 to "=")) {
+            val payloadBytes = payloadWithRemainder(rem)
+            val payloadB64 = Base64.getEncoder().encodeToString(payloadBytes)
+            assertTrue(payloadB64.endsWith(expectedPadding))
+            val sigB64 = signWithPadding(payloadBytes, expectedPadding)
+
+            val validEnvelope = JSONObject().put("payload", payloadB64).put("signature", sigB64).toString()
+            assertEquals(2, verifier.verify(validEnvelope, "com.barberflow.app", 1, 1500)?.versionCode)
+
+            val unpaddedPayload = payloadB64.trimEnd('=')
+            assertArrayEquals(payloadBytes, Base64.getDecoder().decode(unpaddedPayload))
+            listOf(
+                malleateBase64TrailingBits(payloadB64),
+                unpaddedPayload,
+                " $payloadB64",
+                "$payloadB64 ",
+                "${payloadB64.take(8)} ${payloadB64.drop(8)}",
+                "${payloadB64.take(8)}\n${payloadB64.drop(8)}",
+                "${payloadB64.take(8)}\r\n${payloadB64.drop(8)}",
+                "$payloadB64=",
+            ).forEach { badPayload ->
+                val badEnvelope = JSONObject().put("payload", badPayload).put("signature", sigB64).toString()
+                rejectsSecurity { verifier.verify(badEnvelope, "com.barberflow.app", 1, 1500) }
+            }
+
+            val unpaddedSig = sigB64.trimEnd('=')
+            assertArrayEquals(Base64.getDecoder().decode(sigB64), Base64.getDecoder().decode(unpaddedSig))
+            listOf(
+                malleateBase64TrailingBits(sigB64),
+                unpaddedSig,
+                " $sigB64",
+                "$sigB64 ",
+                "${sigB64.take(8)} ${sigB64.drop(8)}",
+                "${sigB64.take(8)}\n${sigB64.drop(8)}",
+                "${sigB64.take(8)}\r\n${sigB64.drop(8)}",
+                "$sigB64=",
+            ).forEach { badSig ->
+                val badEnvelope = JSONObject().put("payload", payloadB64).put("signature", badSig).toString()
+                rejectsSecurity { verifier.verify(badEnvelope, "com.barberflow.app", 1, 1500) }
+            }
+        }
+    }
+    @Test(timeout = 30_000) fun strictManifestJsonRejectsUnpairedSurrogatesAndPreservesValidPairs() {
+        val invalidJsonStrings = listOf(
+            "\"\\uD800\"",
+            "\"\\uDBFF\"",
+            "\"\\uD800a\"",
+            "\"\\uD800\\uD800\"",
+            "\"\\uD800\\u0041\"",
+            "\"\\uD800\\uD83D\\uDE00\"",
+            "\"\\uD800\\n\"",
+            "\"\\uDC00\"",
+            "\"\\uDFFF\"",
+            "\"a\\uDC00\"",
+            "\"\\uDE00\\uD83D\"",
+            "\"\\uD83D" + '\uDE00' + "\"",
+            "\"" + '\uD83D' + "\\uDE00\"",
+            "\"" + '\uD800' + "\"",
+            "\"" + '\uD800' + "a\"",
+            "\"" + '\uDC00' + "\"",
+            "\"a" + '\uDC00' + "\"",
+            "\"" + '\uDE00' + '\uD83D' + "\"",
+            "\"" + '\uD800',
+        )
+        for (raw in invalidJsonStrings) {
+            rejects { StrictManifestJson.parseObject("{\"v\":$raw}") }
+            if (raw.endsWith('"')) {
+                rejects { StrictManifestJson.parseObject("{$raw:1}") }
+            }
+        }
+
+        val parsed = StrictManifestJson.parseObject(
+            "{\"escaped\":\"\\uD83D\\uDE00\",\"literal\":\"😀\",\"min\":\"\\uD800\\uDC00\",\"max\":\"\\uDBFF\\uDFFF\",\"\\uD83D\\uDE00\":\"ok\",\"before\":\"\\uD7FF\",\"after\":\"\\uE000\"}",
+        )
+        assertEquals("😀", parsed["escaped"])
+        assertEquals("😀", parsed["literal"])
+        assertEquals("\uD800\uDC00", parsed["min"])
+        assertEquals("\uDBFF\uDFFF", parsed["max"])
+        assertEquals("ok", parsed["😀"])
+        assertEquals("\uD7FF", parsed["before"])
+        assertEquals("\uE000", parsed["after"])
+
+        val verifier = UpdateVerifier(config)
+        val highInPayload = """{"packageName":"com.barberflow.app","versionCode":2,"versionName":"0.2.0","issuedAt":1000,"expiresAt":2000,"downloadUrl":"https://updates.example.test/\uD800","sha256":"${"a".repeat(64)}"}"""
+        rejectsSecurity { verifier.verify(signedRaw(highInPayload), "com.barberflow.app", 1, 1500) }
+
+        val lowInPayload = """{"packageName":"com.barberflow.app","versionCode":2,"versionName":"0.2.0","issuedAt":1000,"expiresAt":2000,"downloadUrl":"https://updates.example.test/\uDC00","sha256":"${"a".repeat(64)}"}"""
+        rejectsSecurity { verifier.verify(signedRaw(lowInPayload), "com.barberflow.app", 1, 1500) }
+    }
 }

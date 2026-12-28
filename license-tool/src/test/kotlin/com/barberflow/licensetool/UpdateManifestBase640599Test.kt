@@ -4,12 +4,15 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.PrintStream
 import java.nio.file.Files
+import java.security.Signature
+import java.security.interfaces.ECPrivateKey
 import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -286,6 +289,298 @@ class UpdateManifestBase640599Test {
             assertTrue("deve cair em JBR_HOME ($rawJavaHome): $text", text.contains("RESULT_JAVA_HOME=${fakeJbr.absolutePath}"))
             assertTrue("deve resolver JAVA_EXE no JBR_HOME ($rawJavaHome): $text", text.contains("RESULT_JAVA_EXE=${fakeJava.absolutePath}"))
         }
+    }
+
+    @Test(timeout = 30_000)
+    fun canonicalBase64_acceptedForValidManifestAndRejectedOnTrailingBitsUnpaddedOrWhitespace() {
+        val vaultDir = File(tempFolder.root, "cofre-base64-canonical")
+        val vault = UpdateKeyVault(vaultDir)
+        val publicBase64 = vault.create()
+        val privateKey = vault.loadPrivateKey()
+        val publicKey = vault.loadPublicKey(privateKey)
+
+        assertTrue(publicBase64.endsWith("=="))
+        assertArrayEquals(publicKey.encoded, UpdateManifestValidator.parsePublicKey(publicBase64).encoded)
+
+        val unpaddedPub = publicBase64.trimEnd('=')
+        assertArrayEquals(publicKey.encoded, Base64.getDecoder().decode(unpaddedPub))
+        val badPublicKeys = listOf(
+            malleateBase64TrailingBits(publicBase64),
+            unpaddedPub,
+            " $publicBase64",
+            "$publicBase64 ",
+            "${publicBase64.take(8)} ${publicBase64.drop(8)}",
+            "${publicBase64.take(8)}\n${publicBase64.drop(8)}",
+            "${publicBase64.take(8)}\r\n${publicBase64.drop(8)}",
+            "${publicBase64.dropLast(1)}A",
+            "$publicBase64=",
+        )
+        for (badPub in badPublicKeys) {
+            val parseErr = assertThrows(IllegalArgumentException::class.java) {
+                UpdateManifestValidator.parsePublicKey(badPub)
+            }
+            assertTrue(
+                "esperava erro de chave pública inválida, veio: ${parseErr.message}",
+                parseErr.message!!.contains("Chave pública de atualização inválida"),
+            )
+        }
+
+        val basePayloadJson =
+            """{"packageName":"${UpdateManifestPublisher.SALAO_PACKAGE_NAME}","versionCode":6,"versionName":"0.5.99","issuedAt":1000,"expiresAt":2000,"downloadUrl":"$releaseUrl","sha256":"${"a".repeat(64)}"}"""
+
+        for ((rem, expectedPadding) in listOf(1 to "==", 2 to "=")) {
+            val payloadBytes = jsonBytesWithRemainder(basePayloadJson, rem)
+            val payloadB64 = Base64.getEncoder().encodeToString(payloadBytes)
+            assertTrue(payloadB64.endsWith(expectedPadding))
+            val sigB64 = signWithPadding(privateKey, payloadBytes, expectedPadding)
+            val validEnvelope = envelope(payload = payloadB64, signature = sigB64)
+
+            val verified = UpdateManifestValidator.verifyEnvelope(
+                envelope = validEnvelope,
+                expectedPackageName = UpdateManifestPublisher.SALAO_PACKAGE_NAME,
+                publicKeyBase64 = publicBase64,
+                nowMs = 1500L,
+            )
+            assertEquals(6, verified.versionCode)
+            UpdateManifestValidator.verifyReferenceSignature(validEnvelope, publicKey, "manifesto anterior")
+
+            for (badPub in badPublicKeys) {
+                assertThrows(IllegalArgumentException::class.java) {
+                    UpdateManifestValidator.verifyEnvelope(
+                        envelope = validEnvelope,
+                        expectedPackageName = UpdateManifestPublisher.SALAO_PACKAGE_NAME,
+                        publicKeyBase64 = badPub,
+                        nowMs = 1500L,
+                    )
+                }
+            }
+
+            val unpaddedPayload = payloadB64.trimEnd('=')
+            assertArrayEquals(payloadBytes, Base64.getDecoder().decode(unpaddedPayload))
+            val badPayloads = listOf(
+                malleateBase64TrailingBits(payloadB64),
+                unpaddedPayload,
+                " $payloadB64",
+                "$payloadB64 ",
+                "${payloadB64.take(8)} ${payloadB64.drop(8)}",
+                "${payloadB64.take(8)}\n${payloadB64.drop(8)}",
+                "${payloadB64.take(8)}\r\n${payloadB64.drop(8)}",
+                "$payloadB64=",
+            )
+            for (badPayload in badPayloads) {
+                val badEnvelope = envelope(payload = badPayload, signature = sigB64)
+                val envErr = assertThrows(IllegalArgumentException::class.java) {
+                    UpdateManifestValidator.verifyEnvelope(
+                        envelope = badEnvelope,
+                        expectedPackageName = UpdateManifestPublisher.SALAO_PACKAGE_NAME,
+                        publicKeyBase64 = publicBase64,
+                        nowMs = 1500L,
+                    )
+                }
+                assertInvalidBase64Message(envErr, "payload", "manifesto")
+
+                val refErr = assertThrows(IllegalArgumentException::class.java) {
+                    UpdateManifestValidator.verifyReferenceSignature(badEnvelope, publicKey, "manifesto anterior")
+                }
+                assertInvalidBase64Message(refErr, "payload", "manifesto anterior")
+
+                val verErr = assertThrows(IllegalArgumentException::class.java) {
+                    UpdateManifestValidator.readVersionCodeFromManifest(badEnvelope, UpdateManifestPublisher.SALAO_PACKAGE_NAME)
+                }
+                assertInvalidBase64Message(verErr, "payload", "manifesto anterior")
+
+                val prevErr = assertThrows(IllegalArgumentException::class.java) {
+                    UpdateManifestValidator.readPreviousManifest(badEnvelope, UpdateManifestPublisher.SALAO_PACKAGE_NAME)
+                }
+                assertInvalidBase64Message(prevErr, "payload", "manifesto anterior")
+
+                val canalErr = assertThrows(IllegalArgumentException::class.java) {
+                    UpdateManifestValidator.readIssuedAtFromManifest(badEnvelope, UpdateManifestPublisher.SALAO_PACKAGE_NAME)
+                }
+                assertInvalidBase64Message(canalErr, "payload", "manifesto do canal")
+            }
+
+            val unpaddedSig = sigB64.trimEnd('=')
+            assertArrayEquals(Base64.getDecoder().decode(sigB64), Base64.getDecoder().decode(unpaddedSig))
+            val badSigs = listOf(
+                malleateBase64TrailingBits(sigB64),
+                unpaddedSig,
+                " $sigB64",
+                "$sigB64 ",
+                "${sigB64.take(8)} ${sigB64.drop(8)}",
+                "${sigB64.take(8)}\n${sigB64.drop(8)}",
+                "${sigB64.take(8)}\r\n${sigB64.drop(8)}",
+                "$sigB64=",
+            )
+            for (badSig in badSigs) {
+                val badEnvelope = envelope(payload = payloadB64, signature = badSig)
+                val envErr = assertThrows(IllegalArgumentException::class.java) {
+                    UpdateManifestValidator.verifyEnvelope(
+                        envelope = badEnvelope,
+                        expectedPackageName = UpdateManifestPublisher.SALAO_PACKAGE_NAME,
+                        publicKeyBase64 = publicBase64,
+                        nowMs = 1500L,
+                    )
+                }
+                assertInvalidBase64Message(envErr, "signature", "manifesto")
+
+                val refErr = assertThrows(IllegalArgumentException::class.java) {
+                    UpdateManifestValidator.verifyReferenceSignature(badEnvelope, publicKey, "manifesto anterior")
+                }
+                assertInvalidBase64Message(refErr, "signature", "manifesto anterior")
+            }
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun publisher_rejectsNonCanonicalBase64InPreviousManifestAndExpectedPublicKeyWithoutWritingOutput() {
+        val vaultDir = File(tempFolder.root, "cofre-publish-canonical")
+        val vault = UpdateKeyVault(vaultDir)
+        val publicBase64 = vault.create()
+        val privateKey = vault.loadPrivateKey()
+
+        val releaseDir = File(tempFolder.root, "release-publish-canonical").apply { mkdirs() }
+        val apk = File(releaseDir, "android-app-release.apk").apply {
+            writeBytes("fake-apk-05102".toByteArray(Charsets.UTF_8))
+        }
+        val metadata = File(releaseDir, "output-metadata.json").apply {
+            writeText(
+                """{"applicationId":"${UpdateManifestPublisher.SALAO_PACKAGE_NAME}","elements":[{"outputFile":"android-app-release.apk","versionCode":7,"versionName":"0.5.102"}]}""",
+                Charsets.UTF_8,
+            )
+        }
+
+        val prevIssuedAt = fixedNow.toEpochMilli() - UpdateManifestValidator.DAY_MS
+        val prevExpiresAt = prevIssuedAt + 120L * UpdateManifestValidator.DAY_MS
+        val prevJson =
+            """{"packageName":"${UpdateManifestPublisher.SALAO_PACKAGE_NAME}","versionCode":6,"versionName":"0.5.101","issuedAt":$prevIssuedAt,"expiresAt":$prevExpiresAt,"downloadUrl":"$releaseUrl","sha256":"${"a".repeat(64)}"}"""
+        val prevPayloadBytes = jsonBytesWithRemainder(prevJson, 1)
+        val prevPayloadB64 = Base64.getEncoder().encodeToString(prevPayloadBytes)
+        val prevSigB64 = signWithPadding(privateKey, prevPayloadBytes, "==")
+
+        val canonicalPrevFile = File(releaseDir, "prev-canonical.json").apply {
+            writeText(envelope(payload = prevPayloadB64, signature = prevSigB64), Charsets.UTF_8)
+        }
+        val publisher = UpdateManifestPublisher(vault, clock = { fixedNow.plusSeconds(10) })
+
+        val outOk = File(releaseDir, "manifest-ok.json")
+        val published = publisher.publish(
+            UpdateManifestRequest(
+                apkFile = apk,
+                metadataFile = metadata,
+                downloadUrl = releaseUrl,
+                outputFile = outOk,
+                previousManifestFile = canonicalPrevFile,
+                expectedPublicKeyBase64 = publicBase64,
+            ),
+        )
+        assertEquals(7, published.payload.versionCode)
+        assertTrue(outOk.isFile)
+
+        val badPayloadPrevFile = File(releaseDir, "prev-bad-payload.json").apply {
+            writeText(
+                envelope(payload = malleateBase64TrailingBits(prevPayloadB64), signature = prevSigB64),
+                Charsets.UTF_8,
+            )
+        }
+        val outBadPayload = File(releaseDir, "manifest-bad-payload.json")
+        val badPayloadErr = assertThrows(IllegalArgumentException::class.java) {
+            publisher.publish(
+                UpdateManifestRequest(
+                    apkFile = apk,
+                    metadataFile = metadata,
+                    downloadUrl = releaseUrl,
+                    outputFile = outBadPayload,
+                    previousManifestFile = badPayloadPrevFile,
+                ),
+            )
+        }
+        assertInvalidBase64Message(badPayloadErr, "payload", "manifesto anterior")
+        assertFalse(outBadPayload.exists())
+
+        for ((name, badSig) in listOf(
+            "malleated" to malleateBase64TrailingBits(prevSigB64),
+            "unpadded" to prevSigB64.trimEnd('='),
+            "whitespace" to "${prevSigB64.take(8)}\n${prevSigB64.drop(8)}",
+        )) {
+            val badSigPrevFile = File(releaseDir, "prev-bad-sig-$name.json").apply {
+                writeText(envelope(payload = prevPayloadB64, signature = badSig), Charsets.UTF_8)
+            }
+            val outBadSig = File(releaseDir, "manifest-bad-sig-$name.json")
+            val badSigErr = assertThrows(IllegalArgumentException::class.java) {
+                publisher.publish(
+                    UpdateManifestRequest(
+                        apkFile = apk,
+                        metadataFile = metadata,
+                        downloadUrl = releaseUrl,
+                        outputFile = outBadSig,
+                        previousManifestFile = badSigPrevFile,
+                    ),
+                )
+            }
+            assertInvalidBase64Message(badSigErr, "signature", "manifesto anterior")
+            assertFalse(outBadSig.exists())
+        }
+
+        val outBadKey = File(releaseDir, "manifest-bad-key.json")
+        assertThrows(IllegalArgumentException::class.java) {
+            publisher.publish(
+                UpdateManifestRequest(
+                    apkFile = apk,
+                    metadataFile = metadata,
+                    downloadUrl = releaseUrl,
+                    outputFile = outBadKey,
+                    previousManifestFile = canonicalPrevFile,
+                    expectedPublicKeyBase64 = malleateBase64TrailingBits(publicBase64),
+                ),
+            )
+        }
+        assertFalse(outBadKey.exists())
+    }
+
+    private fun malleateBase64TrailingBits(canonicalBase64: String): String {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        val targetIdx = when {
+            canonicalBase64.endsWith("==") -> canonicalBase64.length - 3
+            canonicalBase64.endsWith("=") -> canonicalBase64.length - 2
+            else -> error("Base64 sem padding: $canonicalBase64")
+        }
+        val charIdx = alphabet.indexOf(canonicalBase64[targetIdx])
+        check(charIdx >= 0) { "Caractere Base64 inválido em $targetIdx" }
+        val malleated = canonicalBase64.substring(0, targetIdx) +
+            alphabet[charIdx xor 1] +
+            canonicalBase64.substring(targetIdx + 1)
+        assertNotEquals(canonicalBase64, malleated)
+        assertArrayEquals(Base64.getDecoder().decode(canonicalBase64), Base64.getDecoder().decode(malleated))
+        return malleated
+    }
+
+    private fun jsonBytesWithRemainder(baseJson: String, targetRemainder: Int): ByteArray {
+        val baseLen = baseJson.toByteArray(Charsets.UTF_8).size
+        val extraSpaces = (targetRemainder - (baseLen % 3) + 3) % 3
+        val bytes = (baseJson + " ".repeat(extraSpaces)).toByteArray(Charsets.UTF_8)
+        assertEquals(targetRemainder, bytes.size % 3)
+        return bytes
+    }
+
+    private fun signWithPadding(
+        privateKey: ECPrivateKey,
+        payloadBytes: ByteArray,
+        expectedPadding: String,
+    ): String {
+        val signer = Signature.getInstance("SHA256withECDSA")
+        repeat(256) {
+            signer.initSign(privateKey)
+            signer.update(payloadBytes)
+            val encoded = Base64.getEncoder().encodeToString(signer.sign())
+            val padding = when {
+                encoded.endsWith("==") -> "=="
+                encoded.endsWith("=") -> "="
+                else -> ""
+            }
+            if (padding == expectedPadding) return encoded
+        }
+        error("Não foi possível gerar assinatura ECDSA com padding '$expectedPadding'")
     }
 
     private fun locateBat(): File {
