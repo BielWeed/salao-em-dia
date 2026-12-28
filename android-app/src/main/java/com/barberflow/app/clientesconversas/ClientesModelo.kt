@@ -11,6 +11,7 @@ import com.barberflow.app.barbearia.normalizeSearchText
 import com.barberflow.app.barbearia.preparePhoneDigitQuery
 import com.barberflow.app.barbearia.preparePhoneSearchKey
 import com.barberflow.app.contatos.OrigemCliente
+import com.barberflow.app.contatos.contactDisplayName
 import com.barberflow.app.contatos.contactNameKey120
 import com.barberflow.app.contatos.decodeOrigem
 import com.barberflow.app.contatos.isContactPreBlock
@@ -414,7 +415,7 @@ internal class ClientesBase internal constructor(
             atendendoAgora = atendendoAgora,
             comVoce = if (semConversas) null else totalComVoce,
             bloqueados = if (erro) null else totalBloqueados,
-            mostraFiltros = erro || cadastrados > 0 || totalBloqueados > 0,
+            mostraFiltros = erro || cadastrados > 0 || totalBloqueados > 0 || totalComVoce > 0,
             queEscreveram = queEscreveram,
             verTodos = if (queEscreveram.size > 1) ClientesTextos.verTodosQueEscreveram(queEscreveram.size) else null,
             linhas = linhas,
@@ -690,7 +691,7 @@ private fun pessoaClienteEstatica(
     val telefone = formatPhone(cliente.phone)
     val maisRecente = ativas.maxOfOrNull { it.lastSeenAt } ?: 0L
     val diaHora = decomporInstante(maisRecente, zone)
-    val nome = cliente.name.trim()
+    val nome = sanitizarNomeCliente(cliente.name)
     val busca = conversas.mapNotNull { rotuloVisivelDoWhatsApp(it.displayLabel) }
     return PessoaEstatica(
         chave = "c:${cliente.id}",
@@ -769,6 +770,15 @@ private fun pessoaSemCadastroEstatica(
 
 /** Nome para a conversa cujo rótulo veio vazio ou técnico ("wa:…"): nunca deixa o código aparecer na tela. */
 private const val CONTATO_SEM_NOME = "Contato"
+
+/** Nome de fallback para cadastro de cliente com nome só invisível/controle ou técnico ("wa:…"). */
+private const val CLIENTE_SEM_NOME = "Cliente"
+
+private fun sanitizarNomeCliente(raw: String): String {
+    val limpo = contactDisplayName(raw)
+    val sonda = limpo.replace("\u200D", "").trim { it.isWhitespace() || Character.isSpaceChar(it) }
+    return limpo.takeIf { sonda.isNotEmpty() && !sonda.startsWith("wa:", ignoreCase = true) } ?: CLIENTE_SEM_NOME
+}
 
 private fun origemTexto(source: String?): String = when (decodeOrigem(source)) {
     OrigemCliente.Manual -> ClientesTextos.ORIGEM_MANUAL

@@ -6,6 +6,7 @@ import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
+import com.barberflow.app.contatos.contactDisplayName
 import com.barberflow.app.conversation.INVISIBLE_FORMAT_MARKS
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.OutboxEntity
@@ -1233,8 +1234,26 @@ class TestReplyProcessor(
     }
 }
 
+private const val MAX_OWNER_DISPLAY_NAME_CHARS = 120
+
+/**
+ * Sanitiza um nome de cliente para exibição ao dono (notificações e painel de saúde): remove marcas
+ * invisíveis/bidi e controles C0/DEL/C1, normaliza espaços/quebras de linha (inclusive `\u0085`),
+ * rejeita nomes vazios, só-ZWJ ou códigos técnicos (`wa:...`) e limita a 120 chars sem partir emoji.
+ */
+internal fun sanitizeClientDisplayNameOrNull(raw: String?): String? {
+    if (raw == null) return null
+    val cleaned = contactDisplayName(raw)
+    val probe = cleaned.replace("\u200D", "").trim { it.isWhitespace() || Character.isSpaceChar(it) }
+    if (probe.isEmpty() || probe.startsWith("wa:", ignoreCase = true)) return null
+    val truncated = safeTake(cleaned, MAX_OWNER_DISPLAY_NAME_CHARS)
+        .trimEnd { it.isWhitespace() || Character.isSpaceChar(it) }
+    val truncatedProbe = truncated.replace("\u200D", "").trim { it.isWhitespace() || Character.isSpaceChar(it) }
+    return truncated.takeIf { truncatedProbe.isNotEmpty() }
+}
+
 internal fun unsentConfirmationWarningMessage(clientName: String?): String {
-    val resolved = clientName?.trim()?.takeIf { it.isNotBlank() } ?: "cliente"
+    val resolved = sanitizeClientDisplayNameOrNull(clientName) ?: "cliente"
     return "A resposta para $resolved já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
 }
 
