@@ -1537,6 +1537,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
             null
         }
         fun currentMatches(): Boolean = matchesLookup(lookupCurrentWithTray().first) == true
+        fun hasNewerBatchWaiting(): Boolean = synchronized(dispatcherLock) { operationalDispatcher }
+            ?.hasWaitingForConversation(batch.identityHash) == true
         fun hasSameConversationInTray(active: Array<StatusBarNotification>?): Boolean =
             active?.any { sbn ->
                 sbn.packageName == "com.whatsapp.w4b" &&
@@ -1555,7 +1557,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             } == true
         fun goneFromTray(): Boolean {
             val (lookup, active) = lookupCurrentWithTray()
-            return lookup === TrayNotificationLookup.Missing && !hasSameConversationInTray(active)
+            return matchesLookup(lookup) == false && !hasSameConversationInTray(active)
         }
         // O WhatsApp pode ter tirado a notificação só para pôr a seguinte: "sumiu" só vale se continuar assim 1 s depois.
         suspend fun stillGoneFromTray(): Boolean {
@@ -1563,7 +1565,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
             return goneFromTray()
         }
         val (initialLookup, initialTray) = lookupCurrentWithTray()
-        if (matchesLookup(initialLookup) != true) {
+        val initialMatched = matchesLookup(initialLookup)
+        if (initialMatched != true) {
             // Bandeja ilegível por um instante (não "sumiu"): nada foi gravado ainda, relê em 1 s (o despachante limita as tentativas).
             // Na última tentativa o despachante descarta o pedido de nova leitura: segue o caminho normal, senão a fala do dono
             // nunca chega ao banco e confirmações já gravadas ficariam PENDING para sempre.
@@ -1574,10 +1577,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
             // conversa NO BANCO (a memória da fila some se o serviço for recriado).
             currentDispatcher?.setInFlightRedeliverable(work, true)
             recordOwnerSpeechOfStaleWork(work)
-            // Notificação sumiu da bandeja sem outra da mesma conversa: encerra confirmação PENDING (também em lote novo que
-            // substituiu outro com confirmação pendente) e avisa o dono.
-            val missingFromTray = initialLookup === TrayNotificationLookup.Missing &&
-                !hasSameConversationInTray(initialTray)
+            // Notificação sumiu da bandeja ou ficou estruturalmente ilegível (ex.: >25 mensagens) sem outra parseável
+            // da mesma conversa e sem lote mais novo na fila: encerra confirmação PENDING (também de lotes anteriores) e avisa o dono.
+            val missingFromTray = initialMatched == false &&
+                !hasSameConversationInTray(initialTray) &&
+                !hasNewerBatchWaiting()
             // Num lote novo, relê em 1 s antes de cancelar: o WhatsApp pode ter tirado a notificação só para pôr a seguinte.
             if (missingFromTray && work.trayAttempt == 0 && work.attempt == 0 && settings.listenerConnected &&
                 hasPendingConfirmationForConversation(batch.identityHash)
@@ -1587,18 +1591,20 @@ class WhatsAppNotificationService : NotificationListenerService() {
             // Nas novas tentativas espera aqui mesmo: elas são contadas, e a última não ganha outra passada.
             val waitsReturn = missingFromTray && (work.trayAttempt > 0 || work.attempt > 0) && settings.listenerConnected &&
                 hasPendingConfirmationForConversation(batch.identityHash)
-            val notificationMissing = waitsReturn && stillGoneFromTray()
+            val stillUnavailable = waitsReturn && stillGoneFromTray()
+            val newerWaiting = waitsReturn && hasNewerBatchWaiting()
+            val notificationMissing = stillUnavailable && !newerWaiting
             if (trayUnreadableSeen.get() && work.trayAttempt < OperationalEventDispatcher.MAX_TRAY_RETRIES) {
                 return RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS, trayRetry = true)
             }
             // Voltou a mesma notificação durante a espera: segue atendendo. Desistir aqui deixaria a confirmação parada.
-            val cameBack = waitsReturn && !notificationMissing && currentMatches()
+            val cameBack = waitsReturn && !stillUnavailable && !newerWaiting && currentMatches()
             if (cameBack) {
                 snapshotMismatchSeen.set(false)
                 currentDispatcher?.setInFlightRedeliverable(work, false)
             } else {
-                if ((trayUnreadableSeen.get() || notificationMissing) && settings.listenerConnected) {
-                    // Chega aqui só com sumiço confirmado ou bandeja ilegível: `waitsReturn` encerra também confirmações de lotes anteriores.
+                if ((trayUnreadableSeen.get() || notificationMissing) && !newerWaiting && settings.listenerConnected) {
+                    // Chega aqui só com sumiço/ilegibilidade estrutural confirmados ou bandeja ilegível: `waitsReturn` encerra também confirmações de lotes anteriores.
                     cancelPendingConfirmationsOfStaleWork(work, allInConversation = waitsReturn)
                 }
                 if (trayUnreadableSeen.get() && authorized()) {
@@ -1686,7 +1692,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             settings = settings,
             replyPacing = pacedRunner,
             snapshotCurrent = { currentMatches() },
-            notificationDismissed = { goneFromTray() && stillGoneFromTray() },
+            notificationDismissed = { goneFromTray() && stillGoneFromTray() && !hasNewerBatchWaiting() },
             resetBackoffOnEmpty = work.attempt == 0 && work.skewAttempt == 0 && work.trayAttempt == 0,
             onOwnerNotice = { notice -> OwnerNoticeDelivery.deliver(applicationContext, db, notice) },
             blindWindow = { at -> state.activeBlindWindow(at) },
@@ -1770,13 +1776,12 @@ class WhatsAppNotificationService : NotificationListenerService() {
             !MessagingSettings.isQuotaUnavailable(result) &&
             settings.listenerConnected
         ) {
-            fun hasNewerBatchWaiting(): Boolean = synchronized(dispatcherLock) { operationalDispatcher }
-                ?.hasWaitingForConversation(batch.identityHash) == true
             var newerBatchWaiting = hasNewerBatchWaiting()
             val isNotificationReplaced = result.reason == "Notificação atualizada" ||
                 result.reason == "Notificação substituída"
             val isAuthorized = authorized()
             val attemptsExhausted = work.attempt >= OperationalEventDispatcher.MAX_RETRIES
+            var chatGoneConfirmed = false
             val chatGone = if (!newerBatchWaiting) {
                 val initiallyGone = goneFromTray()
                 if (initiallyGone &&
@@ -1786,6 +1791,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 ) {
                     val stillGone = stillGoneFromTray()
                     newerBatchWaiting = hasNewerBatchWaiting()
+                    chatGoneConfirmed = stillGone
                     stillGone
                 } else {
                     initiallyGone
@@ -1795,7 +1801,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             }
             val trulyTerminal = !isAuthorized || attemptsExhausted || chatGone
             if (settings.listenerConnected && !newerBatchWaiting && !(isNotificationReplaced && !chatGone) && trulyTerminal) {
-                processor.cancelPendingConfirmationsOfStaleBatch(batch)
+                processor.cancelPendingConfirmationsOfStaleBatch(batch, allInConversation = chatGoneConfirmed)
             }
         }
         return directive
