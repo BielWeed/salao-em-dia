@@ -528,6 +528,7 @@ private fun RobotStatusBanner(
                         text = model.text,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                 }
             }
@@ -1335,6 +1336,7 @@ private fun SummaryDarkCard(
                 text = progressLabel,
                 style = MaterialTheme.typography.bodySmall,
                 color = BarberColors.DarkCardLabel,
+                modifier = if (!appointmentsLoaded) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
             )
         }
     }

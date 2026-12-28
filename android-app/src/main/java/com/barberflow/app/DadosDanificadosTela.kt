@@ -361,6 +361,7 @@ private fun DadosDanificadosDialogTitle(title: String) {
             text = title,
             style = titleStyle,
             maxLines = Int.MAX_VALUE,
+            modifier = Modifier.semantics { heading() },
         )
     }
 }

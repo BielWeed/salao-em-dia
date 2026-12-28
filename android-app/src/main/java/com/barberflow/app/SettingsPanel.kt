@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -501,12 +502,20 @@ fun SettingsPanel(
                         text = "Carregando mensagens…",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
         } else if (busy) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription = "Em andamento…"
+                    },
+            )
         }
 
         if (readError) {
@@ -649,6 +658,7 @@ fun SettingsPanel(
                             text = "Tom das respostas",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.semantics { heading() },
                         )
                         styleOptions.forEach { option ->
                             MensagensRadioCard(
@@ -1290,6 +1300,7 @@ private fun SettingsDialogTitle(title: String) {
             text = title,
             style = titleStyle,
             maxLines = Int.MAX_VALUE,
+            modifier = Modifier.semantics { heading() },
         )
     }
 }

@@ -125,6 +125,7 @@ internal data class StatusDetalhe(
     val texto: String,
     /** "Quando ligar, Bruno continua com você até 09:58" (04e); nulo quando não há o que dizer. */
     val quandoLigar: String?,
+    val carregando: Boolean = false,
 )
 
 /** O bloco "NO WHATSAPP" no pé da folha. */
@@ -389,6 +390,7 @@ private fun status(estado: ConversaEstado, naoECliente: Boolean, primeiroNome: S
             )
         ConversaEstado.Carregando -> StatusDetalhe(
             null, PontoStatus.CLARO, "Carregando…", "Conferindo a conversa no aparelho.", null,
+            carregando = true,
         )
         ConversaEstado.NaoConferido -> StatusDetalhe(
             null, PontoStatus.CLARO, ClientesTextos.STATUS_NAO_CONFERIDO_TITULO, ClientesTextos.STATUS_NAO_CONFERIDO_TEXTO, null,
@@ -1060,7 +1062,12 @@ private fun StatusLinha(status: StatusDetalhe) {
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(text = status.titulo, style = MaterialTheme.typography.titleMedium, color = cores.onSurface)
+            Text(
+                text = status.titulo,
+                style = MaterialTheme.typography.titleMedium,
+                color = cores.onSurface,
+                modifier = if (status.carregando) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
+            )
             Text(text = status.texto, style = MaterialTheme.typography.bodyMedium, color = cores.onSurfaceVariant)
             status.quandoLigar?.let {
                 Text(text = it, style = MaterialTheme.typography.bodyMedium, color = cores.onSurface, modifier = Modifier.padding(top = 4.dp))

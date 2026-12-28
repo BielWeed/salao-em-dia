@@ -687,6 +687,7 @@ fun RoboGuiaScreen(
                                         text = "Conferindo a conexão…",
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                         color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                     )
                                 }
                                 if (demorandoConectar) {
@@ -771,6 +772,7 @@ fun RoboGuiaScreen(
                                             text = "Conferindo a ativação do aparelho…",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                         )
                                     }
                                 }

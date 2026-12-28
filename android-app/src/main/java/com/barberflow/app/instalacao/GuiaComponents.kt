@@ -110,6 +110,7 @@ internal fun GuiaProgressHeader(
     states: List<EstadoPasso>,
     currentStep: Int?,
     label: String? = null,
+    liveRegion: LiveRegionMode? = null,
 ) {
     val total = states.size
     val allDone = states.isNotEmpty() && states.all { it == EstadoPasso.FEITO }
@@ -137,6 +138,11 @@ internal fun GuiaProgressHeader(
                 text = resolvedLabel,
                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                 color = if (allDone) BarberColors.OkText else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = if (liveRegion != null) {
+                    Modifier.semantics { this.liveRegion = liveRegion }
+                } else {
+                    Modifier
+                },
             )
         },
         modifier = Modifier.fillMaxWidth(),

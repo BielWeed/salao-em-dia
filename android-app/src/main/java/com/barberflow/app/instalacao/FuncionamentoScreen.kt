@@ -627,6 +627,7 @@ internal fun FuncionamentoPanel(
                         text = "Trocar o fuso?",
                         style = fittedStyle,
                         maxLines = Int.MAX_VALUE,
+                        modifier = Modifier.semantics { heading() },
                     )
                 }
             },

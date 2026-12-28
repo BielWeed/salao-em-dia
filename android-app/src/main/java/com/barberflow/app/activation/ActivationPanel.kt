@@ -285,7 +285,10 @@ fun ActivationPanel(
         val state = view
         if (state == null || !state.initialized) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text("Lendo a ativação deste aparelho…")
+            Text(
+                text = "Lendo a ativação deste aparelho…",
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
             return@Column
         }
         val activeLicenseKey = state.activeLicenseKey()

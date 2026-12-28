@@ -192,6 +192,7 @@ fun OnboardingPanel(
                 states = visualStates,
                 currentStep = currentStep,
                 label = headerLabel,
+                liveRegion = if (loadingCatalog) LiveRegionMode.Polite else null,
             )
         }
 
