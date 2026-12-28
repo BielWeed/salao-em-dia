@@ -350,9 +350,43 @@ class ConversationBindings(
         if (leftWaiting) onLeftWaiting(id)
         return done
     }
-    private suspend fun pauseInTransaction(id: String, needsAttention: Boolean, now: Long, leftWaiting: () -> Unit): Boolean = db.withTransaction {
+
+    /**
+     * Pausa a conversa somente se ela ainda pertence à mesma geração/vínculo observado antes do estouro de cota
+     * e não foi bloqueada concorrentemente (evita sobrescrever block/resume/relink/separate/unlink).
+     */
+    internal suspend fun pauseIfCurrent(
+        expected: ConversationBinding,
+        needsAttention: Boolean = false,
+        now: Long = System.currentTimeMillis(),
+    ): Boolean {
+        var leftWaiting = false
+        val done = pauseInTransaction(
+            id = expected.conversationId,
+            needsAttention = needsAttention,
+            now = now,
+            expected = expected,
+        ) { leftWaiting = true }
+        if (leftWaiting) onLeftWaiting(expected.conversationId)
+        return done
+    }
+    private suspend fun pauseInTransaction(
+        id: String,
+        needsAttention: Boolean,
+        now: Long,
+        expected: ConversationBinding? = null,
+        leftWaiting: () -> Unit,
+    ): Boolean = db.withTransaction {
         require(now >= 0)
         val current = get(id) ?: return@withTransaction false
+        if (expected != null && (
+                current.blocked ||
+                    current.automationSince != expected.automationSince ||
+                    current.clientId != expected.clientId
+                )
+        ) {
+            return@withTransaction false
+        }
         val session = db.dao().conversation(id)
         if (isLoopBreakerHumanWait(current, session)) {
             if (needsAttention) {

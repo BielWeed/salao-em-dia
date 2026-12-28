@@ -6,10 +6,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
+import android.os.RemoteException
 import android.os.UserHandle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.os.BundleCompat
+import kotlinx.coroutines.CancellationException
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -70,6 +72,13 @@ internal fun safeTake(text: String, maxChars: Int): String {
 internal sealed interface OperationalParseOutcome {
     data class Parsed(val batch: OperationalBatch) : OperationalParseOutcome
     data class Rejected(val unsafeIndividualStyle: Boolean) : OperationalParseOutcome
+}
+
+/** Resultado da busca de ação de resposta separando ausência real de falha transitória de IPC. */
+internal sealed interface OperationalReplyActionOutcome {
+    data class Found(val action: Notification.Action, val remoteInput: RemoteInput) : OperationalReplyActionOutcome
+    data object Missing : OperationalReplyActionOutcome
+    data object TransientIpcFailure : OperationalReplyActionOutcome
 }
 
 object OperationalNotificationParser {
@@ -360,28 +369,71 @@ object OperationalNotificationParser {
         profileSerial: Long,
         notification: Notification,
         profileSerialForUser: (UserHandle) -> Long,
-    ): Pair<Notification.Action, RemoteInput>? {
-        if (packageName != PACKAGE || profileSerial < 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+    ): Pair<Notification.Action, RemoteInput>? =
+        (replyActionOutcome(packageName, profileSerial, notification, profileSerialForUser) as? OperationalReplyActionOutcome.Found)
+            ?.let { it.action to it.remoteInput }
+
+    internal fun replyActionOutcome(
+        packageName: String,
+        profileSerial: Long,
+        notification: Notification,
+        profileSerialForUser: (UserHandle) -> Long,
+    ): OperationalReplyActionOutcome {
+        if (packageName != PACKAGE || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return OperationalReplyActionOutcome.Missing
+        }
+        if (profileSerial < 0L) return OperationalReplyActionOutcome.TransientIpcFailure
+        var transientIpcFailure = false
         for (action in notification.actions.orEmpty().filterNotNull()) {
             if (action.semanticAction != Notification.Action.SEMANTIC_ACTION_REPLY) continue
             val pending = action.actionIntent ?: continue
             val creatorPackage = try {
                 pending.creatorPackage
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: RemoteException) {
+                transientIpcFailure = true
+                continue
             } catch (_: RuntimeException) {
+                transientIpcFailure = true
                 continue
             }
             if (creatorPackage != packageName) continue
             val creator = try {
                 pending.creatorUserHandle
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: RemoteException) {
+                transientIpcFailure = true
+                continue
             } catch (_: RuntimeException) {
-                null
+                transientIpcFailure = true
+                continue
             } ?: continue
-            val serial = try { profileSerialForUser(creator) } catch (_: RuntimeException) { continue }
+            val serial = try {
+                profileSerialForUser(creator)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: RemoteException) {
+                transientIpcFailure = true
+                continue
+            } catch (_: RuntimeException) {
+                transientIpcFailure = true
+                continue
+            }
+            if (serial < 0L) {
+                transientIpcFailure = true
+                continue
+            }
             if (serial != profileSerial) continue
             val input = action.remoteInputs.orEmpty().filterNotNull()
                 .firstOrNull { it.allowFreeFormInput && !it.resultKey.isNullOrBlank() } ?: continue
-            return action to input
+            return OperationalReplyActionOutcome.Found(action, input)
         }
-        return null
+        return if (transientIpcFailure) {
+            OperationalReplyActionOutcome.TransientIpcFailure
+        } else {
+            OperationalReplyActionOutcome.Missing
+        }
     }
 }
