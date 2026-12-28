@@ -451,6 +451,7 @@ internal fun RemarcarSheet(
         sheetState = sheetState,
         podeFechar = canDismissRemarcarSheet(host.busy),
         onFechar = { dispatchRemarcarSheetDismiss(busyNow, onDismiss) },
+        podeFecharAoVivo = { canDismissRemarcarSheet(busyNow || executionState?.busy == true) },
     )
 
     val backFromRescheduleToSummary = {
