@@ -115,11 +115,11 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         runBlocking { db.clientesDao().deleteMessagingBinding(conversaBruno.conversationId) }
 
         clicar("Devolver ao robô")
-        esperar("o motivo aparece na folha") { texts().contains("Não foi possível devolver ao robô.") }
+        esperar("o motivo aparece na folha") { texts().contains("Não foi possível devolver ao robô. Tente de novo.") }
         // Era o teste L3 da tela Conversas: o motivo da recusa é anunciado na hora pelo leitor de tela.
         assertEquals(
             androidx.compose.ui.semantics.LiveRegionMode.Assertive,
-            nodeWithText("Não foi possível devolver ao robô.").config.getOrNull(SemanticsProperties.LiveRegion),
+            nodeWithText("Não foi possível devolver ao robô. Tente de novo.").config.getOrNull(SemanticsProperties.LiveRegion),
         )
         assertTrue("a folha continua aberta", aberta)
         assertTrue("nada foi dito no topo como se desse certo", mensagens.all { it.isEmpty() })
@@ -609,12 +609,12 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         runBlocking { db.clientesDao().deleteMessagingBinding(conversaBruno.conversationId) }
 
         clicar("Devolver ao robô")
-        esperar("erro aparece no detalhe") { texts().contains("Não foi possível devolver ao robô.") }
+        esperar("erro aparece no detalhe") { texts().contains("Não foi possível devolver ao robô. Tente de novo.") }
         clicarCorrigir("Bruno Lima")
         mostra("Corrigir conversa")
-        naoMostra("Não foi possível devolver ao robô.")
+        naoMostra("Não foi possível devolver ao robô. Tente de novo.")
         tocar(nodeWithDescription("Voltar"), "Voltar")
-        naoMostra("Não foi possível devolver ao robô.")
+        naoMostra("Não foi possível devolver ao robô. Tente de novo.")
     }
 
     @Test
@@ -625,12 +625,12 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         runBlocking { db.clientesDao().deleteMessagingBinding(estranho.conversationId) }
 
         clicar("Devolver ao robô")
-        esperar("erro aparece no detalhe") { texts().contains("Não foi possível devolver ao robô.") }
+        esperar("erro aparece no detalhe") { texts().contains("Não foi possível devolver ao robô. Tente de novo.") }
         clicar("É um cliente que já tenho")
         mostra("É um cliente que já tenho", "Bruno Lima")
-        naoMostra("Não foi possível devolver ao robô.")
+        naoMostra("Não foi possível devolver ao robô. Tente de novo.")
         tocar(nodeWithDescription("Voltar"), "Voltar")
-        naoMostra("Não foi possível devolver ao robô.")
+        naoMostra("Não foi possível devolver ao robô. Tente de novo.")
     }
 
     @Test
@@ -646,20 +646,20 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         // 1) Voltar pelo botão da etapa limpa o erro.
         clicar("André Souza")
         clicar("Confirmar")
-        esperar("erro aparece em escolher") { texts().contains("Não foi possível trocar o cliente.") }
+        esperar("erro aparece em escolher") { texts().contains("Não foi possível trocar o cliente. Tente de novo.") }
         tocar(nodeWithDescription("Voltar"), "Voltar")
         mostra("Corrigir conversa")
-        naoMostra("Não foi possível trocar o cliente.")
+        naoMostra("Não foi possível trocar o cliente. Tente de novo.")
 
         // 2) Voltar pelo botão físico do celular também limpa o erro.
         clicar("É outro cliente")
         clicar("André Souza")
         clicar("Confirmar")
-        esperar("erro reaparece em escolher") { texts().contains("Não foi possível trocar o cliente.") }
+        esperar("erro reaparece em escolher") { texts().contains("Não foi possível trocar o cliente. Tente de novo.") }
         (ShadowDialog.getShownDialogs().last { it.isShowing } as ComponentDialog).onBackPressedDispatcher.onBackPressed()
         repeat(5) { settle() }
         mostra("Corrigir conversa")
-        naoMostra("Não foi possível trocar o cliente.")
+        naoMostra("Não foi possível trocar o cliente. Tente de novo.")
     }
 
     @Test
@@ -692,7 +692,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         runBlocking { db.clientesDao().deleteMessagingBinding(a.conversationId) }
         clicar("André Souza")
         clicar("Confirmar")
-        esperar("erro aparece em escolher") { texts().contains("Não foi possível trocar o cliente.") }
+        esperar("erro aparece em escolher") { texts().contains("Não foi possível trocar o cliente. Tente de novo.") }
 
         conversasNoBanco.remove(a)
         detalheAtual = detalheDe("Marcos Silva")
@@ -701,7 +701,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
 
         mostra("Aparece como “Marcos Silva”", "Bloquear")
         assertNotNull(nodeWithDescriptionOrNull("Corrigir conversa Marcos Silva"))
-        naoMostra("Não foi possível trocar o cliente.", "É outro cliente", "Corrigir conversa")
+        naoMostra("Não foi possível trocar o cliente. Tente de novo.", "É outro cliente", "Corrigir conversa")
 
         conversasNoBanco.add(0, a)
         detalheAtual = detalheDe("Marcos Silva")
@@ -709,7 +709,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         settle()
 
         mostra("2 conversas neste cliente")
-        naoMostra("Corrigir conversa", "É outro cliente", "Não foi possível trocar o cliente.")
+        naoMostra("Corrigir conversa", "É outro cliente", "Não foi possível trocar o cliente. Tente de novo.")
     }
 
     @Test

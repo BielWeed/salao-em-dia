@@ -235,7 +235,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         semear(listOf(felipe), listOf(conversaFelipe), sessoes = listOf(sessao))
         abrirTela()
         mostra(
-            "Esperando atendimento (1)", "Pediram para falar com uma pessoa. O robô não responde eles até você devolver.",
+            "Esperando atendimento (1)", "Pediram para falar com uma pessoa. O robô não responde a essas pessoas até você devolver.",
             "Pediu atendimento",
         )
         assertTrue("nada de volta sozinha em 1 hora", texts().none { it.contains("1 hora") || it.contains("volta sozinho") })

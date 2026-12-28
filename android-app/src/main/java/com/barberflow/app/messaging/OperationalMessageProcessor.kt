@@ -472,7 +472,7 @@ class OperationalMessageProcessor(
                     (disabled || !wasEnabled) && newInbound ->
                         "Robô desligado; não respondeu"
                     initialBinding?.paused == true && newInbound ->
-                        "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver"
+                        "Conversa com você; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver"
                     initialBinding == null && newInbound ->
                         "Conversa sem vínculo disponível; o robô não respondeu"
                     else -> null
@@ -815,7 +815,7 @@ class OperationalMessageProcessor(
                 val silenceReason = if (isLoopBreakerHumanWait(initialBinding, initialSession)) {
                     NOT_UNDERSTOOD_REASON
                 } else {
-                    "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver"
+                    "Conversa com você; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver"
                 }
                 return@withTransaction TransactionOutcome.Silent(silenceReason)
             }
@@ -1048,7 +1048,7 @@ class OperationalMessageProcessor(
                         NOT_UNDERSTOOD_REASON
                     finalSession?.step == "HUMAN" ->
                         "O cliente pediu para falar com você; o robô não responde até você devolver"
-                    else -> "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver"
+                    else -> "Conversa com você; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver"
                 }
                 return@withTransaction TransactionOutcome.Silent(reason)
             }
@@ -2180,7 +2180,7 @@ class OperationalMessageProcessor(
             return DispatchGate.Cancel("Conversa bloqueada; o robô não responde")
         }
         if (current.paused) {
-            return DispatchGate.Cancel("Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver")
+            return DispatchGate.Cancel("Conversa com você; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver")
         }
         if (current.clientId != expectedClient || current.automationSince != generation) {
             return DispatchGate.Cancel("Vínculo da conversa mudou; o robô não respondeu")
@@ -2196,13 +2196,13 @@ class OperationalMessageProcessor(
             // Aviso/lembrete do pedido de barbeiro: só sai com a conversa AINDA esperando o barbeiro (HUMAN, sem pausa do dono).
             // Se o dono devolveu (sessão apagada) ou o barbeiro respondeu (pausa), o aviso ficou velho e é cancelado.
             if (session == null || session.clientId != expectedClient || session.paused || session.step != "HUMAN") {
-                return DispatchGate.Cancel("Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver")
+                return DispatchGate.Cancel("Conversa com você; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver")
             }
         } else if (session != null && (session.clientId != expectedClient || session.paused || session.step == "HUMAN")) {
             val reason = if (session.clientId != expectedClient) {
                 "Vínculo da conversa mudou; o robô não respondeu"
             } else {
-                "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver"
+                "Conversa com você; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver"
             }
             return DispatchGate.Cancel(reason)
         }

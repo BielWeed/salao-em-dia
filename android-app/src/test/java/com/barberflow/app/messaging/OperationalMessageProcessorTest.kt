@@ -987,7 +987,7 @@ class OperationalMessageProcessorTest {
             val pausedEvent = event("paused-1", "oi", time = clock - 5)
             assertNull(proc().process(batch(pausedEvent)))
             assertEquals(
-                "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver",
+                "Conversa com você; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver",
                 settings.lastDiagnostic,
             )
 
@@ -2775,7 +2775,7 @@ class OperationalMessageProcessorTest {
             assertEquals(repliesBefore, fake.sent.size)
             assertTrue(bindings.get(chat)!!.paused)
             assertEquals(
-                "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver",
+                "Conversa com você; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver",
                 settings.lastDiagnostic,
             )
 

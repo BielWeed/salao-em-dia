@@ -452,7 +452,7 @@ class TrocarClienteScreenTest : ShellHarness() {
             cancelActivity.click("Confirmar cancelamento")
             cancelActivity.assertLiveRegion(movedMessage, LiveRegionMode.Assertive)
             cancelActivity.shows("Cancelar agendamento")
-            cancelActivity.doesNotShow("Agendamento cancelado.", "Agendamento não encontrado.")
+            cancelActivity.doesNotShow("Agendamento cancelado.", "Agendamento não encontrado. Confira a agenda.")
             runBlocking {
                 val appt = db.dao().appointment("a1")
                 assertEquals("CONFIRMED", appt?.status)
