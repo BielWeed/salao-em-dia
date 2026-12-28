@@ -1,11 +1,17 @@
 package com.barberflow.app.mensagens
 
+import androidx.compose.runtime.saveable.SaverScope
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.lifecycle.ViewModelProvider
+import com.barberflow.app.ConversationPreferencesSaver
+import com.barberflow.app.OperationalExecutionViewModel
 import com.barberflow.app.SettingsFeedbackTarget
 import com.barberflow.app.conversation.ConversationStyles
 import com.barberflow.app.data.BotSettingsEntity
@@ -23,10 +29,13 @@ import com.barberflow.app.ui.shell.InstallItem
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -798,5 +807,284 @@ class SettingsPanelDefectsTest : ShellHarness() {
             "após rotação deve continuar no fuso do salão e não em $systemTomorrow: ${texts(rotated)}",
             texts(rotated).none { it.contains("Amanhã $systemTomorrow") },
         )
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun activeDialogRoots(): Pair<SemanticsNode, SemanticsNode> {
+        val dialog = ShadowDialog.getShownDialogs()
+            .lastOrNull { it.isShowing && it.window?.decorView?.isAttachedToWindow == true }
+            ?: error("nenhum diálogo aberto visível")
+        val rootForTest = findRoot(dialog.window!!.decorView)
+            ?: error("diálogo aberto sem RootForTest")
+        return rootForTest.semanticsOwner.rootSemanticsNode to rootForTest.semanticsOwner.unmergedRootSemanticsNode
+    }
+
+    private fun findDialogButton(label: String): SemanticsNode {
+        val (mergedRoot, _) = activeDialogRoots()
+        return mergedRoot.walk().firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label }
+                }
+        } ?: error("botão '$label' não encontrado na janela do diálogo")
+    }
+
+    private fun assertDialogReadableAt2x(
+        activity: ShellTestActivity,
+        title: String,
+        body: String,
+        confirmLabel: String,
+        dismissLabel: String,
+    ) {
+        val density = activity.resources.displayMetrics.density
+        val (_, unmergedRoot) = activeDialogRoots()
+
+        val titleNode = unmergedRoot.walk().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == title } &&
+                node.config.contains(SemanticsActions.GetTextLayoutResult)
+        } ?: error("título '$title' não encontrado na janela do diálogo")
+        val titleLayouts = mutableListOf<TextLayoutResult>()
+        assertTrue(
+            "esperava TextLayoutResult do título '$title'",
+            titleNode.config[SemanticsActions.GetTextLayoutResult].action?.invoke(titleLayouts) == true &&
+                titleLayouts.isNotEmpty(),
+        )
+        val titleLayout = titleLayouts.first()
+        assertTrue("título '$title' precisa de ao menos uma linha", titleLayout.lineCount > 0)
+        assertFalse("título '$title' não pode estourar na altura", titleLayout.didOverflowHeight)
+        assertFalse("título '$title' não pode estourar na largura", titleLayout.didOverflowWidth)
+        assertEquals(
+            "título '$title' deve renderizar todo o texto sem corte",
+            title.length,
+            titleLayout.getLineEnd(titleLayout.lineCount - 1),
+        )
+        assertFalse(
+            "título '$title' não pode ter elipse",
+            (0 until titleLayout.lineCount).any { titleLayout.isLineEllipsized(it) },
+        )
+
+        val bodyNode = unmergedRoot.walk().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == body }
+        } ?: error("corpo '$body' não encontrado na janela do diálogo '$title'")
+        val scrollable = unmergedRoot.walk().firstOrNull { node ->
+            node.config.contains(SemanticsProperties.VerticalScrollAxisRange) &&
+                node.config.contains(SemanticsActions.ScrollBy)
+        }
+        assertNotNull("texto do diálogo '$title' precisa ser rolável", scrollable)
+        assertTrue("texto do corpo '$body' precisa ter altura positiva", bodyNode.size.height > 0)
+
+        for (label in listOf(confirmLabel, dismissLabel)) {
+            val buttonNode = findDialogButton(label)
+            val heightDp = buttonNode.size.height / density
+            assertTrue(
+                "botão '$label' precisa de pelo menos 48 dp de altura; veio ${heightDp}dp",
+                heightDp >= 48f,
+            )
+            val buttonTextNode = unmergedRoot.walk().firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } &&
+                    node.config.contains(SemanticsActions.GetTextLayoutResult)
+            } ?: error("texto do botão '$label' não encontrado na janela do diálogo '$title'")
+            val buttonLayouts = mutableListOf<TextLayoutResult>()
+            assertTrue(
+                "esperava TextLayoutResult do botão '$label'",
+                buttonTextNode.config[SemanticsActions.GetTextLayoutResult].action?.invoke(buttonLayouts) == true &&
+                    buttonLayouts.isNotEmpty(),
+            )
+            val buttonLayout = buttonLayouts.first()
+            assertTrue("botão '$label' precisa de ao menos uma linha", buttonLayout.lineCount > 0)
+            assertFalse("botão '$label' não pode estourar na altura", buttonLayout.didOverflowHeight)
+            assertFalse("botão '$label' não pode estourar na largura", buttonLayout.didOverflowWidth)
+            assertEquals(
+                "botão '$label' deve renderizar todo o texto sem corte",
+                label.length,
+                buttonLayout.getLineEnd(buttonLayout.lineCount - 1),
+            )
+            assertFalse(
+                "botão '$label' não pode ter elipse",
+                (0 until buttonLayout.lineCount).any { buttonLayout.isLineEllipsized(it) },
+            )
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `ConversationPreferencesSaver preserves all fields and rejects corrupted bundles safely`() {
+        val original = ConversationPreferencesEntity(
+            singleton = 1,
+            timeoutMinutes = 45,
+            greeting = "Bem-vindo ao salão!",
+            invalidInput = "Escolha uma das opções numeradas.",
+            metricsConsent = true,
+            menusOnly = true,
+            stylePresetId = ConversationStyles.FORMAL,
+            styleEmojis = false,
+            styleFormal = true,
+            styleConcise = true,
+            frameStyle = "CLASSICA",
+            frameTitle = encodeBusinessName("Salão do Bento"),
+            paymentMode = "PIX",
+            pixKey = "+5534998765432",
+        )
+        val saved = with(ConversationPreferencesSaver) { SaverScope { true }.save(original) }
+        assertNotNull("esperava lista serializada de ConversationPreferencesEntity", saved)
+        val restored = ConversationPreferencesSaver.restore(saved!!)
+        assertEquals(original, restored)
+
+        assertNull("lista vazia deve retornar null sem lançar", ConversationPreferencesSaver.restore(emptyList<Any>()))
+        assertNull(
+            "timeout fora da faixa 1..120 deve retornar null sem lançar",
+            ConversationPreferencesSaver.restore(
+                listOf<Any>(1, 999, "Olá!", "Não entendi.", false, false, "PADRAO", true, false, false, "NENHUMA", "", "BARBEARIA", ""),
+            ),
+        )
+        assertNull(
+            "tipo inesperado no bundle deve retornar null sem lançar",
+            ConversationPreferencesSaver.restore(
+                listOf<Any>("invalido", 30, "Olá!", "Não entendi.", false, false, "PADRAO", true, false, false, "NENHUMA", "", "BARBEARIA", ""),
+            ),
+        )
+    }
+
+    @Test(timeout = 30_000)
+    fun `rotation preserves saved preferences so editing back to defaults keeps unsaved state and back guard`() {
+        runBlocking {
+            db.dao().saveConversationPreferences(
+                ConversationPreferencesEntity(
+                    timeoutMinutes = 45,
+                    metricsConsent = true,
+                    menusOnly = true,
+                    stylePresetId = ConversationStyles.FORMAL,
+                    styleEmojis = false,
+                    styleFormal = true,
+                    styleConcise = false,
+                    frameTitle = encodeBusinessName("Salão da Ana"),
+                    paymentMode = "PIX",
+                    pixKey = "+5534998765432",
+                ),
+            )
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.shows("Seu salão", "Jeito de falar", "Pagamento", "Mais opções")
+        assertEquals("Salão da Ana", activity.editableText("Nome do salão"))
+        assertTrue(activity.isSelected("Formal"))
+        assertTrue(activity.isSelected("Pix"))
+        assertEquals("+5534998765432", activity.editableText("Sua chave Pix"))
+
+        activity.click("Mais opções")
+        activity.shows("Minutos sem resposta")
+        assertEquals("45", activity.editableText("Minutos sem resposta"))
+
+        // Edita todos os campos para os valores default de ConversationPreferencesEntity().
+        activity.setText("Nome do salão", "")
+        activity.click("Padrão")
+        activity.click("Pagar no salão")
+        activity.setText("Minutos sem resposta", "30")
+        activity.shows("Alteração não salva")
+
+        val rotated = recreateActivity()
+        rotated.shows("Alteração não salva")
+        rotated.awaitReloaded()
+        assertEquals("", rotated.editableText("Nome do salão"))
+        assertTrue("Padrão deve sobreviver à rotação", rotated.isSelected("Padrão"))
+        assertTrue("Pagar no salão deve sobreviver à rotação", rotated.isSelected("Pagar no salão"))
+        assertEquals("30", rotated.editableText("Minutos sem resposta"))
+
+        rotated.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+    }
+
+    @Test(timeout = 30_000)
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `settings dialogs stay readable with 48dp buttons and scrollable text on 320dp at fontScale 2f and block dismiss while busy`() {
+        runBlocking {
+            db.dao().saveConversationPreferences(ConversationPreferencesEntity(metricsConsent = true))
+        }
+        ShellTestActivity.fontScale = 2.0f
+        try {
+            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+            activity.shows("Jeito de falar", "Mais opções")
+            val execState = ViewModelProvider(activity)[OperationalExecutionViewModel::class.java].state
+
+            // 1) Diálogo confirmRevoke em 320dp @ 2,0x + bloqueio de fechamento sob busy.
+            activity.click("Mais opções")
+            activity.shows("Autorizo guardar estas contagens neste aparelho.")
+            val consentCheckbox = roots(activity).first().walk()
+                .first { it.config.contains(SemanticsProperties.ToggleableState) }
+            check(consentCheckbox.config[SemanticsActions.OnClick].action!!.invoke()) {
+                "checkbox de contagens recusou o toque"
+            }
+            settle()
+            activity.shows("Desativar e apagar contagens?", "Desativar e apagar", "Manter contagens")
+
+            assertDialogReadableAt2x(
+                activity = activity,
+                title = "Desativar e apagar contagens?",
+                body = "Apaga as contagens de atendimentos neste aparelho. Sua agenda, clientes e conversas continuam intactos.",
+                confirmLabel = "Desativar e apagar",
+                dismissLabel = "Manter contagens",
+            )
+
+            execState.onBusyChange(true)
+            settle()
+            assertTrue(
+                "Desativar e apagar deve ficar desabilitado enquanto busy",
+                SemanticsProperties.Disabled in findDialogButton("Desativar e apagar").config,
+            )
+            assertTrue(
+                "Manter contagens deve ficar desabilitado enquanto busy",
+                SemanticsProperties.Disabled in findDialogButton("Manter contagens").config,
+            )
+            findDialogButton("Manter contagens").config[SemanticsActions.OnClick].action?.invoke()
+            settle()
+            @Suppress("DEPRECATION")
+            ShadowDialog.getShownDialogs().last { it.isShowing }.onBackPressed()
+            settle()
+            activity.shows("Desativar e apagar contagens?")
+
+            execState.onBusyChange(false)
+            settle()
+            activity.click("Manter contagens")
+            activity.doesNotShow("Desativar e apagar contagens?")
+
+            // 2) Diálogo confirmDiscardExit em 320dp @ 2,0x + bloqueio de fechamento sob busy.
+            activity.click("Formal")
+            activity.shows("Alteração não salva")
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            activity.shows("Sair sem salvar?", "Sair sem salvar", "Continuar editando")
+
+            assertDialogReadableAt2x(
+                activity = activity,
+                title = "Sair sem salvar?",
+                body = "Você fez alterações que ainda não foram salvas. Se sair agora, elas serão perdidas.",
+                confirmLabel = "Sair sem salvar",
+                dismissLabel = "Continuar editando",
+            )
+
+            execState.onBusyChange(true)
+            settle()
+            assertTrue(
+                "Sair sem salvar deve ficar desabilitado enquanto busy",
+                SemanticsProperties.Disabled in findDialogButton("Sair sem salvar").config,
+            )
+            assertTrue(
+                "Continuar editando deve ficar desabilitado enquanto busy",
+                SemanticsProperties.Disabled in findDialogButton("Continuar editando").config,
+            )
+            findDialogButton("Continuar editando").config[SemanticsActions.OnClick].action?.invoke()
+            settle()
+            @Suppress("DEPRECATION")
+            ShadowDialog.getShownDialogs().last { it.isShowing }.onBackPressed()
+            settle()
+            activity.shows("Sair sem salvar?")
+
+            execState.onBusyChange(false)
+            settle()
+            activity.click("Continuar editando")
+            activity.doesNotShow("Sair sem salvar?")
+        } finally {
+            ShellTestActivity.fontScale = null
+        }
     }
 }

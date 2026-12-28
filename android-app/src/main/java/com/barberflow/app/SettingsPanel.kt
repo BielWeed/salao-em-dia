@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,10 +36,13 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -46,6 +50,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.barberflow.app.conversation.ConversationStyles
 import com.barberflow.app.data.AppDatabase
@@ -75,12 +80,14 @@ import com.barberflow.app.mensagens.presetSelectionFor
 import com.barberflow.app.mensagens.stylePresetOptions
 import com.barberflow.app.messaging.safeTake
 import com.barberflow.app.ui.FeedbackNotice
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.operationalExecute
 import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.updateScreenAfterSave
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.combine
+import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal enum class SettingsFeedbackTarget {
@@ -106,6 +113,56 @@ internal fun settingsInvalidArgumentMessage(target: SettingsFeedbackTarget): Str
         "Não foi possível atualizar as contagens neste aparelho. Tente novamente."
 }
 
+internal val ConversationPreferencesSaver: Saver<ConversationPreferencesEntity, Any> = listSaver(
+    save = { prefs ->
+        listOf<Any>(
+            prefs.singleton,
+            prefs.timeoutMinutes,
+            prefs.greeting,
+            prefs.invalidInput,
+            prefs.metricsConsent,
+            prefs.menusOnly,
+            prefs.stylePresetId,
+            prefs.styleEmojis,
+            prefs.styleFormal,
+            prefs.styleConcise,
+            prefs.frameStyle,
+            prefs.frameTitle,
+            prefs.paymentMode,
+            prefs.pixKey,
+        )
+    },
+    restore = { raw ->
+        if (raw.size < 14) {
+            null
+        } else {
+            runCatching {
+                ConversationPreferencesEntity(
+                    singleton = raw[0] as Int,
+                    timeoutMinutes = raw[1] as Int,
+                    greeting = raw[2] as String,
+                    invalidInput = raw[3] as String,
+                    metricsConsent = raw[4] as Boolean,
+                    menusOnly = raw[5] as Boolean,
+                    stylePresetId = raw[6] as String,
+                    styleEmojis = raw[7] as Boolean,
+                    styleFormal = raw[8] as Boolean,
+                    styleConcise = raw[9] as Boolean,
+                    frameStyle = raw[10] as String,
+                    frameTitle = raw[11] as String,
+                    paymentMode = raw[12] as String,
+                    pixKey = raw[13] as String,
+                )
+            }.getOrNull()
+        }
+    },
+)
+
+private val StoreZoneSaver: Saver<ZoneId, String> = Saver(
+    save = { it.id },
+    restore = { resolveStoreTimeZone(it) },
+)
+
 /** The host supplies scrolling. Changes remain local and never enable messaging. */
 @Composable
 fun SettingsPanel(
@@ -118,9 +175,13 @@ fun SettingsPanel(
     val scope = rememberCoroutineScope()
     val styleOptions = remember { stylePresetOptions() }
 
-    var preferences by remember(db) { mutableStateOf(ConversationPreferencesEntity()) }
+    var preferences by rememberSaveable(stateSaver = ConversationPreferencesSaver) {
+        mutableStateOf(ConversationPreferencesEntity())
+    }
     var metrics by remember(db) { mutableStateOf(emptyList<ConversationMetricsEntity>()) }
-    var storeZone by remember(db) { mutableStateOf(DEFAULT_STORE_ZONE) }
+    var storeZone by rememberSaveable(stateSaver = StoreZoneSaver) {
+        mutableStateOf(DEFAULT_STORE_ZONE)
+    }
     var loading by remember(db) { mutableStateOf(true) }
     // Já mostrou os dados uma vez: ao girar, o conteúdo fica (com os botões travados até reler), senão a tela encolhe e volta ao topo.
     var alreadyLoaded by rememberSaveable { mutableStateOf(false) }
@@ -1091,8 +1152,8 @@ fun SettingsPanel(
 
     if (confirmRevoke) {
         AlertDialog(
-            onDismissRequest = { confirmRevoke = false },
-            title = { Text("Desativar e apagar contagens?") },
+            onDismissRequest = { if (!busy) confirmRevoke = false },
+            title = { SettingsDialogTitle("Desativar e apagar contagens?") },
             text = {
                 Text(
                     text = "Apaga as contagens de atendimentos neste aparelho. Sua agenda, clientes e conversas continuam intactos.",
@@ -1102,7 +1163,9 @@ fun SettingsPanel(
             confirmButton = {
                 TextButton(
                     enabled = !busy,
+                    modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
+                        if (!confirmRevoke || busy) return@TextButton
                         confirmRevoke = false
                         execute(
                             target = SettingsFeedbackTarget.METRICS,
@@ -1111,11 +1174,15 @@ fun SettingsPanel(
                             settings.setMetricsConsent(false)
                         }
                     },
-                ) { Text("Desativar e apagar") }
+                ) { SettingsDialogButtonText("Desativar e apagar") }
             },
             dismissButton = {
-                TextButton(onClick = { confirmRevoke = false }) {
-                    Text("Manter contagens")
+                TextButton(
+                    enabled = !busy,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = { if (!busy) confirmRevoke = false },
+                ) {
+                    SettingsDialogButtonText("Manter contagens")
                 }
             },
         )
@@ -1123,8 +1190,8 @@ fun SettingsPanel(
 
     if (confirmDiscardExit) {
         AlertDialog(
-            onDismissRequest = { confirmDiscardExit = false },
-            title = { Text("Sair sem salvar?") },
+            onDismissRequest = { if (!busy) confirmDiscardExit = false },
+            title = { SettingsDialogTitle("Sair sem salvar?") },
             text = {
                 Text(
                     text = "Você fez alterações que ainda não foram salvas. Se sair agora, elas serão perdidas.",
@@ -1134,6 +1201,7 @@ fun SettingsPanel(
             confirmButton = {
                 TextButton(
                     enabled = !busy,
+                    modifier = Modifier.heightIn(min = 48.dp),
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     onClick = {
                         if (!confirmDiscardExit || busy) return@TextButton
@@ -1144,11 +1212,15 @@ fun SettingsPanel(
                             allowExitWithoutSaving = true
                         }
                     },
-                ) { Text("Sair sem salvar") }
+                ) { SettingsDialogButtonText("Sair sem salvar") }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDiscardExit = false }) {
-                    Text("Continuar editando")
+                TextButton(
+                    enabled = !busy,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = { if (!busy) confirmDiscardExit = false },
+                ) {
+                    SettingsDialogButtonText("Continuar editando")
                 }
             },
         )
@@ -1198,6 +1270,40 @@ fun SettingsPanel(
                 }
             },
             onDismiss = { exampleDialogOpen = false },
+        )
+    }
+}
+
+@Composable
+private fun SettingsDialogTitle(title: String) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val baseStyle = MaterialTheme.typography.headlineSmall
+        val availablePx = constraints.maxWidth
+        val titleStyle = remember(title, baseStyle, availablePx, density, measurer) {
+            estiloSemPartirPalavra(title, baseStyle, availablePx, measurer)
+        }
+        Text(
+            text = title,
+            style = titleStyle,
+        )
+    }
+}
+
+@Composable
+private fun SettingsDialogButtonText(label: String) {
+    BoxWithConstraints {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val baseStyle = MaterialTheme.typography.labelLarge
+        val availablePx = constraints.maxWidth
+        val buttonStyle = remember(label, baseStyle, availablePx, density, measurer) {
+            estiloSemPartirPalavra(label, baseStyle, availablePx, measurer)
+        }
+        Text(
+            text = label,
+            style = buttonStyle,
         )
     }
 }

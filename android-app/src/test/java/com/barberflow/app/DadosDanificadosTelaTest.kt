@@ -10,18 +10,23 @@ import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.data.AppDatabase
@@ -630,5 +635,157 @@ class DadosDanificadosTelaTest {
         assentar()
         tela.tocar("Restaurar uma cópia")
         assertNotNull("ON_RESUME deve liberar nova abertura do seletor", shadowOf(tela).nextStartedActivityForResult)
+    }
+
+    @Test(timeout = 30_000)
+    fun `voltar do sistema fica bloqueado enquanto ocupado e libera ao terminar`() {
+        semear()
+        estragarCabecalho()
+        val db = abrir()
+        clientes(db)
+        val solta = CompletableDeferred<Unit>()
+        var voltarPai = 0
+
+        val tela = montar {
+            BackHandler { voltarPai++ }
+            val dano by remember { BancoDanificado.observar(context) }.collectAsState()
+            dano?.let {
+                DadosDanificadosTela(
+                    db = db,
+                    dano = it,
+                    zerar = {
+                        solta.await()
+                        error("falha controlada")
+                    },
+                )
+            }
+        }
+        tela.mostra(TITULO)
+
+        // Ociosa (ocupado == false): o botão Voltar passa para o pai normalmente.
+        tela.onBackPressedDispatcher.onBackPressed()
+        assentar()
+        assertEquals("com ocupado == false o Voltar deve ser liberado", 1, voltarPai)
+
+        // Em operação (ocupado == true): BackHandler absorve o Voltar antes e depois de girar.
+        tela.tocar("Começar do zero")
+        tela.mostra("Começar do zero?")
+        tela.tocar("Sim, começar do zero")
+        esperar({ "esperava ocupado == true durante zerar" }) {
+            desligado("Começar do zero") && desligado("Restaurar uma cópia")
+        }
+
+        tela.onBackPressedDispatcher.onBackPressed()
+        assentar()
+        assertEquals("BackHandler precisa absorver Voltar enquanto ocupado == true", 1, voltarPai)
+        assertFalse("Activity não pode encerrar enquanto ocupado == true", tela.isFinishing)
+        tela.mostra(TITULO)
+
+        val girada = girar()
+        assertTrue("após rotação ainda ocupado os botões seguem desligados", desligado("Começar do zero"))
+        girada.onBackPressedDispatcher.onBackPressed()
+        assentar()
+        assertEquals("BackHandler precisa continuar absorvendo Voltar após rotação ainda ocupado", 1, voltarPai)
+        assertFalse(girada.isFinishing)
+
+        // Fim da operação (ocupado volta a false): Voltar volta a ser liberado.
+        solta.complete(Unit)
+        girada.mostra("Não deu para começar do zero")
+        esperar({ "esperava ocupado == false após falha controlada" }) {
+            !desligado("Começar do zero")
+        }
+
+        girada.onBackPressedDispatcher.onBackPressed()
+        assentar()
+        assertEquals("BackHandler precisa liberar Voltar quando ocupado volta a false", 2, voltarPai)
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    @Test(timeout = 30_000)
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `dialogo comecar do zero em 320dp com fonte 2x tem texto rolavel e botoes de 48dp sem corte`() {
+        semear()
+        estragarCabecalho()
+        val db = abrir()
+        clientes(db)
+
+        val tela = montar {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, 2.0f)) {
+                val dano by remember { BancoDanificado.observar(context) }.collectAsState()
+                dano?.let { DadosDanificadosTela(db, it) }
+            }
+        }
+        tela.mostra(TITULO)
+        tela.tocar("Começar do zero")
+        tela.mostra("Começar do zero?")
+
+        val density = tela.resources.displayMetrics.density
+        val dialog = ShadowDialog.getShownDialogs()
+            .lastOrNull { it.isShowing && it.window?.decorView?.isAttachedToWindow == true }
+            ?: error("nenhum diálogo Começar do zero? visível")
+        val rootForTest = achar(dialog.window!!.decorView) ?: error("diálogo sem RootForTest")
+        val mergedRoot = rootForTest.semanticsOwner.rootSemanticsNode
+        val unmergedRoot = rootForTest.semanticsOwner.unmergedRootSemanticsNode
+
+        val titulo = "Começar do zero?"
+        val titleNode = unmergedRoot.arvore().firstOrNull { no ->
+            no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == titulo } &&
+                no.config.contains(SemanticsActions.GetTextLayoutResult)
+        } ?: error("título '$titulo' não encontrado no diálogo")
+        val titleLayouts = mutableListOf<TextLayoutResult>()
+        assertTrue(
+            "esperava TextLayoutResult do título '$titulo'",
+            titleNode.config[SemanticsActions.GetTextLayoutResult].action?.invoke(titleLayouts) == true &&
+                titleLayouts.isNotEmpty(),
+        )
+        val titleLayout = titleLayouts.first()
+        assertTrue("título precisa de ao menos uma linha", titleLayout.lineCount > 0)
+        assertFalse("título não pode estourar na altura", titleLayout.didOverflowHeight)
+        assertFalse("título não pode estourar na largura", titleLayout.didOverflowWidth)
+        assertEquals(titulo.length, titleLayout.getLineEnd(titleLayout.lineCount - 1))
+        assertFalse((0 until titleLayout.lineCount).any { titleLayout.isLineEllipsized(it) })
+
+        val corpo = "A agenda, os clientes e os serviços começam vazios. O arquivo danificado continua guardado."
+        val bodyNode = unmergedRoot.arvore().firstOrNull { no ->
+            no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == corpo }
+        } ?: error("corpo do diálogo não encontrado")
+        val scrollable = unmergedRoot.arvore().firstOrNull { no ->
+            no.config.contains(SemanticsProperties.VerticalScrollAxisRange) &&
+                no.config.contains(SemanticsActions.ScrollBy)
+        }
+        assertNotNull("texto do diálogo Começar do zero? precisa ser rolável", scrollable)
+        assertTrue("corpo precisa ter altura positiva", bodyNode.size.height > 0)
+
+        for (rotulo in listOf("Sim, começar do zero", "Voltar")) {
+            val botao = mergedRoot.arvore().firstOrNull { no ->
+                no.config.contains(SemanticsActions.OnClick) &&
+                    no.arvore().any { filho ->
+                        filho.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == rotulo }
+                    }
+            } ?: error("botão '$rotulo' não encontrado no diálogo")
+            val alturaDp = botao.size.height / density
+            assertTrue("botão '$rotulo' precisa ter pelo menos 48 dp de altura; veio ${alturaDp}dp", alturaDp >= 48f)
+
+            val textoNo = unmergedRoot.arvore().firstOrNull { no ->
+                no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == rotulo } &&
+                    no.config.contains(SemanticsActions.GetTextLayoutResult)
+            } ?: error("texto do botão '$rotulo' não encontrado no diálogo")
+            val layouts = mutableListOf<TextLayoutResult>()
+            assertTrue(
+                "esperava TextLayoutResult do botão '$rotulo'",
+                textoNo.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts) == true &&
+                    layouts.isNotEmpty(),
+            )
+            val layout = layouts.first()
+            assertTrue("botão '$rotulo' precisa de ao menos uma linha", layout.lineCount > 0)
+            assertFalse("botão '$rotulo' não pode estourar na altura", layout.didOverflowHeight)
+            assertFalse("botão '$rotulo' não pode estourar na largura", layout.didOverflowWidth)
+            assertEquals(rotulo.length, layout.getLineEnd(layout.lineCount - 1))
+            assertFalse((0 until layout.lineCount).any { layout.isLineEllipsized(it) })
+        }
+
+        tela.tocar("Voltar")
+        assertFalse("tocar Voltar deve fechar o diálogo", textos().any { it == titulo })
     }
 }

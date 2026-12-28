@@ -3,6 +3,7 @@ package com.barberflow.app
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -14,11 +15,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.barberflow.app.agenda.limparPermitirEncaixe
@@ -31,6 +34,7 @@ import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotWatchState
 import com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.ladosLivres
 import com.barberflow.app.ui.rememberFilePickerGuard
 import kotlinx.coroutines.CancellationException
@@ -129,6 +133,7 @@ internal fun DadosDanificadosTela(
         )
     }
     val ocupado = SaidaDoDano.emCurso || reconciliando
+    BackHandler(enabled = ocupado) {}
     val aviso = SaidaDoDano.falha?.takeIf { it.first == dano }?.second.orEmpty()
     var confirmarParaArquivo by rememberSaveable { mutableStateOf<String?>(null) }
     val confirmar = confirmarParaArquivo == dano.arquivo
@@ -304,7 +309,7 @@ internal fun DadosDanificadosTela(
     if (confirmar && !ocupado) {
         AlertDialog(
             onDismissRequest = { if (!ocupado) confirmarParaArquivo = null },
-            title = { Text("Começar do zero?") },
+            title = { DadosDanificadosDialogTitle("Começar do zero?") },
             text = {
                 Text(
                     text = "A agenda, os clientes e os serviços começam vazios. O arquivo danificado continua guardado.",
@@ -314,7 +319,9 @@ internal fun DadosDanificadosTela(
             confirmButton = {
                 TextButton(
                     enabled = !ocupado,
+                    modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
+                        if (ocupado || confirmarParaArquivo != dano.arquivo) return@TextButton
                         confirmarParaArquivo = null
                         // Como em restaurar: se zerar voltou sem lançar (inclusive PREFERENCES_CLEANUP_PENDING), as tabelas já sumiram.
                         sair(
@@ -326,14 +333,49 @@ internal fun DadosDanificadosTela(
                             falhaAoTirarMarca = "Os dados foram apagados, mas não deu para tirar este aviso do celular. Tente de novo.",
                         )
                     },
-                ) { Text("Sim, começar do zero") }
+                ) { DadosDanificadosDialogButtonText("Sim, começar do zero") }
             },
             dismissButton = {
                 TextButton(
                     enabled = !ocupado,
-                    onClick = { confirmarParaArquivo = null },
-                ) { Text("Voltar") }
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = { if (!ocupado) confirmarParaArquivo = null },
+                ) { DadosDanificadosDialogButtonText("Voltar") }
             },
+        )
+    }
+}
+
+@Composable
+private fun DadosDanificadosDialogTitle(title: String) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val baseStyle = MaterialTheme.typography.headlineSmall
+        val availablePx = constraints.maxWidth
+        val titleStyle = remember(title, baseStyle, availablePx, density, measurer) {
+            estiloSemPartirPalavra(title, baseStyle, availablePx, measurer)
+        }
+        Text(
+            text = title,
+            style = titleStyle,
+        )
+    }
+}
+
+@Composable
+private fun DadosDanificadosDialogButtonText(label: String) {
+    BoxWithConstraints {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val baseStyle = MaterialTheme.typography.labelLarge
+        val availablePx = constraints.maxWidth
+        val buttonStyle = remember(label, baseStyle, availablePx, density, measurer) {
+            estiloSemPartirPalavra(label, baseStyle, availablePx, measurer)
+        }
+        Text(
+            text = label,
+            style = buttonStyle,
         )
     }
 }
