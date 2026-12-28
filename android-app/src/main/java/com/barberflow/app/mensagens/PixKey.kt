@@ -54,7 +54,7 @@ private fun isPixSpace(ch: Char): Boolean =
 /**
  * Remove marcas invisíveis/bidi e controles C0/DEL/C1 (preservando `_`, `*`, `~`, `` ` ``, `+`, `.`, `-`, `@`
  * de e-mails Pix), normaliza espaços Unicode (`\u00A0`, `\u2007`, `\u202F`, etc.) para espaço comum e apara
- * as pontas.
+ * as pontas (incluindo quebras de linha como `\u0085`, que não é whitespace na JVM).
  */
 private fun cleanPixKey(raw: String): String {
     val out = StringBuilder(raw.length)
@@ -65,7 +65,7 @@ private fun cleanPixKey(raw: String): String {
             else -> out.append(ch)
         }
     }
-    return out.toString().trim { it.isWhitespace() }
+    return out.toString().trim { it.isWhitespace() || isPixLineBreak(it) }
 }
 
 /** Devolve a chave pronta para salvar, ou `null` quando inválida ou com mais de uma leitura possível. */
