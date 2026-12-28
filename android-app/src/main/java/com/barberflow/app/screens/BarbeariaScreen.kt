@@ -389,7 +389,6 @@ internal fun canDismissBarbeariaSheet(busy: Boolean): Boolean = !busy
  * Salão (tela 06): serviços e equipe, com edição em folha e detalhe do profissional abrindo o
  * [TeamSchedulePanel] já selecionado nele. Assinatura congelada; [section] escolhe onde rolar ao abrir.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BarbeariaScreen(
     db: AppDatabase,
@@ -397,6 +396,21 @@ internal fun BarbeariaScreen(
     host: ScreenHost,
     section: BarbeariaSection = BarbeariaSection.SERVICOS,
     sectionRequest: Int = 0,
+) {
+    BarbeariaScreenContent(db, data, host, section, sectionRequest)
+}
+
+// Corpo separado do ponto de entrada de proposito: sem parametros padrao ($default) aqui, o D8 deixava de mover
+// esse parametro para um registrador baixo neste metodo gigante (>255 registradores) e a aba Salao fechava o app
+// ao abrir (VerifyError). O ponto de entrada acima e minusculo e guarda os valores padrao.
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BarbeariaScreenContent(
+    db: AppDatabase,
+    data: AppData,
+    host: ScreenHost,
+    section: BarbeariaSection,
+    sectionRequest: Int,
 ) {
     val dao = db.dao()
     val services = data.services
