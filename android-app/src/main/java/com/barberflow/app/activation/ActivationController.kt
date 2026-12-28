@@ -196,9 +196,9 @@ class ActivationController internal constructor(
     /** Milissegundos desde que o celular ligou (não muda com o ajuste da hora). Sem ele, todo instante é aceito na hora. */
     private val uptime: (() -> Long)? = null,
     private val revokedStore: RevokedLicenseStore = MemoryRevokedLicenseStore(),
-    private val clock: () -> Instant = Instant::now,
     /** Contador de reinicializações do sistema (`< 0` = indisponível; nunca sobrescreve contador válido). */
     private val bootCount: (() -> Int)? = null,
+    private val clock: () -> Instant = Instant::now,
 ) {
     constructor(store: ActivationStore, verifier: LicenseVerifier, deviceId: () -> UUID?) :
         this(store, verifier, deviceId, MemoryActivationClockStore(), acceptReviewCode = false, clock = Instant::now)
