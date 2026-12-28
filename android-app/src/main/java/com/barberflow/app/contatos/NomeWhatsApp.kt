@@ -1,5 +1,6 @@
 package com.barberflow.app.contatos
 
+import com.barberflow.app.barbearia.MIN_PHONE_DIGITS
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.messaging.safeTake
 import java.security.MessageDigest
@@ -58,11 +59,19 @@ internal fun contactNameKey120(raw: String): String {
     return contactNameKey(nomeParaOrigem(limpo) ?: limpo)
 }
 
-/** Sinais de máscara de telefone, com os hífens e traços especiais que alguns aparelhos usam para não quebrar o número na linha. */
-private const val SINAIS_DE_TELEFONE = "+-(). \u2010\u2011\u2012\u2013\u2212"
+/** Sinais de máscara e pausa/ramal de telefone, com os hífens e traços especiais que alguns aparelhos usam para não quebrar o número na linha. */
+private const val SINAIS_DE_TELEFONE = "+-(). ,;#*\u2010\u2011\u2012\u2013\u2212"
 
-private fun textoPareceTelefone(shown: String): Boolean =
-    shown.any { it.isDigit() } && shown.all { it.isDigit() || it in SINAIS_DE_TELEFONE }
+private fun textoPareceTelefone(shown: String): Boolean {
+    var digitos = 0
+    for (c in shown) {
+        when {
+            c in '0'..'9' -> digitos++
+            c !in SINAIS_DE_TELEFONE -> return false
+        }
+    }
+    return digitos >= MIN_PHONE_DIGITS
+}
 
 /** O rótulo tem cara de número de telefone (só dígitos e sinais comuns de máscara)? */
 internal fun pareceRotuloDeTelefone(raw: String): Boolean = textoPareceTelefone(contactDisplayName(raw))

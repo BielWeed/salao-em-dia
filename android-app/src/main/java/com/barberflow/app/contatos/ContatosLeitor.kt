@@ -68,12 +68,13 @@ private fun limparNumeroDeMarcasInvisiveis(raw: String?): String {
 }
 
 /**
- * O número no formato internacional que o celular calcula (`NORMALIZED_NUMBER`), só quando dá para confiar: começa com "+" e
- * tem dígitos de um telefone. Serve apenas para COMPARAR: nunca é gravado nos contatos nem vira o telefone do cliente por si.
+ * O número no formato internacional que o celular calcula (`NORMALIZED_NUMBER`), só quando dá para confiar: começa com "+",
+ * passa por [isValidClientPhone] e tem chave de comparação com pelo menos [MIN_PHONE_DIGITS] dígitos. Serve apenas para
+ * COMPARAR (ou como reserva quando `NUMBER` não vale): nunca é gravado nos contatos nem substitui um `NUMBER` válido.
  */
 internal fun numeroNormalizadoConfiavel(bruto: String?): String? {
     val texto = limparNumeroDeMarcasInvisiveis(bruto)
-    if (!texto.startsWith("+")) return null
+    if (!texto.startsWith("+") || !isValidClientPhone(texto)) return null
     return texto.takeIf { phoneComparisonKey(it).length >= MIN_PHONE_DIGITS }
 }
 
