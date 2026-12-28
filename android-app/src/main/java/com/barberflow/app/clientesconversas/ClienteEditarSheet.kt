@@ -293,6 +293,7 @@ internal fun ClienteEditarSheet(
         sheetState = sheetState,
         podeFechar = canDismissClientesSheet(host.busy),
         onFechar = { if (canDismissClientesSheet(ocupadoAgora)) onFechar() },
+        podeFecharAoVivo = { canDismissClientesSheet(ocupadoAgora || executionState?.busy == true) },
     )
     ModalBottomSheet(
         onDismissRequest = fechamento.aoDispensar,

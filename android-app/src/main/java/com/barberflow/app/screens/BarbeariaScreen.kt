@@ -1425,6 +1425,7 @@ internal fun BarbeariaScreen(
             sheetState = sheetState,
             podeFechar = canDismissBarbeariaSheet(host.busy),
             onFechar = closeSheet,
+            podeFecharAoVivo = { canDismissBarbeariaSheet(busyNow || executionState?.busy == true) },
         )
         ModalBottomSheet(
             onDismissRequest = fechamento.aoDispensar,
@@ -1879,6 +1880,7 @@ internal fun BarbeariaScreen(
             sheetState = sheetState,
             podeFechar = canDismissBarbeariaSheet(host.busy),
             onFechar = closeSheet,
+            podeFecharAoVivo = { canDismissBarbeariaSheet(busyNow || executionState?.busy == true) },
         )
         ModalBottomSheet(
             onDismissRequest = fechamento.aoDispensar,

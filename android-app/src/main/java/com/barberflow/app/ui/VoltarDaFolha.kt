@@ -77,12 +77,14 @@ internal fun Modifier.topoLivreDaFolha(): Modifier = composed {
 /**
  * Coordena o fechamento de uma folha (tocar fora, arrastar e voltar do celular) com gravações em andamento.
  *
- * Resolve duas corridas da material3 1.3.1:
+ * Resolve três corridas da material3 1.3.1:
  * 1. Tocar fora/arrastar e salvar enquanto a folha desce: a biblioteca termina `hide()` (chamando `onDismissRequest` ou deixando a folha
  *    deslizada para fora) sem chamar `show()`. Ao recusar o fechamento ou ver uma gravação começar durante a descida, a folha volta.
  * 2. Voltar/tocar fora e salvar com a gravação falhando antes de `hide()` acabar: `podeFechar` já voltou a verdadeiro, mas como uma
  *    gravação começou durante a descida, a folha volta para mostrar o erro (se deu certo, a própria tela tira a folha da composição e
  *    cancela o escopo).
+ * 3. Corrida de 1 quadro entre `sheetState.hide()`/`aoDispensar` e o início de uma gravação antes do `SideEffect` rodar: [podeFecharAoVivo]
+ *    permite consultar o estado vivo (ex.: `State` de `busy`) imediatamente, inclusive dentro do `snapshotFlow` de [vigiar].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 internal class FechamentoDaFolha internal constructor(
@@ -90,9 +92,11 @@ internal class FechamentoDaFolha internal constructor(
     private val escopo: CoroutineScope,
     podeFecharInicial: Boolean,
     onFecharInicial: () -> Unit,
+    podeFecharAoVivoInicial: (() -> Boolean)? = null,
 ) {
     internal var podeFecharAgora by mutableStateOf(podeFecharInicial)
     internal var gravacoesIniciadas by mutableIntStateOf(0)
+    internal var podeFecharAoVivo: (() -> Boolean)? = podeFecharAoVivoInicial
     internal var fecharAgora: () -> Unit = onFecharInicial
 
     // Só passa a vigiar a folha depois que a animação inicial de abertura saiu de Hidden (abrir já ocupado não muda nada).
@@ -102,9 +106,12 @@ internal class FechamentoDaFolha internal constructor(
     private var fechou = false
     private var reabrirJob: Job? = null
 
+    private fun podeFecharEfetivo(): Boolean =
+        podeFecharAgora && (podeFecharAoVivo?.invoke() ?: true)
+
     val aoDispensar: () -> Unit = {
         val interrompida = descidaRecusada || (gravacoesNaDescida != null && gravacoesNaDescida != gravacoesIniciadas)
-        if (!podeFecharAgora || interrompida) {
+        if (!podeFecharEfetivo() || interrompida) {
             descidaRecusada = true
             reabrir()
         } else {
@@ -114,15 +121,15 @@ internal class FechamentoDaFolha internal constructor(
 
     internal fun voltar(passoAnterior: (() -> Unit)?) {
         when {
-            !podeFecharAgora -> Unit
+            !podeFecharEfetivo() -> Unit
             passoAnterior != null -> passoAnterior()
             else -> {
                 val base = gravacoesIniciadas
                 escopo.launch {
-                    if (!podeFecharAgora || gravacoesIniciadas != base) return@launch
+                    if (!podeFecharEfetivo() || gravacoesIniciadas != base) return@launch
                     gravacoesNaDescida = base
                     sheetState.hide()
-                    if (!podeFecharAgora || descidaRecusada || gravacoesIniciadas != base) {
+                    if (!podeFecharEfetivo() || descidaRecusada || gravacoesIniciadas != base) {
                         descidaRecusada = true
                         reabrir()
                     } else if (!sheetState.isVisible) {
@@ -137,7 +144,7 @@ internal class FechamentoDaFolha internal constructor(
         snapshotFlow {
             EstadoDescida(
                 indoEsconder = sheetState.targetValue == SheetValue.Hidden,
-                podeFechar = podeFecharAgora,
+                podeFechar = podeFecharEfetivo(),
                 gravacoes = gravacoesIniciadas,
             )
         }.collect { estado ->
@@ -181,16 +188,18 @@ internal fun rememberFechamentoDaFolha(
     sheetState: SheetState,
     podeFechar: Boolean,
     onFechar: () -> Unit,
+    podeFecharAoVivo: (() -> Boolean)? = null,
 ): FechamentoDaFolha {
     val escopo = rememberCoroutineScope()
     val fechamento = remember(sheetState, escopo) {
-        FechamentoDaFolha(sheetState, escopo, podeFechar, onFechar)
+        FechamentoDaFolha(sheetState, escopo, podeFechar, onFechar, podeFecharAoVivo)
     }
     SideEffect {
         if (fechamento.podeFecharAgora && !podeFechar) {
             fechamento.gravacoesIniciadas++
         }
         fechamento.podeFecharAgora = podeFechar
+        fechamento.podeFecharAoVivo = podeFecharAoVivo
         fechamento.fecharAgora = onFechar
     }
     LaunchedEffect(fechamento) { fechamento.vigiar() }
