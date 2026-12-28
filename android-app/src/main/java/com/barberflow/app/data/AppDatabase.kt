@@ -270,9 +270,9 @@ data class ConversationSessionEntity(
     @Query("DELETE FROM conversation_sessions WHERE conversationId=:id") suspend fun deleteConversation(id: String)
     @Query("DELETE FROM messaging_bindings WHERE clientId IS NULL AND blocked = 0 AND paused = 0 AND lastSeenAt<:before") suspend fun pruneUnknownBindings(before: Long)
     @Query("SELECT COUNT(*) FROM messaging_bindings WHERE clientId IS NULL AND blocked = 0 AND paused = 0") suspend fun unknownBindingCount(): Int
-    @Query("SELECT COUNT(*) FROM appointments WHERE professionalId=:professionalId AND status='CONFIRMED' AND startsAtEpochMs < :end AND endsAtEpochMs > :start")
+    @Query("SELECT COUNT(*) FROM appointments WHERE professionalId=:professionalId AND status='CONFIRMED' AND +startsAtEpochMs < :end AND endsAtEpochMs > :start")
     suspend fun overlapCount(professionalId: String, start: Long, end: Long): Int
-    @Query("SELECT COUNT(*) FROM appointments WHERE professionalId=:professionalId AND status='CONFIRMED' AND endsAtEpochMs > :now AND startsAtEpochMs < :end AND endsAtEpochMs > :start")
+    @Query("SELECT COUNT(*) FROM appointments WHERE professionalId=:professionalId AND status='CONFIRMED' AND endsAtEpochMs > :now AND +startsAtEpochMs < :end AND endsAtEpochMs > :start")
     suspend fun futureConfirmedOverlappingCount(professionalId: String, now: Long, start: Long, end: Long): Int
     @Query("SELECT * FROM appointments WHERE professionalId=:professionalId AND status='CONFIRMED' AND endsAtEpochMs > :now ORDER BY startsAtEpochMs,id")
     suspend fun futureConfirmedAppointmentsForProfessional(professionalId: String, now: Long): List<AppointmentEntity>
@@ -342,7 +342,7 @@ data class ConversationSessionEntity(
     suspend fun futureConfirmedAppointmentsStartingAfter(now: Long): List<AppointmentEntity>
     @Query("SELECT * FROM appointments WHERE id IN (:ids)")
     suspend fun appointmentsByIds(ids: List<String>): List<AppointmentEntity>
-    @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY startsAtEpochMs,id")
+    @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND +startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY startsAtEpochMs,id")
     suspend fun confirmedAppointmentsOverlapping(start: Long, end: Long): List<AppointmentEntity>
     @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND endsAtEpochMs > :now ORDER BY startsAtEpochMs,id")
     suspend fun futureConfirmedAppointments(now: Long): List<AppointmentEntity>
