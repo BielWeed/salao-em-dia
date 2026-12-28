@@ -231,8 +231,8 @@ private fun Selo(texto: String, icone: ConversaIcone?, medidor: TextMeasurer) {
                     text = texto,
                     style = estilo,
                     color = corTexto,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
+                    maxLines = Int.MAX_VALUE,
+                    overflow = TextOverflow.Clip,
                 )
             }
         } else {

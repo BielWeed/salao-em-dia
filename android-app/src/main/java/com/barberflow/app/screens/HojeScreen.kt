@@ -155,7 +155,6 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         )
     }
 
-    val context = LocalContext.current
     var alertsSettingsUnavailable by rememberSaveable { mutableStateOf(false) }
     val enableAlerts = rememberEnableAlerts(
         onOpenSettingsFailed = { alertsSettingsUnavailable = true },
@@ -1316,33 +1315,36 @@ private fun SummaryDarkCard(
 
 @Composable
 private fun UpcomingSectionHeader(onOpenAgenda: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "Próximos",
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.semantics { heading() },
-        )
-        Box(
-            modifier = Modifier
-                .heightIn(min = 48.dp)
-                .widthIn(min = 48.dp)
-                .clip(MaterialTheme.shapes.small)
-                .clickable(role = Role.Button, onClick = onOpenAgenda)
-                .padding(horizontal = 8.dp),
-            contentAlignment = Alignment.Center,
-        ) {
+    AoLadoOuEmbaixo(
+        principal = {
             Text(
-                text = "Ver agenda",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
+                text = "Próximos",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.semantics { heading() },
             )
-        }
-    }
+        },
+        lateral = {
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .widthIn(min = 48.dp)
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable(role = Role.Button, onClick = onOpenAgenda)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Ver agenda",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+        vao = 8.dp,
+        recuoEmbaixo = (-8).dp,
+    )
 }
 
 internal const val UPCOMING_CARD_DISABLED_TEXT_ALPHA = 0.75f
