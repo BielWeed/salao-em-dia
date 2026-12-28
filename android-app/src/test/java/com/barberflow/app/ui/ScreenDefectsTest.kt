@@ -1,6 +1,7 @@
 package com.barberflow.app.ui
 
 import android.content.Context
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -50,8 +51,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -368,6 +371,8 @@ class ScreenDefectsTest : ShellHarness() {
         pickerRotated.click("Fechar")
         pickerRotated.doesNotShow("Fechar")
 
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ESPERA_MUDANCA_LUGAR_MS))
+        settle()
         pickerRotated.click("Cancelar")
         pickerRotated.shows("Cancelar este lembrete?", "Cancelar lembrete")
         val cancelRotated = recreateActivity()
