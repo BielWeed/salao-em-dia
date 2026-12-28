@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
@@ -137,6 +138,179 @@ internal fun <T> safeDatabaseFlow(
     onFailure()
 }
 
+internal fun <T> distinctSafeDatabaseFlow(
+    create: () -> Flow<T>,
+    onFailure: () -> Unit = {},
+): Flow<T> = safeDatabaseFlow(
+    create = { create().distinctUntilChanged() },
+    onFailure = onFailure,
+)
+
+internal enum class OpenRequestChannel {
+    UPDATES,
+    ACTIVATION,
+    ROBO_GUIA,
+    BATERIA,
+    TAB,
+}
+
+internal data class OpenRequestTrackerState(
+    val nextOrder: Int = 0,
+    val seenUpdates: Int = 0,
+    val orderUpdates: Int = 0,
+    val seenActivation: Int = 0,
+    val orderActivation: Int = 0,
+    val seenRoboGuia: Int = 0,
+    val orderRoboGuia: Int = 0,
+    val seenBateria: Int = 0,
+    val orderBateria: Int = 0,
+    val seenTab: Int = 0,
+    val orderTab: Int = 0,
+) {
+    fun observe(
+        openUpdatesRequest: Int,
+        openActivationRequest: Int,
+        openRoboGuiaRequest: Int,
+        openBateriaRequest: Int,
+        openTabRequest: Int,
+    ): OpenRequestTrackerState {
+        val newlySeen = buildList {
+            if (openUpdatesRequest > seenUpdates) add(OpenRequestChannel.UPDATES to openUpdatesRequest)
+            if (openActivationRequest > seenActivation) add(OpenRequestChannel.ACTIVATION to openActivationRequest)
+            if (openRoboGuiaRequest > seenRoboGuia) add(OpenRequestChannel.ROBO_GUIA to openRoboGuiaRequest)
+            if (openBateriaRequest > seenBateria) add(OpenRequestChannel.BATERIA to openBateriaRequest)
+            if (openTabRequest > seenTab) add(OpenRequestChannel.TAB to openTabRequest)
+        }.sortedBy { it.second }
+        if (newlySeen.isEmpty()) return this
+        var next = nextOrder
+        var sUpdates = seenUpdates
+        var oUpdates = orderUpdates
+        var sActivation = seenActivation
+        var oActivation = orderActivation
+        var sRoboGuia = seenRoboGuia
+        var oRoboGuia = orderRoboGuia
+        var sBateria = seenBateria
+        var oBateria = orderBateria
+        var sTab = seenTab
+        var oTab = orderTab
+        for ((channel, value) in newlySeen) {
+            next += 1
+            when (channel) {
+                OpenRequestChannel.UPDATES -> {
+                    sUpdates = value
+                    oUpdates = next
+                }
+                OpenRequestChannel.ACTIVATION -> {
+                    sActivation = value
+                    oActivation = next
+                }
+                OpenRequestChannel.ROBO_GUIA -> {
+                    sRoboGuia = value
+                    oRoboGuia = next
+                }
+                OpenRequestChannel.BATERIA -> {
+                    sBateria = value
+                    oBateria = next
+                }
+                OpenRequestChannel.TAB -> {
+                    sTab = value
+                    oTab = next
+                }
+            }
+        }
+        return OpenRequestTrackerState(
+            nextOrder = next,
+            seenUpdates = sUpdates,
+            orderUpdates = oUpdates,
+            seenActivation = sActivation,
+            orderActivation = oActivation,
+            seenRoboGuia = sRoboGuia,
+            orderRoboGuia = oRoboGuia,
+            seenBateria = sBateria,
+            orderBateria = oBateria,
+            seenTab = sTab,
+            orderTab = oTab,
+        )
+    }
+
+    fun latestPendingDestination(
+        openUpdatesRequest: Int,
+        handledOpenUpdatesRequest: Int,
+        openActivationRequest: Int,
+        handledOpenActivationRequest: Int,
+        openRoboGuiaRequest: Int,
+        handledOpenRoboGuiaRequest: Int,
+        openBateriaRequest: Int,
+        handledOpenBateriaRequest: Int,
+        openTabRequest: Int,
+        handledOpenTabRequest: Int,
+        openTab: MainTab?,
+    ): Destination? {
+        var winningOrder = Int.MIN_VALUE
+        var winningDestination: Destination? = null
+        fun consider(order: Int, destination: Destination) {
+            if (order >= winningOrder) {
+                winningOrder = order
+                winningDestination = destination
+            }
+        }
+        if (openUpdatesRequest > handledOpenUpdatesRequest) {
+            consider(orderUpdates, Destination.InstalacaoItem(InstallItem.ATUALIZACOES))
+        }
+        if (openActivationRequest > handledOpenActivationRequest) {
+            consider(orderActivation, Destination.InstalacaoItem(InstallItem.ATIVACAO))
+        }
+        if (openRoboGuiaRequest > handledOpenRoboGuiaRequest) {
+            consider(orderRoboGuia, Destination.RoboGuia)
+        }
+        if (openBateriaRequest > handledOpenBateriaRequest) {
+            consider(orderBateria, Destination.Bateria)
+        }
+        if (openTabRequest > handledOpenTabRequest && openTab != null) {
+            consider(orderTab, Destination.Tab(openTab))
+        }
+        return winningDestination
+    }
+
+    fun encode(): IntArray = intArrayOf(
+        nextOrder,
+        seenUpdates,
+        orderUpdates,
+        seenActivation,
+        orderActivation,
+        seenRoboGuia,
+        orderRoboGuia,
+        seenBateria,
+        orderBateria,
+        seenTab,
+        orderTab,
+    )
+
+    companion object {
+        fun decode(raw: IntArray?): OpenRequestTrackerState {
+            if (raw == null || raw.size != 11) return OpenRequestTrackerState()
+            return OpenRequestTrackerState(
+                nextOrder = raw[0],
+                seenUpdates = raw[1],
+                orderUpdates = raw[2],
+                seenActivation = raw[3],
+                orderActivation = raw[4],
+                seenRoboGuia = raw[5],
+                orderRoboGuia = raw[6],
+                seenBateria = raw[7],
+                orderBateria = raw[8],
+                seenTab = raw[9],
+                orderTab = raw[10],
+            )
+        }
+
+        val Saver: Saver<OpenRequestTrackerState, IntArray> = Saver(
+            save = { it.encode() },
+            restore = { decode(it) },
+        )
+    }
+}
+
 internal class OperationalDataFlows(
     val services: () -> Flow<List<ServiceEntity>>,
     val professionals: () -> Flow<List<ProfessionalEntity>>,
@@ -227,14 +401,14 @@ internal fun OperationalApp(
     var dbReadFailed by remember(db, dataFlows) { mutableStateOf(false) }
     var dbRetry by remember(db, dataFlows) { mutableIntStateOf(0) }
     val onDbFailure: () -> Unit = { dbReadFailed = true }
-    val servicesOrNull: List<ServiceEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.services, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
-    val professionalsOrNull: List<ProfessionalEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.professionals, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
-    val professionalServicesOrNull: List<ProfessionalServiceEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.professionalServices, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
-    val clientsOrNull: List<ClientEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.clients, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
-    val appointmentsOrNull: List<AppointmentEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.appointments, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
-    val workingHoursOrNull: List<WorkingHoursEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.workingHours, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
-    val timeBlocksOrNull: List<TimeBlockEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.timeBlocks, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
-    val messagingBindingsOrNull: List<MessagingBindingEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.messagingBindings, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
+    val servicesOrNull: List<ServiceEntity>? by remember(dataFlows, dbRetry) { distinctSafeDatabaseFlow(dataFlows.services, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
+    val professionalsOrNull: List<ProfessionalEntity>? by remember(dataFlows, dbRetry) { distinctSafeDatabaseFlow(dataFlows.professionals, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
+    val professionalServicesOrNull: List<ProfessionalServiceEntity>? by remember(dataFlows, dbRetry) { distinctSafeDatabaseFlow(dataFlows.professionalServices, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
+    val clientsOrNull: List<ClientEntity>? by remember(dataFlows, dbRetry) { distinctSafeDatabaseFlow(dataFlows.clients, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
+    val appointmentsOrNull: List<AppointmentEntity>? by remember(dataFlows, dbRetry) { distinctSafeDatabaseFlow(dataFlows.appointments, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
+    val workingHoursOrNull: List<WorkingHoursEntity>? by remember(dataFlows, dbRetry) { distinctSafeDatabaseFlow(dataFlows.workingHours, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
+    val timeBlocksOrNull: List<TimeBlockEntity>? by remember(dataFlows, dbRetry) { distinctSafeDatabaseFlow(dataFlows.timeBlocks, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
+    val messagingBindingsOrNull: List<MessagingBindingEntity>? by remember(dataFlows, dbRetry) { distinctSafeDatabaseFlow(dataFlows.messagingBindings, onDbFailure) }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
     // Leitura OPCIONAL (só alimenta o cartão "Esperando atendimento"): se a tabela das conversas falhar, o cartão some e o
     // app segue, como a tela Instalação já faz. Não vira a tela cheia de "Não deu para abrir seus dados".
     // Só esta leitura falha em silêncio de propósito (não derruba o app), mas Clientes avisa: o cartão "Esperando o barbeiro" sumiria sem explicação.
@@ -260,7 +434,7 @@ internal fun OperationalApp(
     }.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.STARTED)
     val botSettingsState: LoadedBotSettings by remember(dataFlows, dbRetry) {
         safeDatabaseFlow(
-            create = { dataFlows.settings().map { LoadedBotSettings(loaded = true, settings = it) } },
+            create = { dataFlows.settings().distinctUntilChanged().map { LoadedBotSettings(loaded = true, settings = it) } },
             onFailure = onDbFailure,
         )
     }.collectAsStateWithLifecycle(initialValue = LoadedBotSettings(loaded = false, settings = null), minActiveState = Lifecycle.State.STARTED)
@@ -294,6 +468,9 @@ internal fun OperationalApp(
     var handledOpenRoboGuiaRequest by rememberSaveable { mutableIntStateOf(0) }
     var handledOpenBateriaRequest by rememberSaveable { mutableIntStateOf(0) }
     var handledOpenTabRequest by rememberSaveable { mutableIntStateOf(0) }
+    var openRequestTracker by rememberSaveable(stateSaver = OpenRequestTrackerState.Saver) {
+        mutableStateOf(OpenRequestTrackerState())
+    }
     // Se a notificação chegou durante uma gravação, preserva o aviso de erro/atenção que nascer dela ao navegar.
     var deferredNotificationFeedbackSeq by rememberSaveable { mutableIntStateOf(-1) }
     if (dbReadFailed) {
@@ -487,59 +664,52 @@ internal fun OperationalApp(
         }
     }
     val waitingForNotification = busy || executionState.pendingFeedback != null
-    LaunchedEffect(openUpdatesRequest, waitingForNotification) {
-        if (openUpdatesRequest > handledOpenUpdatesRequest) {
-            if (waitingForNotification) {
-                if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
-            } else {
-                handledOpenUpdatesRequest = openUpdatesRequest
-                applyNotificationNavigation(nav.navigate(Destination.InstalacaoItem(InstallItem.ATUALIZACOES)))
-            }
+    LaunchedEffect(
+        openUpdatesRequest,
+        openActivationRequest,
+        openRoboGuiaRequest,
+        openBateriaRequest,
+        openTabRequest,
+        openTab,
+        waitingForNotification,
+    ) {
+        val updatedTracker = openRequestTracker.observe(
+            openUpdatesRequest = openUpdatesRequest,
+            openActivationRequest = openActivationRequest,
+            openRoboGuiaRequest = openRoboGuiaRequest,
+            openBateriaRequest = openBateriaRequest,
+            openTabRequest = openTabRequest,
+        )
+        if (updatedTracker != openRequestTracker) {
+            openRequestTracker = updatedTracker
         }
-    }
-    LaunchedEffect(openActivationRequest, waitingForNotification) {
-        if (openActivationRequest > handledOpenActivationRequest) {
-            if (waitingForNotification) {
-                if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
-            } else {
-                handledOpenActivationRequest = openActivationRequest
-                applyNotificationNavigation(nav.navigate(Destination.InstalacaoItem(InstallItem.ATIVACAO)))
-            }
+        if (!hasPendingOpenRequest()) return@LaunchedEffect
+        if (waitingForNotification) {
+            if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
+            return@LaunchedEffect
         }
-    }
-    LaunchedEffect(openRoboGuiaRequest, waitingForNotification) {
-        if (openRoboGuiaRequest > handledOpenRoboGuiaRequest) {
-            if (waitingForNotification) {
-                if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
-            } else {
-                handledOpenRoboGuiaRequest = openRoboGuiaRequest
-                applyNotificationNavigation(nav.navigate(Destination.RoboGuia))
-            }
-        }
-    }
-    LaunchedEffect(openBateriaRequest, waitingForNotification) {
-        if (openBateriaRequest > handledOpenBateriaRequest) {
-            if (waitingForNotification) {
-                if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
-            } else {
-                handledOpenBateriaRequest = openBateriaRequest
-                applyNotificationNavigation(nav.navigate(Destination.Bateria))
-            }
-        }
-    }
-    LaunchedEffect(openTabRequest, openTab, waitingForNotification) {
-        if (openTabRequest > handledOpenTabRequest) {
-            if (waitingForNotification) {
-                if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
-            } else {
-                handledOpenTabRequest = openTabRequest
-                val tab = openTab
-                if (tab != null) {
-                    applyNotificationNavigation(nav.navigate(Destination.Tab(tab)))
-                } else if (!hasPendingOpenRequest()) {
-                    deferredNotificationFeedbackSeq = -1
-                }
-            }
+        val target = updatedTracker.latestPendingDestination(
+            openUpdatesRequest = openUpdatesRequest,
+            handledOpenUpdatesRequest = handledOpenUpdatesRequest,
+            openActivationRequest = openActivationRequest,
+            handledOpenActivationRequest = handledOpenActivationRequest,
+            openRoboGuiaRequest = openRoboGuiaRequest,
+            handledOpenRoboGuiaRequest = handledOpenRoboGuiaRequest,
+            openBateriaRequest = openBateriaRequest,
+            handledOpenBateriaRequest = handledOpenBateriaRequest,
+            openTabRequest = openTabRequest,
+            handledOpenTabRequest = handledOpenTabRequest,
+            openTab = openTab,
+        )
+        if (openUpdatesRequest > handledOpenUpdatesRequest) handledOpenUpdatesRequest = openUpdatesRequest
+        if (openActivationRequest > handledOpenActivationRequest) handledOpenActivationRequest = openActivationRequest
+        if (openRoboGuiaRequest > handledOpenRoboGuiaRequest) handledOpenRoboGuiaRequest = openRoboGuiaRequest
+        if (openBateriaRequest > handledOpenBateriaRequest) handledOpenBateriaRequest = openBateriaRequest
+        if (openTabRequest > handledOpenTabRequest) handledOpenTabRequest = openTabRequest
+        if (target != null) {
+            applyNotificationNavigation(nav.navigate(target))
+        } else if (!hasPendingOpenRequest()) {
+            deferredNotificationFeedbackSeq = -1
         }
     }
     // Sair do passo a passo pela barra inferior conclui o primeiro uso; os botões dos passos usam `navigate`/`openBarbeariaSection` e não concluem.
@@ -945,11 +1115,13 @@ private const val EXPORT_COPY_BUFFER_BYTES = 16 * 1024
 private const val EXPORT_TEMP_PREFIX = "barber-flow-export-"
 private const val EXPORT_TEMP_SUFFIX = ".json.tmp"
 internal const val EXPORT_TEMP_MAX_AGE_MS = 60L * 60L * 1_000L
+internal const val FUTURE_EXPORT_TEMP_TOLERANCE_MS = 5L * 60L * 1_000L
 
 internal fun purgeStaleExportTempFiles(
     cacheDir: File,
     nowMs: Long = System.currentTimeMillis(),
     maxAgeMs: Long = EXPORT_TEMP_MAX_AGE_MS,
+    futureToleranceMs: Long = FUTURE_EXPORT_TEMP_TOLERANCE_MS,
 ) {
     val entries = runCatching { cacheDir.listFiles() }.getOrNull() ?: return
     for (entry in entries) {
@@ -960,7 +1132,10 @@ internal fun purgeStaleExportTempFiles(
         }.getOrDefault(false)
         if (!isExportTemp) continue
         val lastModified = runCatching { entry.lastModified() }.getOrDefault(0L)
-        if (lastModified > 0L && nowMs > lastModified && nowMs - lastModified > maxAgeMs) {
+        if (lastModified <= 0L) continue
+        val tooOld = nowMs > lastModified && nowMs - lastModified > maxAgeMs
+        val tooFarInFuture = lastModified > nowMs && lastModified - nowMs > futureToleranceMs
+        if (tooOld || tooFarInFuture) {
             runCatching { entry.delete() }
         }
     }

@@ -32,6 +32,7 @@ class MainActivity : ComponentActivity() {
     private var openBateriaRequest by mutableIntStateOf(0)
     private var openTabRequest by mutableIntStateOf(0)
     private var openTabName by mutableStateOf<String?>(null)
+    private var nextNotificationRequestSeq = 0
     private var pendingInitialDestinationKey by mutableStateOf<String?>(null)
     private var launchNotificationKey: String? = null
     private val consumedNotificationKeys = LinkedHashSet<String>()
@@ -46,6 +47,14 @@ class MainActivity : ComponentActivity() {
             openBateriaRequest = savedInstanceState.getInt(STATE_OPEN_BATERIA_REQUEST, 0)
             openTabRequest = savedInstanceState.getInt(STATE_OPEN_TAB_REQUEST, 0)
             openTabName = savedInstanceState.getString(STATE_OPEN_TAB_NAME)
+            nextNotificationRequestSeq = maxOf(
+                savedInstanceState.getInt(STATE_NOTIFICATION_REQUEST_SEQ, 0),
+                openUpdatesRequest,
+                openActivationRequest,
+                openRoboGuiaRequest,
+                openBateriaRequest,
+                openTabRequest,
+            )
             pendingInitialDestinationKey = savedInstanceState.getString(STATE_PENDING_INITIAL_DESTINATION)
             restoreConsumedNotificationKeys(savedInstanceState)
         }
@@ -109,6 +118,7 @@ class MainActivity : ComponentActivity() {
         outState.putInt(STATE_OPEN_BATERIA_REQUEST, openBateriaRequest)
         outState.putInt(STATE_OPEN_TAB_REQUEST, openTabRequest)
         outState.putString(STATE_OPEN_TAB_NAME, openTabName)
+        outState.putInt(STATE_NOTIFICATION_REQUEST_SEQ, nextNotificationRequestSeq)
         outState.putString(STATE_PENDING_INITIAL_DESTINATION, pendingInitialDestinationKey)
         outState.putString(STATE_LAUNCH_NOTIFICATION_KEY, launchNotificationKey)
         outState.putStringArrayList(STATE_CONSUMED_NOTIFICATION_KEYS, ArrayList(consumedNotificationKeys))
@@ -152,23 +162,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun nextRequestSeq(): Int {
+        nextNotificationRequestSeq += 1
+        return nextNotificationRequestSeq
+    }
+
     private fun applyNotificationRequest(request: NotificationRequest) {
         pendingInitialDestinationKey = null
-        if (request.openUpdates) {
-            openUpdatesRequest += 1
-        }
-        if (request.openActivation) {
-            openActivationRequest += 1
-        }
-        if (request.openRoboGuia) {
-            openRoboGuiaRequest += 1
-        }
-        if (request.openBateria) {
-            openBateriaRequest += 1
-        }
+        // Cada pedido recebe um número de sequência monotônico único para preservar a ordem exata de chegada
+        // quando vários avisos chegam durante uma gravação (`busy == true`) em OperationalApp.
         if (request.openTab != null) {
             openTabName = request.openTab.name
-            openTabRequest += 1
+            openTabRequest = nextRequestSeq()
+        }
+        if (request.openBateria) {
+            openBateriaRequest = nextRequestSeq()
+        }
+        if (request.openRoboGuia) {
+            openRoboGuiaRequest = nextRequestSeq()
+        }
+        if (request.openActivation) {
+            openActivationRequest = nextRequestSeq()
+        }
+        if (request.openUpdates) {
+            openUpdatesRequest = nextRequestSeq()
         }
     }
 
@@ -180,6 +197,7 @@ class MainActivity : ComponentActivity() {
         private const val STATE_OPEN_BATERIA_REQUEST = "open_bateria_request"
         private const val STATE_OPEN_TAB_REQUEST = "open_tab_request"
         private const val STATE_OPEN_TAB_NAME = "open_tab_name"
+        private const val STATE_NOTIFICATION_REQUEST_SEQ = "notification_request_seq"
         private const val STATE_PENDING_INITIAL_DESTINATION = "pending_initial_destination"
         private const val STATE_LAUNCH_NOTIFICATION_KEY = "launch_notification_key"
         private const val STATE_CONSUMED_NOTIFICATION_KEYS = "consumed_notification_keys"
