@@ -8,7 +8,7 @@ import android.security.keystore.KeyProperties
 import android.util.Log
 import com.barberflow.app.contatos.contactDisplayName
 import com.barberflow.app.contatos.isReadableDisplayName
-import com.barberflow.app.conversation.INVISIBLE_FORMAT_MARKS
+import com.barberflow.app.contatos.stripIgnoredNameProbeCodePoints
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.OutboxEntity
 import kotlinx.coroutines.CancellationException
@@ -1223,7 +1223,7 @@ class TestReplyProcessor(
         internal fun isTestCommand(value: CharSequence?): Boolean {
             if (value == null) return false
             val normalized = Normalizer.normalize(
-                value.toString().replace(INVISIBLE_FORMAT_MARKS, ""),
+                stripIgnoredNameProbeCodePoints(value.toString()),
                 Normalizer.Form.NFC,
             )
                 .replace(TEST_COMMAND_SPACES, " ")
@@ -1240,7 +1240,9 @@ private const val MAX_OWNER_DISPLAY_NAME_CHARS = 120
 /**
  * Sanitiza um nome de cliente para exibição ao dono (notificações e painel de saúde): remove marcas
  * invisíveis/bidi e controles C0/DEL/C1, normaliza espaços/quebras de linha (inclusive `\u0085`),
- * rejeita nomes vazios, só-ZWJ ou códigos técnicos (`wa:...`) e limita a 120 chars sem partir emoji.
+ * valida via [isReadableDisplayName] (rejeita vazios, textos sem conteúdo visível como ZWJ, seletores
+ * de variação ou fillers invisíveis e códigos técnicos `wa:...`, inclusive mascarados) e limita a
+ * 120 chars sem partir emoji.
  */
 internal fun sanitizeClientDisplayNameOrNull(raw: String?): String? {
     if (raw == null) return null

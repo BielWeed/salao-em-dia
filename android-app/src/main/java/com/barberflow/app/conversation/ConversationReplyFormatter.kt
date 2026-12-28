@@ -1,5 +1,6 @@
 package com.barberflow.app.conversation
 
+import com.barberflow.app.contatos.stripIgnoredNameProbeCodePoints
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.DEFAULT_STORE_ZONE
@@ -30,7 +31,7 @@ private val PT_BR_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
  */
 internal fun extractFirstName(raw: String): String? {
     if (raw.any { it == '\n' || it == '\r' || it.code < 32 }) return null
-    val cleaned = Normalizer.normalize(raw.replace(INVISIBLE_MARKS, ""), Normalizer.Form.NFC)
+    val cleaned = Normalizer.normalize(stripIgnoredNameProbeCodePoints(raw), Normalizer.Form.NFC)
         .replace(CURLY_APOSTROPHES, "'")
         .replace(SPACE_RUN, " ")
         .trim()

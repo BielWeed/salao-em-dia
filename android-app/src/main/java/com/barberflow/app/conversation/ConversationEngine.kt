@@ -1,5 +1,6 @@
 package com.barberflow.app.conversation
 
+import com.barberflow.app.contatos.stripIgnoredNameProbeCodePoints
 import java.text.Normalizer
 import java.util.Locale
 
@@ -27,7 +28,6 @@ private val ENGINE_SPACES = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 private val ENGINE_COMBINING_MARKS = Regex("\\p{M}+")
 internal const val ENGINE_COMMAND_START_TRIM = "*_~` "
 internal const val ENGINE_COMMAND_END_TRIM = "*_~`.,)! "
-internal val INVISIBLE_FORMAT_MARKS = Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200D\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2063\\u2066-\\u2069\\uFEFF]+")
 internal fun trimCommandFormatting(text: String): String = text
     .trimStart { it in ENGINE_COMMAND_START_TRIM }
     .trimEnd { it in ENGINE_COMMAND_END_TRIM }
@@ -43,8 +43,7 @@ class ConversationEngine(private val greeting: String = "Olá!", private val inv
     private val menuQuestion: String = MessageTemplates.defaultBody("menu_question"), private val menusOnly: Boolean = false) {
     init { require(greeting.isNotBlank() && greeting.length <= 240 && invalidInput.isNotBlank() && invalidInput.length <= 240) }
     fun handle(current: Session, raw: String): Transition {
-        val input = raw
-            .replace(INVISIBLE_FORMAT_MARKS, "")
+        val input = stripIgnoredNameProbeCodePoints(raw)
             .replace(ENGINE_SPACES, " ")
             .trim()
             .lowercase(Locale.ROOT)

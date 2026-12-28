@@ -5,6 +5,7 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Upsert
+import com.barberflow.app.contatos.stripIgnoredNameProbeCodePoints
 import com.barberflow.app.messaging.truncateWithEllipsis
 import com.barberflow.app.today.formatBrl
 import java.text.Normalizer
@@ -18,7 +19,6 @@ private val MENU_LINE_BREAKS = Regex("[\r\n\t\\u000B\\u000C\\u0085\\u2028\\u2029
 private val MENU_DISPLAY_INVISIBLE_MARKS = Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2063\\u2066-\\u2069\\uFEFF]+")
 private val MENU_CONTROL_CHARS = Regex("[\\u0000-\\u0008\\u000E-\\u001F\\u007F-\\u0084\\u0086-\\u009F]+")
 private val MENU_INLINE_SPACES = Regex(" +")
-private val MENU_INVISIBLE_MARKS = INVISIBLE_FORMAT_MARKS
 private val MENU_SPACES = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 private val MENU_OPTION_WORD = Regex("(?iu)^(?:op[çc][ãa]o|n[úu]mero)[\\s\\u00A0\\u2007\\u202F]+(?=\\S)")
 private const val WHATSAPP_FORMAT_WRAPPERS = "*_~`"
@@ -42,17 +42,16 @@ private fun unwrapWhatsAppFormatting(text: String): String {
 
 /**
  * Lê o número de opção de menu digitado pelo cliente, aceitando os keycaps exibidos pelo robô
- * (0️⃣…9️⃣, com ou sem U+FE0F, e 🔟 -> 10), dígitos full-width ("１") e formatação simples do WhatsApp ("*1*"),
+ * (0️⃣…9️⃣, com U+FE0F, U+FE0E ou sem seletor de variação, e 🔟 -> 10), fillers e marcas invisíveis
+ * (como U+3164, ZWJ e controles bidi), dígitos full-width ("１") e formatação simples do WhatsApp ("*1*"),
  * além de um zero à esquerda para 1 a 9 ("01" = 1).
  * Aceita também pontuação no fim ("1.", "1)", "1!") e a palavra antes ("opção 1", "número 1"): o cliente já escolheu.
  * Recusa "00", sinal ("+1", "-1") e textos com conteúdo extra ("1 hora", "1.5", "1?", "1*2").
  */
 internal fun menuOptionNumber(text: String): Int? {
     val normalized = foldFullWidthDigits(
-        Normalizer.normalize(text.replace(MENU_INVISIBLE_MARKS, ""), Normalizer.Form.NFC),
+        Normalizer.normalize(stripIgnoredNameProbeCodePoints(text), Normalizer.Form.NFC),
     )
-        .replace("\uFE0F", "")
-        .replace("\u20E3", "")
         .replace(MENU_SPACES, " ")
     val cleaned = unwrapWhatsAppFormatting(
         unwrapWhatsAppFormatting(normalized)

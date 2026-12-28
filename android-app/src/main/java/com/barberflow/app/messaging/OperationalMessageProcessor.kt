@@ -6,6 +6,7 @@ import com.barberflow.app.data.DataMaintenanceLock
 import androidx.room.withTransaction
 import androidx.sqlite.db.SimpleSQLiteQuery
 import com.barberflow.app.contatos.contactDisplayName
+import com.barberflow.app.contatos.isReadableDisplayName
 import com.barberflow.app.conversas.safeConversationName
 import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.OutboxDispatcher
@@ -844,10 +845,10 @@ class OperationalMessageProcessor(
             val activeBinding = if (initialBinding.clientId == null) {
                 val provisionalId = UUID.randomUUID().toString()
                 val cleanLabel = contactDisplayName(batch.displayLabel)
-                val provisionalName = if (cleanLabel.replace("\u200D", "").isBlank()) {
+                val provisionalName = if (!isReadableDisplayName(cleanLabel)) {
                     "Cliente WhatsApp"
                 } else {
-                    safeTake(cleanLabel, 40).trim().ifBlank { "Cliente WhatsApp" }
+                    safeTake(cleanLabel, 40).trim().takeIf(::isReadableDisplayName) ?: "Cliente WhatsApp"
                 }
                 dao.saveClient(
                     ClientEntity(

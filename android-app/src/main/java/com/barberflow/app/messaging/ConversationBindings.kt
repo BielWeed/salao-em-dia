@@ -7,6 +7,7 @@ import com.barberflow.app.contatos.devolvidaEventKey
 import com.barberflow.app.contatos.ehConversaReconhecivel
 import com.barberflow.app.contatos.gravarEscolhaDoDono
 import com.barberflow.app.contatos.isContactPreBlock
+import com.barberflow.app.contatos.isReadableDisplayName
 import com.barberflow.app.contatos.lerAgendaParaReconhecer
 import com.barberflow.app.contatos.reconhecerNaPrimeiraMensagem
 import com.barberflow.app.contatos.separadaEventKey
@@ -751,13 +752,5 @@ internal fun effectiveOwnClockMark(mark: Long, now: Long): Long =
         mark
     }
 
-private fun visibleLabelOrEmpty(raw: String): String {
-    val withoutControl = buildString(raw.length) {
-        for (c in raw) {
-            if (!c.isISOControl() || c.isWhitespace()) append(c)
-        }
-    }
-    val clean = contactDisplayName(withoutControl)
-    val probe = clean.replace("\u200D", "").trim()
-    return if (probe.isEmpty()) "" else clean
-}
+private fun visibleLabelOrEmpty(raw: String): String =
+    contactDisplayName(raw).takeIf(::isReadableDisplayName).orEmpty()

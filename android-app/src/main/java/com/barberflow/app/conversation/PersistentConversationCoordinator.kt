@@ -2,8 +2,10 @@ package com.barberflow.app.conversation
 
 import androidx.room.withTransaction
 import com.barberflow.app.agenda.FreeSlotsIndex
+import com.barberflow.app.contatos.stripIgnoredNameProbeCodePoints
 import com.barberflow.app.data.*
 import com.barberflow.app.domain.performs
+import com.barberflow.app.messaging.FUTURE_GENERATION_TOLERANCE_MS
 import com.barberflow.app.messaging.truncateWithEllipsis
 import java.text.Normalizer
 import java.time.Instant
@@ -211,7 +213,7 @@ private fun stripIntroPhrase(text: String): String {
 internal fun parseClientName(raw: String): String? {
     if (raw.any { it == '\n' || it == '\r' || it.code < 32 }) return null
     // O teclado do iPhone troca o apóstrofo reto pelo curvo ("D’Ávila"); outros mandam o acento solto ("D´Ávila").
-    val nfc = Normalizer.normalize(raw.replace(INVISIBLE_FORMAT_MARKS, ""), Normalizer.Form.NFC)
+    val nfc = Normalizer.normalize(stripIgnoredNameProbeCodePoints(raw), Normalizer.Form.NFC)
         .replace(CURLY_APOSTROPHES, "'")
     val trimmed = trimEdgeNoise(nfc)
     if ('?' in trimmed) return null
@@ -331,8 +333,12 @@ class PersistentConversationCoordinator(
         val engine = ConversationEngine(menuQuestion = text("menu_question"), menusOnly = menusOnly)
         val timedOut = stored != null &&
             stored.updatedAt >= 0L &&
-            now >= stored.updatedAt &&
-            now - stored.updatedAt > preferences.timeoutMinutes * 60_000L
+            now >= 0L &&
+            if (now >= stored.updatedAt) {
+                now - stored.updatedAt > preferences.timeoutMinutes * 60_000L
+            } else {
+                stored.updatedAt - now > FUTURE_GENERATION_TOLERANCE_MS
+            }
         val expired = timedOut && current.step != Step.COMPLETE
         val pendingPrompt = if (preservePendingPrompt && stored != null && !timedOut) {
             dao.pendingOutboxForConversation(conversationId)
@@ -1444,7 +1450,7 @@ class PersistentConversationCoordinator(
                 else if (menusOnly) "Responda *1* para reagendar, *2* para cancelar ou *0* para o menu principal." else "Responda *1* para reagendar, *2* para cancelar ou *voltar* para consultar a lista.", unrecognizedInput = true)
         }
         if (menusOnly) return null
-        val parts = text.replace(INVISIBLE_FORMAT_MARKS, "").replace(SPACE_RUN, " ").trim().split(" ", limit = 2)
+        val parts = stripIgnoredNameProbeCodePoints(text).replace(SPACE_RUN, " ").trim().split(" ", limit = 2)
         val action = normalize(parts.first())
         if (action !in setOf("cancelar", "reagendar")) return null
         val id = parts.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
@@ -2844,7 +2850,7 @@ class PersistentConversationCoordinator(
         } catch (_: java.time.DateTimeException) { null }
     }
     private fun normalize(value: String): String = Normalizer.normalize(
-        value.replace(INVISIBLE_FORMAT_MARKS, "").replace(SPACE_RUN, " ").trim().lowercase(Locale.ROOT),
+        stripIgnoredNameProbeCodePoints(value).replace(SPACE_RUN, " ").trim().lowercase(Locale.ROOT),
         Normalizer.Form.NFD,
     ).replace(COMBINING_MARKS, "")
     private fun attendantCommand(normalized: String): String? =

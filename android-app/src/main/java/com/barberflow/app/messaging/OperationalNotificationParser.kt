@@ -11,6 +11,7 @@ import android.os.UserHandle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.os.BundleCompat
+import com.barberflow.app.contatos.stripIgnoredNameProbeCodePoints
 import kotlinx.coroutines.CancellationException
 import java.security.MessageDigest
 import java.util.Locale
@@ -321,12 +322,13 @@ object OperationalNotificationParser {
             c == '\u00A0' || c == '\u2007' || c == '\u202F' || c == '\uFE0F'
 
     /**
-     * Indica se [body] contém conteúdo visível após ignorar marcas invisíveis/bidi (ZWJ U+200D sozinho não conta como
-     * conteúdo visível, mas continua preservado em emojis ZWJ e no `rawBody`), caracteres de controle (`\p{Cc}`),
-     * espaços (incluindo NBSP, figure space e narrow NBSP) e `\uFE0F`.
+     * Indica se [body] contém conteúdo visível após ignorar marcas invisíveis/bidi, ZWJ, seletores de variação,
+     * fillers invisíveis e tags Unicode (`Cf`) via [stripIgnoredNameProbeCodePoints] (preservados no `rawBody`
+     * original para não quebrar emojis ZWJ/bandeiras), além de caracteres de controle (`\p{Cc}`) e espaços
+     * (incluindo NBSP, figure space e narrow NBSP).
      */
     private fun hasVisibleBody(body: String): Boolean =
-        body.filterNot(::isInvisibleMark).any { it != '\u200D' && !isBlankOrVariation(it) }
+        stripIgnoredNameProbeCodePoints(body).any { !isBlankOrVariation(it) }
 
     private fun isNonTextBody(body: String, own: Boolean): Boolean {
         val trimmed = body.filterNot(::isInvisibleMark).trim(::isBlankOrVariation)

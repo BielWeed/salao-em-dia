@@ -4,6 +4,7 @@ import com.barberflow.app.contatos.OrigemCliente
 import com.barberflow.app.contatos.contactDisplayName
 import com.barberflow.app.contatos.decodeOrigem
 import com.barberflow.app.contatos.isContactPreBlock
+import com.barberflow.app.contatos.isReadableDisplayName
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
 
@@ -24,13 +25,5 @@ internal fun nomeNoWhatsAppDe(cliente: ClientEntity, bindings: List<MessagingBin
     return (decodeOrigem(cliente.source) as? OrigemCliente.Contatos)?.nomeNoWhatsApp?.let(::rotuloVisivelDoWhatsApp)
 }
 
-internal fun rotuloVisivelDoWhatsApp(raw: String): String? {
-    val semControle = buildString(raw.length) {
-        for (c in raw) {
-            if (!c.isISOControl() || c.isWhitespace()) append(c)
-        }
-    }
-    val limpo = contactDisplayName(semControle)
-    val sonda = limpo.replace("\u200D", "").trim()
-    return limpo.takeIf { sonda.isNotEmpty() && !sonda.startsWith("wa:", ignoreCase = true) }
-}
+internal fun rotuloVisivelDoWhatsApp(raw: String): String? =
+    contactDisplayName(raw).takeIf(::isReadableDisplayName)
