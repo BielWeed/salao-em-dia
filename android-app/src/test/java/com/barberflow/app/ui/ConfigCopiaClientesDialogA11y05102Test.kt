@@ -401,7 +401,7 @@ class ConfigCopiaClientesDialogA11y05102Test : ClientesHarness() {
     // ---- 2) CopiaScreen.kt ------------------------------------------------------------------------------------------
 
     @Test(timeout = 30_000)
-    fun `CopiaPanel dialogo restaurar em 320dp 1_0x garante botoes >= 48dp`() {
+    fun `CopiaPanel dialogo restaurar em 320dp 1_0x garante botoes de no minimo 48dp`() {
         val uri = Uri.parse("content://salao.teste/copia-2031.json")
         mostrar(fontScale = 1.0f) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -451,7 +451,7 @@ class ConfigCopiaClientesDialogA11y05102Test : ClientesHarness() {
     }
 
     @Test(timeout = 30_000)
-    fun `CopiaPanel dialogo apagar todos os dados em 320dp 1_0x garante botoes >= 48dp`() {
+    fun `CopiaPanel dialogo apagar todos os dados em 320dp 1_0x garante botoes de no minimo 48dp`() {
         mostrar(fontScale = 1.0f) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 CopiaPanel(
@@ -537,7 +537,7 @@ class ConfigCopiaClientesDialogA11y05102Test : ClientesHarness() {
     }
 
     @Test(timeout = 30_000)
-    fun `FuncionamentoPanel dialogo trocar o fuso em 320dp 1_0x garante botoes >= 48dp`() {
+    fun `FuncionamentoPanel dialogo trocar o fuso em 320dp 1_0x garante botoes de no minimo 48dp`() {
         abrirDialogoTrocaFuso(1.0f)
         val janela = janelaDoDialogo("Trocar o fuso?")
         assertNotNull(rolavelVertical(janela.root))
@@ -584,7 +584,7 @@ class ConfigCopiaClientesDialogA11y05102Test : ClientesHarness() {
     }
 
     @Test(timeout = 30_000)
-    fun `OperationsHistoryPanel dialogo cancelar lembrete em 320dp 1_0x garante botoes >= 48dp`() {
+    fun `OperationsHistoryPanel dialogo cancelar lembrete em 320dp 1_0x garante botoes de no minimo 48dp`() {
         val banco = abreBanco()
         semearLembretes(banco)
         mostrar(fontScale = 1.0f) {
@@ -622,7 +622,7 @@ class ConfigCopiaClientesDialogA11y05102Test : ClientesHarness() {
     }
 
     @Test(timeout = 30_000)
-    fun `OperationsHistoryPanel BookingPickerDialog em 320dp 1_0x garante Fechar >= 48dp`() {
+    fun `OperationsHistoryPanel BookingPickerDialog em 320dp 1_0x garante Fechar de no minimo 48dp`() {
         val banco = abreBanco()
         semearLembretes(banco, quantidadeHorarios = 2)
         mostrar(fontScale = 1.0f) {
@@ -641,7 +641,7 @@ class ConfigCopiaClientesDialogA11y05102Test : ClientesHarness() {
     }
 
     @Test(timeout = 30_000)
-    fun `OperationsHistoryPanel BookingPickerDialog em 320dp 2_0x mantem titulo Fechar >= 48dp e rolagem`() {
+    fun `OperationsHistoryPanel BookingPickerDialog em 320dp 2_0x mantem titulo Fechar de no minimo 48dp e rolagem`() {
         val banco = abreBanco()
         semearLembretes(banco, quantidadeHorarios = 6)
         mostrar(fontScale = ESCALA_MAXIMA) {
@@ -673,7 +673,7 @@ class ConfigCopiaClientesDialogA11y05102Test : ClientesHarness() {
     // ---- 5) ContatosListaTela.kt (ConfirmacaoDialogo) ---------------------------------------------------------------
 
     @Test(timeout = 30_000)
-    fun `ConfirmacaoDialogo em 320dp 2_0x mantem rolagem botoes >= 48dp e sem corte`() {
+    fun `ConfirmacaoDialogo em 320dp 2_0x mantem rolagem botoes de no minimo 48dp e sem corte`() {
         val titulo = ContatosTextos.marcarTitulo(12)
         val textoExtra = ContatosTextos.marcarPulados(2)
         mostrar(fontScale = ESCALA_MAXIMA) {
