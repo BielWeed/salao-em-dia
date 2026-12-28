@@ -931,19 +931,22 @@ class IpcRebindAndBlindWindowClock05104Test {
         val blindUntil = t0 + 20 * minute
         val pulledClock = t0 + 15 * minute // recuo de 5 min (< 10 min)
 
-        val state = RobotWatchState(context, now = { pulledClock })
-        state.blindFrom = t0
-        state.blindUntil = blindUntil
-        state.blindResumeAt = blindUntil
-        state.lastAliveAt = blindUntil
-
         seedShopForChat(chat, "c-blind-pullback", "Ana", observedAt = t0 - 60 * minute)
+        // Liga o robô ANTES de gravar a janela da queda: `paused = false` chama `markOwnerResumed()` (contrato H3),
+        // que apaga propositalmente qualquer janela de cegueira anterior à retomada manual.
         val settings = MessagingSettings(context, now = { pulledClock }).apply {
             setListenerConnected(false, persistLastKnown = false)
             operationalEnabled = true
             paused = false
             setListenerConnected(true, persistLastKnown = false)
         }
+        val state = RobotWatchState(context, now = { pulledClock })
+        state.blindFrom = t0
+        state.blindUntil = blindUntil
+        state.blindResumeAt = blindUntil
+        state.lastAliveAt = blindUntil
+        assertEquals(t0 to blindUntil, state.activeBlindWindow(pulledClock))
+        assertEquals(blindUntil, state.activeBlindResumeAt(pulledClock))
         val fake = FakeMessagingAdapter()
         val processor = OperationalMessageProcessor(
             db = db,
