@@ -255,14 +255,18 @@ internal class ContatosPerfLock05101Test : ClientesHarness() {
         // Estrela em DDD 34: todos compartilham DDD 34 -> true.
         assertTrue(saoMesmaPessoa(listOf(dual34e11, dual34e21, dual34e41)))
 
-        // Estrangeiros +1 vs 001 (com e sem 10+ dígitos).
+        // Estrangeiros +1 vs 001 (com 8+ dígitos úteis) e recusa abaixo de 8 dígitos úteis.
         val intlPlus = contato(7L, "k7", "Bob", num("+1 555 123 4567"))
         val intlZero = contato(8L, "k8", "Bob", num("001 555 123 4567"))
         assertTrue(saoMesmaPessoa(listOf(intlPlus, intlZero)))
 
         val intlCurtoPlus = contato(9L, "k9", "Bob", num("+1 555 1234"))
         val intlCurtoZero = contato(10L, "k10", "Bob", num("001 555 1234"))
-        assertFalse(saoMesmaPessoa(listOf(intlCurtoPlus, intlCurtoZero)))
+        assertTrue(saoMesmaPessoa(listOf(intlCurtoPlus, intlCurtoZero)))
+
+        val intlMenorQueOitoPlus = contato(13L, "k13", "Bob", num("+1 234567"))
+        val intlMenorQueOitoZero = contato(14L, "k14", "Bob", num("001 234567"))
+        assertFalse(saoMesmaPessoa(listOf(intlMenorQueOitoPlus, intlMenorQueOitoZero)))
 
         // Número inválido (+55 sem DDD) nunca casa.
         val invalido1 = contato(11L, "k11", "Inv", num("+55 99999-1234"))
@@ -283,6 +287,8 @@ internal class ContatosPerfLock05101Test : ClientesHarness() {
             contato(29L, "u9", "X", num("(34) 99000-1111", "+5521990001111")),
             contato(30L, "u10", "X", num("+1 555 123 4567")),
             contato(31L, "u11", "X", num("001 555 123 4567")),
+            contato(32L, "u12", "X", num("+376 123 456")),
+            contato(33L, "u13", "X", num("00376 123 456")),
         )
         for (i in universo.indices) {
             for (j in i + 1 until universo.size) {

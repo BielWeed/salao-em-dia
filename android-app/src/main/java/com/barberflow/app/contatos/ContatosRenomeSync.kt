@@ -2,6 +2,7 @@ package com.barberflow.app.contatos
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.barberflow.app.barbearia.hasCompletePhoneKey
 import com.barberflow.app.barbearia.phoneComparisonKey
 import com.barberflow.app.barbearia.phonesMatchForComparison
 import com.barberflow.app.data.AppDatabase
@@ -25,9 +26,6 @@ internal sealed interface ResultadoRenomeSync {
     data class Concluido(val clientesAtualizados: Int, val marcadoresAtualizados: Int) : ResultadoRenomeSync
 }
 
-/** Só um telefone com DDD (10 dígitos ou mais na chave de comparação) identifica a pessoa sem risco de pegar a de outra cidade. */
-private const val DIGITOS_COM_DDD = 10
-
 private const val SUFIXO = 8
 
 /**
@@ -42,8 +40,8 @@ private class IndiceContatos(contatos: List<ContatoCelular>) {
 
     private val porSufixo: Map<String, List<ContatoCelular>> = HashMap<String, MutableList<ContatoCelular>>().also { mapa ->
         for (contato in contatos) for (numero in contato.numeros) for (forma in numero.formasParaComparar()) {
+            if (!hasCompletePhoneKey(forma)) continue
             val chave = phoneComparisonKey(forma)
-            if (chave.length < DIGITOS_COM_DDD) continue
             val lista = mapa.getOrPut(chave.takeLast(SUFIXO)) { ArrayList() }
             if (lista.lastOrNull() !== contato) lista += contato
         }
@@ -81,14 +79,14 @@ private class IndiceContatos(contatos: List<ContatoCelular>) {
                 contato.numeros.any { n1 -> outro.numeros.any { n2 -> mesmoTelefoneSemDuvidaDeDdd(n1, n2) } }
         }
 
-    /** Os contatos que têm este telefone (com DDD dos dois lados; a comparação é a do app, [phonesMatchForComparison]). */
+    /** Os contatos que têm este telefone (identificação completa dos dois lados via [hasCompletePhoneKey]; a comparação é a do app, [phonesMatchForComparison]). */
     fun comTelefone(telefone: String): List<ContatoCelular> {
+        if (!hasCompletePhoneKey(telefone)) return emptyList()
         val chave = phoneComparisonKey(telefone)
-        if (chave.length < DIGITOS_COM_DDD) return emptyList()
         return porSufixo[chave.takeLast(SUFIXO)].orEmpty().filter { contato ->
             contato.numeros.any { numero ->
                 numero.formasParaComparar().any { forma ->
-                    phoneComparisonKey(forma).length >= DIGITOS_COM_DDD && phonesMatchForComparison(telefone, forma)
+                    hasCompletePhoneKey(forma) && phonesMatchForComparison(telefone, forma)
                 }
             }
         }

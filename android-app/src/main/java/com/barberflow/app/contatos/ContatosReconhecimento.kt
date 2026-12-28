@@ -1,6 +1,7 @@
 package com.barberflow.app.contatos
 
 import com.barberflow.app.barbearia.digitsOnly
+import com.barberflow.app.barbearia.hasCompletePhoneKey
 import com.barberflow.app.barbearia.normalizeSearchText
 import com.barberflow.app.barbearia.phoneComparisonKey
 import com.barberflow.app.barbearia.phoneMatchesDigitQuery
@@ -62,7 +63,6 @@ internal data class ContatoReconhecido(
 }
 
 private const val SUFIXO = 8
-private const val DIGITOS_COM_DDD = 10
 
 private fun sufixoDaChave(key: String): String = key.takeLast(SUFIXO)
 
@@ -85,7 +85,7 @@ private class ProcuraPorTelefone(clientes: List<ClientEntity>) {
             if (key.isEmpty()) continue
             when {
                 key.length < SUFIXO -> curtos += cliente
-                key.length >= DIGITOS_COM_DDD -> comDddPorSufixo.getOrPut(sufixoDaChave(key)) { ArrayList() } += cliente
+                hasCompletePhoneKey(cliente.phone) -> comDddPorSufixo.getOrPut(sufixoDaChave(key)) { ArrayList() } += cliente
                 else -> semDddPorSufixo.getOrPut(sufixoDaChave(key)) { ArrayList() } += cliente
             }
         }
@@ -109,7 +109,7 @@ private class ProcuraPorTelefone(clientes: List<ClientEntity>) {
         for (numero in contato.numeros) {
             val formas = numero.formasParaComparar()
             if (formas.isEmpty()) continue
-            val numeroTemDdd = formas.any { phoneComparisonKey(it).length >= DIGITOS_COM_DDD }
+            val numeroTemDdd = formas.any(::hasCompletePhoneKey)
             for (forma in formas) {
                 val key = phoneComparisonKey(forma)
                 if (key.isEmpty()) continue
@@ -117,7 +117,7 @@ private class ProcuraPorTelefone(clientes: List<ClientEntity>) {
                     conferir(curtos, forma)
                 } else {
                     val sufixo = sufixoDaChave(key)
-                    if (!numeroTemDdd || key.length >= DIGITOS_COM_DDD) {
+                    if (!numeroTemDdd || hasCompletePhoneKey(forma)) {
                         conferir(comDddPorSufixo[sufixo], forma)
                     }
                     conferir(semDddPorSufixo[sufixo], forma)
@@ -161,8 +161,8 @@ private class ProcuraPorRotuloDeTelefone private constructor(
             if (!numero.temDdd()) continue
             var numeroCasou = false
             for (forma in numero.formasParaComparar()) {
+                if (!hasCompletePhoneKey(forma)) continue
                 val key = phoneComparisonKey(forma)
-                if (key.length < DIGITOS_COM_DDD) continue
                 val candidatas = conversasPorSufixo[sufixoDaChave(key)] ?: continue
                 for ((conversa, numeroDaConversa) in candidatas) {
                     if (!mesmoTelefoneSemDuvidaDeDdd(numero, numeroDaConversa)) continue
@@ -226,7 +226,7 @@ private class ProcuraPorRotuloDeTelefone private constructor(
                 if (bate(contatosCurtosPorNome)) return true
             } else {
                 val sufixo = sufixoDaChave(key)
-                if (key.length >= DIGITOS_COM_DDD && bate(contatosComDddPorSufixo[sufixo])) return true
+                if (hasCompletePhoneKey(forma) && bate(contatosComDddPorSufixo[sufixo])) return true
                 if (bate(contatosSemDddPorSufixo[sufixo])) return true
             }
         }
@@ -258,8 +258,8 @@ private class ProcuraPorRotuloDeTelefone private constructor(
 
             val conversasPorSufixo = HashMap<String, MutableList<Pair<MessagingBindingEntity, NumeroContato>>>(comTelefone.size)
             for (par in comTelefone) {
-                val key = phoneComparisonKey(par.second.numero)
-                if (key.length >= DIGITOS_COM_DDD) {
+                if (hasCompletePhoneKey(par.second.numero)) {
+                    val key = phoneComparisonKey(par.second.numero)
                     conversasPorSufixo.getOrPut(sufixoDaChave(key)) { ArrayList(1) } += par
                 }
             }
@@ -277,7 +277,7 @@ private class ProcuraPorRotuloDeTelefone private constructor(
                         val key = phoneComparisonKey(forma)
                         if (key.isEmpty()) continue
                         when {
-                            temDdd && key.length >= DIGITOS_COM_DDD -> {
+                            temDdd && hasCompletePhoneKey(forma) -> {
                                 val lista = comDdd
                                     .getOrPut(sufixoDaChave(key)) { HashMap(2) }
                                     .getOrPut(chaveDoNome) { ArrayList(1) }
@@ -313,36 +313,37 @@ private class ChavesSemDuvidaDeDdd(
 
 /**
  * Extrai as chaves canônicas de equivalência de [numero] para [mesmoTelefoneSemDuvidaDeDdd]: quando os dois lados têm
- * o mesmo `temDdd` (ambos `>= 10` ou ambos `< 10`), `phonesMatchForComparison` reduz-se à igualdade exata da chave
- * canônica (estrangeiro por `foreignComparisonDigits`, brasileiro por `phoneKey`).
+ * o mesmo `temDdd` (ambos com [hasCompletePhoneKey] verdadeiro ou ambos falso), `phonesMatchForComparison` reduz-se à
+ * igualdade exata da chave canônica (estrangeiro por `foreignComparisonDigits`, brasileiro por `phoneKey`).
  */
 private fun chavesSemDuvidaDeDdd(numero: NumeroContato): ChavesSemDuvidaDeDdd {
     val formas = numero.formasParaComparar()
     if (formas.isEmpty()) return ChavesSemDuvidaDeDdd(false, null, null)
     var temDdd = false
-    var len0 = 0
-    var len1 = 0
+    var completa0 = false
+    var completa1 = false
     var c0: String? = null
     var c1: String? = null
     for (i in formas.indices) {
-        val prepared = preparePhoneSearchKey(formas[i]) ?: continue
-        val compLen = if (prepared.isForeign) prepared.rawDigits.length else prepared.phoneKey.length
+        val forma = formas[i]
+        val prepared = preparePhoneSearchKey(forma) ?: continue
         val canon = when {
             prepared.isForeign -> "F:${prepared.foreignComparisonDigits}"
             prepared.phoneKey.isNotEmpty() -> "B:${prepared.phoneKey}"
             else -> null
         } ?: continue
-        if (compLen >= DIGITOS_COM_DDD) temDdd = true
+        val completa = hasCompletePhoneKey(forma)
+        if (completa) temDdd = true
         if (i == 0) {
-            len0 = compLen
+            completa0 = completa
             c0 = canon
         } else {
-            len1 = compLen
+            completa1 = completa
             c1 = canon
         }
     }
-    val k0 = if (!temDdd || len0 >= DIGITOS_COM_DDD) c0 else null
-    val k1 = if (!temDdd || len1 >= DIGITOS_COM_DDD) c1 else null
+    val k0 = if (!temDdd || completa0) c0 else null
+    val k1 = if (!temDdd || completa1) c1 else null
     return when {
         k0 == null -> ChavesSemDuvidaDeDdd(temDdd, k1, null)
         k1 == null || k1 == k0 -> ChavesSemDuvidaDeDdd(temDdd, k0, null)

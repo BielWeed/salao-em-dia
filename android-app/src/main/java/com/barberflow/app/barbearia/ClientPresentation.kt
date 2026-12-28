@@ -95,27 +95,45 @@ internal fun stripInvisibleFormatMarks(raw: String, preserveZwj: Boolean = false
     }
 }
 
-private fun isPhoneControlChar(ch: Char): Boolean = ch.isISOControl()
+private fun isPhoneDisallowedCodePoint(cp: Int): Boolean {
+    if (cp == 0x2028 || cp == 0x2029 || Character.isISOControl(cp)) return true
+    val type = Character.getType(cp)
+    return type == Character.FORMAT.toInt() || type == Character.SURROGATE.toInt()
+}
 
 private fun isPhoneWhitespace(ch: Char): Boolean =
     ch.isWhitespace() || Character.isSpaceChar(ch)
 
-/** Remove marcas invisíveis/bidi (incluindo ZWJ) e controles C0/DEL/C1 de textos de telefone. */
-private fun stripPhoneInvisibleAndControls(raw: String): String {
+/**
+ * Remove marcas invisíveis/bidi/formato Unicode (`Cf`, incluindo ZWJ, `\u2061..\u2064` e tags suplementares
+ * `U+E0001..U+E007F`), controles C0/DEL/C1, separadores `\u2028`/`\u2029` e surrogates soltos de textos de
+ * telefone, preservando pares substitutos válidos.
+ */
+internal fun stripPhoneInvisibleAndControls(raw: String): String {
     var firstBad = -1
-    for (i in 0 until raw.length) {
-        val ch = raw[i]
-        if (isInvisibleFormatMark(ch, preserveZwj = false) || isPhoneControlChar(ch)) {
+    var firstBadCount = 0
+    var i = 0
+    while (i < raw.length) {
+        val cp = Character.codePointAt(raw, i)
+        val count = Character.charCount(cp)
+        if (isPhoneDisallowedCodePoint(cp)) {
             firstBad = i
+            firstBadCount = count
             break
         }
+        i += count
     }
     if (firstBad < 0) return raw
-    return buildString(raw.length - 1) {
+    return buildString(raw.length - firstBadCount) {
         append(raw, 0, firstBad)
-        for (i in firstBad + 1 until raw.length) {
-            val ch = raw[i]
-            if (!isInvisibleFormatMark(ch, preserveZwj = false) && !isPhoneControlChar(ch)) append(ch)
+        var j = firstBad + firstBadCount
+        while (j < raw.length) {
+            val cp = Character.codePointAt(raw, j)
+            val count = Character.charCount(cp)
+            if (!isPhoneDisallowedCodePoint(cp)) {
+                append(raw, j, j + count)
+            }
+            j += count
         }
     }
 }
@@ -130,6 +148,8 @@ internal fun digitsOnly(value: String): String = buildString(value.length) {
 internal const val MAX_PHONE_LENGTH = 64
 internal const val MIN_PHONE_DIGITS = 8
 internal const val MAX_PHONE_DIGITS = 15
+private const val BRAZIL_COMPLETE_PHONE_DIGITS = 10
+private const val MAX_DISPLAY_PHONE_LENGTH = 256
 
 /** Limita o telefone ao mesmo teto da restauração de cópia (64 chars), removendo marcas invisíveis/bidi e controles C0/DEL/C1 sem partir par substituto (emoji). */
 internal fun limitClientPhone(raw: String, maxChars: Int = MAX_PHONE_LENGTH): String =
@@ -369,6 +389,23 @@ internal fun phoneComparisonKey(raw: String, stripExplicitPlus55: Boolean = fals
     val withoutCarrier = stripComparisonCarrierCode(withoutDdi)
     val withoutTrunkZero = stripComparisonTrunkZero(withoutCarrier, allowPartialPrefix = stripExplicitPlus55)
     return normalizeBrazilianMobileNinthDigit(withoutTrunkZero)
+}
+
+/**
+ * Indica se [raw] identifica o telefone de forma completa (não apenas um assinante local sem DDD):
+ * - estrangeiro (`+` não-BR ou `00` não-BR): pelo menos [MIN_PHONE_DIGITS] (8) dígitos úteis após remover `00`,
+ *   cobrindo números internacionais curtos válidos (ex.: `+376 123 456` / `00376 123 456` e `+1 555 1234` / `001 555 1234`);
+ * - nacional: [phoneComparisonKey] com pelo menos [BRAZIL_COMPLETE_PHONE_DIGITS] (10) dígitos (DDD + assinante).
+ */
+internal fun hasCompletePhoneKey(raw: String): Boolean {
+    val trimmed = trimForComparison(raw)
+    val digits = digitsOnly(trimmed)
+    if (digits.isEmpty()) return false
+    return if (isForeignPhone(trimmed, digits)) {
+        foreignDigitsForComparison(trimmed, digits).length >= MIN_PHONE_DIGITS
+    } else {
+        phoneComparisonKey(trimmed).length >= BRAZIL_COMPLETE_PHONE_DIGITS
+    }
 }
 
 /**
@@ -655,31 +692,33 @@ internal fun filterClients(clients: List<ClientEntity>, query: String): List<Cli
 internal fun formatPhone(raw: String): String {
     val trimmed = stripPhoneInvisibleAndControls(raw).trim(::isPhoneWhitespace)
     if (trimmed.isEmpty()) return ""
-    if (trimmed.any { it.isLetter() || it == ',' || it == ';' || it == '#' || it == '*' }) return trimmed
-    if (trimmed.startsWith("00")) return trimmed
+    if (trimmed.any { it.isLetter() || it == ',' || it == ';' || it == '#' || it == '*' }) {
+        return safeTake(trimmed, MAX_DISPLAY_PHONE_LENGTH)
+    }
+    if (trimmed.startsWith("00")) return safeTake(trimmed, MAX_DISPLAY_PHONE_LENGTH)
     val digits = digitsOnly(trimmed)
     if (trimmed.startsWith("+")) {
         if (!startsWithExplicitBrazilDdi(trimmed, digits) || !hasValidExplicitBrazilDdiDigits(digits)) {
-            return trimmed
+            return safeTake(trimmed, MAX_DISPLAY_PHONE_LENGTH)
         }
         val afterDdi = digits.drop(2)
         val local = if (afterDdi.startsWith("0")) afterDdi.drop(1) else afterDdi
         return when (local.length) {
             11 -> "(${local.substring(0, 2)}) ${local.substring(2, 7)}-${local.substring(7)}"
             10 -> "(${local.substring(0, 2)}) ${local.substring(2, 6)}-${local.substring(6)}"
-            else -> trimmed
+            else -> safeTake(trimmed, MAX_DISPLAY_PHONE_LENGTH)
         }
     }
     val local = stripBrazilDdi(digits)
     if ((local.length == 10 || local.length == 11) && (local.startsWith("0") || !isBrazilianDdd(local))) {
-        return trimmed
+        return safeTake(trimmed, MAX_DISPLAY_PHONE_LENGTH)
     }
     return when (local.length) {
         11 -> "(${local.substring(0, 2)}) ${local.substring(2, 7)}-${local.substring(7)}"
         10 -> "(${local.substring(0, 2)}) ${local.substring(2, 6)}-${local.substring(6)}"
         9 -> "${local.substring(0, 5)}-${local.substring(5)}"
         8 -> "${local.substring(0, 4)}-${local.substring(4)}"
-        else -> trimmed
+        else -> safeTake(trimmed, MAX_DISPLAY_PHONE_LENGTH)
     }
 }
 
