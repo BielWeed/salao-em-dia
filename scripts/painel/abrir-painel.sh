@@ -41,6 +41,8 @@ ABRIR_HTML="$DIR/abrir.html"
 rm -f "$TOKEN_FILE" "${TOKEN_FILE}.tmp" "$PORT_FILE" "${PORT_FILE}.tmp" "$ABRIR_HTML" "${ABRIR_HTML}.tmp"
 cleanup() { rm -f "$TOKEN_FILE" "${TOKEN_FILE}.tmp" "$PORT_FILE" "${PORT_FILE}.tmp" "$ABRIR_HTML" "${ABRIR_HTML}.tmp"; }
 trap cleanup EXIT
+trap 'cleanup; trap - INT; kill -INT $$' INT
+trap 'cleanup; trap - TERM; kill -TERM $$' TERM
 esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
 {
   # O servidor injeta o token em memória na resposta autenticada de GET / (tanto no header

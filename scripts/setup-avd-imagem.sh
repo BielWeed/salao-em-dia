@@ -16,6 +16,8 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+trap 'cleanup; trap - INT; kill -INT $$' INT
+trap 'cleanup; trap - TERM; kill -TERM $$' TERM
 
 if [[ ! -f "$SDKMANAGER" ]]; then
   if [[ -d "$SDK/cmdline-tools/latest" ]]; then
