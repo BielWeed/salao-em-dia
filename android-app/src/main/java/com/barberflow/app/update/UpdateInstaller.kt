@@ -20,6 +20,7 @@ import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 
 /** Estado mínimo persistido da sessão ativa do `PackageInstaller` para sobreviver à morte do processo. */
 internal data class PendingInstallSession(
@@ -206,6 +207,8 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                     launchSucceeded = true
                 } catch (_: ActivityNotFoundException) {
                     missingActivity = true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (_: RuntimeException) {
                     // Cobre SecurityException (BAL) e RuntimeException de binder (ex.: IllegalStateException /
                     // AndroidRuntimeException) antes do finishPending() no finally de receiverBackground; preserva
@@ -413,6 +416,10 @@ object UpdateInstaller {
             UpdateFailureReason.INSTALL_FAILED
         } catch (_: SecurityException) {
             UpdateFailureReason.INSTALL_BLOCKED
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
+            UpdateFailureReason.INSTALL_FAILED
         }
     }
 

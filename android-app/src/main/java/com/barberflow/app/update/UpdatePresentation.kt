@@ -220,12 +220,14 @@ internal fun formatInstallFailureMessage(reason: UpdateFailureReason): String {
         UpdateFailureReason.INVALID_PACKAGE ->
             "o arquivo baixado não é do Salão em Dia. Toque em Tentar de novo para procurar outra vez."
         UpdateFailureReason.INSTALL_CANCELLED -> "a instalação foi cancelada."
-        UpdateFailureReason.STORAGE_FULL -> "falta espaço livre no celular."
+        UpdateFailureReason.STORAGE_FULL ->
+            "falta espaço livre no celular. Libere espaço e tente de novo."
         UpdateFailureReason.INSTALL_BLOCKED ->
             "o celular bloqueou a instalação. Toque em Tentar de novo para procurar outra vez."
         UpdateFailureReason.INSTALL_INCOMPATIBLE ->
             "esta versão não funciona neste celular. Toque em Tentar de novo para procurar outra versão."
-        UpdateFailureReason.PERMISSION_SETTINGS_UNAVAILABLE -> "não foi possível abrir a tela de permissão."
+        UpdateFailureReason.PERMISSION_SETTINGS_UNAVAILABLE ->
+            "não foi possível abrir a tela de permissão. Abra Configurações › Apps › Salão em Dia e ative 'Permitir desta fonte'."
         UpdateFailureReason.INSTALL_FAILED ->
             "o Android não conseguiu concluir a instalação. Toque em Tentar de novo para procurar outra vez."
     }
