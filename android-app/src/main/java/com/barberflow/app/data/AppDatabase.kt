@@ -274,7 +274,7 @@ data class ConversationSessionEntity(
     suspend fun overlapCount(professionalId: String, start: Long, end: Long): Int
     @Query("SELECT COUNT(*) FROM appointments WHERE professionalId=:professionalId AND status='CONFIRMED' AND endsAtEpochMs > :now AND +startsAtEpochMs < :end AND endsAtEpochMs > :start")
     suspend fun futureConfirmedOverlappingCount(professionalId: String, now: Long, start: Long, end: Long): Int
-    @Query("SELECT * FROM appointments WHERE professionalId=:professionalId AND status='CONFIRMED' AND endsAtEpochMs > :now ORDER BY startsAtEpochMs,id")
+    @Query("SELECT * FROM appointments WHERE professionalId=:professionalId AND status='CONFIRMED' AND endsAtEpochMs > :now ORDER BY +startsAtEpochMs,id")
     suspend fun futureConfirmedAppointmentsForProfessional(professionalId: String, now: Long): List<AppointmentEntity>
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertAppointment(value: AppointmentEntity)
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertAppointments(values: List<AppointmentEntity>)
@@ -342,9 +342,9 @@ data class ConversationSessionEntity(
     suspend fun futureConfirmedAppointmentsStartingAfter(now: Long): List<AppointmentEntity>
     @Query("SELECT * FROM appointments WHERE id IN (:ids)")
     suspend fun appointmentsByIds(ids: List<String>): List<AppointmentEntity>
-    @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND +startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY startsAtEpochMs,id")
+    @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND +startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY +startsAtEpochMs,id")
     suspend fun confirmedAppointmentsOverlapping(start: Long, end: Long): List<AppointmentEntity>
-    @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND endsAtEpochMs > :now ORDER BY startsAtEpochMs,id")
+    @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND endsAtEpochMs > :now ORDER BY +startsAtEpochMs,id")
     suspend fun futureConfirmedAppointments(now: Long): List<AppointmentEntity>
     @Query("SELECT COUNT(*) FROM appointments WHERE serviceId=:serviceId AND status='CONFIRMED' AND startsAtEpochMs > :now")
     suspend fun futureConfirmedAppointmentCountForService(serviceId: String, now: Long): Int
@@ -398,7 +398,7 @@ data class ConversationSessionEntity(
     @Insert suspend fun recordOperation(value: BookingOperationEntity)
     @Query("SELECT * FROM conversation_sessions WHERE conversationId=:id") suspend fun conversation(id: String): ConversationSessionEntity?
     @Query("SELECT * FROM conversation_sessions ORDER BY updatedAt DESC,conversationId") fun conversations(): Flow<List<ConversationSessionEntity>>
-    @Query("SELECT * FROM conversation_sessions WHERE step = 'HUMAN' ORDER BY updatedAt DESC,conversationId")
+    @Query("SELECT * FROM conversation_sessions WHERE step = 'HUMAN' ORDER BY +updatedAt DESC,conversationId")
     fun humanConversationsFlow(): Flow<List<ConversationSessionEntity>>
     @Query("SELECT * FROM conversation_sessions ORDER BY updatedAt DESC,conversationId") suspend fun allConversations(): List<ConversationSessionEntity>
     @Upsert suspend fun saveConversation(value: ConversationSessionEntity)
