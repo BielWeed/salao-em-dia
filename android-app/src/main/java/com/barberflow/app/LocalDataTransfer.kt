@@ -1805,7 +1805,7 @@ class LocalDataTransfer(
                     "conversationId" -> {
                         conversationId = if (stream.peek() == JsonToken.STRING) {
                             val value = stream.nextString()
-                            require(!hasUnpairedSurrogate(value)) { "Invalid text field: conversationId" }
+                            require(!hasNulOrUnpairedSurrogate(value)) { "Invalid text field: conversationId" }
                             value.takeIf { it.length <= MAX_RESTORED_ID_LENGTH }
                         } else {
                             stream.skipValue()
@@ -1815,7 +1815,7 @@ class LocalDataTransfer(
                     "clientId" -> {
                         clientId = if (stream.peek() == JsonToken.STRING) {
                             val value = stream.nextString()
-                            require(!hasUnpairedSurrogate(value)) { "Invalid text field: clientId" }
+                            require(!hasNulOrUnpairedSurrogate(value)) { "Invalid text field: clientId" }
                             value.takeIf { it.length <= MAX_RESTORED_ID_LENGTH }
                         } else {
                             stream.skipValue()
@@ -1825,7 +1825,7 @@ class LocalDataTransfer(
                     "step" -> {
                         step = if (stream.peek() == JsonToken.STRING) {
                             val value = stream.nextString()
-                            require(!hasUnpairedSurrogate(value)) { "Invalid text field: step" }
+                            require(!hasNulOrUnpairedSurrogate(value)) { "Invalid text field: step" }
                             value.takeIf { it.length <= MAX_RESTORED_SHORT_TOKEN_LENGTH }
                         } else {
                             stream.skipValue()
@@ -2093,18 +2093,20 @@ class LocalDataTransfer(
             throw IllegalArgumentException("Invalid text field: $fieldName")
         }
         val value = stream.nextString()
-        require(!hasUnpairedSurrogate(value)) { "Invalid text field: $fieldName" }
+        require(!hasNulOrUnpairedSurrogate(value)) { "Invalid text field: $fieldName" }
         require(allowBlank || value.isNotBlank()) { "Invalid text field: $fieldName" }
         require(value.length <= maxLength) { "Invalid text field: $fieldName" }
         return value
     }
 
-    private fun hasUnpairedSurrogate(text: String): Boolean {
+    private fun hasNulOrUnpairedSurrogate(text: String): Boolean {
         var i = 0
         val length = text.length
         while (i < length) {
             val ch = text[i]
-            if (ch.isHighSurrogate()) {
+            if (ch == '\u0000') {
+                return true
+            } else if (ch.isHighSurrogate()) {
                 if (i + 1 >= length || !text[i + 1].isLowSurrogate()) {
                     return true
                 }

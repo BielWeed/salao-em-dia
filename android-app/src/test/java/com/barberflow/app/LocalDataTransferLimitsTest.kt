@@ -234,4 +234,141 @@ class LocalDataTransferLimitsTest {
         transfer.restoreJson(root.toString())
         assertNull(db.dao().conversation(chatId))
     }
+
+    private suspend fun assertRejected(
+        transfer: LocalDataTransfer,
+        label: String,
+        badJson: String,
+        expected: BackupValidationError,
+    ) {
+        val fromJson = runCatching { transfer.restoreJson(badJson) }.exceptionOrNull() as? BackupValidationException
+        assertNotNull("restoreJson deveria rejeitar $label", fromJson)
+        assertEquals("restoreJson deveria retornar $expected para $label", expected, fromJson!!.error)
+
+        val fromStream = runCatching {
+            transfer.validateBackupStream(ByteArrayInputStream(badJson.toByteArray(Charsets.UTF_8)))
+        }.exceptionOrNull() as? BackupValidationException
+        assertNotNull("validateBackupStream deveria rejeitar $label", fromStream)
+        assertEquals("validateBackupStream deveria retornar $expected para $label", expected, fromStream!!.error)
+    }
+
+    @Test(timeout = 30_000)
+    fun `rejects NUL characters across all strict string fields and exportedAt without altering existing data`() = withDatabase { db ->
+        seedFullBackup(db)
+        val transfer = LocalDataTransfer(db)
+        val base = transfer.exportJson()
+        val beforeTables = JSONObject(base).getJSONObject("tables").toString()
+        val marker = "__NUL_MARKER__"
+        val nulLiterals = listOf("\"\\u0000\"", "\"x\\u0000y\"")
+
+        val tableFields = listOf(
+            "services" to "id",
+            "services" to "name",
+            "professionals" to "id",
+            "professionals" to "name",
+            "professional_services" to "professionalId",
+            "professional_services" to "serviceId",
+            "clients" to "id",
+            "clients" to "name",
+            "clients" to "phone",
+            "clients" to "source",
+            "working_hours" to "id",
+            "working_hours" to "professionalId",
+            "time_blocks" to "id",
+            "time_blocks" to "professionalId",
+            "time_blocks" to "reason",
+            "appointments" to "id",
+            "appointments" to "clientId",
+            "appointments" to "professionalId",
+            "appointments" to "serviceId",
+            "appointments" to "status",
+            "bot_settings" to "timezone",
+            "messaging_bindings" to "conversationId",
+            "messaging_bindings" to "displayLabel",
+            "messaging_bindings" to "clientId",
+            "conversation_preferences" to "greeting",
+            "conversation_preferences" to "invalidInput",
+            "conversation_preferences" to "stylePresetId",
+            "conversation_preferences" to "frameStyle",
+            "conversation_preferences" to "frameTitle",
+            "conversation_preferences" to "paymentMode",
+            "conversation_preferences" to "pixKey",
+            "conversation_metrics" to "source",
+        )
+        for ((table, field) in tableFields) {
+            for (literal in nulLiterals) {
+                val mutated = JSONObject(base)
+                mutated.getJSONObject("tables").getJSONArray(table).getJSONObject(0).put(field, marker)
+                val badJson = mutated.toString().replace("\"$marker\"", literal)
+                assertTrue("marcador deveria ter sido substituído para $table.$field", marker !in badJson)
+                assertRejected(transfer, "$table.$field=$literal", badJson, BackupValidationError.CORRUPTED_DATA)
+            }
+        }
+
+        for (literal in nulLiterals) {
+            val ownerMarkMutated = JSONObject(base)
+            ownerMarkMutated.getJSONArray("ownerMarks").getJSONObject(0).put("key", marker)
+            val ownerMarkJson = ownerMarkMutated.toString().replace("\"$marker\"", literal)
+            assertTrue("marcador deveria ter sido substituído para ownerMarks.key", marker !in ownerMarkJson)
+            assertRejected(transfer, "ownerMarks.key=$literal", ownerMarkJson, BackupValidationError.CORRUPTED_DATA)
+        }
+
+        for (literal in listOf("\"\\u0000\"", "\"x\\u0000y\"", "\"2026-01-01T00:00:00Z\\u0000\"")) {
+            val exportedAtMutated = JSONObject(base).put("exportedAt", marker)
+            val exportedAtJson = exportedAtMutated.toString().replace("\"$marker\"", literal)
+            assertTrue("marcador deveria ter sido substituído para exportedAt", marker !in exportedAtJson)
+            assertRejected(transfer, "exportedAt=$literal", exportedAtJson, BackupValidationError.CORRUPTED_DATA)
+        }
+
+        val appMutated = JSONObject(base).put("application", marker)
+        val appJson = appMutated.toString().replace("\"$marker\"", "\"Salão em Dia\\u0000\"")
+        assertTrue("marcador deveria ter sido substituído para application", marker !in appJson)
+        assertRejected(transfer, "application=Salão em Dia\\u0000", appJson, BackupValidationError.NOT_BARBER_FLOW)
+
+        // Cabeçalho no final: erro em tables com NUL fica diferido até validar o cabeçalho e retorna CORRUPTED_DATA.
+        val exportedRoot = JSONObject(base)
+        for ((table, field) in listOf("services" to "name", "conversation_preferences" to "pixKey")) {
+            for (literal in nulLiterals) {
+                val tablesWithNul = JSONObject(exportedRoot.getJSONObject("tables").toString())
+                tablesWithNul.getJSONArray(table).getJSONObject(0).put(field, marker)
+                val tablesJson = tablesWithNul.toString().replace("\"$marker\"", literal)
+                assertTrue("marcador deveria ter sido substituído no cabeçalho no final ($table.$field)", marker !in tablesJson)
+                val trailingHeaderJson = """{"tables":$tablesJson,"application":"Salão em Dia","databaseVersion":${exportedRoot.getLong("databaseVersion")},"exportedAt":"${exportedRoot.getString("exportedAt")}"}"""
+                assertRejected(transfer, "trailingHeader $table.$field=$literal", trailingHeaderJson, BackupValidationError.CORRUPTED_DATA)
+            }
+        }
+
+        assertEquals(beforeTables, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
+    }
+
+    @Test(timeout = 30_000)
+    fun `rejects NUL characters in conversation_sessions for HUMAN and non-HUMAN rows without altering existing data`() = withDatabase { db ->
+        seedFullBackup(db)
+        val transfer = LocalDataTransfer(db)
+        val base = JSONObject(transfer.exportJson()).toString()
+        val beforeTables = JSONObject(base).getJSONObject("tables").toString()
+        val marker = """"conversation_sessions":[]"""
+        assertTrue("Esperava $marker no JSON exportado", marker in base)
+
+        val badSessionsCases = listOf(
+            "HUMAN conversationId isolated NUL" to """"conversation_sessions":[{"conversationId":"\u0000","clientId":"client","step":"HUMAN","updatedAt":1000}]""",
+            "HUMAN conversationId embedded NUL" to """"conversation_sessions":[{"conversationId":"wa:\u0000","clientId":"client","step":"HUMAN","updatedAt":1000}]""",
+            "HUMAN clientId isolated NUL" to """"conversation_sessions":[{"conversationId":"$chatId","clientId":"\u0000","step":"HUMAN","updatedAt":1000}]""",
+            "HUMAN clientId embedded NUL" to """"conversation_sessions":[{"conversationId":"$chatId","clientId":"c-\u0000-x","step":"HUMAN","updatedAt":1000}]""",
+            "HUMAN step isolated NUL" to """"conversation_sessions":[{"conversationId":"$chatId","clientId":"client","step":"\u0000","updatedAt":1000}]""",
+            "HUMAN step embedded NUL" to """"conversation_sessions":[{"conversationId":"$chatId","clientId":"client","step":"HUMAN\u0000","updatedAt":1000}]""",
+            "non-HUMAN conversationId NUL" to """"conversation_sessions":[{"conversationId":"wa:\u0000","clientId":"client","step":"SERVICE","updatedAt":1000}]""",
+            "non-HUMAN clientId NUL" to """"conversation_sessions":[{"conversationId":"$chatId","clientId":"\u0000","step":"SERVICE","updatedAt":1000}]""",
+            "non-HUMAN step NUL" to """"conversation_sessions":[{"conversationId":"$chatId","clientId":"client","step":"SERVICE\u0000","updatedAt":1000}]""",
+        )
+
+        for ((reason, badSessions) in badSessionsCases) {
+            val badJson = base.replace(marker, badSessions)
+            assertTrue("marcador deveria ter sido substituído ($reason)", badJson != base)
+            assertRejected(transfer, reason, badJson, BackupValidationError.CORRUPTED_DATA)
+        }
+
+        assertEquals(beforeTables, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
+        assertNull(db.dao().conversation(chatId))
+    }
 }
