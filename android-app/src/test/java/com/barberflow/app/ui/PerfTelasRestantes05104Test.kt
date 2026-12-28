@@ -1,9 +1,7 @@
 package com.barberflow.app.ui
 
 import android.content.Context
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
@@ -14,7 +12,6 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.HealthPanel
@@ -33,7 +30,6 @@ import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.mensagens.textoParaTalkBackExemploConversa
 import com.barberflow.app.screens.AppData
 import com.barberflow.app.screens.ClientesTela
-import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -57,7 +53,7 @@ import java.util.concurrent.Executors
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi")
 class PerfTelasRestantes05104Test : ClientesTelaHarness() {
-    @Volatile
+    private val queueLock = Any()
     private var pauseQueries = false
     private val pendingQueries = ConcurrentLinkedQueue<Runnable>()
     private var extraExecutor: ExecutorService? = null
@@ -66,9 +62,25 @@ class PerfTelasRestantes05104Test : ClientesTelaHarness() {
 
     @Before
     fun preparaEstadoPausavel() {
-        pauseQueries = false
-        pendingQueries.clear()
+        synchronized(queueLock) {
+            pauseQueries = false
+            pendingQueries.clear()
+        }
         panelMounted = true
+    }
+
+    private fun drainPendingQueries(executor: ExecutorService?) {
+        val drained = synchronized(queueLock) {
+            pauseQueries = false
+            buildList {
+                while (true) {
+                    add(pendingQueries.poll() ?: break)
+                }
+            }
+        }
+        if (executor != null && !executor.isShutdown) {
+            drained.forEach { task -> runCatching { executor.execute(task) } }
+        }
     }
 
     @After
@@ -77,15 +89,7 @@ class PerfTelasRestantes05104Test : ClientesTelaHarness() {
         if (extraDb != null) {
             runCatching { settle() }
         }
-        pauseQueries = false
-        val executor = extraExecutor
-        while (true) {
-            val task = pendingQueries.poll() ?: break
-            if (executor != null && !executor.isShutdown) {
-                runCatching { executor.execute(task) }
-            }
-        }
-        pendingQueries.clear()
+        drainPendingQueries(extraExecutor)
         extraDb?.let { runCatching { it.close() } }
         extraDb = null
         extraExecutor?.let { runCatching { it.shutdownNow() } }
@@ -278,53 +282,38 @@ class PerfTelasRestantes05104Test : ClientesTelaHarness() {
         assertTrue(desligado(ClientesTextos.CONFIRMAR))
     }
 
-    // ---- 3. ContatosListaTela & DicaDaBusca ----
+    // ---- 3. ContatosListaTela ----
 
     @Test(timeout = 30_000)
-    fun `contatosListaTela atualiza podeMarcarTodos sem staleness e DicaDaBusca reage a mudanca de texto`() {
+    fun `contatosListaTela atualiza podeMarcarTodos sem staleness quando clientes mudam`() {
         val c1 = ContatoCelular(1L, "k-1", "Carlos Silva", listOf(NumeroContato("(34) 99111-1111", null, 2, null)))
         val c2 = ContatoCelular(2L, "k-2", "Daniel Costa", listOf(NumeroContato("(34) 99222-2222", null, 2, null)))
         val leitura = LeituraContatos.Lidos(listOf(c1, c2), truncado = false)
         val conv1 = conversa("c1", "Carlos Silva", null)
         val conv2 = conversa("c2", "Daniel Costa", null)
         var clientesLista by mutableStateOf(emptyList<ClientEntity>())
-        var dicaTexto by mutableStateOf("Ok")
 
         mostrar {
             val estado = rememberContatosListaEstado()
-            Column {
-                Box(Modifier.width(120.dp)) {
-                    DicaDaBusca(texto = dicaTexto, curta = "Buscar")
-                }
-                ContatosListaTela(
-                    estado = estado,
-                    leitura = leitura,
-                    clientes = clientesLista,
-                    conversas = listOf(conv1, conv2),
-                    onSalvar = {},
-                    onFechar = {},
-                )
-            }
+            ContatosListaTela(
+                estado = estado,
+                leitura = leitura,
+                clientes = clientesLista,
+                conversas = listOf(conv1, conv2),
+                onSalvar = {},
+                onFechar = {},
+            )
         }
-
-        // DicaDaBusca começa com texto curto ("Ok") e ao trocar para texto longo muda para "Buscar".
-        textoSolto("Ok")
-        dicaTexto = "Buscar por nome ou telefone"
-        settle()
-        textoSolto("Buscar")
-        assertTrue(
-            "DicaDaBusca deve trocar para a versão curta quando o texto fica longo",
-            allUnmergedNodes().none { node ->
-                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Buscar por nome ou telefone" }
-            },
-        )
 
         // Muda para filtro Já conversaram: mostra "Marcar os 2 como cliente".
         clicar("Já conversaram")
         mostra(ContatosTextos.marcarOsN(2))
 
-        // Quando um dos contatos passa a ser cliente em `clientes`, podeMarcarTodos acompanha e remove o cartão.
-        clientesLista = listOf(andre.copy(id = "c-carlos", name = "Carlos Silva", phone = "34991111111"))
+        // Quando ambos os contatos passam a ser clientes em `clientes`, podeMarcarTodos vira false e remove o cartão.
+        clientesLista = listOf(
+            andre.copy(id = "c-carlos", name = "Carlos Silva", phone = "34991111111"),
+            bruno.copy(id = "c-daniel", name = "Daniel Costa", phone = "34992222222"),
+        )
         settle()
         naoMostra(ContatosTextos.marcarOsN(2))
     }
@@ -336,9 +325,15 @@ class PerfTelasRestantes05104Test : ClientesTelaHarness() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val backingExecutor = Executors.newSingleThreadExecutor().also { extraExecutor = it }
         val pausableExecutor = Executor { command ->
-            if (pauseQueries) {
-                pendingQueries.add(command)
-            } else {
+            val queued = synchronized(queueLock) {
+                if (pauseQueries) {
+                    pendingQueries.add(command)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!queued) {
                 backingExecutor.execute(command)
             }
         }
@@ -348,7 +343,7 @@ class PerfTelasRestantes05104Test : ClientesTelaHarness() {
             .build()
         extraDb = openedDb
         openedDb.openHelper.writableDatabase
-        pauseQueries = true
+        synchronized(queueLock) { pauseQueries = true }
 
         mostrar {
             if (panelMounted) {
@@ -372,11 +367,7 @@ class PerfTelasRestantes05104Test : ClientesTelaHarness() {
             progressNode!!.config.getOrNull(SemanticsProperties.LiveRegion),
         )
 
-        pauseQueries = false
-        while (true) {
-            val task = pendingQueries.poll() ?: break
-            backingExecutor.execute(task)
-        }
+        drainPendingQueries(backingExecutor)
         esperar("HealthPanel deve concluir carregamento após liberar queries") {
             texts().any { it.contains("Banco v") }
         }
