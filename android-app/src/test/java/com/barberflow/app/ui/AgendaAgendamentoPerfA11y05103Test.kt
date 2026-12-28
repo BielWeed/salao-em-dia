@@ -332,13 +332,13 @@ class AgendaAgendamentoPerfA11y05103Test : ClientesTelaHarness() {
         // Abre Trocar cliente e confirma que pendingNewClient acompanha renomeação em AppData.
         clicar("Trocar cliente")
         clicar("Bruno Lima")
-        mostra("Trocar cliente?", "Passar o horário de 20/12 às 10:00 de André Atualizado para Bruno Lima?")
+        mostra("Trocar cliente?", "Passar o horário de 20/12 às 11:00 de André Atualizado para Bruno Lima?")
 
         state = state.copy(
             clients = listOf(andre.copy(name = "André Atualizado"), bruno.copy(name = "Bruno Renomeado")),
         )
         settle()
-        mostra("Passar o horário de 20/12 às 10:00 de André Atualizado para Bruno Renomeado?")
-        naoMostra("Passar o horário de 20/12 às 10:00 de André Atualizado para Bruno Lima?")
+        mostra("Passar o horário de 20/12 às 11:00 de André Atualizado para Bruno Renomeado?")
+        naoMostra("Passar o horário de 20/12 às 11:00 de André Atualizado para Bruno Lima?")
     }
 }
