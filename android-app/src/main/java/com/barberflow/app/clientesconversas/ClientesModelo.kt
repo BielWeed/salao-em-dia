@@ -191,7 +191,7 @@ private class PessoaEstatica(
  * normaliza textos, pré-computa chaves de telefone, iniciais e chaves de ordenação pt-BR, e guarda a ordem fixa dos
  * filtros Todos, Escreveram e Bloqueados. No tick do relógio, apenas [paraInstante] recalcula os campos dependentes de `now`.
  */
-internal class IndiceClientes internal constructor(
+internal class IndiceClientes private constructor(
     private val cadastrados: Int,
     private val cadastradosTexto: String,
     private val totalBloqueados: Int,
