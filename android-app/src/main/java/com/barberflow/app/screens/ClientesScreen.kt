@@ -295,6 +295,15 @@ internal fun ClientesTela(
     var detalheChave by rememberSaveable { mutableStateOf<String?>(null) }
     var editarAberto by rememberSaveable { mutableStateOf(false) }
     var editarClienteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var erroNaFolhaDetalhe by remember { mutableStateOf<String?>(null) }
+    var erroNaFolhaEditar by remember { mutableStateOf<String?>(null) }
+    var erroPendenteAoFechar by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(erroPendenteAoFechar, host.busy) {
+        val mensagem = erroPendenteAoFechar ?: return@LaunchedEffect
+        if (host.busy) return@LaunchedEffect
+        erroPendenteAoFechar = null
+        host.execute { throw FeedbackNotice(mensagem) }
+    }
     var queEscreveramAberto by rememberSaveable { mutableStateOf(false) }
     // O filtro atual veio do pedido da Hoje (e não de um toque da pessoa): se ele cair em Todos por não haver ninguém cadastrado, quem
     // escreveu aparece aberto, porque quem espera a pessoa não pode ficar escondido atrás de "Ver todos".
@@ -310,6 +319,9 @@ internal fun ClientesTela(
             detalheChave = null
             editarAberto = false
             editarClienteId = null
+            erroNaFolhaDetalhe = null
+            erroNaFolhaEditar = null
+            erroPendenteAoFechar = null
             onComVoceAtendido()
         }
     }
@@ -460,11 +472,17 @@ internal fun ClientesTela(
     }
     LaunchedEffect(carregando, detalheChave, linhaDoDetalhe == null) {
         // A pessoa sumiu (outra tela mexeu, ou o robô apagou o cadastro provisório): a folha fecha em vez de mostrar fantasma.
-        if (!carregando && detalheChave != null && linhaDoDetalhe == null) detalheChave = null
+        if (!carregando && detalheChave != null && linhaDoDetalhe == null) {
+            erroNaFolhaDetalhe?.takeIf { it.isNotBlank() }?.let { erroPendenteAoFechar = it }
+            erroNaFolhaDetalhe = null
+            detalheChave = null
+        }
     }
     val clienteEmEdicao = editarClienteId?.let { id -> data.clients.firstOrNull { it.id == id } }
     LaunchedEffect(carregando, editarAberto, editarClienteId, clienteEmEdicao == null) {
         if (!carregando && editarAberto && editarClienteId != null && clienteEmEdicao == null) {
+            erroNaFolhaEditar?.takeIf { it.isNotBlank() }?.let { erroPendenteAoFechar = it }
+            erroNaFolhaEditar = null
             editarAberto = false
             editarClienteId = null
         }
@@ -475,6 +493,7 @@ internal fun ClientesTela(
     val trazerDosContatos: () -> Unit = { fluxoContatos.abrir(ContatosCaminho.TRAZER, temPermissaoDeContatos(appContext)) }
     val bloquearDosContatos: () -> Unit = { fluxoContatos.abrir(ContatosCaminho.BLOQUEAR, temPermissaoDeContatos(appContext)) }
     val novoCliente: () -> Unit = {
+        erroNaFolhaEditar = null
         editarClienteId = null
         editarAberto = true
     }
@@ -503,6 +522,9 @@ internal fun ClientesTela(
             detalheChave = null
             editarAberto = false
             editarClienteId = null
+            erroNaFolhaDetalhe = null
+            erroNaFolhaEditar = null
+            erroPendenteAoFechar = null
             confirmandoDesligar = false
             fluxoContatos.fecharParaNotificacao()
         }
@@ -709,7 +731,10 @@ internal fun ClientesTela(
                         when (item) {
                             is ItemCartao.Pessoa -> ClienteLinha(
                                 linha = item.linha,
-                                onClick = { detalheChave = item.linha.chave },
+                                onClick = {
+                                    erroNaFolhaDetalhe = null
+                                    detalheChave = item.linha.chave
+                                },
                                 comDivisoria = !isFirst && itens[index - 1] is ItemCartao.Pessoa,
                             )
                             is ItemCartao.Atalho -> LinhaAtalho(
@@ -814,8 +839,13 @@ internal fun ClientesTela(
                 acoes = acoes,
                 bindings = returnBindings,
                 host = host,
-                onFechar = { detalheChave = null },
+                onFechar = {
+                    erroNaFolhaDetalhe = null
+                    detalheChave = null
+                },
                 onEditar = {
+                    erroNaFolhaDetalhe = null
+                    erroNaFolhaEditar = null
                     editarClienteId = detalhe.clientId
                     editarAberto = true
                     detalheChave = null
@@ -829,6 +859,7 @@ internal fun ClientesTela(
                 onBloquearAntes = null,
                 dadosCarregados = data.clientsLoaded && data.messagingBindingsLoaded,
                 sessoesCarregadas = conversasCarregadas,
+                onErroMudou = { erroNaFolhaDetalhe = it },
             )
         }
     }
@@ -847,10 +878,12 @@ internal fun ClientesTela(
                 acoes = acoes,
                 host = host,
                 onFechar = {
+                    erroNaFolhaEditar = null
                     editarAberto = false
                     editarClienteId = null
                 },
                 onUsarCliente = { nome ->
+                    erroNaFolhaEditar = null
                     query = nome
                     val visivelEmTodos = data.clients.any { c ->
                         c.name == nome && (
@@ -869,6 +902,7 @@ internal fun ClientesTela(
                     editarClienteId = null
                 },
                 nowEpochMs = nowEpochMs,
+                onErroMudou = { erroNaFolhaEditar = it },
             )
         }
     }

@@ -36,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -107,6 +108,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicBoolean
 
 // =====================================================================================================================
 // O QUE A FOLHA MOSTRA (lógica pura: o que cada pessoa oferece e diz)
@@ -437,8 +439,15 @@ internal fun ClienteDetalheSheet(
     onBloquearAntes: ((clientId: String, nomeNoWhatsApp: String) -> Unit)? = null,
     dadosCarregados: Boolean = true,
     sessoesCarregadas: Boolean = true,
+    onErroMudou: (String?) -> Unit = {},
 ) {
     val ocupadoAgora by rememberUpdatedState(host.busy)
+    val onErroMudouAgora by rememberUpdatedState(onErroMudou)
+    val sheetMounted = remember { AtomicBoolean(true) }
+    DisposableEffect(sheetMounted) {
+        sheetMounted.set(true)
+        onDispose { sheetMounted.set(false) }
+    }
     val executionState = LocalOperationalExecutionState.current
     val pendingNotificationNavigationNow by rememberUpdatedState(LocalPendingNotificationNavigation.current)
     val executionFailureSeq = executionState?.failureSeq ?: 0
@@ -449,6 +458,10 @@ internal fun ClienteDetalheSheet(
     var pedindoDesbloquear by rememberSaveable { mutableStateOf(false) }
     var separando by rememberSaveable { mutableStateOf<String?>(null) }
     var erro by rememberSaveable { mutableStateOf<String?>(null) }
+    fun atualizarErro(mensagem: String?) {
+        erro = mensagem
+        onErroMudouAgora(mensagem)
+    }
     // Ação iniciada por esta folha: após giro, fecha quando o banco refletir a mudança ou traz a falha para dentro da folha.
     var acaoEmCurso by rememberSaveable { mutableStateOf<String?>(null) }
     var acaoAlvos by rememberSaveable { mutableStateOf<String?>(null) }
@@ -468,7 +481,7 @@ internal fun ClienteDetalheSheet(
     val focoSumiu = dadosCarregados && etapa == Etapa.DETALHE && (escolhendo != null || corrigindo != null)
     LaunchedEffect(focoSumiu) {
         if (focoSumiu) {
-            erro = null
+            atualizarErro(null)
             escolhendo = null
             escolhido = null
             corrigindo = null
@@ -503,7 +516,7 @@ internal fun ClienteDetalheSheet(
             acaoEmCurso = null
             acaoAlvos = null
             if (!pendingNotificationNavigationNow) {
-                executionState?.claimFailure()?.let { erro = it }
+                executionState?.claimFailure()?.let { atualizarErro(it) }
             }
             return@LaunchedEffect
         }
@@ -548,7 +561,7 @@ internal fun ClienteDetalheSheet(
     }
 
     fun rodar(acao: String, alvos: List<String>, bloco: suspend () -> String) {
-        erro = null
+        atualizarErro(null)
         falhaSeqAoIniciar = executionState?.failureSeq ?: 0
         acaoEmCurso = acao
         acaoAlvos = alvos.joinToString("\u0000")
@@ -557,8 +570,9 @@ internal fun ClienteDetalheSheet(
                 onError = {
                     acaoEmCurso = null
                     acaoAlvos = null
-                    erro = it
+                    atualizarErro(it)
                 },
+                isActive = sheetMounted::get,
                 block = bloco,
             )
         }
@@ -571,9 +585,10 @@ internal fun ClienteDetalheSheet(
             }
             acoes.marcadorQueFicou(ids)
         }
-        updateScreenAfterSave {
+        updateScreenAfterSave(isActive = sheetMounted::get) {
             acaoEmCurso = null
             acaoAlvos = null
+            atualizarErro(null)
             onFechar()
         }
         return if (sobrou) ClientesTextos.DESBLOQUEADA_COM_MARCADOR else ClientesTextos.DESBLOQUEADA
@@ -601,8 +616,8 @@ internal fun ClienteDetalheSheet(
             fechamento,
             passoAnterior = when (etapa) {
                 Etapa.DETALHE -> null
-                Etapa.CORRIGIR -> ({ erro = null; corrigindo = null })
-                Etapa.ESCOLHER -> ({ erro = null; escolhido = null; escolhendo = null })
+                Etapa.CORRIGIR -> ({ atualizarErro(null); corrigindo = null })
+                Etapa.ESCOLHER -> ({ atualizarErro(null); escolhido = null; escolhendo = null })
             },
         )
         when (etapa) {
@@ -623,9 +638,10 @@ internal fun ClienteDetalheSheet(
                         rodar("devolver", listOf(id)) {
                             when (finishDespiteRotation { bindings.returnToRobot(id) }) {
                                 ReturnToRobotResult.RETURNED -> {
-                                    updateScreenAfterSave {
+                                    updateScreenAfterSave(isActive = sheetMounted::get) {
                                         acaoEmCurso = null
                                         acaoAlvos = null
+                                        atualizarErro(null)
                                         onFechar()
                                     }
                                     ClientesTextos.DEVOLVIDA
@@ -649,12 +665,12 @@ internal fun ClienteDetalheSheet(
                         }
                     },
                     onJaTenho = { id ->
-                        erro = null
+                        atualizarErro(null)
                         escolhido = null
                         escolhendo = id
                     },
                     onCorrigir = { id ->
-                        erro = null
+                        atualizarErro(null)
                         corrigindo = id
                     },
                 )
@@ -675,11 +691,11 @@ internal fun ClienteDetalheSheet(
                     ocupado = host.busy,
                     erro = erro,
                     onVoltar = {
-                        erro = null
+                        atualizarErro(null)
                         corrigindo = null
                     },
                     onOutroCliente = {
-                        erro = null
+                        atualizarErro(null)
                         escolhido = null
                         escolhendo = item.id
                     },
@@ -696,7 +712,7 @@ internal fun ClienteDetalheSheet(
                     erro = erro,
                     onEscolher = { escolhido = it },
                     onVoltar = {
-                        erro = null
+                        atualizarErro(null)
                         escolhido = null
                         escolhendo = null
                     },
@@ -710,9 +726,10 @@ internal fun ClienteDetalheSheet(
                             }
                             when {
                                 religou -> {
-                                    updateScreenAfterSave {
+                                    updateScreenAfterSave(isActive = sheetMounted::get) {
                                         acaoEmCurso = null
                                         acaoAlvos = null
+                                        atualizarErro(null)
                                         onFechar()
                                     }
                                     ClientesTextos.CLIENTE_ATUALIZADO
@@ -743,9 +760,10 @@ internal fun ClienteDetalheSheet(
                     // Foto e bloqueio numa transação só: uma mensagem entre os dois não pode sumir no Desfazer.
                     val fotos = finishDespiteRotation { acoes.bloquearComFotos(ids) }
                     if (fotos.isEmpty()) throw FeedbackNotice(ClientesTextos.CONVERSA_NAO_ENCONTRADA)
-                    val mostrouFaixa = updateScreenAfterSave {
+                    val mostrouFaixa = updateScreenAfterSave(isActive = sheetMounted::get) {
                         acaoEmCurso = null
                         acaoAlvos = null
+                        atualizarErro(null)
                         onBloqueou(avisoTexto, fotos)
                         onFechar()
                     }
@@ -786,9 +804,10 @@ internal fun ClienteDetalheSheet(
                     if (!finishDespiteRotation { bindings.separate(idParaSeparar, clientesNowEpochMs()) }) {
                         throw FeedbackNotice(ClientesTextos.SEPARAR_FALHOU)
                     }
-                    updateScreenAfterSave {
+                    updateScreenAfterSave(isActive = sheetMounted::get) {
                         acaoEmCurso = null
                         acaoAlvos = null
+                        atualizarErro(null)
                         onFechar()
                     }
                     ClientesTextos.CONVERSA_SEPARADA

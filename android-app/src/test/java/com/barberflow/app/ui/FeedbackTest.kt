@@ -617,6 +617,69 @@ class FeedbackTest {
         assertEquals(listOf(true, false), busyLog)
     }
 
+    @Test(timeout = 30_000) fun `runInsideOverlay rethrows FeedbackNotice and Exception without invoking onError when isActive is false`() = runBlocking {
+        val shown = mutableListOf<Pair<String, FeedbackKind>>()
+        val overlayErrors = mutableListOf<String>()
+
+        coroutineScope {
+            val execute = operationalExecute(
+                scope = this,
+                dispatcher = Dispatchers.Unconfined,
+                onBusyChange = {},
+                onFeedback = { text, kind -> shown += text to kind },
+            )
+            execute {
+                runInsideOverlay(
+                    onError = { overlayErrors += it },
+                    mainDispatcher = Dispatchers.Unconfined,
+                    isActive = { false },
+                ) {
+                    throw FeedbackNotice("Este cliente foi apagado.")
+                }
+            }
+        }
+        coroutineScope {
+            val execute = operationalExecute(
+                scope = this,
+                dispatcher = Dispatchers.Unconfined,
+                onBusyChange = {},
+                onFeedback = { text, kind -> shown += text to kind },
+            )
+            execute {
+                runInsideOverlay(
+                    onError = { overlayErrors += it },
+                    mainDispatcher = Dispatchers.Unconfined,
+                    isActive = { false },
+                ) {
+                    throw IllegalStateException("falha de disco")
+                }
+            }
+        }
+
+        assertTrue("folha desmontada não pode receber o erro", overlayErrors.isEmpty())
+        assertEquals(
+            listOf(
+                "Este cliente foi apagado." to FeedbackKind.WARNING,
+                "Não foi possível salvar. Seus dados anteriores foram preservados." to FeedbackKind.ERROR,
+            ),
+            shown,
+        )
+    }
+
+    @Test(timeout = 30_000) fun `updateScreenAfterSave returns false without running update when isActive is false`() = runBlocking {
+        var ran = false
+        val updated = withContext(Dispatchers.IO) {
+            updateScreenAfterSave(
+                mainDispatcher = Dispatchers.Default,
+                isActive = { false },
+            ) {
+                ran = true
+            }
+        }
+        assertFalse(updated)
+        assertFalse(ran)
+    }
+
     @Test(timeout = 30_000) fun `launchExportBackup preserves success, limit warning and failures across rotation and stays silent on pre-commit cancel`() = runBlocking {
         // 1) Rotação durante exportação com supportsRestore = true -> entrega SUCCESS pendente sem subir failureSeq.
         val okState = OperationalExecutionState()

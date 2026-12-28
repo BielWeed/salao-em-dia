@@ -33,10 +33,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -88,6 +90,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 private val RECUSA_DIA_MES: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM")
 private val RECUSA_DIA_MES_ANO: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy")
@@ -130,8 +133,15 @@ internal fun ClienteEditarSheet(
     onFechar: () -> Unit,
     onUsarCliente: (String) -> Unit,
     nowEpochMs: Long = clientesNowEpochMs(),
+    onErroMudou: (String?) -> Unit = {},
 ) {
     val ocupadoAgora by rememberUpdatedState(host.busy)
+    val onErroMudouAgora by rememberUpdatedState(onErroMudou)
+    val sheetMounted = remember { AtomicBoolean(true) }
+    DisposableEffect(sheetMounted) {
+        sheetMounted.set(true)
+        onDispose { sheetMounted.set(false) }
+    }
     val executionState = LocalOperationalExecutionState.current
     val pendingNotificationNavigationNow by rememberUpdatedState(LocalPendingNotificationNavigation.current)
     val executionFailureSeq = executionState?.failureSeq ?: 0
@@ -182,8 +192,10 @@ internal fun ClienteEditarSheet(
                         (mensagem == ClientesTextos.REMOVER_RECUSADO_HISTORICO || mensagem.startsWith("Tem horário em "))
                     ) {
                         recusaAgora = mensagem
+                        onErroMudouAgora(mensagem.takeIf { it == CLIENT_DELETED_ERROR_MESSAGE })
                     } else {
                         erro = mensagem
+                        onErroMudouAgora(mensagem)
                     }
                 }
             }
@@ -228,6 +240,7 @@ internal fun ClienteEditarSheet(
         erroNome = !nomeOk
         erroTelefone = !telefoneOk
         erro = null
+        onErroMudouAgora(null)
         if (!nomeOk || !telefoneOk) return null
         return nomeLimpo to telefoneLimpo
     }
@@ -243,11 +256,15 @@ internal fun ClienteEditarSheet(
         salvandoTelefone = telefoneLimpo
         salvandoSemMudanca = cliente != null && cliente.name == nomeLimpo && cliente.phone == telefoneLimpo
         host.execute {
-            runInsideOverlay(onError = {
-                salvandoAcao = null
-                salvandoAlvoId = null
-                erro = it
-            }) {
+            runInsideOverlay(
+                onError = {
+                    salvandoAcao = null
+                    salvandoAlvoId = null
+                    erro = it
+                    onErroMudouAgora(it)
+                },
+                isActive = sheetMounted::get,
+            ) {
                 finishDespiteRotation {
                     db.withTransaction {
                         val existente = existenteId?.let { db.dao().client(it) }
@@ -264,9 +281,10 @@ internal fun ClienteEditarSheet(
                         )
                     }
                 }
-                updateScreenAfterSave {
+                updateScreenAfterSave(isActive = sheetMounted::get) {
                     salvandoAcao = null
                     salvandoAlvoId = null
+                    onErroMudouAgora(null)
                     onFechar()
                 }
                 ClientesTextos.CLIENTE_SALVO
@@ -331,6 +349,7 @@ internal fun ClienteEditarSheet(
                     nome = sanitized
                     if (erroNome && hasCatalogNameText(sanitized)) erroNome = false
                     erro = null
+                    onErroMudouAgora(null)
                 },
                 readOnly = host.busy,
                 label = { Text(ClientesTextos.CAMPO_NOME) },
@@ -354,6 +373,7 @@ internal fun ClienteEditarSheet(
                     duplicadoId = null
                     if (erroTelefone && isValidClientPhone(limitado)) erroTelefone = false
                     erro = null
+                    onErroMudouAgora(null)
                 },
                 readOnly = host.busy,
                 label = { Text(ClientesTextos.CAMPO_TELEFONE) },
@@ -479,31 +499,38 @@ internal fun ClienteEditarSheet(
             onConfirmar = {
                 confirmandoRemocao = false
                 erro = null
+                onErroMudouAgora(null)
                 falhaSeqAoIniciar = executionState?.failureSeq ?: 0
                 salvandoAcao = "remover"
                 salvandoAlvoId = cliente.id
                 host.execute {
-                    runInsideOverlay(onError = {
-                        salvandoAcao = null
-                        salvandoAlvoId = null
-                        erro = it
-                    }) {
+                    runInsideOverlay(
+                        onError = {
+                            salvandoAcao = null
+                            salvandoAlvoId = null
+                            erro = it
+                            onErroMudouAgora(it)
+                        },
+                        isActive = sheetMounted::get,
+                    ) {
                         val agora = clientesNowEpochMs()
                         when (val r = finishDespiteRotation { acoes.removerCliente(cliente.id, agora) }) {
                             ResultadoRemocao.Removido -> {
-                                updateScreenAfterSave {
+                                updateScreenAfterSave(isActive = sheetMounted::get) {
                                     salvandoAcao = null
                                     salvandoAlvoId = null
+                                    onErroMudouAgora(null)
                                     onFechar()
                                 }
                                 ClientesTextos.CLIENTE_REMOVIDO
                             }
                             is ResultadoRemocao.Recusado -> {
                                 val texto = textoRemocaoRecusada(r.motivo, zone, agora)
-                                val atualizou = updateScreenAfterSave {
+                                val atualizou = updateScreenAfterSave(isActive = sheetMounted::get) {
                                     salvandoAcao = null
                                     salvandoAlvoId = null
                                     recusaAgora = texto
+                                    onErroMudouAgora(texto?.takeIf { it == CLIENT_DELETED_ERROR_MESSAGE })
                                 }
                                 if (!atualizou && !texto.isNullOrBlank()) throw FeedbackNotice(texto)
                                 ""

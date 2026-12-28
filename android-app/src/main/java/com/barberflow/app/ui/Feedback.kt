@@ -77,21 +77,23 @@ internal fun feedbackErrorMessage(error: Exception): String = when (error) {
 /**
  * Executa uma ação iniciada dentro de folha inferior ou diálogo: em caso de falha, entrega a mensagem
  * de erro para aparecer na própria folha ([onError], na thread principal) e devolve vazio para o aviso
- * geral não aparecer atrás da janela aberta. Se o giro descartou a folha antes de ela receber o erro,
- * relança a exceção original para que o aviso geral mostre que não salvou, uma vez só.
+ * geral não aparecer atrás da janela aberta. Se o giro ou a desmontagem descartou a folha antes de ela
+ * receber o erro ([isActive] falso ou escopo cancelado), relança a exceção original para que o aviso
+ * geral mostre que não salvou, uma vez só.
  */
 internal suspend fun runInsideOverlay(
     onError: (String) -> Unit,
     mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    isActive: () -> Boolean = { true },
     block: suspend () -> String,
 ): String = try {
     block()
 } catch (cancelled: CancellationException) {
     throw cancelled
 } catch (notice: FeedbackNotice) {
-    deliverOverlayErrorOrRethrow(notice, notice.message.orEmpty(), onError, mainDispatcher)
+    deliverOverlayErrorOrRethrow(notice, notice.message.orEmpty(), onError, mainDispatcher, isActive)
 } catch (error: Exception) {
-    deliverOverlayErrorOrRethrow(error, feedbackErrorMessage(error), onError, mainDispatcher)
+    deliverOverlayErrorOrRethrow(error, feedbackErrorMessage(error), onError, mainDispatcher, isActive)
 }
 
 private suspend fun deliverOverlayErrorOrRethrow(
@@ -99,14 +101,16 @@ private suspend fun deliverOverlayErrorOrRethrow(
     message: String,
     onError: (String) -> Unit,
     mainDispatcher: CoroutineDispatcher,
+    isActive: () -> Boolean,
 ): String {
     var delivered = false
     val showInHost = try {
         withContext(mainDispatcher) {
+            if (!isActive()) return@withContext true
             onError(message)
             delivered = true
+            false
         }
-        false
     } catch (cancelled: CancellationException) {
         // Só devolve ao host se a folha foi descartada antes de receber; se já recebeu, preserva o cancelamento sem duplicar.
         if (delivered) throw cancelled
@@ -132,15 +136,19 @@ internal suspend fun <T> finishDespiteRotation(block: suspend () -> T): T {
 }
 
 /**
- * Atualiza a tela depois que a gravação já terminou; se o giro cancelou o escopo, ignora o cancelamento
- * para o bloco seguir até devolver o texto de sucesso ou lançar a ressalva.
+ * Atualiza a tela depois que a gravação já terminou; se o giro cancelou o escopo ou a folha já foi desmontada
+ * ([isActive] falso), ignora sem rodar [update] para o bloco seguir até devolver o texto de sucesso ou lançar a ressalva.
  */
 internal suspend fun updateScreenAfterSave(
     mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    isActive: () -> Boolean = { true },
     update: () -> Unit,
 ): Boolean = try {
-    withContext(mainDispatcher) { update() }
-    true
+    withContext(mainDispatcher) {
+        if (!isActive()) return@withContext false
+        update()
+        true
+    }
 } catch (_: CancellationException) {
     false
 }
