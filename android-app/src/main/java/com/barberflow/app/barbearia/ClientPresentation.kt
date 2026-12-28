@@ -14,7 +14,7 @@ import java.util.Locale
 
 private val CLIENT_LOCALE_PT_BR: Locale = Locale.forLanguageTag("pt-BR")
 private val COMBINING_DIACRITICS = Regex("\\p{InCombiningDiacriticalMarks}+")
-internal val SEARCH_WHITESPACE = Regex("[\\s\\u0085\\u00A0\\u2007\\u202F]+")
+internal val SEARCH_WHITESPACE = Regex("[\\s\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+")
 private val SHORT_MONTHS_PT_BR = listOf(
     "jan", "fev", "mar", "abr", "mai", "jun",
     "jul", "ago", "set", "out", "nov", "dez",

@@ -114,6 +114,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.IdentityHashMap
+import com.barberflow.app.barbearia.normalizeSearchText
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.ui.AoLadoOuEmbaixo
@@ -404,6 +405,8 @@ internal fun ContatosListaTela(
     val validas = remember(lista, marcas, chavesPorItem) { escolhasValidasComChaves(lista, marcas) { chaveUiMemorizada(it) } }
     val chavesEscolhidas = remember(validas, chavesPorItem) { validas.mapTo(HashSet(validas.size)) { chaveUiMemorizada(it.contato) } }
     val busca = estado.busca
+    val buscaNormalizada = remember(busca) { normalizeSearchText(busca) }
+    val buscaAtiva = buscaNormalizada.isNotEmpty()
     val filtro = estado.filtro
     val indiceBusca = preparada?.indiceBusca ?: INDICE_BUSCA_VAZIO
     val buscados = remember(indiceBusca, busca) { indiceBusca.buscar(busca) }
@@ -441,7 +444,7 @@ internal fun ContatosListaTela(
         if (listaPronta) validas.count { it.tipo == TipoEscolha.BLOQUEAR } else marcas.values.count { it.tipo == TipoEscolha.BLOQUEAR }
     }
     val totalEscolhido = escolhasDeClientes + escolhasDeBloqueados
-    val grupoDoCartao = remember(visiveis, busca) { if (busca.isBlank()) null else grupoRepetidoUnico(visiveis) }
+    val grupoDoCartao = remember(visiveis, buscaAtiva) { if (!buscaAtiva) null else grupoRepetidoUnico(visiveis) }
 
     // Depois de girar, uma pergunta aberta espera a releitura com a tela à mostra: quem mexe em outra coisa desistiu dela.
     fun desistirDaPergunta() {
@@ -549,7 +552,7 @@ internal fun ContatosListaTela(
                             )
                             !listaPronta -> EsqueletoDaLista(anunciarLeitura = telaBaixa, textoLeitura = LISTA_CONFERINDO)
                             visiveis.isEmpty() -> when {
-                                busca.isNotBlank() -> EstadoVazio(
+                                buscaAtiva -> EstadoVazio(
                                     icone = Icons.Outlined.Search,
                                     titulo = ContatosTextos.nenhumContatoCom(busca.trim()),
                                     texto = ContatosTextos.CONFIRA_O_NOME,

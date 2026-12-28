@@ -5,10 +5,13 @@ import android.provider.ContactsContract.CommonDataKinds.Phone
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.barbearia.clientPhoneErrorText
+import com.barberflow.app.barbearia.filterClients
 import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.barbearia.hasCompletePhoneKey
 import com.barberflow.app.barbearia.isValidClientPhone
 import com.barberflow.app.barbearia.limitClientPhone
+import com.barberflow.app.barbearia.nameInitials
+import com.barberflow.app.barbearia.normalizeSearchText
 import com.barberflow.app.barbearia.phoneComparisonKey
 import com.barberflow.app.barbearia.phonesMatchForComparison
 import com.barberflow.app.barbearia.stripInvisibleFormatMarks
@@ -439,5 +442,68 @@ internal class PhoneInternationalAndDisplay05105Test {
         assertEquals("Laia Nova", dao.messagingBinding(preBlockId("cliente:c-andorra-zero"))!!.displayLabel)
         assertEquals("Curto Velho", dao.messagingBinding(preBlockId("cliente:c-curto"))!!.displayLabel)
         assertNull(dao.messagingBinding(preBlockId("k-curto")))
+    }
+
+    @Test(timeout = 30_000)
+    fun `normalizeSearchText IndiceBuscaContatos and filterClients handle unicode spaces and treat invisible queries as empty`() {
+        val unicodeSpaceQueries = listOf(
+            "André\u2009Souza",
+            "André\u2003Souza",
+            "André\u3000Souza",
+            "André\u205FSouza",
+            "André\u1680Souza",
+            "André\u2000\u200ASouza",
+            "\u2009André\u2028Souza\u2029",
+        )
+        for (q in unicodeSpaceQueries) {
+            assertEquals("deve normalizar espaços Unicode em $q", "andre souza", normalizeSearchText(q))
+        }
+        assertEquals("joao paulo", normalizeSearchText("João\u2003Paulo"))
+        assertEquals("JP", nameInitials("João\u2009Paulo"))
+        assertEquals("AS", nameInitials("André\u3000Souza"))
+
+        val emptyLikeQueries = listOf(
+            "\u00A0",
+            "\u200B",
+            "\u200E",
+            "\u2009",
+            "\u2003",
+            "\u3000",
+            "\u205F",
+            "\u1680",
+            "\u2028\u2029",
+            "\u00A0\u200B\u200E\u2009",
+        )
+        for (q in emptyLikeQueries) {
+            assertEquals("busca invisível ou espaço Unicode deve normalizar para vazio", "", normalizeSearchText(q))
+        }
+
+        val andre = contato(1L, "k-andre", "André Souza", num("(34) 99811-2020"))
+        val joao = contato(2L, "k-joao", "João Paulo", num("(34) 99123-4567"))
+        val reconhecidos = reconhecerContatos(listOf(andre, joao), emptyList(), emptyList(), truncado = false)
+        val indice = IndiceBuscaContatos(reconhecidos)
+
+        for (q in unicodeSpaceQueries) {
+            assertEquals(listOf("k-andre"), indice.buscar(q).map { it.chave })
+            assertEquals(listOf("k-andre"), buscarContatos(reconhecidos, q).map { it.chave })
+        }
+        assertEquals(listOf("k-joao"), indice.buscar("João\u2003Paulo").map { it.chave })
+        assertEquals(listOf("k-joao"), indice.buscar("Joao\u2009Paulo").map { it.chave })
+
+        for (q in emptyLikeQueries) {
+            assertEquals(listOf("k-andre", "k-joao"), indice.buscar(q).map { it.chave })
+            assertEquals(listOf("k-andre", "k-joao"), buscarContatos(reconhecidos, q).map { it.chave })
+        }
+
+        val clients = listOf(
+            cliente("c-andre", "André Souza", "(34) 99811-2020"),
+            cliente("c-joao", "João Paulo", "(34) 99123-4567"),
+        )
+        for (q in unicodeSpaceQueries) {
+            assertEquals(listOf("c-andre"), filterClients(clients, q).map { it.id })
+        }
+        for (q in emptyLikeQueries) {
+            assertEquals(listOf("c-andre", "c-joao"), filterClients(clients, q).map { it.id })
+        }
     }
 }
