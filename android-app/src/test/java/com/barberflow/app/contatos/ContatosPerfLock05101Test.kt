@@ -419,6 +419,88 @@ internal class ContatosPerfLock05101Test : ClientesHarness() {
     }
 
     @Test(timeout = 30_000)
+    fun `ContatosListaTela keeps list, scroll position and open dialog when conversas updates on large list`() {
+        val contatos = (1..80).map { i ->
+            contato(
+                i.toLong(),
+                "k-$i",
+                "Contato ${i.toString().padStart(2, '0')}",
+                num("(34) 99100-${1000 + i}"),
+                num("(34) 99200-${1000 + i}"),
+            )
+        }
+        val nomesDeContato = contatos.mapTo(HashSet(contatos.size)) { it.nome }
+        val dispatcher = DispatcherControlado()
+        val leitura = mutableStateOf<LeituraContatos?>(LeituraContatos.Lidos(contatos, truncado = false))
+        val conversas = mutableStateOf<List<MessagingBindingEntity>>(emptyList())
+
+        mostrar {
+            ContatosListaTela(
+                estado = rememberContatosListaEstado(),
+                leitura = leitura.value,
+                clientes = emptyList(),
+                conversas = conversas.value,
+                onSalvar = {},
+                onFechar = {},
+                calculoDispatcher = dispatcher,
+            )
+        }
+        dispatcher.executarTudoForaDaMain()
+        settle()
+
+        // Rola a lista e abre QualNumeroSheet em um contato atualmente visível.
+        rolarLista(400f * density)
+        val visiveisAntes = texts().filter { it in nomesDeContato }
+        assertTrue("a lista rolou para além do primeiro item: $visiveisAntes", visiveisAntes.isNotEmpty() && "Contato 01" !in visiveisAntes)
+        assertTrue("Contato 80 está abaixo da área visível: $visiveisAntes", "Contato 80" !in visiveisAntes)
+        val alvo = visiveisAntes.first()
+        tocar(nodeWithDescription("Cliente, $alvo"), "Cliente $alvo")
+        mostra(ContatosTextos.QUAL_NUMERO_TITULO, ContatosTextos.qualNumeroTexto(alvo, 2))
+
+        // Room emite uma conversa nova em segundo plano com o mesmo lidos: mantém a lista atual, a rolagem e o diálogo aberto
+        // sem voltar ao esqueleto nem anunciar LISTA_CONFERINDO enquanto o recálculo roda fora da Main thread.
+        conversas.value = listOf(conversa("wa:nova", "Contato 80"))
+        settle()
+        assertEquals("novo cálculo assíncrono deve ficar enfileirado", 1, dispatcher.pendentes())
+        naoMostra(LISTA_CONFERINDO)
+        assertTrue(
+            "sem anúncio Polite de conferência durante atualização de conversas",
+            descriptions().none { it.contains(LISTA_CONFERINDO) },
+        )
+        mostra(ContatosTextos.QUAL_NUMERO_TITULO, ContatosTextos.qualNumeroTexto(alvo, 2))
+        assertEquals(visiveisAntes, texts().filter { it in nomesDeContato })
+
+        // Quando o recálculo em segundo plano conclui, as contagens atualizam preservando rolagem e diálogo aberto.
+        dispatcher.executarTudoForaDaMain()
+        settle()
+        naoMostra(LISTA_CONFERINDO)
+        mostra(ContatosTextos.QUAL_NUMERO_TITULO, ContatosTextos.qualNumeroTexto(alvo, 2))
+        assertEquals(visiveisAntes, texts().filter { it in nomesDeContato })
+        assertTrue("Já conversaram, 1" in descriptions())
+
+        // O diálogo que sobreviveu à atualização continua funcional para concluir a escolha.
+        clicar(ContatosTextos.USAR_ESTE_NUMERO)
+        naoMostra(ContatosTextos.QUAL_NUMERO_TITULO)
+        mostra("1 cliente")
+        assertEquals(visiveisAntes, texts().filter { it in nomesDeContato })
+
+        // Quando chega uma NOVA leitura (lidos distinto), volta ao esqueleto + LISTA_CONFERINDO até o recálculo concluir.
+        val loteNovo = (1..70).map { i ->
+            contato(200L + i, "k-new-$i", "Novo ${i.toString().padStart(2, '0')}", num("(34) 99400-${1000 + i}"))
+        }
+        leitura.value = LeituraContatos.Lidos(loteNovo, truncado = false)
+        settle()
+        assertEquals(1, dispatcher.pendentes())
+        mostra(LISTA_CONFERINDO)
+        naoMostra(alvo)
+
+        dispatcher.executarTudoForaDaMain()
+        settle()
+        mostra("Novo 01", "70 contatos. Escolha só quem importa.")
+        naoMostra(LISTA_CONFERINDO)
+    }
+
+    @Test(timeout = 30_000)
     fun `ContatosListaTela when bancoCarregado is false keeps subtitle and polite liveRegion in portrait`() {
         val ana = contato(1L, "k-ana", "Ana Paula", num("(34) 99222-3333"))
         val carregado = mutableStateOf(false)
@@ -616,21 +698,20 @@ internal class ContatosPerfLock05101Test : ClientesHarness() {
     @Test(timeout = 30_000)
     fun `desfazerConversasPorGrupo merges transitive client and conversation chains and isolates independent groups`() = runBlocking {
         // Cadeia transitiva:
-        // - Nome A -> wa:1 (c-1) e wa:2 (c-2)
+        // - Nome A -> wa:1 (sem clientId) e wa:2 (c-2)
         // - Nome B -> wa:3 (c-2) e wa:4 (c-3)
         // - Nome C -> wa:5 (c-3) [modificada depois: automationSince mudou]
-        // - Nome X -> compartilha wa:1 com Nome A (sem clientId próprio no outro registro)
+        // - Nome X -> compartilha wa:1 (sem clientId) com Nome A (fusão exclusivamente por grupoPorConversa)
         // Como A-B-C-X formam um único componente conexo e wa:5 mudou, NENHUM dos 4 pode ser desbloqueado.
         // Já os grupos independentes (Nome D e 60 grupos extras) devem voltar normalmente.
         val clientesIniciais = listOf(
-            cliente("c-1", "Cli 1", "(34) 99100-0001"),
             cliente("c-2", "Cli 2", "(34) 99100-0002"),
             cliente("c-3", "Cli 3", "(34) 99100-0003"),
             cliente("c-4", "Cli 4", "(34) 99100-0004"),
         )
         for (c in clientesIniciais) dao.saveClient(c)
 
-        val fotoWa1 = conversa("wa:1", "Nome A", "c-1", bloqueada = false, automationSince = 10L)
+        val fotoWa1 = conversa("wa:1", "Nome A", clientId = null, bloqueada = false, automationSince = 10L)
         val fotoWa2 = conversa("wa:2", "Nome A", "c-2", bloqueada = false, automationSince = 10L)
         val fotoWa3 = conversa("wa:3", "Nome B", "c-2", bloqueada = false, automationSince = 10L)
         val fotoWa4 = conversa("wa:4", "Nome B", "c-3", bloqueada = false, automationSince = 10L)
