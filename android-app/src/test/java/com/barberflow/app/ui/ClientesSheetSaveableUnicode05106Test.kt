@@ -25,6 +25,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -232,12 +233,21 @@ class ClientesSheetSaveableUnicode05106Test : ClientesTelaHarness() {
             val created = mergeEditedClient(
                 existing = null,
                 initialName = "",
-                submittedName = space,
+                submittedName = "Carlos Silva",
                 submittedPhone = space,
                 targetId = "new-${space.first().code}",
             )
-            assertEquals("", created.name)
+            assertEquals("Carlos Silva", created.name)
             assertEquals("", created.phone)
+            assertThrows(IllegalArgumentException::class.java) {
+                mergeEditedClient(
+                    existing = null,
+                    initialName = "",
+                    submittedName = space,
+                    submittedPhone = space,
+                    targetId = "new-blank-${space.first().code}",
+                )
+            }
 
             val existing = ClientEntity(
                 id = "wa-${space.first().code}",
@@ -258,16 +268,17 @@ class ClientesSheetSaveableUnicode05106Test : ClientesTelaHarness() {
             assertEquals("(34) 99888-7777", paddedUnchanged.phone)
             assertFalse(paddedUnchanged.nameConfirmed)
 
-            val legacyUnchanged = existing.copy(name = space, phone = space)
+            val legacyName = "${space}Carlos Silva$space"
+            val legacyUnchanged = existing.copy(name = legacyName, phone = space)
             val keptLegacy = mergeEditedClient(
                 existing = legacyUnchanged,
-                initialName = space,
-                submittedName = "",
+                initialName = legacyName,
+                submittedName = "Carlos Silva",
                 submittedPhone = "",
                 targetId = legacyUnchanged.id,
                 initialPhone = space,
             )
-            assertEquals(space, keptLegacy.name)
+            assertEquals(legacyName, keptLegacy.name)
             assertEquals(space, keptLegacy.phone)
             assertFalse(keptLegacy.nameConfirmed)
 
@@ -301,6 +312,26 @@ class ClientesSheetSaveableUnicode05106Test : ClientesTelaHarness() {
                 ),
             )
         }
+
+        // U+0085 não é reconhecido por Char.isWhitespace() na JVM, então ClientEntity aceita como legado.
+        val legacyNel = ClientEntity(
+            id = "wa-nel",
+            name = "\u0085",
+            phone = "\u0085",
+            source = "whatsapp",
+            nameConfirmed = false,
+        )
+        val keptNel = mergeEditedClient(
+            existing = legacyNel,
+            initialName = "\u0085",
+            submittedName = "",
+            submittedPhone = "",
+            targetId = legacyNel.id,
+            initialPhone = "\u0085",
+        )
+        assertEquals("\u0085", keptNel.name)
+        assertEquals("\u0085", keptNel.phone)
+        assertFalse(keptNel.nameConfirmed)
     }
 
     @Test(timeout = 30_000)
