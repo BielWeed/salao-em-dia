@@ -166,9 +166,9 @@ internal abstract class SalaoVinculosTestBase : ShellHarness() {
     protected fun mostra(vararg esperados: String) =
         espera("esperava ${esperados.toList()}") { textos().let { on -> esperados.all { e -> on.any { it.contains(e) } } } }
 
-    /** A faixa de "salvo" some pelo relógio de verdade, não pelo simulado: adiantar o Looper não a fecharia. */
+    /** A faixa de "salvo" usa Dispatchers.Main.immediate (Looper principal): avança além dos 4 s sem Thread.sleep. */
     protected fun passaOTempoDoAviso() {
-        Thread.sleep(FEEDBACK_SUCCESS_DURATION_MS + 500L)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(FEEDBACK_SUCCESS_DURATION_MS + 500L))
         assenta()
     }
 
