@@ -630,7 +630,7 @@ internal fun OperationalApp(
     }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         try {
-            if (uri != null) {
+            if (uri != null && isOnCopiaScreen(currentNav)) {
                 launchExportBackup(
                     scope = scope,
                     executionState = executionState,
@@ -694,7 +694,22 @@ internal fun OperationalApp(
             go(target)
         }
     }
-    val waitingForNotification = busy || executionState.pendingFeedback != null
+    val destination = nav.destination
+    var activationBusy by remember { mutableStateOf(false) }
+    var roboGuiaBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(destination, nav.showOnboarding) {
+        if (nav.showOnboarding || destination != Destination.InstalacaoItem(InstallItem.ATIVACAO)) {
+            activationBusy = false
+        }
+        if (nav.showOnboarding || destination != Destination.RoboGuia) {
+            roboGuiaBusy = false
+        }
+    }
+    val waitingForNotification = busy ||
+        executionState.pendingFeedback != null ||
+        (!nav.showOnboarding && destination == Destination.InstalacaoItem(InstallItem.ATIVACAO) && activationBusy) ||
+        (isOnCopiaScreen(nav) && filePickerGuard.isInFlight) ||
+        (!nav.showOnboarding && destination == Destination.RoboGuia && roboGuiaBusy)
     LaunchedEffect(
         openUpdatesRequest,
         openActivationRequest,
@@ -911,23 +926,16 @@ internal fun OperationalApp(
             }
         },
     )
-    val destination = nav.destination
     // Cada aba guarda o próprio estado (filtro, dia, Dia/Semana) quando o usuário sai para outra tela e volta.
     val tabStates = rememberSaveableStateHolder()
-    var activationBusy by remember { mutableStateOf(false) }
-    LaunchedEffect(destination) {
-        if (destination != Destination.InstalacaoItem(InstallItem.ATIVACAO)) {
-            activationBusy = false
-        }
-    }
     // Exportar, restaurar, apagar ou salvar agendamento em andamento: o voltar não tira o usuário no meio.
-    val backBlocked = isBackBlocked(busy, destination) ||
-        (destination == Destination.InstalacaoItem(InstallItem.COPIA) && copia.isFilePickerInFlight()) ||
-        (destination == Destination.InstalacaoItem(InstallItem.ATIVACAO) && activationBusy)
+    val backBlocked = isBackBlocked(busy, destination, roboGuiaBusy) ||
+        (isOnCopiaScreen(nav) && copia.isFilePickerInFlight()) ||
+        (!nav.showOnboarding && destination == Destination.InstalacaoItem(InstallItem.ATIVACAO) && activationBusy)
     fun backFrom(expected: Destination) {
-        val currentBlocked = isBackBlocked(busy, nav.destination) ||
-            (nav.destination == Destination.InstalacaoItem(InstallItem.COPIA) && copia.isFilePickerInFlight()) ||
-            (nav.destination == Destination.InstalacaoItem(InstallItem.ATIVACAO) && activationBusy)
+        val currentBlocked = isBackBlocked(busy, nav.destination, roboGuiaBusy) ||
+            (isOnCopiaScreen(nav) && copia.isFilePickerInFlight()) ||
+            (!nav.showOnboarding && nav.destination == Destination.InstalacaoItem(InstallItem.ATIVACAO) && activationBusy)
         if (!currentBlocked) {
             backTargetFrom(nav, expected)?.let(go)
         }
@@ -1012,6 +1020,9 @@ internal fun OperationalApp(
                         etapasPendentes = etapasPendentes,
                         onProximo = openEtapaInstalacao,
                         db = db,
+                        onBusyChange = { busyNow ->
+                            roboGuiaBusy = busyNow && !currentNav.showOnboarding && currentNav.destination == Destination.RoboGuia
+                        },
                     )
                 }
                 Destination.Instalacao -> InstalacaoScreen(db, data, host, onBack = { backFrom(Destination.Instalacao) }, onOpen = { navigate(Destination.InstalacaoItem(it)) })
@@ -1064,15 +1075,21 @@ private data class LoadedBotSettings(
 internal fun isOnCopiaScreen(nav: AppNavigationState): Boolean =
     !nav.showOnboarding && nav.destination == Destination.InstalacaoItem(InstallItem.COPIA)
 
-internal fun isBackBlocked(busy: Boolean, destination: Destination): Boolean =
-    busy && (
-        destination == Destination.Instalacao ||
-            destination == Destination.InstalacaoItem(InstallItem.COPIA) ||
-            destination == Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO) ||
-            destination == Destination.InstalacaoItem(InstallItem.MENSAGENS) ||
-            destination == Destination.InstalacaoItem(InstallItem.HISTORICO) ||
-            destination == Destination.Tab(MainTab.CLIENTES) ||
-            destination is Destination.NovoAgendamento
+internal fun isBackBlocked(
+    busy: Boolean,
+    destination: Destination,
+    roboGuiaBusy: Boolean = false,
+): Boolean =
+    (destination == Destination.RoboGuia && roboGuiaBusy) || (
+        busy && (
+            destination == Destination.Instalacao ||
+                destination == Destination.InstalacaoItem(InstallItem.COPIA) ||
+                destination == Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO) ||
+                destination == Destination.InstalacaoItem(InstallItem.MENSAGENS) ||
+                destination == Destination.InstalacaoItem(InstallItem.HISTORICO) ||
+                destination == Destination.Tab(MainTab.CLIENTES) ||
+                destination is Destination.NovoAgendamento
+            )
         )
 
 internal fun backTargetFrom(current: AppNavigationState, expected: Destination): AppNavigationState? =

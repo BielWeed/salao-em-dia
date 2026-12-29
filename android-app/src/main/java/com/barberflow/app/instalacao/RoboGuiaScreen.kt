@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -182,6 +183,7 @@ fun RoboGuiaScreen(
     onProximo: ((EtapaInstalacao) -> Unit)? = null,
     onOpenActivation: (() -> Unit)? = null,
     db: AppDatabase? = null,
+    onBusyChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext ?: context }
@@ -205,6 +207,9 @@ fun RoboGuiaScreen(
     var acaoAvisos by remember(context) { mutableStateOf(currentAlertsAction(context, avisosLigados)) }
     val actionState = rememberRoboGuiaActionState()
     val backBlocked = actionState.salvandoTermo || actionState.ligandoRobo
+    val currentOnBusyChange by rememberUpdatedState(onBusyChange)
+    LaunchedEffect(backBlocked) { currentOnBusyChange(backBlocked) }
+    DisposableEffect(Unit) { onDispose { currentOnBusyChange(false) } }
     BackHandler { if (!backBlocked) onBack() }
     // Identifica esta visita à tela: sobrevive à rotação (mesmo id), muda ao sair com Voltar e reabrir.
     val visitId = rememberSaveable { UUID.randomUUID().toString() }

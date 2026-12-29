@@ -958,13 +958,18 @@ class CopiaSigkillAndUri05109Test : ClientesHarness() {
         mostra("Restaurar cópia")
         naoMostra("Para o robô funcionar")
 
-        // Saindo da tela Cópia antes do resultado chegar, a URI atrasada é descartada.
+        // Com o seletor aberto, a notificação fica retida em Cópia até o resultado liberar filePickerGuard;
+        // ao navegar em seguida, a URI recebida nesse instante é limpa e nenhum diálogo fantasma abre ao voltar.
         openTab = MainTab.HOJE
         openTabRequest++
         settle()
-        awaitCondition("esperava navegar para Hoje") { texts().contains("Hoje") }
+        mostra("Restaurar cópia")
+        naoMostra("PREVISTO NO DIA")
+        assertFalse("seta Voltar deve seguir desabilitada com seletor aberto", findBackButton().isEnabled())
+
         registry.dispatchResult(firstRequest, Activity.RESULT_OK, Intent().setData(fakeUri))
         settle()
+        awaitCondition("esperava navegar para Hoje após fechar o seletor") { texts().contains("PREVISTO NO DIA") }
 
         // Voltando para Cópia, nenhum diálogo fantasma abre; ao escolher URI na tela Cópia, o diálogo abre normalmente.
         clicar("Instalação")
