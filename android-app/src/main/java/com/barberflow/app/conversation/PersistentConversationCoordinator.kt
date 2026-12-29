@@ -1264,6 +1264,12 @@ class PersistentConversationCoordinator(
                                 withEmojis,
                             )
                         }
+                        if (businessZone() == null) {
+                            return Transition(
+                                current,
+                                "Não consegui consultar os horários agora. ${MenuCopy.helpHint(menusOnly)}${menusFooter(menusOnly)}",
+                            )
+                        }
                         val time = current.time?.takeIf { it.isNotBlank() }
                         val start = slot(current.date, time)
                         val availability = if (time != null && start != null && start > now) {

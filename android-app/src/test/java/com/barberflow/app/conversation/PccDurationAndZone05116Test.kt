@@ -528,4 +528,105 @@ class PccDurationAndZone05116Test {
         assertEquals("prev-rebuilt", afterSnap.rebuiltOutboxId)
         assertEquals("prev-outbox", afterSnap.outboxId)
     }
+
+    private suspend fun seedUndeliveredReviewStep(
+        chat: String,
+        time: String?,
+        rebuiltOutboxId: String = "failed-rebuilt",
+        outboxId: String = "prev-outbox",
+    ) {
+        val dao = db.dao()
+        dao.saveConversation(
+            ConversationSessionEntity(
+                conversationId = chat,
+                clientId = "client",
+                step = Step.REVIEW.name,
+                service = cutService.id,
+                professional = anaProf.id,
+                date = "2026-09-16",
+                time = time,
+                paused = false,
+                updatedAt = now,
+                bookingKey = "bk-$chat",
+                mode = ConversationMode.BOOK.name,
+            ),
+        )
+        dao.enqueue(
+            OutboxEntity(
+                id = rebuiltOutboxId,
+                conversationId = chat,
+                body = "menu",
+                deduplicationKey = rebuiltOutboxId,
+                state = "FAILED",
+                attempts = 1,
+            ),
+        )
+        dao.enqueue(
+            OutboxEntity(
+                id = outboxId,
+                conversationId = chat,
+                body = "menu",
+                deduplicationKey = outboxId,
+                state = "SENT",
+                attempts = 1,
+            ),
+        )
+        db.menus().save(
+            MenuSnapshot(
+                kind = "TIME",
+                items = listOf(MenuChoice("09:30", "09:30", "2026-09-16")),
+                service = serviceChoice(),
+                professional = profChoice(),
+                hasBack = true,
+                rebuiltOutboxId = rebuiltOutboxId,
+                outboxId = outboxId,
+            ).entity(chat, now),
+        )
+    }
+
+    @Test(timeout = 30_000)
+    fun `invalid timezone in Step REVIEW with menuUndelivered and time preserves REVIEW and snapshot`() = runBlocking {
+        val chat = "chat-tz-review-undel-time"
+        seedUndeliveredReviewStep(chat, time = "09:30")
+        setInvalidTimezone()
+
+        val result = send(chat, "1")
+        assertEquals(expectedZoneError(), result.reply)
+        assertNotNull(result.outboxId)
+        assertNotEquals("failed-rebuilt", result.outboxId)
+        assertNotEquals("prev-outbox", result.outboxId)
+        assertFalse(result.unrecognizedInput)
+        assertEquals(Step.REVIEW, result.session.step)
+        assertEquals("09:30", result.session.time)
+        assertEquals(Step.REVIEW.name, db.dao().conversation(chat)?.step)
+        assertEquals("09:30", db.dao().conversation(chat)?.time)
+
+        val afterSnap = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+        assertEquals("TIME", afterSnap.kind)
+        assertEquals("failed-rebuilt", afterSnap.rebuiltOutboxId)
+        assertEquals("prev-outbox", afterSnap.outboxId)
+    }
+
+    @Test(timeout = 30_000)
+    fun `invalid timezone in Step REVIEW with menuUndelivered and null time preserves REVIEW and snapshot`() = runBlocking {
+        val chat = "chat-tz-review-undel-null-time"
+        seedUndeliveredReviewStep(chat, time = null)
+        setInvalidTimezone()
+
+        val result = send(chat, "1")
+        assertEquals(expectedZoneError(), result.reply)
+        assertNotNull(result.outboxId)
+        assertNotEquals("failed-rebuilt", result.outboxId)
+        assertNotEquals("prev-outbox", result.outboxId)
+        assertFalse(result.unrecognizedInput)
+        assertEquals(Step.REVIEW, result.session.step)
+        assertNull(result.session.time)
+        assertEquals(Step.REVIEW.name, db.dao().conversation(chat)?.step)
+        assertNull(db.dao().conversation(chat)?.time)
+
+        val afterSnap = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+        assertEquals("TIME", afterSnap.kind)
+        assertEquals("failed-rebuilt", afterSnap.rebuiltOutboxId)
+        assertEquals("prev-outbox", afterSnap.outboxId)
+    }
 }
