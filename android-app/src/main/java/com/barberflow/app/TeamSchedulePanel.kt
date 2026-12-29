@@ -844,11 +844,12 @@ fun TeamSchedulePanel(
                                         },
                                     ) { Box(Modifier.clearAndSetSemantics {}) { Text("Editar horário") } }
                                     TextButton(
-                                        enabled = !busy,
+                                        enabled = !busy && storeZoneLoaded,
                                         modifier = Modifier.semantics {
                                             contentDescription = "Remover horário de ${dayNames[day - 1]}, $faixa"
                                         },
                                         onClick = {
+                                            if (busy || !storeZoneLoaded) return@TextButton
                                             val person = selected
                                             val rowId = row.id
                                             executeTracked {

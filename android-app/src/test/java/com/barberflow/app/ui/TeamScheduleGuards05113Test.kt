@@ -56,6 +56,7 @@ import org.robolectric.annotation.Config
  * - "Salvar bloqueio" e PendingScheduleAction.SaveBlock exigem storeZoneLoaded && blocksLoaded.
  * - "Salvar jornada" / "Salvar alteração", PendingScheduleAction.RemoveWorkingHours e
  *   PendingScheduleAction.SaveDraft exigem storeZoneLoaded && hoursLoaded.
+ * - "Remover" da linha de jornada exige storeZoneLoaded antes de calcular afetados e abrir RemoveWorkingHours.
  * - Cliques forçados via SemanticsActions.OnClick com qualquer uma dessas flags em false são recusados
  *   sem chamar execute nem descartar o diálogo restaurado pós-rotação.
  */
@@ -655,5 +656,60 @@ class TeamScheduleGuards05113Test : ClientesHarness() {
         )
         assertEquals(1, runBlocking { db.dao().allTimeBlocks().size })
         assertNotNull("agendamento existente deve ser preservado", runBlocking { db.dao().appointment("a1") })
+    }
+
+    @Test(timeout = 30_000)
+    fun `Remover horario row button waits for storeZoneLoaded even after hoursLoaded and ignores forced clicks`() {
+        val db = openQueryControlledDb()
+        val appointment = AppointmentEntity(
+            "a1",
+            client.id,
+            professional.id,
+            service.id,
+            epoch(monday, 10, 0),
+            epoch(monday, 10, 30),
+            "CONFIRMED",
+        )
+        runBlocking {
+            db.dao().saveClient(client)
+            db.dao().saveService(service)
+            db.dao().saveProfessional(professional)
+            db.dao().saveWorkingHours(mondayHours)
+            db.dao().insertAppointment(appointment)
+        }
+        storeZoneLoaded = false
+        showPanel(db)
+        esperar("working_hours carregou") {
+            findButtonByDescInOrNull(mainRoot(), removeMonDesc) != null &&
+                textsIn(mainRoot()).none { it == "Carregando…" }
+        }
+
+        val blockedRemove = scrollMainToButtonByDesc(removeMonDesc)
+        assertFalse(
+            "Remover da linha de jornada deve ficar desabilitado enquanto storeZoneLoaded = false",
+            blockedRemove.isEnabled(),
+        )
+        forceClick(blockedRemove)
+        assertEquals("clique forçado sem storeZoneLoaded não pode chamar execute", 0, executeCalls.get())
+        assertEquals("clique forçado sem storeZoneLoaded não pode abrir diálogo", 1, roots().size)
+        assertTrue(
+            "Editar horário não depende do fuso salvo",
+            scrollMainToButtonByDesc(editMonDesc).isEnabled(),
+        )
+
+        storeZoneLoaded = true
+        settle()
+        val enabledRemove = scrollMainToButtonByDesc(removeMonDesc)
+        assertTrue(
+            "Remover da linha de jornada deve habilitar quando storeZoneLoaded = true",
+            enabledRemove.isEnabled(),
+        )
+        tocar(enabledRemove, removeMonDesc)
+        val title = scheduleConflictTitle(ScheduleConflictKind.REMOVE_HOURS)
+        awaitDialogWithTitle(title)
+        assertTrue(textsIn(dialogRoot()).contains(scheduleConflictMessage(ScheduleConflictKind.REMOVE_HOURS, 1)))
+        esperar("consulta de conflito terminou") { !busy }
+        assertEquals(1, executeCalls.get())
+        assertEquals(1, runBlocking { db.dao().allWorkingHours().size })
     }
 }
