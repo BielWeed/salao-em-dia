@@ -576,6 +576,86 @@ class MessagingAtomicidade0594Test {
     }
 
     @Test(timeout = 30_000)
+    fun `connectHeartbeat uses apply on main and commit on background while persisting window fields`() {
+        val prefs = context.getSharedPreferences(RobotWatchState.FILE, Context.MODE_PRIVATE)
+        val spy = RecordingPrefsContext(context, RobotWatchState.FILE)
+        val state = RobotWatchState(spy, now = { clock })
+
+        prefs.edit().clear().commit()
+        val mainPrevAlive = clock - 120_000L
+        val mainAt = clock
+        state.lastAliveAt = mainPrevAlive
+        spy.resetCounters()
+        val mainBeat = state.connectHeartbeat(at = mainAt, openWindow = true)
+        assertTrue(mainBeat.opened)
+        assertEquals(mainAt, mainBeat.at)
+        assertEquals("Main thread usa apply()", 1, spy.applyCalls.get())
+        assertEquals("Main thread nunca usa commit()", 0, spy.commitCalls.get())
+        assertEquals(1, spy.writes.size)
+        assertEquals("apply", spy.writes.single().method)
+        assertTrue(spy.writes.single().onMainThread)
+        assertEquals(mainAt, prefs.getLong(RobotWatchState.KEY_LAST_ALIVE_AT, 0L))
+        assertEquals(mainPrevAlive, state.blindFrom)
+        assertEquals(mainAt, state.blindUntil)
+        assertEquals(mainAt, state.blindResumeAt)
+        assertEquals(120_000L, state.lastBlindDurationMs)
+        assertEquals(1, state.blindWindowCount)
+        assertEquals(120_000L, state.blindTotalDurationMs)
+        assertEquals(120_000L, state.maxBlindDurationMs)
+
+        prefs.edit().clear().commit()
+        val bgPrevAlive = clock + 10_000L
+        val bgAt = clock + 190_000L
+        val bgDuration = bgAt - bgPrevAlive
+        state.lastAliveAt = bgPrevAlive
+        spy.resetCounters()
+        val bgBeatRef = AtomicReference<ListenerHeartbeat>()
+        runOnBackgroundThread {
+            bgBeatRef.set(state.connectHeartbeat(at = bgAt, openWindow = true))
+        }
+        val bgBeat = requireNotNull(bgBeatRef.get())
+        assertTrue(bgBeat.opened)
+        assertEquals(bgAt, bgBeat.at)
+        assertEquals("background usa commit()", 1, spy.commitCalls.get())
+        assertEquals("background nunca usa apply()", 0, spy.applyCalls.get())
+        assertEquals(1, spy.writes.size)
+        assertEquals("commit", spy.writes.single().method)
+        assertFalse(spy.writes.single().onMainThread)
+        assertEquals(bgAt, prefs.getLong(RobotWatchState.KEY_LAST_ALIVE_AT, 0L))
+        assertEquals(bgPrevAlive, prefs.getLong(RobotWatchState.KEY_BLIND_FROM, 0L))
+        assertEquals(bgAt, prefs.getLong(RobotWatchState.KEY_BLIND_UNTIL, 0L))
+        assertEquals(bgAt, prefs.getLong(RobotWatchState.KEY_BLIND_RESUME_AT, 0L))
+        assertEquals(bgDuration, state.lastBlindDurationMs)
+        assertEquals(1, state.blindWindowCount)
+        assertEquals(bgDuration, state.blindTotalDurationMs)
+        assertEquals(bgDuration, state.maxBlindDurationMs)
+
+        val closeAt = bgAt + 60_000L
+        spy.resetCounters()
+        runOnBackgroundThread {
+            val closedBeat = state.connectHeartbeat(at = closeAt, openWindow = false)
+            assertFalse(closedBeat.opened)
+            assertEquals(closeAt, closedBeat.at)
+        }
+        assertEquals("fechamento em background usa commit()", 1, spy.commitCalls.get())
+        assertEquals(0, spy.applyCalls.get())
+        assertEquals(closeAt, prefs.getLong(RobotWatchState.KEY_LAST_ALIVE_AT, 0L))
+        assertEquals(0L, prefs.getLong(RobotWatchState.KEY_BLIND_FROM, 0L))
+        assertEquals(0L, prefs.getLong(RobotWatchState.KEY_BLIND_UNTIL, 0L))
+        assertEquals(0L, prefs.getLong(RobotWatchState.KEY_BLIND_RESUME_AT, 0L))
+
+        spy.resetCounters()
+        runOnBackgroundThread {
+            val invalidBeat = state.connectHeartbeat(at = 0L, openWindow = true)
+            assertFalse(invalidBeat.opened)
+            assertEquals(0L, invalidBeat.at)
+        }
+        assertEquals(0, spy.commitCalls.get())
+        assertEquals(0, spy.applyCalls.get())
+        assertEquals(closeAt, prefs.getLong(RobotWatchState.KEY_LAST_ALIVE_AT, 0L))
+    }
+
+    @Test(timeout = 30_000)
     fun `MessagingSettings recordResult serializes concurrent failures and pauses cleanly at three`() {
         val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
         repeat(10) { round ->

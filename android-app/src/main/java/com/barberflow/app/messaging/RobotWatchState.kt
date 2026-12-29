@@ -14,7 +14,9 @@ import kotlinx.coroutines.flow.asSharedFlow
  *
  * Tudo é gravado com apply(): são marcas informativas, algumas gravadas na thread principal, e um commit() bloqueante
  * aqui já travou a suíte inteira uma vez (16/12/2026). Leitura no mesmo processo enxerga o valor na hora. Exceções:
- * [markPauseReleasedAndAlive] e [markOwnerResumed], que precisam saber se chegaram ao disco antes de o robô voltar (gravações pequenas e raras).
+ * [markPauseReleasedAndAlive], [markOwnerResumed] e [recordOwnSpeechCutoff] (sempre `commit()` para garantir disco),
+ * [setLastKnownConnected] (quando `commit = true`), e [connectHeartbeat]/[clearBlindWindow] (usam `apply()` na Main thread
+ * e `commit()` fora dela).
  */
 internal class RobotWatchState(context: Context, private val now: () -> Long = System::currentTimeMillis) {
     private val preferences = (context.applicationContext ?: context).getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -539,7 +541,8 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
                 .putLong(KEY_BLIND_MAX_MS, nextMax)
             opened = true
         }
-        editor.putLong(KEY_LAST_ALIVE_AT, at).apply()
+        editor.putLong(KEY_LAST_ALIVE_AT, at)
+        if (Looper.myLooper() == Looper.getMainLooper()) editor.apply() else editor.commit()
         ListenerHeartbeat(opened = opened, at = at)
     }
 
