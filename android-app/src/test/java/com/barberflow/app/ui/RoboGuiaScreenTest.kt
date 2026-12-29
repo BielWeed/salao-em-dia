@@ -38,7 +38,6 @@ import com.barberflow.app.instalacao.roboGuiaAntesDeLigarHook
 import com.barberflow.app.instalacao.settingsActivityLauncher
 import com.barberflow.app.licensing.LicenseVerifier
 import com.barberflow.app.messaging.KeepAlive
-import com.barberflow.app.licensing.LicenseVerifier
 import com.barberflow.app.messaging.KeepAliveSnapshot
 import com.barberflow.app.messaging.LIGAR_ROBO_DESCONECTADO_MESSAGE
 import com.barberflow.app.messaging.MessagingSettings
