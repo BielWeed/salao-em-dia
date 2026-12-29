@@ -39,7 +39,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -402,7 +401,10 @@ class MessagingWnsOutboxSubOndaB05110Test {
             dispatcher.dispatch("reply:n", withConfirmations = listOf("reply:c"))
             fail("esperava relançamento de preSendError")
         } catch (caught: IllegalStateException) {
-            assertSame(preSendError, caught)
+            // withContext(sendContext) pode clonar a exceção via recovery de stack trace do kotlinx.coroutines.
+            assertEquals(preSendError::class, caught::class)
+            assertEquals(preSendError.message, caught.message)
+            assertTrue(caught.suppressed.isEmpty())
         }
         assertEquals(2, unclaimExecutions.get())
         val noticeAfterUnclaim = requireNotNull(dao.outboxMessage("reply:n"))
@@ -428,7 +430,8 @@ class MessagingWnsOutboxSubOndaB05110Test {
                 .dispatch("reply:n", withConfirmations = listOf("reply:c"))
             fail("esperava relançamento de suppressedError")
         } catch (caught: IllegalStateException) {
-            assertSame(suppressedError, caught)
+            assertEquals(suppressedError::class, caught::class)
+            assertEquals(suppressedError.message, caught.message)
             assertEquals(1, caught.suppressed.size)
             assertTrue(caught.suppressed[0] is SQLiteException)
             assertEquals("cleanup boom", caught.suppressed[0].message)

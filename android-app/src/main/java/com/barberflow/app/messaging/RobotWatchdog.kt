@@ -219,7 +219,8 @@ internal object RobotWatchdog {
                 batteryFree = RobotDiary.readBatteryFree(app),
                 listenerUp = listenerUp,
             )
-            watchState.clearBlindWindowIfExpired(currentTime)
+            // Sem horário: o relógio é lido dentro da trava (como recordAlive), sem regredir a liberação de uma pausa.
+            watchState.clearBlindWindowIfExpired()
             val settings = MessagingSettings(app)
             if (!settings.operationalEnabled) {
                 cancel(app)

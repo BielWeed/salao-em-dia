@@ -645,6 +645,7 @@ class MessagingWnsOutboxSubOndaA05110Test {
         // 4) Queda entre baseOk e claimOperationalReplyOutcomeIfActive também dispara onListenerDisconnected.
         discCalls.set(0)
         settings.operationalEnabled = true
+        settings.paused = false
         settings.setListenerConnected(true)
         deliverOperationalReply(
             bindings = bindings,
