@@ -4,17 +4,21 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.TestKeys
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.AuditEventEntity
 import com.barberflow.app.data.ClientEntity
@@ -39,9 +43,11 @@ import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
-import kotlin.concurrent.thread
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Testes de regressão em Robolectric/Compose para:
@@ -55,6 +61,67 @@ import kotlin.concurrent.thread
 class OnboardingAndHistoryDefectsTest : ShellHarness() {
     override val semAnimacao = true
 
+
+    private class QueryGate(
+        val match: (String) -> Boolean,
+        val beforeHold: (() -> Unit)? = null,
+    ) {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+    }
+
+    private class GatedDbSession(context: Context) {
+        private val activeGate = AtomicReference<QueryGate?>()
+        private val allReleases = ConcurrentLinkedQueue<CountDownLatch>()
+        val db: AppDatabase = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() == Looper.getMainLooper()) return@QueryCallback
+                    val normalized = sql.trimStart()
+                    val gate = activeGate.get() ?: return@QueryCallback
+                    if (gate.match(normalized) && activeGate.compareAndSet(gate, null)) {
+                        gate.beforeHold?.invoke()
+                        gate.entered.countDown()
+                        gate.release.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+            .also { it.openHelper.writableDatabase }
+
+        fun armSelect(table: String, beforeHold: (() -> Unit)? = null): QueryGate =
+            QueryGate(
+                match = { sql ->
+                    sql.startsWith("SELECT", ignoreCase = true) &&
+                        sql.contains("FROM $table WHERE id", ignoreCase = true)
+                },
+                beforeHold = beforeHold,
+            ).also {
+                allReleases.add(it.release)
+                activeGate.set(it)
+            }
+
+        fun release(gate: QueryGate) {
+            activeGate.compareAndSet(gate, null)
+            gate.release.countDown()
+        }
+
+        fun releaseAll() {
+            activeGate.getAndSet(null)?.release?.countDown()
+            allReleases.forEach { it.countDown() }
+            allReleases.clear()
+        }
+    }
+
+    private fun closeLocalDb(session: GatedDbSession) {
+        session.releaseAll()
+        controller?.let { runCatching { it.pause().stop().destroy() } }
+        shadowOf(Looper.getMainLooper()).idle()
+        controller = null
+        ShellTestActivity.database = db
+        session.db.close()
+    }
 
     private fun ShellTestActivity.showsContentDescription(description: String) {
         fun descriptions() = roots(this).flatMap { it.walk().toList() }
@@ -220,8 +287,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
                 db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
             }
             first.showsUnmerged("Maria")
-            Thread.sleep(100)
-            settle()
+            repeat(3) { settle() }
             assertFalse("com o robô ainda pausado (4 de 5), não pode gravar completed = true", onboardingCompleted())
 
             // Liga o robô: todos os 5 passos ficam prontos e completed = true é gravado sem clicar em "Ir para a agenda".
@@ -540,8 +606,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
                 "Vincule um serviço ativo a quem atende e tem horário.",
             )
             activity.doesNotShow("Tudo pronto!")
-            Thread.sleep(150)
-            settle()
+            repeat(3) { settle() }
             assertFalse("sem vínculo ativo não pode gravar completed = true", onboardingCompleted())
 
             runBlocking {
@@ -560,299 +625,362 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
 
     @Test(timeout = 30_000)
     fun `rotating while creating or finishing a reminder finishes saving in database`() {
-        val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
-        runBlocking {
-            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
-            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
-            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o serviço vinculado
-            db.dao().saveClient(ClientEntity("c-rot", "Breno Luz", "34991112233"))
-            db.dao().insertAppointment(
-                AppointmentEntity("a-rot", "c-rot", "p1", "s1", futureStart, futureStart + 1_800_000L, "CONFIRMED"),
-            )
-        }
-
-        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
-        activity.shows("Lembretes e histórico", "Escolher horário", "Criar lembrete")
-        activity.click("Escolher horário")
-        activity.shows("Breno Luz")
-        activity.click("Breno Luz")
-        activity.shows("Horário escolhido")
-
-        // 1) Criar lembrete: girar durante a gravação conclui o insert no banco e mostra o lembrete na tela recriada.
-        val rotatedAfterCreate: ShellTestActivity
-        val holdCreate = CountDownLatch(1)
-        val holdingCreate = CountDownLatch(1)
-        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); holdCreate.segura() } }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val session = GatedDbSession(context)
+        val dbLocal = session.db
+        ShellTestActivity.database = dbLocal
         try {
-            assertTrue(holdingCreate.await(10, TimeUnit.SECONDS))
-            activity.click("Criar lembrete")
-            Thread.sleep(100)
-            rotatedAfterCreate = recreateActivity()
+            val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
+            runBlocking {
+                dbLocal.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                dbLocal.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                // Salão: profissional só atende o serviço vinculado.
+                dbLocal.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+                dbLocal.dao().saveClient(ClientEntity("c-rot", "Breno Luz", "34991112233"))
+                dbLocal.dao().insertAppointment(
+                    AppointmentEntity(
+                        "a-rot", "c-rot", "p1", "s1", futureStart, futureStart + 1_800_000L,
+                        "CONFIRMED",
+                    ),
+                )
+            }
+
+            val dest = AppNavigationState()
+                .navigate(Destination.InstalacaoItem(InstallItem.HISTORICO))
+            val activity = launch(dest)
+            activity.shows("Lembretes e histórico", "Escolher horário", "Criar lembrete")
+            activity.click("Escolher horário")
+            activity.shows("Breno Luz")
+            activity.click("Breno Luz")
+            activity.shows("Horário escolhido")
+
+            // 1) Criar lembrete: girar durante a gravação conclui o insert no banco
+            // e mostra o lembrete na tela recriada.
+            val rotatedAfterCreate: ShellTestActivity
+            val createGate = session.armSelect("appointments")
+            try {
+                activity.click("Criar lembrete")
+                assertTrue(
+                    "esperava a criação do lembrete consultar o agendamento",
+                    createGate.entered.await(10, TimeUnit.SECONDS),
+                )
+                rotatedAfterCreate = recreateActivity()
+            } finally {
+                session.release(createGate)
+            }
+
+            awaitCondition("a criação do lembrete tem de sobreviver ao giro") {
+                runBlocking { dbLocal.dao().reminders().first() }
+                    .any { it.appointmentId == "a-rot" && it.status == "PENDING" }
+            }
+            rotatedAfterCreate.shows("Breno Luz", "Feito")
+
+            // 2) Marcar como feito: girar durante a gravação conclui o update no banco.
+            val createdId = runBlocking { dbLocal.dao().reminders().first().single().id }
+            val rotatedAfterDone: ShellTestActivity
+            val doneGate = session.armSelect("reminders")
+            try {
+                rotatedAfterCreate.click("Feito")
+                assertTrue(
+                    "esperava a conclusão do lembrete consultar o lembrete",
+                    doneGate.entered.await(10, TimeUnit.SECONDS),
+                )
+                rotatedAfterDone = recreateActivity()
+            } finally {
+                session.release(doneGate)
+            }
+
+            awaitCondition("marcar lembrete como feito tem de sobreviver ao giro") {
+                runBlocking { dbLocal.dao().reminder(createdId)?.status } == "DONE"
+            }
+            rotatedAfterDone.shows("Breno Luz", "Feito")
+            awaitCondition("botão Cancelar do lembrete concluído precisa sumir na tela recriada") {
+                texts(rotatedAfterDone).none { it == "Cancelar" }
+            }
         } finally {
-            holdCreate.countDown()
-            createBlocker.join(10_000)
-        }
-
-        awaitCondition("a criação do lembrete tem de sobreviver ao giro") {
-            runBlocking { db.dao().reminders().first() }.any { it.appointmentId == "a-rot" && it.status == "PENDING" }
-        }
-        rotatedAfterCreate.shows("Breno Luz", "Feito")
-
-        // 2) Marcar como feito: girar durante a gravação conclui o update no banco.
-        val createdId = runBlocking { db.dao().reminders().first().single().id }
-        val rotatedAfterDone: ShellTestActivity
-        val holdDone = CountDownLatch(1)
-        val holdingDone = CountDownLatch(1)
-        val doneBlocker = thread { db.runInTransaction { holdingDone.countDown(); holdDone.segura() } }
-        try {
-            assertTrue(holdingDone.await(10, TimeUnit.SECONDS))
-            rotatedAfterCreate.click("Feito")
-            Thread.sleep(100)
-            rotatedAfterDone = recreateActivity()
-        } finally {
-            holdDone.countDown()
-            doneBlocker.join(10_000)
-        }
-
-        awaitCondition("marcar lembrete como feito tem de sobreviver ao giro") {
-            runBlocking { db.dao().reminder(createdId)?.status } == "DONE"
-        }
-        rotatedAfterDone.shows("Breno Luz", "Feito")
-        awaitCondition("botão Cancelar do lembrete concluído precisa sumir na tela recriada") {
-            texts(rotatedAfterDone).none { it == "Cancelar" }
+            closeLocalDb(session)
         }
     }
 
     @Test(timeout = 30_000)
     fun `leaving reminders screen while creating or cancelling a reminder finishes saving in database`() {
-        val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
-        runBlocking {
-            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
-            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
-            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o serviço vinculado
-            db.dao().saveClient(ClientEntity("c-exit", "Caio Prado", "34994445566"))
-            db.dao().insertAppointment(
-                AppointmentEntity("a-exit", "c-exit", "p1", "s1", futureStart, futureStart + 1_800_000L, "CONFIRMED"),
-            )
-            db.dao().insertReminder(
-                ReminderEntity(
-                    id = "r-exit",
-                    appointmentId = "a-exit",
-                    dueAtEpochMs = futureStart - 30 * 60_000L,
-                    status = "PENDING",
-                    requestKey = "req-exit-1",
-                ),
-            )
-        }
-
-        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
-        activity.shows("Lembretes e histórico", "Caio Prado", "Cancelar")
-
-        // 1) Cancelar lembrete e sair imediatamente para Instalação: a gravação termina no banco.
-        activity.click("Cancelar")
-        activity.shows("Cancelar este lembrete?", "Cancelar lembrete")
-        val holdCancel = CountDownLatch(1)
-        val holdingCancel = CountDownLatch(1)
-        val cancelBlocker = thread { db.runInTransaction { holdingCancel.countDown(); holdCancel.segura() } }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val session = GatedDbSession(context)
+        val dbLocal = session.db
+        ShellTestActivity.database = dbLocal
         try {
-            assertTrue(holdingCancel.await(10, TimeUnit.SECONDS))
-            activity.click("Cancelar lembrete")
-            Thread.sleep(100)
+            val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
+            runBlocking {
+                dbLocal.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                dbLocal.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                // Salão: profissional só atende o serviço vinculado.
+                dbLocal.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+                dbLocal.dao().saveClient(ClientEntity("c-exit", "Caio Prado", "34994445566"))
+                dbLocal.dao().insertAppointment(
+                    AppointmentEntity(
+                        "a-exit", "c-exit", "p1", "s1", futureStart, futureStart + 1_800_000L,
+                        "CONFIRMED",
+                    ),
+                )
+                dbLocal.dao().insertReminder(
+                    ReminderEntity(
+                        id = "r-exit",
+                        appointmentId = "a-exit",
+                        dueAtEpochMs = futureStart - 30 * 60_000L,
+                        status = "PENDING",
+                        requestKey = "req-exit-1",
+                    ),
+                )
+            }
+
+            val dest = AppNavigationState()
+                .navigate(Destination.InstalacaoItem(InstallItem.HISTORICO))
+            val activity = launch(dest)
+            activity.shows("Lembretes e histórico", "Caio Prado", "Cancelar")
+
+            // 1) Cancelar lembrete e sair imediatamente para Instalação:
+            // a gravação termina no banco.
+            activity.click("Cancelar")
+            activity.shows("Cancelar este lembrete?", "Cancelar lembrete")
+            val cancelGate = session.armSelect("reminders")
+            try {
+                activity.click("Cancelar lembrete")
+                assertTrue(
+                    "esperava o cancelamento consultar o lembrete",
+                    cancelGate.entered.await(10, TimeUnit.SECONDS),
+                )
+                activity.onBackPressedDispatcher.onBackPressed()
+                settle()
+                activity.shows("Lembretes e histórico")
+                activity.doesNotShow("Para o robô funcionar")
+            } finally {
+                session.release(cancelGate)
+            }
+
+            awaitCondition(
+                "cancelar lembrete durante tentativa de voltar não pode abortar a gravação",
+            ) {
+                runBlocking { dbLocal.dao().reminder("r-exit")?.status } == "CANCELLED"
+            }
+            activity.shows("Lembrete cancelado.")
+            settle()
             activity.onBackPressedDispatcher.onBackPressed()
             settle()
-            activity.shows("Lembretes e histórico")
-            activity.doesNotShow("Para o robô funcionar")
-        } finally {
-            holdCancel.countDown()
-            cancelBlocker.join(10_000)
-        }
+            activity.shows("Para o robô funcionar", "Histórico e lembretes")
 
-        awaitCondition("cancelar lembrete durante tentativa de voltar não pode abortar a gravação") {
-            runBlocking { db.dao().reminder("r-exit")?.status } == "CANCELLED"
-        }
-        activity.shows("Lembrete cancelado.")
-        settle()
-        activity.onBackPressedDispatcher.onBackPressed()
-        settle()
-        activity.shows("Para o robô funcionar", "Histórico e lembretes")
+            // 2) Criar novo lembrete com gravação em curso: Voltar fica bloqueado
+            // até concluir e grava no banco.
+            activity.click("Histórico e lembretes")
+            activity.shows("Escolher horário", "Criar lembrete")
+            activity.click("Escolher horário")
+            activity.shows("Caio Prado")
+            activity.click("Caio Prado")
+            activity.shows("Horário escolhido")
 
-        // 2) Criar novo lembrete com gravação em curso: Voltar fica bloqueado até concluir e grava no banco.
-        activity.click("Histórico e lembretes")
-        activity.shows("Escolher horário", "Criar lembrete")
-        activity.click("Escolher horário")
-        activity.shows("Caio Prado")
-        activity.click("Caio Prado")
-        activity.shows("Horário escolhido")
+            val createGate = session.armSelect("appointments")
+            try {
+                activity.click("Criar lembrete")
+                assertTrue(
+                    "esperava a criação do lembrete consultar o agendamento",
+                    createGate.entered.await(10, TimeUnit.SECONDS),
+                )
+                activity.onBackPressedDispatcher.onBackPressed()
+                settle()
+                activity.shows("Lembretes e histórico")
+                activity.doesNotShow("Para o robô funcionar")
+            } finally {
+                session.release(createGate)
+            }
 
-        val holdCreate = CountDownLatch(1)
-        val holdingCreate = CountDownLatch(1)
-        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); holdCreate.segura() } }
-        try {
-            assertTrue(holdingCreate.await(10, TimeUnit.SECONDS))
-            activity.click("Criar lembrete")
-            Thread.sleep(100)
+            awaitCondition(
+                "criar lembrete durante tentativa de voltar não pode abortar a gravação",
+            ) {
+                runBlocking { dbLocal.dao().reminders().first() }
+                    .any { it.appointmentId == "a-exit" && it.status == "PENDING" }
+            }
+            activity.shows("Lembrete criado. Ele aparece nesta tela.")
+            settle()
             activity.onBackPressedDispatcher.onBackPressed()
             settle()
-            activity.shows("Lembretes e histórico")
-            activity.doesNotShow("Para o robô funcionar")
+            activity.shows("Para o robô funcionar", "Histórico e lembretes")
         } finally {
-            holdCreate.countDown()
-            createBlocker.join(10_000)
+            closeLocalDb(session)
         }
-
-        awaitCondition("criar lembrete durante tentativa de voltar não pode abortar a gravação") {
-            runBlocking { db.dao().reminders().first() }.any { it.appointmentId == "a-exit" && it.status == "PENDING" }
-        }
-        activity.shows("Lembrete criado. Ele aparece nesta tela.")
-        settle()
-        activity.onBackPressedDispatcher.onBackPressed()
-        settle()
-        activity.shows("Para o robô funcionar", "Histórico e lembretes")
     }
 
     @Test(timeout = 30_000)
     fun `rotating while creating or finishing a reminder keeps success notice on recreated screen`() {
-        val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
-        runBlocking {
-            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
-            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
-            db.dao().saveClient(ClientEntity("c-rot-ok", "Heitor Braga", "34995556677"))
-            db.dao().insertAppointment(
-                AppointmentEntity("a-rot-ok", "c-rot-ok", "p1", "s1", futureStart, futureStart + 1_800_000L, "CONFIRMED"),
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val session = GatedDbSession(context)
+        val dbLocal = session.db
+        ShellTestActivity.database = dbLocal
+        try {
+            val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
+            runBlocking {
+                dbLocal.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                dbLocal.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                dbLocal.dao().saveClient(ClientEntity("c-rot-ok", "Heitor Braga", "34995556677"))
+                dbLocal.dao().insertAppointment(
+                    AppointmentEntity(
+                        "a-rot-ok", "c-rot-ok", "p1", "s1", futureStart, futureStart + 1_800_000L,
+                        "CONFIRMED",
+                    ),
+                )
+            }
+
+            val dest = AppNavigationState()
+                .navigate(Destination.InstalacaoItem(InstallItem.HISTORICO))
+            val activity = launch(dest)
+            activity.shows("Lembretes e histórico", "Escolher horário", "Criar lembrete")
+            activity.click("Escolher horário")
+            activity.shows("Heitor Braga")
+            activity.click("Heitor Braga")
+            activity.shows("Horário escolhido")
+
+            // 1) Criar lembrete: o aviso de sucesso aparece na tela recriada
+            // após girar durante a gravação.
+            val rotatedAfterCreate: ShellTestActivity
+            val createGate = session.armSelect("appointments")
+            try {
+                activity.click("Criar lembrete")
+                assertTrue(
+                    "esperava a criação do lembrete consultar o agendamento",
+                    createGate.entered.await(10, TimeUnit.SECONDS),
+                )
+                rotatedAfterCreate = recreateActivity()
+            } finally {
+                session.release(createGate)
+            }
+
+            awaitCondition("o lembrete precisa estar gravado após o giro") {
+                runBlocking { dbLocal.dao().reminders().first() }
+                    .any { it.appointmentId == "a-rot-ok" && it.status == "PENDING" }
+            }
+            rotatedAfterCreate.shows(
+                "Lembrete criado. Ele aparece nesta tela.",
+                "Heitor Braga",
+                "Feito",
             )
-        }
 
-        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
-        activity.shows("Lembretes e histórico", "Escolher horário", "Criar lembrete")
-        activity.click("Escolher horário")
-        activity.shows("Heitor Braga")
-        activity.click("Heitor Braga")
-        activity.shows("Horário escolhido")
+            // 2) Marcar como feito: o aviso de sucesso também aparece na tela recriada após o giro.
+            val createdId = runBlocking { dbLocal.dao().reminders().first().single().id }
+            val rotatedAfterDone: ShellTestActivity
+            val doneGate = session.armSelect("reminders")
+            try {
+                rotatedAfterCreate.click("Feito")
+                assertTrue(
+                    "esperava a conclusão do lembrete consultar o lembrete",
+                    doneGate.entered.await(10, TimeUnit.SECONDS),
+                )
+                rotatedAfterDone = recreateActivity()
+            } finally {
+                session.release(doneGate)
+            }
 
-        // 1) Criar lembrete: o aviso de sucesso aparece na tela recriada após girar durante a gravação.
-        val rotatedAfterCreate: ShellTestActivity
-        val holdCreate = CountDownLatch(1)
-        val holdingCreate = CountDownLatch(1)
-        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); holdCreate.segura() } }
-        try {
-            assertTrue(holdingCreate.await(10, TimeUnit.SECONDS))
-            activity.click("Criar lembrete")
-            Thread.sleep(100)
-            rotatedAfterCreate = recreateActivity()
+            awaitCondition("o lembrete precisa ficar marcado como feito") {
+                runBlocking { dbLocal.dao().reminder(createdId)?.status } == "DONE"
+            }
+            rotatedAfterDone.shows("Lembrete marcado como feito.")
         } finally {
-            holdCreate.countDown()
-            createBlocker.join(10_000)
+            closeLocalDb(session)
         }
-
-        awaitCondition("o lembrete precisa estar gravado após o giro") {
-            runBlocking { db.dao().reminders().first() }.any { it.appointmentId == "a-rot-ok" && it.status == "PENDING" }
-        }
-        rotatedAfterCreate.shows("Lembrete criado. Ele aparece nesta tela.", "Heitor Braga", "Feito")
-
-        // 2) Marcar como feito: o aviso de sucesso também aparece na tela recriada após o giro.
-        val createdId = runBlocking { db.dao().reminders().first().single().id }
-        val rotatedAfterDone: ShellTestActivity
-        val holdDone = CountDownLatch(1)
-        val holdingDone = CountDownLatch(1)
-        val doneBlocker = thread { db.runInTransaction { holdingDone.countDown(); holdDone.segura() } }
-        try {
-            assertTrue(holdingDone.await(10, TimeUnit.SECONDS))
-            rotatedAfterCreate.click("Feito")
-            Thread.sleep(100)
-            rotatedAfterDone = recreateActivity()
-        } finally {
-            holdDone.countDown()
-            doneBlocker.join(10_000)
-        }
-
-        awaitCondition("o lembrete precisa ficar marcado como feito") {
-            runBlocking { db.dao().reminder(createdId)?.status } == "DONE"
-        }
-        rotatedAfterDone.shows("Lembrete marcado como feito.")
     }
 
     @Test(timeout = 30_000)
     fun `rotating while reminder action fails keeps error notice on recreated screen`() {
-        val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
-        runBlocking {
-            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
-            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
-            db.dao().saveClient(ClientEntity("c-rot-err", "Otávio Melo", "34996667788"))
-            db.dao().insertAppointment(
-                AppointmentEntity("a-rot-err", "c-rot-err", "p1", "s1", futureStart, futureStart + 1_800_000L, "CONFIRMED"),
-            )
-            db.dao().insertReminder(
-                ReminderEntity(
-                    id = "r-rot-changed",
-                    appointmentId = "a-rot-err",
-                    dueAtEpochMs = futureStart - 30 * 60_000L,
-                    status = "PENDING",
-                    requestKey = "req-rot-changed",
-                ),
-            )
-        }
-
-        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
-        activity.shows("Lembretes e histórico", "Otávio Melo", "Feito")
-
-        // 1) Lembrete mudou de estado no banco enquanto a ação aguardava + tela girou: aviso de erro sobrevive.
-        val rotatedAfterChanged: ShellTestActivity
-        val holdChanged = CountDownLatch(1)
-        val holdingChanged = CountDownLatch(1)
-        val changedBlocker = thread {
-            db.runInTransaction {
-                db.openHelper.writableDatabase.execSQL("UPDATE reminders SET status = 'CANCELLED' WHERE id = 'r-rot-changed'")
-                holdingChanged.countDown()
-                holdChanged.segura()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val session = GatedDbSession(context)
+        val dbLocal = session.db
+        ShellTestActivity.database = dbLocal
+        try {
+            val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
+            runBlocking {
+                dbLocal.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                dbLocal.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                dbLocal.dao().saveClient(ClientEntity("c-rot-err", "Otávio Melo", "34996667788"))
+                dbLocal.dao().insertAppointment(
+                    AppointmentEntity(
+                        "a-rot-err", "c-rot-err", "p1", "s1", futureStart, futureStart + 1_800_000L,
+                        "CONFIRMED",
+                    ),
+                )
+                dbLocal.dao().insertReminder(
+                    ReminderEntity(
+                        id = "r-rot-changed",
+                        appointmentId = "a-rot-err",
+                        dueAtEpochMs = futureStart - 30 * 60_000L,
+                        status = "PENDING",
+                        requestKey = "req-rot-changed",
+                    ),
+                )
             }
-        }
-        try {
-            assertTrue(holdingChanged.await(10, TimeUnit.SECONDS))
-            activity.click("Feito")
-            Thread.sleep(100)
-            rotatedAfterChanged = recreateActivity()
-        } finally {
-            holdChanged.countDown()
-            changedBlocker.join(10_000)
-        }
 
-        rotatedAfterChanged.shows("Esse lembrete já mudou de estado.")
+            val dest = AppNavigationState()
+                .navigate(Destination.InstalacaoItem(InstallItem.HISTORICO))
+            val activity = launch(dest)
+            activity.shows("Lembretes e histórico", "Otávio Melo", "Feito")
 
-        // 2) Falha de escrita no SQLite ao marcar como feito durante o giro: aviso de erro sobrevive.
-        runBlocking {
-            db.dao().insertReminder(
-                ReminderEntity(
-                    id = "r-rot-sql",
-                    appointmentId = "a-rot-err",
-                    dueAtEpochMs = futureStart - 60 * 60_000L,
-                    status = "PENDING",
-                    requestKey = "req-rot-sql",
-                ),
-            )
-        }
-        rotatedAfterChanged.shows("Otávio Melo", "Feito")
-
-        val sqlDb = db.openHelper.writableDatabase
-        sqlDb.execSQL("CREATE TRIGGER fail_reminders_update BEFORE UPDATE ON reminders BEGIN SELECT RAISE(ABORT, 'falha simulada'); END")
-        try {
-            val rotatedAfterSqlErr: ShellTestActivity
-            val holdSql = CountDownLatch(1)
-            val holdingSql = CountDownLatch(1)
-            val sqlBlocker = thread { db.runInTransaction { holdingSql.countDown(); holdSql.segura() } }
+            // 1) Lembrete mudou de estado no banco enquanto a ação aguardava + tela girou:
+            // aviso de erro sobrevive.
+            val sqlDb = dbLocal.openHelper.writableDatabase
+            val rotatedAfterChanged: ShellTestActivity
+            val changedGate = session.armSelect("reminders") {
+                sqlDb.execSQL(
+                    "UPDATE reminders SET status = 'CANCELLED' WHERE id = 'r-rot-changed'",
+                )
+            }
             try {
-                assertTrue(holdingSql.await(10, TimeUnit.SECONDS))
-                rotatedAfterChanged.click("Feito")
-                Thread.sleep(100)
-                rotatedAfterSqlErr = recreateActivity()
+                activity.click("Feito")
+                assertTrue(
+                    "esperava a ação consultar o lembrete",
+                    changedGate.entered.await(10, TimeUnit.SECONDS),
+                )
+                rotatedAfterChanged = recreateActivity()
             } finally {
-                holdSql.countDown()
-                sqlBlocker.join(10_000)
+                session.release(changedGate)
             }
 
-            rotatedAfterSqlErr.shows("Não deu para concluir agora. Tente de novo em instantes.")
-            assertEquals("PENDING", runBlocking { db.dao().reminder("r-rot-sql")?.status })
+            rotatedAfterChanged.shows("Esse lembrete já mudou de estado.")
+
+            // 2) Falha de escrita no SQLite ao marcar como feito durante o giro:
+            // aviso de erro sobrevive.
+            runBlocking {
+                dbLocal.dao().insertReminder(
+                    ReminderEntity(
+                        id = "r-rot-sql",
+                        appointmentId = "a-rot-err",
+                        dueAtEpochMs = futureStart - 60 * 60_000L,
+                        status = "PENDING",
+                        requestKey = "req-rot-sql",
+                    ),
+                )
+            }
+            rotatedAfterChanged.shows("Otávio Melo", "Feito")
+
+            val triggerSql = "CREATE TRIGGER fail_reminders_update BEFORE UPDATE ON reminders " +
+                "BEGIN SELECT RAISE(ABORT, 'falha simulada'); END"
+            sqlDb.execSQL(triggerSql)
+            try {
+                val rotatedAfterSqlErr: ShellTestActivity
+                val sqlGate = session.armSelect("reminders")
+                try {
+                    rotatedAfterChanged.click("Feito")
+                    assertTrue(
+                        "esperava a ação consultar o lembrete",
+                        sqlGate.entered.await(10, TimeUnit.SECONDS),
+                    )
+                    rotatedAfterSqlErr = recreateActivity()
+                } finally {
+                    session.release(sqlGate)
+                }
+
+                rotatedAfterSqlErr.shows("Não deu para concluir agora. Tente de novo em instantes.")
+                assertEquals("PENDING", runBlocking { dbLocal.dao().reminder("r-rot-sql")?.status })
+            } finally {
+                sqlDb.execSQL("DROP TRIGGER IF EXISTS fail_reminders_update")
+            }
         } finally {
-            sqlDb.execSQL("DROP TRIGGER IF EXISTS fail_reminders_update")
+            closeLocalDb(session)
         }
     }
 }

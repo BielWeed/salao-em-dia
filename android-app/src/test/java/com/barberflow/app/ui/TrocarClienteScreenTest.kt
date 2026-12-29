@@ -1,12 +1,18 @@
 package com.barberflow.app.ui
 
+import android.content.Context
+import android.os.Looper
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.agenda.agendaNowEpochMs
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.ClientEntity
@@ -29,6 +35,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -36,9 +43,11 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
-import kotlin.concurrent.thread
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp")
@@ -47,6 +56,59 @@ class TrocarClienteScreenTest : ShellHarness() {
 
     private val zone = ZoneId.of("America/Sao_Paulo")
     private val dayMonthFormatter = DateTimeFormatter.ofPattern("dd/MM", Locale.forLanguageTag("pt-BR"))
+
+    private class QueryGate {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+    }
+
+    private class GatedApptDb(context: Context) {
+        private val activeGate = AtomicReference<QueryGate?>()
+        private val allReleases = ConcurrentLinkedQueue<CountDownLatch>()
+        val db: AppDatabase = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() == Looper.getMainLooper()) return@QueryCallback
+                    val normalized = sql.trimStart()
+                    val isApptSelect = normalized.startsWith("SELECT", ignoreCase = true) &&
+                        normalized.contains("FROM appointments WHERE id", ignoreCase = true)
+                    if (!isApptSelect) return@QueryCallback
+                    val gate = activeGate.get() ?: return@QueryCallback
+                    if (activeGate.compareAndSet(gate, null)) {
+                        gate.entered.countDown()
+                        gate.release.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+            .also { it.openHelper.writableDatabase }
+
+        fun armApptSelect(): QueryGate = QueryGate().also {
+            allReleases.add(it.release)
+            activeGate.set(it)
+        }
+
+        fun release(gate: QueryGate) {
+            activeGate.compareAndSet(gate, null)
+            gate.release.countDown()
+        }
+
+        fun releaseAll() {
+            activeGate.getAndSet(null)?.release?.countDown()
+            allReleases.forEach { it.countDown() }
+            allReleases.clear()
+        }
+    }
+
+    private fun closeLocalDb(session: GatedApptDb) {
+        session.releaseAll()
+        controller?.let { runCatching { it.pause().stop().destroy() } }
+        shadowOf(Looper.getMainLooper()).idle()
+        controller = null
+        ShellTestActivity.database = db
+        session.db.close()
+    }
 
     private fun <T> awaitDb(read: suspend () -> T, ok: (T) -> Boolean): T {
         var value = runBlocking { read() }
@@ -200,8 +262,7 @@ class TrocarClienteScreenTest : ShellHarness() {
         settle()
         activity.doesNotShow("Passar horário")
         activity.shows("Trocar cliente", "atual")
-        Thread.sleep(200)
-        settle()
+        repeat(4) { settle() }
         val persisted = runBlocking { db.dao().appointment("a1") }
         assertEquals("c1", persisted?.clientId)
     }
@@ -258,7 +319,7 @@ class TrocarClienteScreenTest : ShellHarness() {
             fakeNow = today.atTime(14, 0, 15).atZone(zone).toInstant().toEpochMilli()
             activity.click("Confirmar novo horário")
             activity.shows("Esse horário já passou. Escolha outro.")
-            Thread.sleep(150); settle()
+            repeat(4) { settle() }
 
             val persisted = runBlocking { db.dao().appointment("a1") }
             assertEquals(originalStart, persisted?.startsAtEpochMs)
@@ -1094,29 +1155,53 @@ class TrocarClienteScreenTest : ShellHarness() {
 
     @Test(timeout = 30_000)
     fun `rotating while rescheduling, changing client or cancelling in RemarcarSheet finishes saving and closes the sheet`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val session = GatedApptDb(context)
+        val dbLocal = session.db
         val day = LocalDate.of(2031, 2, 12) // quarta-feira
-        val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
-        val start11 = LocalDateTime.of(day, LocalTime.of(11, 0)).atZone(zone).toInstant().toEpochMilli()
-        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
-        val start15 = LocalDateTime.of(day, LocalTime.of(15, 0)).atZone(zone).toInstant().toEpochMilli()
-        val start16 = LocalDateTime.of(day, LocalTime.of(16, 0)).atZone(zone).toInstant().toEpochMilli()
+        val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0))
+            .atZone(zone).toInstant().toEpochMilli()
+        val start11 = LocalDateTime.of(day, LocalTime.of(11, 0))
+            .atZone(zone).toInstant().toEpochMilli()
+        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0))
+            .atZone(zone).toInstant().toEpochMilli()
+        val start15 = LocalDateTime.of(day, LocalTime.of(15, 0))
+            .atZone(zone).toInstant().toEpochMilli()
+        val start16 = LocalDateTime.of(day, LocalTime.of(16, 0))
+            .atZone(zone).toInstant().toEpochMilli()
         val duration = 1_800_000L
+        ShellTestActivity.database = dbLocal
         agendaNowEpochMs = { fakeNow }
         try {
             runBlocking {
-                db.dao().saveClient(ClientEntity("c1", "Felipe", "11900000001"))
-                db.dao().saveClient(ClientEntity("c2", "Gustavo", "11900000002"))
-                db.dao().saveClient(ClientEntity("c3", "Henrique", "11900000003"))
-                db.dao().saveClient(ClientEntity("c4", "Bruno", "11900000004"))
-                db.dao().saveProfessional(ProfessionalEntity("p1", "Diego"))
-                db.dao().saveProfessional(ProfessionalEntity("p2", "Lucas"))
-                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
-                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
-                db.dao().saveProfessionalService(ProfessionalServiceEntity("p2", "s1"))
-                db.dao().saveWorkingHours(WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60))
-                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
-                db.dao().insertAppointment(AppointmentEntity("a2", "c2", "p1", "s1", start15, start15 + duration, "CONFIRMED"))
-                db.dao().insertAppointment(AppointmentEntity("a3", "c3", "p1", "s1", start16, start16 + duration, "CONFIRMED"))
+                dbLocal.dao().saveClient(ClientEntity("c1", "Felipe", "11900000001"))
+                dbLocal.dao().saveClient(ClientEntity("c2", "Gustavo", "11900000002"))
+                dbLocal.dao().saveClient(ClientEntity("c3", "Henrique", "11900000003"))
+                dbLocal.dao().saveClient(ClientEntity("c4", "Bruno", "11900000004"))
+                dbLocal.dao().saveProfessional(ProfessionalEntity("p1", "Diego"))
+                dbLocal.dao().saveProfessional(ProfessionalEntity("p2", "Lucas"))
+                dbLocal.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                // Salão: profissional só atende o que está marcado.
+                dbLocal.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+                dbLocal.dao().saveProfessionalService(ProfessionalServiceEntity("p2", "s1"))
+                dbLocal.dao().saveWorkingHours(
+                    WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60),
+                )
+                dbLocal.dao().insertAppointment(
+                    AppointmentEntity(
+                        "a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED",
+                    ),
+                )
+                dbLocal.dao().insertAppointment(
+                    AppointmentEntity(
+                        "a2", "c2", "p1", "s1", start15, start15 + duration, "CONFIRMED",
+                    ),
+                )
+                dbLocal.dao().insertAppointment(
+                    AppointmentEntity(
+                        "a3", "c3", "p1", "s1", start16, start16 + duration, "CONFIRMED",
+                    ),
+                )
             }
 
             // 1) Remarcar durante giro: conclui o novo horário no banco e fecha a folha na tela recriada.
@@ -1128,26 +1213,29 @@ class TrocarClienteScreenTest : ShellHarness() {
             activity.click("11:00")
 
             val afterReschedule: ShellTestActivity
-            val holdReschedule = CountDownLatch(1)
-            val holdingReschedule = CountDownLatch(1)
-            val rescheduleBlocker = thread { db.runInTransaction { holdingReschedule.countDown(); holdReschedule.segura() } }
+            val rescheduleGate = session.armApptSelect()
             try {
-                assertTrue(holdingReschedule.await(10, TimeUnit.SECONDS))
                 activity.click("Confirmar novo horário")
-                Thread.sleep(100)
+                assertTrue(
+                    "esperava a remarcação consultar o agendamento",
+                    rescheduleGate.entered.await(10, TimeUnit.SECONDS),
+                )
                 afterReschedule = recreateActivity()
             } finally {
-                holdReschedule.countDown()
-                rescheduleBlocker.join(10_000)
+                session.release(rescheduleGate)
             }
             assertEquals(
                 "a remarcação tem de sobreviver ao giro",
                 start11,
-                awaitDb({ db.dao().appointment("a1")?.startsAtEpochMs }, { it == start11 }),
+                awaitDb({ dbLocal.dao().appointment("a1")?.startsAtEpochMs }, { it == start11 }),
             )
             assertTrue(
                 "folha de remarcar deve fechar após o novo horário chegar",
-                awaitCondition { texts(afterReschedule).none { it == "Confirmar novo horário" || it == "Remarcar horário" } },
+                awaitCondition {
+                    texts(afterReschedule).none {
+                        it == "Confirmar novo horário" || it == "Remarcar horário"
+                    }
+                },
             )
             afterReschedule.shows("11:00")
             afterReschedule.showsInDescription("Felipe")
@@ -1160,26 +1248,29 @@ class TrocarClienteScreenTest : ShellHarness() {
             afterReschedule.shows("Passar horário")
 
             val afterChangeClient: ShellTestActivity
-            val holdChange = CountDownLatch(1)
-            val holdingChange = CountDownLatch(1)
-            val changeBlocker = thread { db.runInTransaction { holdingChange.countDown(); holdChange.segura() } }
+            val changeGate = session.armApptSelect()
             try {
-                assertTrue(holdingChange.await(10, TimeUnit.SECONDS))
                 afterReschedule.click("Passar horário")
-                Thread.sleep(100)
+                assertTrue(
+                    "esperava a troca de cliente consultar o agendamento",
+                    changeGate.entered.await(10, TimeUnit.SECONDS),
+                )
                 afterChangeClient = recreateActivity()
             } finally {
-                holdChange.countDown()
-                changeBlocker.join(10_000)
+                session.release(changeGate)
             }
             assertEquals(
                 "a troca de cliente tem de sobreviver ao giro",
                 "c4",
-                awaitDb({ db.dao().appointment("a2")?.clientId }, { it == "c4" }),
+                awaitDb({ dbLocal.dao().appointment("a2")?.clientId }, { it == "c4" }),
             )
             assertTrue(
                 "folha de trocar cliente deve fechar após a troca chegar",
-                awaitCondition { texts(afterChangeClient).none { it == "ESCOLHA O CLIENTE" || it == "Trocar cliente" } },
+                awaitCondition {
+                    texts(afterChangeClient).none {
+                        it == "ESCOLHA O CLIENTE" || it == "Trocar cliente"
+                    }
+                },
             )
             afterChangeClient.showsInDescription("Bruno")
 
@@ -1189,28 +1280,30 @@ class TrocarClienteScreenTest : ShellHarness() {
             afterChangeClient.shows("Confirmar cancelamento")
 
             val afterCancel: ShellTestActivity
-            val holdCancel = CountDownLatch(1)
-            val holdingCancel = CountDownLatch(1)
-            val cancelBlocker = thread { db.runInTransaction { holdingCancel.countDown(); holdCancel.segura() } }
+            val cancelGate = session.armApptSelect()
             try {
-                assertTrue(holdingCancel.await(10, TimeUnit.SECONDS))
                 afterChangeClient.click("Confirmar cancelamento")
-                Thread.sleep(100)
+                assertTrue(
+                    "esperava o cancelamento consultar o agendamento",
+                    cancelGate.entered.await(10, TimeUnit.SECONDS),
+                )
                 afterCancel = recreateActivity()
             } finally {
-                holdCancel.countDown()
-                cancelBlocker.join(10_000)
+                session.release(cancelGate)
             }
             assertEquals(
                 "o cancelamento tem de sobreviver ao giro",
                 "CANCELLED",
-                awaitDb({ db.dao().appointment("a3")?.status }, { it == "CANCELLED" }),
+                awaitDb({ dbLocal.dao().appointment("a3")?.status }, { it == "CANCELLED" }),
             )
             assertTrue(
                 "folha de cancelar deve fechar após o cancelamento chegar",
-                awaitCondition { texts(afterCancel).none { it == "Cancelar agendamento" || it == "Fechar" } },
+                awaitCondition {
+                    texts(afterCancel).none { it == "Cancelar agendamento" || it == "Fechar" }
+                },
             )
         } finally {
+            closeLocalDb(session)
             agendaNowEpochMs = System::currentTimeMillis
         }
     }

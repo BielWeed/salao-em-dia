@@ -60,11 +60,12 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.concurrent.thread
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
@@ -83,6 +84,11 @@ class RemarcarSheetTx05114Test {
     private lateinit var db: AppDatabase
     private var controller: ActivityController<RemarcarSheetBusyTestActivity>? = null
 
+    private class QueryHoldGate {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+    }
+
     private class DbQueryHook {
         val appointmentSelectCount = AtomicInteger(0)
         val pendingReminderCountQueries = AtomicInteger(0)
@@ -91,6 +97,24 @@ class RemarcarSheetTx05114Test {
         val outsideTxSucceededReads = AtomicInteger(0)
         val gateOutsideTxFailureAfterRescheduleTx = AtomicBoolean(false)
         val afterRescheduleTxFinished = AtomicBoolean(false)
+        val activeHoldGate = AtomicReference<QueryHoldGate?>()
+        val releaseLatches = ConcurrentLinkedQueue<CountDownLatch>()
+
+        fun armHoldGate(): QueryHoldGate = QueryHoldGate().also {
+            releaseLatches.add(it.release)
+            activeHoldGate.set(it)
+        }
+
+        fun releaseHoldGate(gate: QueryHoldGate) {
+            activeHoldGate.compareAndSet(gate, null)
+            gate.release.countDown()
+        }
+
+        fun releaseAll() {
+            activeHoldGate.getAndSet(null)?.release?.countDown()
+            releaseLatches.forEach { it.countDown() }
+            releaseLatches.clear()
+        }
 
         fun resetCounters() {
             appointmentSelectCount.set(0)
@@ -117,6 +141,7 @@ class RemarcarSheetTx05114Test {
     @After
     fun tearDown() {
         agendaNowEpochMs = System::currentTimeMillis
+        hook.releaseAll()
         controller?.let { runCatching { it.pause().stop().destroy() } }
         shadowOf(Looper.getMainLooper()).idle()
         controller = null
@@ -214,6 +239,17 @@ class RemarcarSheetTx05114Test {
                         val depth = inTxDepth.get() ?: 0
                         if (depth > 0) {
                             txSawAppointmentSelect.set(true)
+                            val gate = if (Looper.myLooper() != Looper.getMainLooper()) {
+                                queryHook.activeHoldGate.get()
+                            } else {
+                                null
+                            }
+                            if (gate != null &&
+                                queryHook.activeHoldGate.compareAndSet(gate, null)
+                            ) {
+                                gate.entered.countDown()
+                                gate.release.segura()
+                            }
                         } else {
                             val gated = !queryHook.gateOutsideTxFailureAfterRescheduleTx.get() ||
                                 queryHook.afterRescheduleTxFinished.get()
@@ -644,17 +680,16 @@ class RemarcarSheetTx05114Test {
         hook.failOutsideTxAppointmentReads.set(1)
 
         val rotated: RemarcarSheetBusyTestActivity
-        val hold = CountDownLatch(1)
-        val holding = CountDownLatch(1)
-        val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+        val gate = hook.armHoldGate()
         try {
-            assertTrue(holding.await(10, TimeUnit.SECONDS))
             activity.click("Confirmar novo horário")
-            Thread.sleep(100)
+            assertTrue(
+                "esperava a remarcação consultar o agendamento na transação",
+                gate.entered.await(10, TimeUnit.SECONDS),
+            )
             rotated = recreateActivity()
         } finally {
-            hold.countDown()
-            blocker.join(10_000)
+            hook.releaseHoldGate(gate)
         }
 
         rotated.mostraSoNaFolha(APPOINTMENT_TIME_CHANGED_MESSAGE)
@@ -708,17 +743,16 @@ class RemarcarSheetTx05114Test {
         runBlocking { assertTrue(BookingStore(db).cancel("a1")) }
 
         val rotated1: RemarcarSheetBusyTestActivity
-        val hold1 = CountDownLatch(1)
-        val holding1 = CountDownLatch(1)
-        val blocker1 = thread { db.runInTransaction { holding1.countDown(); hold1.segura() } }
+        val gate1 = hook.armHoldGate()
         try {
-            assertTrue(holding1.await(10, TimeUnit.SECONDS))
             activity1.click("Confirmar novo horário")
-            Thread.sleep(100)
+            assertTrue(
+                "esperava a remarcação consultar o agendamento na transação",
+                gate1.entered.await(10, TimeUnit.SECONDS),
+            )
             rotated1 = recreateActivity()
         } finally {
-            hold1.countDown()
-            blocker1.join(10_000)
+            hook.releaseHoldGate(gate1)
         }
 
         awaitCondition("folha deve fechar após aviso terminal de remarcação no giro") {
@@ -752,17 +786,16 @@ class RemarcarSheetTx05114Test {
         db.openHelper.writableDatabase.execSQL("DELETE FROM appointments WHERE id = 'a1'")
 
         val rotated2: RemarcarSheetBusyTestActivity
-        val hold2 = CountDownLatch(1)
-        val holding2 = CountDownLatch(1)
-        val blocker2 = thread { db.runInTransaction { holding2.countDown(); hold2.segura() } }
+        val gate2 = hook.armHoldGate()
         try {
-            assertTrue(holding2.await(10, TimeUnit.SECONDS))
             activity2.click("Confirmar cancelamento")
-            Thread.sleep(100)
+            assertTrue(
+                "esperava o cancelamento consultar o agendamento na transação",
+                gate2.entered.await(10, TimeUnit.SECONDS),
+            )
             rotated2 = recreateActivity()
         } finally {
-            hold2.countDown()
-            blocker2.join(10_000)
+            hook.releaseHoldGate(gate2)
         }
 
         awaitCondition("folha deve fechar após aviso terminal de cancelamento no giro") {

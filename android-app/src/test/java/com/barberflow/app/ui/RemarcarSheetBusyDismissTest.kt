@@ -65,11 +65,13 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.concurrent.thread
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class RemarcarSheetBusyTestActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -118,6 +120,56 @@ class RemarcarSheetBusyDismissTest {
         RemarcarSheetBusyTestActivity.contentProvider = null
         db.close()
         confereTrava()
+    }
+
+    private class QueryGate {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+    }
+
+    private class ApptSelectDb(context: Context) {
+        private val activeGate = AtomicReference<QueryGate?>()
+        private val allReleases = ConcurrentLinkedQueue<CountDownLatch>()
+        val selectCount = AtomicInteger(0)
+        val db: AppDatabase = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    val normalized = sql.trimStart()
+                    if (normalized.startsWith("SELECT", ignoreCase = true) &&
+                        normalized.contains("FROM appointments WHERE id", ignoreCase = true)
+                    ) {
+                        selectCount.incrementAndGet()
+                        val gate = if (Looper.myLooper() != Looper.getMainLooper()) {
+                            activeGate.get()
+                        } else {
+                            null
+                        }
+                        if (gate != null && activeGate.compareAndSet(gate, null)) {
+                            gate.entered.countDown()
+                            gate.release.segura()
+                        }
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+            .also { it.openHelper.writableDatabase }
+
+        fun armSelectGate(): QueryGate = QueryGate().also {
+            allReleases.add(it.release)
+            activeGate.set(it)
+        }
+
+        fun release(gate: QueryGate) {
+            activeGate.compareAndSet(gate, null)
+            gate.release.countDown()
+        }
+
+        fun releaseAll() {
+            activeGate.getAndSet(null)?.release?.countDown()
+            allReleases.forEach { it.countDown() }
+            allReleases.clear()
+        }
     }
 
     private fun sampleData(status: String): Pair<AppData, AppointmentEntity> {
@@ -693,524 +745,665 @@ class RemarcarSheetBusyDismissTest {
 
     @Test(timeout = 30_000)
     fun `rotating while rescheduling keeps Confirmar novo horario disabled and finishes without time changed error`() {
-        val start10 = LocalDateTime.of(day, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
-        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
-        val duration = 1_800_000L
-        val client = ClientEntity("c1", "Sérgio Lemos", "11900001111")
-        val pro = ProfessionalEntity("p1", "Caio")
-        val service = ServiceEntity("s1", "Degradê", 30, 5_000L)
-        val wh = WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
-        val initialAppt = AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED")
-        runBlocking {
-            db.dao().saveClient(client)
-            db.dao().saveProfessional(pro)
-            db.dao().saveService(service)
-            db.dao().saveWorkingHours(wh)
-            db.dao().insertAppointment(initialAppt)
-        }
-        // onStart entrega o retrato atual durante o lock em memória e depois segue recebendo o Flow real do Room.
-        val flows = OperationalDataFlows(
-            services = { MutableStateFlow(listOf(service)) },
-            professionals = { MutableStateFlow(listOf(pro)) },
-            clients = { MutableStateFlow(listOf(client)) },
-            appointments = { db.dao().appointments().onStart { emit(listOf(initialAppt)) } },
-            workingHours = { MutableStateFlow(listOf(wh)) },
-            timeBlocks = { MutableStateFlow(emptyList()) },
-            messagingBindings = { MutableStateFlow(emptyList()) },
-            settings = { MutableStateFlow(null) },
-        )
-        val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
-        val activity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows) }
-        activity.showsInDescription("Sérgio Lemos")
-        activity.clickByDescriptionContaining("Sérgio Lemos")
-        activity.click("Remarcar horário")
-        activity.shows("Confirmar novo horário", "10:00", "11:00")
-        activity.click("10:00")
-
-        val rotated: RemarcarSheetBusyTestActivity
-        val hold = CountDownLatch(1)
-        val holding = CountDownLatch(1)
-        val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val gated = ApptSelectDb(context)
+        val dbLocal = gated.db
         try {
-            assertTrue(holding.await(10, TimeUnit.SECONDS))
-            activity.click("Confirmar novo horário")
-            Thread.sleep(100)
-            rotated = recreateActivity()
-            rotated.shows("Confirmar novo horário", "11:00")
-            assertTrue(
-                "Confirmar novo horário precisa continuar desabilitado após giro enquanto grava",
-                rotated.isDisabled("Confirmar novo horário"),
+            val start10 = LocalDateTime.of(day, LocalTime.of(10, 0))
+                .atZone(zone).toInstant().toEpochMilli()
+            val start14 = LocalDateTime.of(day, LocalTime.of(14, 0))
+                .atZone(zone).toInstant().toEpochMilli()
+            val duration = 1_800_000L
+            val client = ClientEntity("c1", "Sérgio Lemos", "11900001111")
+            val pro = ProfessionalEntity("p1", "Caio")
+            val service = ServiceEntity("s1", "Degradê", 30, 5_000L)
+            val wh = WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
+            val initialAppt = AppointmentEntity(
+                "a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED",
             )
-            assertTrue(
-                "outro horário precisa ficar desabilitado após giro enquanto grava",
-                rotated.isDisabled("11:00"),
+            runBlocking {
+                dbLocal.dao().saveClient(client)
+                dbLocal.dao().saveProfessional(pro)
+                dbLocal.dao().saveService(service)
+                dbLocal.dao().saveWorkingHours(wh)
+                dbLocal.dao().insertAppointment(initialAppt)
+            }
+            // onStart entrega o retrato atual durante o lock em memória
+            // e depois segue recebendo o Flow real do Room.
+            val flows = OperationalDataFlows(
+                services = { MutableStateFlow(listOf(service)) },
+                professionals = { MutableStateFlow(listOf(pro)) },
+                clients = { MutableStateFlow(listOf(client)) },
+                appointments = {
+                    dbLocal.dao().appointments().onStart { emit(listOf(initialAppt)) }
+                },
+                workingHours = { MutableStateFlow(listOf(wh)) },
+                timeBlocks = { MutableStateFlow(emptyList()) },
+                messagingBindings = { MutableStateFlow(emptyList()) },
+                settings = { MutableStateFlow(null) },
             )
-            // Mesmo tentando escolher outro horário, confirmar de novo ou voltar, a folha ignora enquanto grava.
-            rotated.click("11:00")
-            rotated.click("Confirmar novo horário")
-            val sheetDialog = ShadowDialog.getShownDialogs().lastOrNull { it.isShowing } as? ComponentDialog
-            assertNotNull("esperava ModalBottomSheet aberto após giro", sheetDialog)
-            sheetDialog!!.onBackPressedDispatcher.onBackPressed()
-            settle()
-            rotated.shows("Confirmar novo horário")
-        } finally {
-            hold.countDown()
-            blocker.join(10_000)
-        }
+            val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
+            val activity = launch {
+                OperationalApp(db = dbLocal, initialState = initialInAgenda, dataFlows = flows)
+            }
+            activity.showsInDescription("Sérgio Lemos")
+            activity.clickByDescriptionContaining("Sérgio Lemos")
+            activity.click("Remarcar horário")
+            activity.shows("Confirmar novo horário", "10:00", "11:00")
+            activity.click("10:00")
 
-        assertEquals(
-            "o horário original da remarcação (10:00) deve prevalecer",
-            start10,
-            awaitDb({ db.dao().appointment("a1")?.startsAtEpochMs }, { it == start10 }),
-        )
-        awaitCondition("folha de remarcar precisa fechar quando a gravação conclui") {
-            texts(rotated).none { it == "Confirmar novo horário" || it == "Remarcar horário" }
+            val rotated: RemarcarSheetBusyTestActivity
+            val gate = gated.armSelectGate()
+            try {
+                activity.click("Confirmar novo horário")
+                assertTrue(
+                    "esperava a remarcação consultar o agendamento",
+                    gate.entered.await(10, TimeUnit.SECONDS),
+                )
+                rotated = recreateActivity()
+                rotated.shows("Confirmar novo horário", "11:00")
+                assertTrue(
+                    "Confirmar novo horário precisa continuar desabilitado no giro enquanto grava",
+                    rotated.isDisabled("Confirmar novo horário"),
+                )
+                assertTrue(
+                    "outro horário precisa ficar desabilitado após giro enquanto grava",
+                    rotated.isDisabled("11:00"),
+                )
+                // Mesmo tentando escolher outro horário, confirmar de novo ou voltar,
+                // a folha ignora enquanto grava.
+                rotated.click("11:00")
+                rotated.click("Confirmar novo horário")
+                val sheetDialog = ShadowDialog.getShownDialogs()
+                    .lastOrNull { it.isShowing } as? ComponentDialog
+                assertNotNull("esperava ModalBottomSheet aberto após giro", sheetDialog)
+                sheetDialog!!.onBackPressedDispatcher.onBackPressed()
+                settle()
+                rotated.shows("Confirmar novo horário")
+            } finally {
+                gated.release(gate)
+            }
+
+            assertEquals(
+                "o horário original da remarcação (10:00) deve prevalecer",
+                start10,
+                awaitDb({ dbLocal.dao().appointment("a1")?.startsAtEpochMs }, { it == start10 }),
+            )
+            awaitCondition("folha de remarcar precisa fechar quando a gravação conclui") {
+                texts(rotated).none { it == "Confirmar novo horário" || it == "Remarcar horário" }
+            }
+            rotated.doesNotShow(
+                "O cliente mudou este horário agora há pouco. Confira antes de alterar.",
+            )
+            rotated.shows("10:00")
+            rotated.showsInDescription("Sérgio Lemos")
+        } finally {
+            gated.releaseAll()
+            controller?.let { runCatching { it.pause().stop().destroy() } }
+            shadowOf(Looper.getMainLooper()).idle()
+            controller = null
+            dbLocal.close()
         }
-        rotated.doesNotShow("O cliente mudou este horário agora há pouco. Confira antes de alterar.")
-        rotated.shows("10:00")
-        rotated.showsInDescription("Sérgio Lemos")
     }
 
     @Test(timeout = 30_000)
     fun `rotating while reschedule or cancel fails shows error and disarms saving markers`() {
-        val start11 = LocalDateTime.of(day, LocalTime.of(11, 0)).atZone(zone).toInstant().toEpochMilli()
-        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
-        val start15 = LocalDateTime.of(day, LocalTime.of(15, 0)).atZone(zone).toInstant().toEpochMilli()
-        val duration = 1_800_000L
-        val expectedError = "Não foi possível salvar. Seus dados anteriores foram preservados."
-        val client1 = ClientEntity("c1", "Vagner Couto", "11911112222")
-        val client2 = ClientEntity("c2", "Osvaldo Melo", "11933334444")
-        val pro = ProfessionalEntity("p1", "Natan")
-        val service = ServiceEntity("s1", "Navalhado", 30, 5_000L)
-        val wh = WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
-        val appt1 = AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED")
-        val appt2 = AppointmentEntity("a2", "c2", "p1", "s1", start15, start15 + duration, "CONFIRMED")
-        runBlocking {
-            db.dao().saveClient(client1)
-            db.dao().saveClient(client2)
-            db.dao().saveProfessional(pro)
-            db.dao().saveService(service)
-            db.dao().saveWorkingHours(wh)
-            db.dao().insertAppointment(appt1)
-            db.dao().insertAppointment(appt2)
-        }
-        fun flowsWithSnapshot(snapshot: List<AppointmentEntity>) = OperationalDataFlows(
-            services = { MutableStateFlow(listOf(service)) },
-            professionals = { MutableStateFlow(listOf(pro)) },
-            clients = { MutableStateFlow(listOf(client1, client2)) },
-            appointments = { db.dao().appointments().onStart { emit(snapshot) } },
-            workingHours = { MutableStateFlow(listOf(wh)) },
-            timeBlocks = { MutableStateFlow(emptyList()) },
-            messagingBindings = { MutableStateFlow(emptyList()) },
-            settings = { MutableStateFlow(null) },
-        )
-        val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val gated = ApptSelectDb(context)
+        val dbLocal = gated.db
         try {
-            // 1) Remarcar falha durante o giro: mostra erro na tela nova e solta savingRescheduleStartEpochMs.
-            db.openHelper.writableDatabase.execSQL(
-                "CREATE TRIGGER fail_appt_update_rotate BEFORE UPDATE ON appointments BEGIN SELECT RAISE(ABORT, 'forced'); END",
+            val start11 = LocalDateTime.of(day, LocalTime.of(11, 0))
+                .atZone(zone).toInstant().toEpochMilli()
+            val start14 = LocalDateTime.of(day, LocalTime.of(14, 0))
+                .atZone(zone).toInstant().toEpochMilli()
+            val start15 = LocalDateTime.of(day, LocalTime.of(15, 0))
+                .atZone(zone).toInstant().toEpochMilli()
+            val duration = 1_800_000L
+            val expectedError = "Não foi possível salvar. Seus dados anteriores foram preservados."
+            val client1 = ClientEntity("c1", "Vagner Couto", "11911112222")
+            val client2 = ClientEntity("c2", "Osvaldo Melo", "11933334444")
+            val pro = ProfessionalEntity("p1", "Natan")
+            val service = ServiceEntity("s1", "Navalhado", 30, 5_000L)
+            val wh = WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
+            val appt1 = AppointmentEntity(
+                "a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED",
             )
-            val rescheduleFlows = flowsWithSnapshot(listOf(appt1, appt2))
-            val rescheduleActivity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = rescheduleFlows) }
-            rescheduleActivity.showsInDescription("Vagner Couto")
-            rescheduleActivity.clickByDescriptionContaining("Vagner Couto")
-            rescheduleActivity.click("Remarcar horário")
-            rescheduleActivity.shows("Confirmar novo horário", "11:00")
-            rescheduleActivity.click("11:00")
-
-            val rotatedReschedule: RemarcarSheetBusyTestActivity
-            val holdReschedule = CountDownLatch(1)
-            val holdingReschedule = CountDownLatch(1)
-            val rescheduleBlocker = thread { db.runInTransaction { holdingReschedule.countDown(); holdReschedule.segura() } }
+            val appt2 = AppointmentEntity(
+                "a2", "c2", "p1", "s1", start15, start15 + duration, "CONFIRMED",
+            )
+            runBlocking {
+                dbLocal.dao().saveClient(client1)
+                dbLocal.dao().saveClient(client2)
+                dbLocal.dao().saveProfessional(pro)
+                dbLocal.dao().saveService(service)
+                dbLocal.dao().saveWorkingHours(wh)
+                dbLocal.dao().insertAppointment(appt1)
+                dbLocal.dao().insertAppointment(appt2)
+            }
+            fun flowsWithSnapshot(snapshot: List<AppointmentEntity>) = OperationalDataFlows(
+                services = { MutableStateFlow(listOf(service)) },
+                professionals = { MutableStateFlow(listOf(pro)) },
+                clients = { MutableStateFlow(listOf(client1, client2)) },
+                appointments = { dbLocal.dao().appointments().onStart { emit(snapshot) } },
+                workingHours = { MutableStateFlow(listOf(wh)) },
+                timeBlocks = { MutableStateFlow(emptyList()) },
+                messagingBindings = { MutableStateFlow(emptyList()) },
+                settings = { MutableStateFlow(null) },
+            )
+            val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
+            val sqlDb = dbLocal.openHelper.writableDatabase
+            val triggerSql = "CREATE TRIGGER fail_appt_update_rotate BEFORE UPDATE ON " +
+                "appointments BEGIN SELECT RAISE(ABORT, 'forced'); END"
             try {
-                assertTrue(holdingReschedule.await(10, TimeUnit.SECONDS))
-                rescheduleActivity.click("Confirmar novo horário")
-                Thread.sleep(100)
-                rotatedReschedule = recreateActivity()
+                // 1) Remarcar falha durante o giro: mostra erro na tela nova
+                // e solta savingRescheduleStartEpochMs.
+                sqlDb.execSQL(triggerSql)
+                val rescheduleFlows = flowsWithSnapshot(listOf(appt1, appt2))
+                val rescheduleActivity = launch {
+                    OperationalApp(
+                        db = dbLocal,
+                        initialState = initialInAgenda,
+                        dataFlows = rescheduleFlows,
+                    )
+                }
+                rescheduleActivity.showsInDescription("Vagner Couto")
+                rescheduleActivity.clickByDescriptionContaining("Vagner Couto")
+                rescheduleActivity.click("Remarcar horário")
+                rescheduleActivity.shows("Confirmar novo horário", "11:00")
+                rescheduleActivity.click("11:00")
+
+                val rotatedReschedule: RemarcarSheetBusyTestActivity
+                val rescheduleGate = gated.armSelectGate()
+                try {
+                    rescheduleActivity.click("Confirmar novo horário")
+                    assertTrue(
+                        "esperava a remarcação consultar o agendamento",
+                        rescheduleGate.entered.await(10, TimeUnit.SECONDS),
+                    )
+                    rotatedReschedule = recreateActivity()
+                    rotatedReschedule.shows("Confirmar novo horário")
+                    assertTrue(
+                        "Confirmar novo horário precisa continuar desabilitado após giro",
+                        rotatedReschedule.isDisabled("Confirmar novo horário"),
+                    )
+                } finally {
+                    gated.release(rescheduleGate)
+                }
+
                 rotatedReschedule.shows("Confirmar novo horário")
-                assertTrue(
-                    "Confirmar novo horário precisa continuar desabilitado após giro enquanto grava",
-                    rotatedReschedule.isDisabled("Confirmar novo horário"),
+                rotatedReschedule.mostraSoNaFolha(expectedError)
+                awaitCondition(
+                    "Confirmar novo horário precisa voltar a habilitar após falha durante giro",
+                ) {
+                    !rotatedReschedule.isDisabled("Confirmar novo horário")
+                }
+                assertEquals(
+                    start14,
+                    runBlocking { dbLocal.dao().appointment("a1")?.startsAtEpochMs },
                 )
-            } finally {
-                holdReschedule.countDown()
-                rescheduleBlocker.join(10_000)
-            }
 
-            rotatedReschedule.shows("Confirmar novo horário")
-            rotatedReschedule.mostraSoNaFolha(expectedError)
-            awaitCondition("Confirmar novo horário precisa voltar a habilitar após falha durante giro") {
-                !rotatedReschedule.isDisabled("Confirmar novo horário")
-            }
-            assertEquals(start14, runBlocking { db.dao().appointment("a1")?.startsAtEpochMs })
-
-            // Mais tarde o robô move a1 para 11:00: com o marcador solto, a folha não pode fechar sozinha.
-            db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_appt_update_rotate")
-            runBlocking { assertTrue(BookingStore(db).reschedule("a1", start11, start11 + duration, "robot-later-move")) }
-            repeat(5) {
-                Thread.sleep(30)
-                settle()
-            }
-            rotatedReschedule.shows("Confirmar novo horário", "Marcado para Hoje, 12 de fev às 11:00")
-
-            // 2) Cancelar falha durante o giro: mostra erro na tela nova e solta savingCancel.
-            db.openHelper.writableDatabase.execSQL(
-                "CREATE TRIGGER fail_appt_update_rotate BEFORE UPDATE ON appointments BEGIN SELECT RAISE(ABORT, 'forced'); END",
-            )
-            val cancelSnapshot = runBlocking { db.dao().appointments().first() }
-            val cancelFlows = flowsWithSnapshot(cancelSnapshot)
-            val cancelActivity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = cancelFlows) }
-            cancelActivity.showsInDescription("Osvaldo Melo")
-            cancelActivity.clickByDescriptionContaining("Osvaldo Melo")
-            cancelActivity.shows("Confirmado", "Cancelar agendamento")
-            cancelActivity.click("Cancelar agendamento")
-            cancelActivity.shows("Confirmar cancelamento")
-
-            val rotatedCancel: RemarcarSheetBusyTestActivity
-            val holdCancel = CountDownLatch(1)
-            val holdingCancel = CountDownLatch(1)
-            val cancelBlocker = thread { db.runInTransaction { holdingCancel.countDown(); holdCancel.segura() } }
-            try {
-                assertTrue(holdingCancel.await(10, TimeUnit.SECONDS))
-                cancelActivity.click("Confirmar cancelamento")
-                Thread.sleep(100)
-                rotatedCancel = recreateActivity()
-                rotatedCancel.shows("Confirmado", "Cancelar agendamento")
-                assertTrue(
-                    "Cancelar agendamento precisa continuar desabilitado após giro enquanto grava",
-                    rotatedCancel.isDisabled("Cancelar agendamento"),
+                // Mais tarde o robô move a1 para 11:00: com o marcador solto,
+                // a folha não pode fechar sozinha.
+                sqlDb.execSQL("DROP TRIGGER fail_appt_update_rotate")
+                runBlocking {
+                    assertTrue(
+                        BookingStore(dbLocal).reschedule(
+                            "a1",
+                            start11,
+                            start11 + duration,
+                            "robot-later-move",
+                        ),
+                    )
+                }
+                rotatedReschedule.shows(
+                    "Confirmar novo horário",
+                    "Marcado para Hoje, 12 de fev às 11:00",
                 )
+                repeat(3) { settle() }
+                rotatedReschedule.shows(
+                    "Confirmar novo horário",
+                    "Marcado para Hoje, 12 de fev às 11:00",
+                )
+
+                // 2) Cancelar falha durante o giro: mostra erro na tela nova e solta savingCancel.
+                sqlDb.execSQL(triggerSql)
+                val cancelSnapshot = runBlocking { dbLocal.dao().appointments().first() }
+                val cancelFlows = flowsWithSnapshot(cancelSnapshot)
+                val cancelActivity = launch {
+                    OperationalApp(
+                        db = dbLocal,
+                        initialState = initialInAgenda,
+                        dataFlows = cancelFlows,
+                    )
+                }
+                cancelActivity.showsInDescription("Osvaldo Melo")
+                cancelActivity.clickByDescriptionContaining("Osvaldo Melo")
+                cancelActivity.shows("Confirmado", "Cancelar agendamento")
+                cancelActivity.click("Cancelar agendamento")
+                cancelActivity.shows("Confirmar cancelamento")
+
+                val rotatedCancel: RemarcarSheetBusyTestActivity
+                val cancelGate = gated.armSelectGate()
+                try {
+                    cancelActivity.click("Confirmar cancelamento")
+                    assertTrue(
+                        "esperava o cancelamento consultar o agendamento",
+                        cancelGate.entered.await(10, TimeUnit.SECONDS),
+                    )
+                    rotatedCancel = recreateActivity()
+                    rotatedCancel.shows("Confirmado", "Cancelar agendamento")
+                    assertTrue(
+                        "Cancelar agendamento precisa continuar desabilitado após giro",
+                        rotatedCancel.isDisabled("Cancelar agendamento"),
+                    )
+                } finally {
+                    gated.release(cancelGate)
+                }
+
+                rotatedCancel.shows("Cancelar agendamento")
+                rotatedCancel.mostraSoNaFolha(expectedError)
+                awaitCondition(
+                    "Cancelar agendamento precisa voltar a habilitar após falha durante giro",
+                ) {
+                    !rotatedCancel.isDisabled("Cancelar agendamento")
+                }
+                assertEquals("CONFIRMED", runBlocking { dbLocal.dao().appointment("a2")?.status })
+
+                // Mais tarde o cliente cancela a2 pelo WhatsApp: com savingCancel solto,
+                // a folha não pode fechar sozinha.
+                sqlDb.execSQL("DROP TRIGGER fail_appt_update_rotate")
+                runBlocking { assertTrue(BookingStore(dbLocal).cancel("a2")) }
+                rotatedCancel.shows("Cancelado", "Fechar")
+                repeat(3) { settle() }
+                rotatedCancel.shows("Cancelado", "Fechar")
+
+                // 3) Trocar o cliente falha durante o giro: o erro também aparece dentro da folha.
+                sqlDb.execSQL(triggerSql)
+                val changeFlows = flowsWithSnapshot(
+                    runBlocking { dbLocal.dao().appointments().first() },
+                )
+                val changeActivity = launch {
+                    OperationalApp(
+                        db = dbLocal,
+                        initialState = initialInAgenda,
+                        dataFlows = changeFlows,
+                    )
+                }
+                changeActivity.showsInDescription("Vagner Couto")
+                changeActivity.clickByDescriptionContaining("Vagner Couto")
+                changeActivity.click("Trocar cliente")
+                changeActivity.click("Osvaldo Melo")
+                changeActivity.shows("Passar horário")
+                val rotatedChange: RemarcarSheetBusyTestActivity
+                val changeGate = gated.armSelectGate()
+                try {
+                    changeActivity.click("Passar horário")
+                    assertTrue(
+                        "esperava a troca de cliente consultar o agendamento",
+                        changeGate.entered.await(10, TimeUnit.SECONDS),
+                    )
+                    rotatedChange = recreateActivity()
+                } finally {
+                    gated.release(changeGate)
+                }
+                rotatedChange.mostraSoNaFolha(expectedError)
+                assertEquals("c1", runBlocking { dbLocal.dao().appointment("a1")?.clientId })
             } finally {
-                holdCancel.countDown()
-                cancelBlocker.join(10_000)
+                sqlDb.execSQL("DROP TRIGGER IF EXISTS fail_appt_update_rotate")
             }
-
-            rotatedCancel.shows("Cancelar agendamento")
-            rotatedCancel.mostraSoNaFolha(expectedError)
-            awaitCondition("Cancelar agendamento precisa voltar a habilitar após falha durante giro") {
-                !rotatedCancel.isDisabled("Cancelar agendamento")
-            }
-            assertEquals("CONFIRMED", runBlocking { db.dao().appointment("a2")?.status })
-
-            // Mais tarde o cliente cancela a2 pelo WhatsApp: com savingCancel solto, a folha não pode fechar sozinha.
-            db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_appt_update_rotate")
-            runBlocking { assertTrue(BookingStore(db).cancel("a2")) }
-            repeat(5) {
-                Thread.sleep(30)
-                settle()
-            }
-            rotatedCancel.shows("Cancelado", "Fechar")
-
-            // 3) Trocar o cliente falha durante o giro: o erro também aparece dentro da folha.
-            db.openHelper.writableDatabase.execSQL(
-                "CREATE TRIGGER fail_appt_update_rotate BEFORE UPDATE ON appointments BEGIN SELECT RAISE(ABORT, 'forced'); END",
-            )
-            val changeFlows = flowsWithSnapshot(runBlocking { db.dao().appointments().first() })
-            val changeActivity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = changeFlows) }
-            changeActivity.showsInDescription("Vagner Couto")
-            changeActivity.clickByDescriptionContaining("Vagner Couto")
-            changeActivity.click("Trocar cliente")
-            changeActivity.click("Osvaldo Melo")
-            changeActivity.shows("Passar horário")
-            val rotatedChange: RemarcarSheetBusyTestActivity
-            val holdChange = CountDownLatch(1)
-            val holdingChange = CountDownLatch(1)
-            val changeBlocker = thread { db.runInTransaction { holdingChange.countDown(); holdChange.segura() } }
-            try {
-                assertTrue(holdingChange.await(10, TimeUnit.SECONDS))
-                changeActivity.click("Passar horário")
-                Thread.sleep(100)
-                rotatedChange = recreateActivity()
-            } finally {
-                holdChange.countDown()
-                changeBlocker.join(10_000)
-            }
-            rotatedChange.mostraSoNaFolha(expectedError)
-            assertEquals("c1", runBlocking { db.dao().appointment("a1")?.clientId })
         } finally {
-            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_appt_update_rotate")
+            gated.releaseAll()
+            controller?.let { runCatching { it.pause().stop().destroy() } }
+            shadowOf(Looper.getMainLooper()).idle()
+            controller = null
+            dbLocal.close()
         }
     }
 
     @Test(timeout = 30_000)
     fun `tapping a notification while reschedule fails with or without rotation navigates and shows the error once`() {
-        val start11 = LocalDateTime.of(day, LocalTime.of(11, 0)).atZone(zone).toInstant().toEpochMilli()
-        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
-        val duration = 1_800_000L
-        val expectedError = "Não foi possível salvar. Seus dados anteriores foram preservados."
-        val client = ClientEntity("c1", "Rui Bastos", "11944445555")
-        val pro = ProfessionalEntity("p1", "Breno")
-        val service = ServiceEntity("s1", "Corte tesoura", 30, 4_500L)
-        val wh = WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
-        val appt = AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED")
-        runBlocking {
-            db.dao().saveClient(client)
-            db.dao().saveProfessional(pro)
-            db.dao().saveService(service)
-            db.dao().saveWorkingHours(wh)
-            db.dao().insertAppointment(appt)
-        }
-        fun flowsWithSnapshot(snapshot: List<AppointmentEntity>) = OperationalDataFlows(
-            services = { MutableStateFlow(listOf(service)) },
-            professionals = { MutableStateFlow(listOf(pro)) },
-            clients = { MutableStateFlow(listOf(client)) },
-            appointments = { db.dao().appointments().onStart { emit(snapshot) } },
-            workingHours = { MutableStateFlow(listOf(wh)) },
-            timeBlocks = { MutableStateFlow(emptyList()) },
-            messagingBindings = { MutableStateFlow(emptyList()) },
-            settings = { MutableStateFlow(null) },
-        )
-        val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val gated = ApptSelectDb(context)
+        val dbLocal = gated.db
         try {
-            // 1) Com giro: Remarcar -> Confirmar -> girar -> tocar no aviso antes de terminar -> gravação falha.
-            db.openHelper.writableDatabase.execSQL(
-                "CREATE TRIGGER fail_appt_update_notif BEFORE UPDATE ON appointments BEGIN SELECT RAISE(ABORT, 'forced'); END",
+            val start11 = LocalDateTime.of(day, LocalTime.of(11, 0))
+                .atZone(zone).toInstant().toEpochMilli()
+            val start14 = LocalDateTime.of(day, LocalTime.of(14, 0))
+                .atZone(zone).toInstant().toEpochMilli()
+            val duration = 1_800_000L
+            val expectedError = "Não foi possível salvar. Seus dados anteriores foram preservados."
+            val client = ClientEntity("c1", "Rui Bastos", "11944445555")
+            val pro = ProfessionalEntity("p1", "Breno")
+            val service = ServiceEntity("s1", "Corte tesoura", 30, 4_500L)
+            val wh = WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
+            val appt = AppointmentEntity(
+                "a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED",
             )
-            var openUpdatesRequest by mutableIntStateOf(0)
-            val rotatedFlows = flowsWithSnapshot(listOf(appt))
-            val activity = launch {
-                OperationalApp(
-                    db = db,
-                    initialState = initialInAgenda,
-                    dataFlows = rotatedFlows,
-                    openUpdatesRequest = openUpdatesRequest,
-                )
+            runBlocking {
+                dbLocal.dao().saveClient(client)
+                dbLocal.dao().saveProfessional(pro)
+                dbLocal.dao().saveService(service)
+                dbLocal.dao().saveWorkingHours(wh)
+                dbLocal.dao().insertAppointment(appt)
             }
-            activity.showsInDescription("Rui Bastos")
-            activity.clickByDescriptionContaining("Rui Bastos")
-            activity.click("Remarcar horário")
-            activity.shows("Confirmar novo horário", "11:00")
-            activity.click("11:00")
-
-            val rotated: RemarcarSheetBusyTestActivity
-            val hold = CountDownLatch(1)
-            val holding = CountDownLatch(1)
-            val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
-            try {
-                assertTrue(holding.await(10, TimeUnit.SECONDS))
-                activity.click("Confirmar novo horário")
-                Thread.sleep(100)
-                rotated = recreateActivity()
-                rotated.shows("Confirmar novo horário")
-                openUpdatesRequest += 1
-                Snapshot.sendApplyNotifications()
-                settle()
-                rotated.shows("Confirmar novo horário")
-                rotated.doesNotShow("Versão do app")
-            } finally {
-                hold.countDown()
-                blocker.join(10_000)
-            }
-
-            rotated.shows("Atualizações", "Versão do app", expectedError)
-            awaitCondition("a folha de remarcar precisa fechar ao navegar pelo aviso") {
-                roots(rotated).size == 1
-            }
-            val errorCountRotated = roots(rotated).single().walk().count { node ->
-                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == expectedError }
-            }
-            assertEquals("o erro precisa aparecer uma vez só após a navegação", 1, errorCountRotated)
-            rotated.doesNotShow("Confirmar novo horário")
-            assertEquals(start14, runBlocking { db.dao().appointment("a1")?.startsAtEpochMs })
-
-            // Dispensar o erro e girar de novo: não pode reaparecer.
-            rotated.click(expectedError)
-            rotated.doesNotShow(expectedError)
-            val rotatedAgain = recreateActivity()
-            rotatedAgain.shows("Atualizações", "Versão do app")
-            rotatedAgain.doesNotShow(expectedError)
-
-            // 2) Sem giro: Remarcar -> Confirmar -> tocar no aviso antes de terminar -> gravação falha.
-            var openTabRequest by mutableIntStateOf(0)
-            var openTab by mutableStateOf<MainTab?>(null)
-            val noRotateFlows = flowsWithSnapshot(listOf(appt))
-            val noRotateActivity = launch {
-                OperationalApp(
-                    db = db,
-                    initialState = initialInAgenda,
-                    dataFlows = noRotateFlows,
-                    openTabRequest = openTabRequest,
-                    openTab = openTab,
-                )
-            }
-            noRotateActivity.showsInDescription("Rui Bastos")
-            noRotateActivity.clickByDescriptionContaining("Rui Bastos")
-            noRotateActivity.click("Remarcar horário")
-            noRotateActivity.shows("Confirmar novo horário", "11:00")
-            noRotateActivity.click("11:00")
-
-            val holdNoRotate = CountDownLatch(1)
-            val holdingNoRotate = CountDownLatch(1)
-            val blockerNoRotate = thread { db.runInTransaction { holdingNoRotate.countDown(); holdNoRotate.segura() } }
-            try {
-                assertTrue(holdingNoRotate.await(10, TimeUnit.SECONDS))
-                noRotateActivity.click("Confirmar novo horário")
-                openTab = MainTab.CLIENTES
-                openTabRequest += 1
-                Snapshot.sendApplyNotifications()
-                settle()
-                noRotateActivity.shows("Confirmar novo horário")
-                noRotateActivity.doesNotShow("1 CADASTRADO")
-            } finally {
-                holdNoRotate.countDown()
-                blockerNoRotate.join(10_000)
-            }
-
-            noRotateActivity.shows("1 CADASTRADO", expectedError)
-            assertTrue(
-                "esperava 'Rui Bastos' na árvore sem mesclar após navegar para Clientes",
-                unmergedTexts(noRotateActivity).any { it.contains("Rui Bastos") },
+            fun flowsWithSnapshot(snapshot: List<AppointmentEntity>) = OperationalDataFlows(
+                services = { MutableStateFlow(listOf(service)) },
+                professionals = { MutableStateFlow(listOf(pro)) },
+                clients = { MutableStateFlow(listOf(client)) },
+                appointments = { dbLocal.dao().appointments().onStart { emit(snapshot) } },
+                workingHours = { MutableStateFlow(listOf(wh)) },
+                timeBlocks = { MutableStateFlow(emptyList()) },
+                messagingBindings = { MutableStateFlow(emptyList()) },
+                settings = { MutableStateFlow(null) },
             )
-            awaitCondition("a folha de remarcar precisa fechar ao navegar sem giro") {
-                roots(noRotateActivity).size == 1
-            }
-            val errorCountNoRotate = roots(noRotateActivity).single().walk().count { node ->
-                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == expectedError }
-            }
-            assertEquals("sem giro o erro também precisa aparecer uma vez só", 1, errorCountNoRotate)
-            noRotateActivity.doesNotShow("Confirmar novo horário")
-
-            // 3) Controle de sucesso com giro + aviso: navega, grava e não vira aviso repetido.
-            db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_appt_update_notif")
-            var openUpdatesSuccess by mutableIntStateOf(0)
-            val successFlows = flowsWithSnapshot(listOf(appt))
-            val successActivity = launch {
-                OperationalApp(
-                    db = db,
-                    initialState = initialInAgenda,
-                    dataFlows = successFlows,
-                    openUpdatesRequest = openUpdatesSuccess,
-                )
-            }
-            successActivity.showsInDescription("Rui Bastos")
-            successActivity.clickByDescriptionContaining("Rui Bastos")
-            successActivity.click("Remarcar horário")
-            successActivity.shows("Confirmar novo horário", "11:00")
-            successActivity.click("11:00")
-
-            val rotatedSuccess: RemarcarSheetBusyTestActivity
-            val holdSuccess = CountDownLatch(1)
-            val holdingSuccess = CountDownLatch(1)
-            val blockerSuccess = thread { db.runInTransaction { holdingSuccess.countDown(); holdSuccess.segura() } }
+            val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
+            val sqlDb = dbLocal.openHelper.writableDatabase
+            val triggerSql = "CREATE TRIGGER fail_appt_update_notif BEFORE UPDATE ON " +
+                "appointments BEGIN SELECT RAISE(ABORT, 'forced'); END"
             try {
-                assertTrue(holdingSuccess.await(10, TimeUnit.SECONDS))
-                successActivity.click("Confirmar novo horário")
-                Thread.sleep(100)
-                rotatedSuccess = recreateActivity()
-                rotatedSuccess.shows("Confirmar novo horário")
-                openUpdatesSuccess += 1
-                Snapshot.sendApplyNotifications()
-                settle()
-            } finally {
-                holdSuccess.countDown()
-                blockerSuccess.join(10_000)
-            }
+                // 1) Com giro: Remarcar -> Confirmar -> girar -> tocar no aviso antes de terminar
+                // -> gravação falha.
+                sqlDb.execSQL(triggerSql)
+                var openUpdatesRequest by mutableIntStateOf(0)
+                val rotatedFlows = flowsWithSnapshot(listOf(appt))
+                val activity = launch {
+                    OperationalApp(
+                        db = dbLocal,
+                        initialState = initialInAgenda,
+                        dataFlows = rotatedFlows,
+                        openUpdatesRequest = openUpdatesRequest,
+                    )
+                }
+                activity.showsInDescription("Rui Bastos")
+                activity.clickByDescriptionContaining("Rui Bastos")
+                activity.click("Remarcar horário")
+                activity.shows("Confirmar novo horário", "11:00")
+                activity.click("11:00")
 
-            assertEquals(start11, awaitDb({ db.dao().appointment("a1")?.startsAtEpochMs }, { it == start11 }))
-            rotatedSuccess.shows("Atualizações", "Versão do app")
-            rotatedSuccess.doesNotShow("Confirmar novo horário", expectedError, "Agendamento atualizado.")
-            val rotatedSuccessAgain = recreateActivity()
-            rotatedSuccessAgain.shows("Atualizações", "Versão do app")
-            rotatedSuccessAgain.doesNotShow(expectedError, "Agendamento atualizado.")
+                val rotated: RemarcarSheetBusyTestActivity
+                val gate = gated.armSelectGate()
+                try {
+                    activity.click("Confirmar novo horário")
+                    assertTrue(
+                        "esperava a remarcação consultar o agendamento",
+                        gate.entered.await(10, TimeUnit.SECONDS),
+                    )
+                    rotated = recreateActivity()
+                    rotated.shows("Confirmar novo horário")
+                    openUpdatesRequest += 1
+                    Snapshot.sendApplyNotifications()
+                    settle()
+                    rotated.shows("Confirmar novo horário")
+                    rotated.doesNotShow("Versão do app")
+                } finally {
+                    gated.release(gate)
+                }
+
+                rotated.shows("Atualizações", "Versão do app", expectedError)
+                awaitCondition("a folha de remarcar precisa fechar ao navegar pelo aviso") {
+                    roots(rotated).size == 1
+                }
+                val errorCountRotated = roots(rotated).single().walk().count { node ->
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty()
+                        .any { it.text == expectedError }
+                }
+                assertEquals(
+                    "o erro precisa aparecer uma vez só após a navegação",
+                    1,
+                    errorCountRotated,
+                )
+                rotated.doesNotShow("Confirmar novo horário")
+                assertEquals(
+                    start14,
+                    runBlocking { dbLocal.dao().appointment("a1")?.startsAtEpochMs },
+                )
+
+                // Dispensar o erro e girar de novo: não pode reaparecer.
+                rotated.click(expectedError)
+                rotated.doesNotShow(expectedError)
+                val rotatedAgain = recreateActivity()
+                rotatedAgain.shows("Atualizações", "Versão do app")
+                rotatedAgain.doesNotShow(expectedError)
+
+                // 2) Sem giro: Remarcar -> Confirmar -> tocar no aviso antes de terminar
+                // -> gravação falha.
+                var openTabRequest by mutableIntStateOf(0)
+                var openTab by mutableStateOf<MainTab?>(null)
+                val noRotateFlows = flowsWithSnapshot(listOf(appt))
+                val noRotateActivity = launch {
+                    OperationalApp(
+                        db = dbLocal,
+                        initialState = initialInAgenda,
+                        dataFlows = noRotateFlows,
+                        openTabRequest = openTabRequest,
+                        openTab = openTab,
+                    )
+                }
+                noRotateActivity.showsInDescription("Rui Bastos")
+                noRotateActivity.clickByDescriptionContaining("Rui Bastos")
+                noRotateActivity.click("Remarcar horário")
+                noRotateActivity.shows("Confirmar novo horário", "11:00")
+                noRotateActivity.click("11:00")
+
+                val gateNoRotate = gated.armSelectGate()
+                try {
+                    noRotateActivity.click("Confirmar novo horário")
+                    assertTrue(
+                        "esperava a remarcação consultar o agendamento",
+                        gateNoRotate.entered.await(10, TimeUnit.SECONDS),
+                    )
+                    openTab = MainTab.CLIENTES
+                    openTabRequest += 1
+                    Snapshot.sendApplyNotifications()
+                    settle()
+                    noRotateActivity.shows("Confirmar novo horário")
+                    noRotateActivity.doesNotShow("1 CADASTRADO")
+                } finally {
+                    gated.release(gateNoRotate)
+                }
+
+                noRotateActivity.shows("1 CADASTRADO", expectedError)
+                assertTrue(
+                    "esperava 'Rui Bastos' na árvore sem mesclar após navegar para Clientes",
+                    unmergedTexts(noRotateActivity).any { it.contains("Rui Bastos") },
+                )
+                awaitCondition("a folha de remarcar precisa fechar ao navegar sem giro") {
+                    roots(noRotateActivity).size == 1
+                }
+                val errorCountNoRotate = roots(noRotateActivity).single().walk().count { node ->
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty()
+                        .any { it.text == expectedError }
+                }
+                assertEquals(
+                    "sem giro o erro também precisa aparecer uma vez só",
+                    1,
+                    errorCountNoRotate,
+                )
+                noRotateActivity.doesNotShow("Confirmar novo horário")
+
+                // 3) Controle de sucesso com giro + aviso: navega, grava e não vira aviso repetido.
+                sqlDb.execSQL("DROP TRIGGER fail_appt_update_notif")
+                var openUpdatesSuccess by mutableIntStateOf(0)
+                val successFlows = flowsWithSnapshot(listOf(appt))
+                val successActivity = launch {
+                    OperationalApp(
+                        db = dbLocal,
+                        initialState = initialInAgenda,
+                        dataFlows = successFlows,
+                        openUpdatesRequest = openUpdatesSuccess,
+                    )
+                }
+                successActivity.showsInDescription("Rui Bastos")
+                successActivity.clickByDescriptionContaining("Rui Bastos")
+                successActivity.click("Remarcar horário")
+                successActivity.shows("Confirmar novo horário", "11:00")
+                successActivity.click("11:00")
+
+                val rotatedSuccess: RemarcarSheetBusyTestActivity
+                val gateSuccess = gated.armSelectGate()
+                try {
+                    successActivity.click("Confirmar novo horário")
+                    assertTrue(
+                        "esperava a remarcação consultar o agendamento",
+                        gateSuccess.entered.await(10, TimeUnit.SECONDS),
+                    )
+                    rotatedSuccess = recreateActivity()
+                    rotatedSuccess.shows("Confirmar novo horário")
+                    openUpdatesSuccess += 1
+                    Snapshot.sendApplyNotifications()
+                    settle()
+                } finally {
+                    gated.release(gateSuccess)
+                }
+
+                assertEquals(
+                    start11,
+                    awaitDb(
+                        { dbLocal.dao().appointment("a1")?.startsAtEpochMs },
+                        { it == start11 },
+                    ),
+                )
+                rotatedSuccess.shows("Atualizações", "Versão do app")
+                rotatedSuccess.doesNotShow(
+                    "Confirmar novo horário",
+                    expectedError,
+                    "Agendamento atualizado.",
+                )
+                val rotatedSuccessAgain = recreateActivity()
+                rotatedSuccessAgain.shows("Atualizações", "Versão do app")
+                rotatedSuccessAgain.doesNotShow(expectedError, "Agendamento atualizado.")
+            } finally {
+                sqlDb.execSQL("DROP TRIGGER IF EXISTS fail_appt_update_notif")
+            }
         } finally {
-            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_appt_update_notif")
+            gated.releaseAll()
+            controller?.let { runCatching { it.pause().stop().destroy() } }
+            shadowOf(Looper.getMainLooper()).idle()
+            controller = null
+            dbLocal.close()
         }
     }
 
     @Test(timeout = 30_000)
     fun `rotated reschedule with stale flow succeeds on second confirmation once updated time arrives and never overwrites unseen change`() {
-        val start10 = LocalDateTime.of(day, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
-        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
-        val start16 = LocalDateTime.of(day, LocalTime.of(16, 0)).atZone(zone).toInstant().toEpochMilli()
-        val duration = 1_800_000L
-        val client = ClientEntity("c1", "Davi Moura", "34995550101")
-        val pro = ProfessionalEntity("p1", "Sérgio")
-        val service = ServiceEntity("s1", "Corte social", 30, 5_000L)
-        val wh = WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
-        val appt14 = AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED")
-        val appt16 = appt14.copy(startsAtEpochMs = start16, endsAtEpochMs = start16 + duration)
-        runBlocking {
-            db.dao().saveClient(client)
-            db.dao().saveProfessional(pro)
-            db.dao().saveService(service)
-            db.dao().saveWorkingHours(wh)
-            db.dao().insertAppointment(appt14)
-        }
-        val appointmentsFlow = MutableStateFlow(listOf(appt14))
-        val flows = OperationalDataFlows(
-            services = { MutableStateFlow(listOf(service)) },
-            professionals = { MutableStateFlow(listOf(pro)) },
-            clients = { MutableStateFlow(listOf(client)) },
-            appointments = { appointmentsFlow },
-            workingHours = { MutableStateFlow(listOf(wh)) },
-            timeBlocks = { MutableStateFlow(emptyList()) },
-            messagingBindings = { MutableStateFlow(emptyList()) },
-            settings = { MutableStateFlow(null) },
-        )
-        val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
-
-        fun abrirEGirarComClienteMudandoPara16(): RemarcarSheetBusyTestActivity {
-            val activity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows) }
-            activity.showsInDescription("Davi Moura")
-            activity.clickByDescriptionContaining("Davi Moura")
-            activity.click("Remarcar horário")
-            activity.shows("Confirmar novo horário", "às 14:00", "10:00")
-            activity.click("10:00")
-
-            // Cliente muda o horário no banco para 16:00, mas o Flow da tela ainda entrega 14:00.
-            runBlocking { db.dao().updateAppointment(appt16) }
-
-            val rotated: RemarcarSheetBusyTestActivity
-            val hold = CountDownLatch(1)
-            val holding = CountDownLatch(1)
-            val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
-            try {
-                assertTrue(holding.await(10, TimeUnit.SECONDS))
-                activity.click("Confirmar novo horário")
-                Thread.sleep(100)
-                rotated = recreateActivity()
-            } finally {
-                hold.countDown()
-                blocker.join(10_000)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val gated = ApptSelectDb(context)
+        val dbLocal = gated.db
+        try {
+            val start10 = LocalDateTime.of(day, LocalTime.of(10, 0))
+                .atZone(zone).toInstant().toEpochMilli()
+            val start14 = LocalDateTime.of(day, LocalTime.of(14, 0))
+                .atZone(zone).toInstant().toEpochMilli()
+            val start16 = LocalDateTime.of(day, LocalTime.of(16, 0))
+                .atZone(zone).toInstant().toEpochMilli()
+            val duration = 1_800_000L
+            val client = ClientEntity("c1", "Davi Moura", "34995550101")
+            val pro = ProfessionalEntity("p1", "Sérgio")
+            val service = ServiceEntity("s1", "Corte social", 30, 5_000L)
+            val wh = WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
+            val appt14 = AppointmentEntity(
+                "a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED",
+            )
+            val appt16 = appt14.copy(startsAtEpochMs = start16, endsAtEpochMs = start16 + duration)
+            runBlocking {
+                dbLocal.dao().saveClient(client)
+                dbLocal.dao().saveProfessional(pro)
+                dbLocal.dao().saveService(service)
+                dbLocal.dao().saveWorkingHours(wh)
+                dbLocal.dao().insertAppointment(appt14)
             }
-            rotated.mostraSoNaFolha(APPOINTMENT_TIME_CHANGED_MESSAGE)
-            // Deixa a consulta ao banco concluir enquanto o Flow ainda mostra 14:00.
-            Thread.sleep(150)
+            val appointmentsFlow = MutableStateFlow(listOf(appt14))
+            val flows = OperationalDataFlows(
+                services = { MutableStateFlow(listOf(service)) },
+                professionals = { MutableStateFlow(listOf(pro)) },
+                clients = { MutableStateFlow(listOf(client)) },
+                appointments = { appointmentsFlow },
+                workingHours = { MutableStateFlow(listOf(wh)) },
+                timeBlocks = { MutableStateFlow(emptyList()) },
+                messagingBindings = { MutableStateFlow(emptyList()) },
+                settings = { MutableStateFlow(null) },
+            )
+            val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
+
+            fun abrirEGirarComClienteMudandoPara16(): RemarcarSheetBusyTestActivity {
+                val activity = launch {
+                    OperationalApp(db = dbLocal, initialState = initialInAgenda, dataFlows = flows)
+                }
+                activity.showsInDescription("Davi Moura")
+                activity.clickByDescriptionContaining("Davi Moura")
+                activity.click("Remarcar horário")
+                activity.shows("Confirmar novo horário", "às 14:00", "10:00")
+                activity.click("10:00")
+
+                // Cliente muda o horário no banco para 16:00,
+                // mas o Flow da tela ainda entrega 14:00.
+                runBlocking { dbLocal.dao().updateAppointment(appt16) }
+
+                val rotated: RemarcarSheetBusyTestActivity
+                val selectsBeforeConfirm = gated.selectCount.get()
+                val gate = gated.armSelectGate()
+                try {
+                    activity.click("Confirmar novo horário")
+                    assertTrue(
+                        "esperava a remarcação consultar o agendamento",
+                        gate.entered.await(10, TimeUnit.SECONDS),
+                    )
+                    rotated = recreateActivity()
+                } finally {
+                    gated.release(gate)
+                }
+                rotated.mostraSoNaFolha(APPOINTMENT_TIME_CHANGED_MESSAGE)
+                // Aguarda a transação + releitura pós-rotação enquanto o Flow ainda mostra 14:00.
+                awaitCondition("esperava a releitura pós-rotação concluir") {
+                    gated.selectCount.get() >= selectsBeforeConfirm + 2
+                }
+                repeat(3) { settle() }
+                rotated.shows("às 14:00")
+                assertTrue(
+                    "a tela ainda não mostrou 16:00",
+                    texts(rotated).none { it.contains("às 16:00") },
+                )
+                return rotated
+            }
+
+            // 1) Quando o Flow finalmente traz 16:00, a segunda confirmação passa direto
+            // sem exigir uma terceira.
+            val rotated = abrirEGirarComClienteMudandoPara16()
+            appointmentsFlow.value = listOf(appt16)
             settle()
-            rotated.shows("às 14:00")
-            assertTrue("a tela ainda não mostrou 16:00", texts(rotated).none { it.contains("às 16:00") })
-            return rotated
+            rotated.shows("às 16:00", APPOINTMENT_TIME_CHANGED_MESSAGE)
+
+            rotated.click("Confirmar novo horário")
+            assertEquals(
+                "segunda confirmação tem de gravar o novo horário",
+                start10,
+                awaitDb({ dbLocal.dao().appointment("a1")?.startsAtEpochMs }, { it == start10 }),
+            )
+            awaitCondition("a folha fecha após a segunda confirmação") { roots(rotated).size == 1 }
+            rotated.doesNotShow(APPOINTMENT_TIME_CHANGED_MESSAGE)
+
+            // 2) Antes de o Flow trazer 16:00, confirmar de novo continua recusando
+            // e preserva 16:00 no banco.
+            runBlocking { dbLocal.dao().updateAppointment(appt14) }
+            appointmentsFlow.value = listOf(appt14)
+            val rotatedStale = abrirEGirarComClienteMudandoPara16()
+            rotatedStale.click("Confirmar novo horário")
+            awaitCondition("a folha volta a ficar livre após recusar a confirmação sem ver 16:00") {
+                !rotatedStale.isDisabled("Confirmar novo horário")
+            }
+            rotatedStale.mostraSoNaFolha(APPOINTMENT_TIME_CHANGED_MESSAGE)
+            assertEquals(
+                "não pode gravar por cima de mudança que a pessoa ainda não viu",
+                start16,
+                runBlocking { dbLocal.dao().appointment("a1")?.startsAtEpochMs },
+            )
+        } finally {
+            gated.releaseAll()
+            controller?.let { runCatching { it.pause().stop().destroy() } }
+            shadowOf(Looper.getMainLooper()).idle()
+            controller = null
+            dbLocal.close()
         }
-
-        // 1) Quando o Flow finalmente traz 16:00, a segunda confirmação passa direto sem exigir uma terceira.
-        val rotated = abrirEGirarComClienteMudandoPara16()
-        appointmentsFlow.value = listOf(appt16)
-        settle()
-        rotated.shows("às 16:00", APPOINTMENT_TIME_CHANGED_MESSAGE)
-
-        rotated.click("Confirmar novo horário")
-        assertEquals(
-            "segunda confirmação tem de gravar o novo horário",
-            start10,
-            awaitDb({ db.dao().appointment("a1")?.startsAtEpochMs }, { it == start10 }),
-        )
-        awaitCondition("a folha fecha após a segunda confirmação") { roots(rotated).size == 1 }
-        rotated.doesNotShow(APPOINTMENT_TIME_CHANGED_MESSAGE)
-
-        // 2) Antes de o Flow trazer 16:00, confirmar de novo continua recusando e preserva 16:00 no banco.
-        runBlocking { db.dao().updateAppointment(appt14) }
-        appointmentsFlow.value = listOf(appt14)
-        val rotatedStale = abrirEGirarComClienteMudandoPara16()
-        rotatedStale.click("Confirmar novo horário")
-        awaitCondition("a folha volta a ficar livre após recusar a confirmação sem ver 16:00") {
-            !rotatedStale.isDisabled("Confirmar novo horário")
-        }
-        rotatedStale.mostraSoNaFolha(APPOINTMENT_TIME_CHANGED_MESSAGE)
-        assertEquals(
-            "não pode gravar por cima de mudança que a pessoa ainda não viu",
-            start16,
-            runBlocking { db.dao().appointment("a1")?.startsAtEpochMs },
-        )
     }
 
     @Test(timeout = 30_000)

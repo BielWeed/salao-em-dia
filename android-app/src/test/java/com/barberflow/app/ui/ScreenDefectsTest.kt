@@ -11,11 +11,14 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.acknowledgeUncertainAndWarnings
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.conversation.ConversationStyles
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
@@ -63,10 +66,12 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.concurrent.thread
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Testes de regressão em Robolectric/Compose para rotação, validação de telefone e acessibilidade.
@@ -75,6 +80,59 @@ import kotlin.concurrent.thread
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
 class ScreenDefectsTest : ShellHarness() {
+
+    private class QueryGate {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+    }
+
+    private class GatedOutboxDb(context: Context) {
+        private val activeGate = AtomicReference<QueryGate?>()
+        private val allReleases = ConcurrentLinkedQueue<CountDownLatch>()
+        val db: AppDatabase = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() == Looper.getMainLooper()) return@QueryCallback
+                    val normalized = sql.trimStart()
+                    val isOutboxUpdate = normalized.startsWith("UPDATE", ignoreCase = true) &&
+                        normalized.contains("outbox", ignoreCase = true)
+                    if (!isOutboxUpdate) return@QueryCallback
+                    val gate = activeGate.get() ?: return@QueryCallback
+                    if (activeGate.compareAndSet(gate, null)) {
+                        gate.entered.countDown()
+                        gate.release.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+            .also { it.openHelper.writableDatabase }
+
+        fun armOutboxUpdate(): QueryGate = QueryGate().also {
+            allReleases.add(it.release)
+            activeGate.set(it)
+        }
+
+        fun release(gate: QueryGate) {
+            activeGate.compareAndSet(gate, null)
+            gate.release.countDown()
+        }
+
+        fun releaseAll() {
+            activeGate.getAndSet(null)?.release?.countDown()
+            allReleases.forEach { it.countDown() }
+            allReleases.clear()
+        }
+    }
+
+    private fun closeLocalDb(session: GatedOutboxDb) {
+        session.releaseAll()
+        controller?.let { runCatching { it.pause().stop().destroy() } }
+        shadowOf(Looper.getMainLooper()).idle()
+        controller = null
+        ShellTestActivity.database = db
+        session.db.close()
+    }
 
     private fun recreateActivity(): ShellTestActivity {
         ShellTestActivity.initial = null
@@ -432,8 +490,7 @@ class ScreenDefectsTest : ShellHarness() {
             clientes.setText("Telefone", invalid)
             clientes.click("Adicionar cliente")
             clientes.shows(phoneErrorText)
-            Thread.sleep(100)
-            settle()
+            repeat(3) { settle() }
             assertTrue("telefone inválido '$invalid' não pode salvar cliente", runBlocking { db.dao().clients().first() }.isEmpty())
         }
 
@@ -454,8 +511,7 @@ class ScreenDefectsTest : ShellHarness() {
         novo.setText("Telefone", "123a")
         novo.click("Salvar cliente")
         novo.shows(phoneErrorText)
-        Thread.sleep(100)
-        settle()
+        repeat(3) { settle() }
         assertEquals(1, runBlocking { db.dao().clients().first() }.size)
 
         novo.setText("Telefone", "(34) 99123-4567")
@@ -849,8 +905,7 @@ class ScreenDefectsTest : ShellHarness() {
 
         val rotated = recreateActivity()
         rotated.shows("Atual: Amazonas, Rondônia e Roraima", "Acre")
-        Thread.sleep(50)
-        settle()
+        repeat(3) { settle() }
         assertTrue("a escolha não salva (Acre) precisa sobreviver à rotação", rotated.isSelected("Acre"))
         assertFalse(rotated.isSelected("Amazonas, Rondônia e Roraima"))
         assertEquals("America/Manaus", runBlocking { db.dao().settingsValue()?.timezone })
@@ -860,8 +915,7 @@ class ScreenDefectsTest : ShellHarness() {
         assertTrue(rotated.isSelected("Horário de Brasília"))
         val rotatedBrasilia = recreateActivity()
         rotatedBrasilia.shows("Atual: Amazonas, Rondônia e Roraima", "Horário de Brasília")
-        Thread.sleep(50)
-        settle()
+        repeat(3) { settle() }
         assertTrue(
             "a escolha não salva (Horário de Brasília) precisa sobreviver à rotação",
             rotatedBrasilia.isSelected("Horário de Brasília"),
@@ -1008,7 +1062,7 @@ class ScreenDefectsTest : ShellHarness() {
             // Segunda: 1 ativo (Rafael) + 1 pausado (Bruno) com horário hoje -> mostra ambos, sem "Livre até".
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
             activity.showsInDescription("Maria", "Carlos", "Corte · Rafael", "Corte · Bruno")
-            Thread.sleep(100); settle()
+            repeat(3) { settle() }
             activity.doesNotShow("Todos")
             val mondayUnmergedTexts = unmergedRoots(activity).flatMap { it.walk().toList() }
                 .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
@@ -1243,9 +1297,12 @@ class ScreenDefectsTest : ShellHarness() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         preparaTrava(context, semAnimacao = true)
         val settings = MessagingSettings(context)
+        val session = GatedOutboxDb(context)
+        val dbLocal = session.db
+        ShellTestActivity.database = dbLocal
         try {
             runBlocking {
-                db.dao().enqueue(
+                dbLocal.dao().enqueue(
                     OutboxEntity(
                         id = "out-func-rot",
                         conversationId = "chat-func-rot",
@@ -1257,34 +1314,39 @@ class ScreenDefectsTest : ShellHarness() {
             }
             settings.recordDismissedConfirmationWarning("Confirmação pode não ter chegado ao cliente.")
 
-            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+            val dest = AppNavigationState()
+                .navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO))
+            val activity = launch(dest)
             activity.shows("Último aviso do robô", "Já conferi")
 
             val rotated: ShellTestActivity
-            val hold = CountDownLatch(1)
-            val holding = CountDownLatch(1)
-            val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+            val gate = session.armOutboxUpdate()
             try {
-                assertTrue(holding.await(10, TimeUnit.SECONDS))
                 activity.click("Já conferi")
-                Thread.sleep(100)
+                assertTrue(
+                    "esperava a confirmação atualizar a outbox",
+                    gate.entered.await(10, TimeUnit.SECONDS),
+                )
                 rotated = recreateActivity()
             } finally {
-                hold.countDown()
-                blocker.join(10_000)
+                session.release(gate)
             }
 
             assertEquals(
                 "resposta incerta precisa ficar marcada como conferida apesar do giro",
                 "FAILED",
-                awaitDb({ db.dao().outboxMessage("out-func-rot")?.state }, { it == "FAILED" }),
+                awaitDb({ dbLocal.dao().outboxMessage("out-func-rot")?.state }, { it == "FAILED" }),
             )
-            rotated.shows("Respostas incertas e avisos de confirmação marcados como conferidos. Nada foi reenviado.")
+            rotated.shows(
+                "Respostas incertas e avisos de confirmação marcados como conferidos. " +
+                    "Nada foi reenviado.",
+            )
             assertTrue(
                 "avisos de confirmação descartados precisam ser limpos apesar do giro",
                 settings.dismissedConfirmationWarnings.isEmpty(),
             )
         } finally {
+            closeLocalDb(session)
             settings.clearDismissedConfirmationWarnings()
         }
     }
@@ -1294,9 +1356,12 @@ class ScreenDefectsTest : ShellHarness() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         preparaTrava(context, semAnimacao = true)
         val settings = MessagingSettings(context)
+        val session = GatedOutboxDb(context)
+        val dbLocal = session.db
+        ShellTestActivity.database = dbLocal
         try {
             runBlocking {
-                db.dao().enqueue(
+                dbLocal.dao().enqueue(
                     OutboxEntity(
                         id = "out-health-rot",
                         conversationId = "chat-health-rot",
@@ -1308,44 +1373,66 @@ class ScreenDefectsTest : ShellHarness() {
             }
             settings.recordDismissedConfirmationWarning("Confirmação pendente no suporte.")
 
-            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+            val dest = AppNavigationState()
+                .navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO))
+            val activity = launch(dest)
             activity.shows("Ferramentas de suporte")
             activity.click("Ferramentas de suporte")
-            activity.shows("Saúde do sistema", "Estado atualizado localmente.", "Confira as conversas com resultado incerto.")
+            activity.shows(
+                "Saúde do sistema",
+                "Estado atualizado localmente.",
+                "Confira as conversas com resultado incerto.",
+            )
 
-            val ackButtons = roots(activity).asReversed().flatMap { it.walk().toList() }.filter { node ->
-                node.config.contains(SemanticsActions.OnClick) &&
-                    node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Já conferi" } }
-            }
-            assertEquals("esperava o botão Já conferi em Funcionamento e em Saúde do sistema", 2, ackButtons.size)
+            val ackButtons = roots(activity).asReversed().flatMap { it.walk().toList() }
+                .filter { node ->
+                    node.config.contains(SemanticsActions.OnClick) &&
+                        node.walk().any { child ->
+                            child.config.getOrNull(SemanticsProperties.Text).orEmpty()
+                                .any { it.text == "Já conferi" }
+                        }
+                }
+            assertEquals(
+                "esperava o botão Já conferi em Funcionamento e em Saúde do sistema",
+                2,
+                ackButtons.size,
+            )
             val healthAckNode = ackButtons.last()
 
             val rotated: ShellTestActivity
-            val hold = CountDownLatch(1)
-            val holding = CountDownLatch(1)
-            val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+            val gate = session.armOutboxUpdate()
             try {
-                assertTrue(holding.await(10, TimeUnit.SECONDS))
-                check(healthAckNode.config[SemanticsActions.OnClick].action!!.invoke()) { "botão 'Já conferi' recusou o toque" }
+                check(healthAckNode.config[SemanticsActions.OnClick].action!!.invoke()) {
+                    "botão 'Já conferi' recusou o toque"
+                }
                 settle()
-                Thread.sleep(100)
+                assertTrue(
+                    "esperava a confirmação atualizar a outbox",
+                    gate.entered.await(10, TimeUnit.SECONDS),
+                )
                 rotated = recreateActivity()
             } finally {
-                hold.countDown()
-                blocker.join(10_000)
+                session.release(gate)
             }
 
             assertEquals(
                 "resposta incerta precisa ficar marcada como conferida apesar do giro",
                 "FAILED",
-                awaitDb({ db.dao().outboxMessage("out-health-rot")?.state }, { it == "FAILED" }),
+                awaitDb(
+                    { dbLocal.dao().outboxMessage("out-health-rot")?.state },
+                    { it == "FAILED" },
+                ),
             )
-            rotated.shows("Respostas incertas e avisos de confirmação marcados como conferidos. Nada foi reenviado.")
+            rotated.shows(
+                "Respostas incertas e avisos de confirmação marcados como conferidos. " +
+                    "Nada foi reenviado.",
+            )
             assertTrue(
                 "avisos de confirmação descartados precisam ser limpos apesar do giro",
                 settings.dismissedConfirmationWarnings.isEmpty(),
             )
         } finally {
+            closeLocalDb(session)
             settings.clearDismissedConfirmationWarnings()
         }
     }

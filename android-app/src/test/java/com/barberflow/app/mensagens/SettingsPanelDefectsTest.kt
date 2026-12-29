@@ -1,5 +1,7 @@
 package com.barberflow.app.mensagens
 
+import android.content.Context
+import android.os.Looper
 import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -10,10 +12,14 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.lifecycle.ViewModelProvider
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.ConversationPreferencesSaver
 import com.barberflow.app.OperationalExecutionViewModel
 import com.barberflow.app.SettingsFeedbackTarget
 import com.barberflow.app.conversation.ConversationStyles
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.businessNameOf
@@ -34,14 +40,17 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
-import kotlin.concurrent.thread
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Testes de regressão em Robolectric/Compose para o painel Mensagens do robô (SettingsPanel):
@@ -86,14 +95,67 @@ class SettingsPanelDefectsTest : ShellHarness() {
         assertTrue(message, condition())
     }
 
-    private fun blockTableWrites(table: String) {
-        val sqlDb = db.openHelper.writableDatabase
+    private class QueryGate {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+    }
+
+    private class GatedPrefsDb(context: Context) {
+        private val activeGate = AtomicReference<QueryGate?>()
+        private val allReleases = ConcurrentLinkedQueue<CountDownLatch>()
+        val db: AppDatabase = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() == Looper.getMainLooper()) return@QueryCallback
+                    val normalized = sql.trimStart()
+                    val isPrefsSelect = normalized.startsWith("SELECT", ignoreCase = true) &&
+                        normalized.contains("FROM conversation_preferences", ignoreCase = true)
+                    if (!isPrefsSelect) return@QueryCallback
+                    val gate = activeGate.get() ?: return@QueryCallback
+                    if (activeGate.compareAndSet(gate, null)) {
+                        gate.entered.countDown()
+                        gate.release.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+            .also { it.openHelper.writableDatabase }
+
+        fun armPrefsSelect(): QueryGate = QueryGate().also {
+            allReleases.add(it.release)
+            activeGate.set(it)
+        }
+
+        fun release(gate: QueryGate) {
+            activeGate.compareAndSet(gate, null)
+            gate.release.countDown()
+        }
+
+        fun releaseAll() {
+            activeGate.getAndSet(null)?.release?.countDown()
+            allReleases.forEach { it.countDown() }
+            allReleases.clear()
+        }
+    }
+
+    private fun closeLocalDb(session: GatedPrefsDb) {
+        session.releaseAll()
+        controller?.let { runCatching { it.pause().stop().destroy() } }
+        shadowOf(Looper.getMainLooper()).idle()
+        controller = null
+        ShellTestActivity.database = db
+        session.db.close()
+    }
+
+    private fun blockTableWrites(table: String, targetDb: AppDatabase = db) {
+        val sqlDb = targetDb.openHelper.writableDatabase
         sqlDb.execSQL("CREATE TRIGGER fail_${table}_insert BEFORE INSERT ON $table BEGIN SELECT RAISE(ABORT, 'falha simulada'); END")
         sqlDb.execSQL("CREATE TRIGGER fail_${table}_update BEFORE UPDATE ON $table BEGIN SELECT RAISE(ABORT, 'falha simulada'); END")
     }
 
-    private fun unblockTableWrites(table: String) {
-        val sqlDb = db.openHelper.writableDatabase
+    private fun unblockTableWrites(table: String, targetDb: AppDatabase = db) {
+        val sqlDb = targetDb.openHelper.writableDatabase
         sqlDb.execSQL("DROP TRIGGER IF EXISTS fail_${table}_insert")
         sqlDb.execSQL("DROP TRIGGER IF EXISTS fail_${table}_update")
     }
@@ -499,75 +561,91 @@ class SettingsPanelDefectsTest : ShellHarness() {
 
     @Test
     fun `rotating while saving message settings finishes saving and clears unsaved indicator`() {
-        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
-        activity.shows("Seu salão", "Nome do salão", "Salvar nome")
-
-        // 1) Nome do salão: girar no meio da gravação conclui o salvamento e limpa "Alteração não salva".
-        activity.setText("Nome do salão", "Salão do Téo")
-        activity.shows("Alteração não salva")
-
-        val rotatedAfterName: ShellTestActivity
-        val holdName = CountDownLatch(1)
-        val holdingName = CountDownLatch(1)
-        val nameBlocker = thread { db.runInTransaction { holdingName.countDown(); holdName.segura() } }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val session = GatedPrefsDb(context)
+        val dbLocal = session.db
+        ShellTestActivity.database = dbLocal
         try {
-            assertTrue(holdingName.await(10, TimeUnit.SECONDS))
-            activity.click("Salvar nome")
-            Thread.sleep(100)
-            rotatedAfterName = recreateActivity()
+            val dest = AppNavigationState()
+                .navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS))
+            val activity = launch(dest)
+            activity.shows("Seu salão", "Nome do salão", "Salvar nome")
+
+            // 1) Nome do salão: girar no meio da gravação conclui o salvamento
+            // e limpa "Alteração não salva".
+            activity.setText("Nome do salão", "Salão do Téo")
+            activity.shows("Alteração não salva")
+
+            val rotatedAfterName: ShellTestActivity
+            val nameGate = session.armPrefsSelect()
+            try {
+                activity.click("Salvar nome")
+                assertTrue(
+                    "esperava a gravação do nome consultar as preferências",
+                    nameGate.entered.await(10, TimeUnit.SECONDS),
+                )
+                rotatedAfterName = recreateActivity()
+            } finally {
+                session.release(nameGate)
+            }
+
+            val savedName = awaitDb(
+                { businessNameOf(dbLocal.dao().conversationPreferences()?.frameTitle.orEmpty()) },
+                { it == "Salão do Téo" },
+            )
+            assertEquals(
+                "a gravação do nome do salão tem de sobreviver ao giro",
+                "Salão do Téo",
+                savedName,
+            )
+            rotatedAfterName.shows("Seu salão", "Nome do salão")
+            rotatedAfterName.awaitReloaded()
+            awaitCondition("Alteração não salva precisa sumir após o nome salvo chegar do banco") {
+                texts(rotatedAfterName).none { it == "Alteração não salva" }
+            }
+            assertEquals("Salão do Téo", rotatedAfterName.editableText("Nome do salão"))
+
+            // 2) Pagamento Pix com máscara: girar no meio conclui, normaliza o campo
+            // e limpa "Alteração não salva".
+            rotatedAfterName.click("Pix")
+            rotatedAfterName.setText("Sua chave Pix", "(34) 99876-5432")
+            rotatedAfterName.shows("Alteração não salva")
+
+            val rotatedAfterPix: ShellTestActivity
+            val pixGate = session.armPrefsSelect()
+            try {
+                rotatedAfterName.clickLast("Salvar")
+                assertTrue(
+                    "esperava a gravação do Pix consultar as preferências",
+                    pixGate.entered.await(10, TimeUnit.SECONDS),
+                )
+                rotatedAfterPix = recreateActivity()
+            } finally {
+                session.release(pixGate)
+            }
+
+            val savedPrefs = awaitDb(
+                { dbLocal.dao().conversationPreferences() },
+                { it?.paymentMode == "PIX" && it.pixKey == "+5534998765432" },
+            )
+            assertEquals("PIX", savedPrefs?.paymentMode)
+            assertEquals("+5534998765432", savedPrefs?.pixKey)
+            rotatedAfterPix.shows("Pagamento", "Sua chave Pix")
+            rotatedAfterPix.awaitReloaded()
+            awaitCondition(
+                "Alteração não salva do Pix precisa sumir e a chave normalizada precisa aparecer",
+            ) {
+                texts(rotatedAfterPix).none { it == "Alteração não salva" } &&
+                    rotatedAfterPix.editableText("Sua chave Pix") == "+5534998765432"
+            }
+
+            rotatedAfterPix.onBackPressedDispatcher.onBackPressed()
+            settle()
+            rotatedAfterPix.shows("Para o robô funcionar", "Mensagens do robô")
+            rotatedAfterPix.doesNotShow("Sair sem salvar?")
         } finally {
-            holdName.countDown()
-            nameBlocker.join(10_000)
+            closeLocalDb(session)
         }
-
-        val savedName = awaitDb(
-            { businessNameOf(db.dao().conversationPreferences()?.frameTitle.orEmpty()) },
-            { it == "Salão do Téo" },
-        )
-        assertEquals("a gravação do nome do salão tem de sobreviver ao giro", "Salão do Téo", savedName)
-        rotatedAfterName.shows("Seu salão", "Nome do salão")
-        rotatedAfterName.awaitReloaded()
-        awaitCondition("Alteração não salva precisa sumir após o nome salvo chegar do banco") {
-            texts(rotatedAfterName).none { it == "Alteração não salva" }
-        }
-        assertEquals("Salão do Téo", rotatedAfterName.editableText("Nome do salão"))
-
-        // 2) Pagamento Pix com máscara: girar no meio conclui, normaliza o campo e limpa "Alteração não salva".
-        rotatedAfterName.click("Pix")
-        rotatedAfterName.setText("Sua chave Pix", "(34) 99876-5432")
-        rotatedAfterName.shows("Alteração não salva")
-
-        val rotatedAfterPix: ShellTestActivity
-        val holdPix = CountDownLatch(1)
-        val holdingPix = CountDownLatch(1)
-        val pixBlocker = thread { db.runInTransaction { holdingPix.countDown(); holdPix.segura() } }
-        try {
-            assertTrue(holdingPix.await(10, TimeUnit.SECONDS))
-            rotatedAfterName.clickLast("Salvar")
-            Thread.sleep(100)
-            rotatedAfterPix = recreateActivity()
-        } finally {
-            holdPix.countDown()
-            pixBlocker.join(10_000)
-        }
-
-        val savedPrefs = awaitDb(
-            { db.dao().conversationPreferences() },
-            { it?.paymentMode == "PIX" && it.pixKey == "+5534998765432" },
-        )
-        assertEquals("PIX", savedPrefs?.paymentMode)
-        assertEquals("+5534998765432", savedPrefs?.pixKey)
-        rotatedAfterPix.shows("Pagamento", "Sua chave Pix")
-        rotatedAfterPix.awaitReloaded()
-        awaitCondition("Alteração não salva do Pix precisa sumir e a chave normalizada precisa aparecer") {
-            texts(rotatedAfterPix).none { it == "Alteração não salva" } &&
-                rotatedAfterPix.editableText("Sua chave Pix") == "+5534998765432"
-        }
-
-        rotatedAfterPix.onBackPressedDispatcher.onBackPressed()
-        settle()
-        rotatedAfterPix.shows("Para o robô funcionar", "Mensagens do robô")
-        rotatedAfterPix.doesNotShow("Sair sem salvar?")
     }
 
     @Test
@@ -592,162 +670,220 @@ class SettingsPanelDefectsTest : ShellHarness() {
 
     @Test
     fun `leaving message settings while saving finishes writing to database`() {
-        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
-        activity.shows("Jeito de falar", "Mais opções")
-        activity.click("Mais opções")
-        activity.shows("Contagens neste aparelho", "Autorizo guardar estas contagens neste aparelho.")
-
-        val consentCheckbox = roots(activity).first().walk()
-            .first { it.config.contains(SemanticsProperties.ToggleableState) }
-
-        val hold = CountDownLatch(1)
-        val holding = CountDownLatch(1)
-        val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val session = GatedPrefsDb(context)
+        val dbLocal = session.db
+        ShellTestActivity.database = dbLocal
         try {
-            assertTrue(holding.await(10, TimeUnit.SECONDS))
-            check(consentCheckbox.config[SemanticsActions.OnClick].action!!.invoke()) { "checkbox de contagens recusou o toque" }
+            val dest = AppNavigationState()
+                .navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS))
+            val activity = launch(dest)
+            activity.shows("Jeito de falar", "Mais opções")
+            activity.click("Mais opções")
+            activity.shows(
+                "Contagens neste aparelho",
+                "Autorizo guardar estas contagens neste aparelho.",
+            )
+
+            val consentCheckbox = roots(activity).first().walk()
+                .first { it.config.contains(SemanticsProperties.ToggleableState) }
+
+            val gate = session.armPrefsSelect()
+            try {
+                check(consentCheckbox.config[SemanticsActions.OnClick].action!!.invoke()) {
+                    "checkbox de contagens recusou o toque"
+                }
+                settle()
+                assertTrue(
+                    "esperava a gravação das contagens consultar as preferências",
+                    gate.entered.await(10, TimeUnit.SECONDS),
+                )
+                activity.onBackPressedDispatcher.onBackPressed()
+                settle()
+                activity.shows("Contagens neste aparelho")
+                activity.doesNotShow("Para o robô funcionar")
+            } finally {
+                session.release(gate)
+            }
+
+            val savedConsent = awaitDb(
+                { dbLocal.dao().conversationPreferences()?.metricsConsent },
+                { it == true },
+            )
+            assertEquals(
+                "tentar voltar durante a gravação não pode cancelar o salvamento",
+                true,
+                savedConsent,
+            )
+            activity.shows("Contagens neste aparelho ativadas.")
             settle()
-            Thread.sleep(100)
             activity.onBackPressedDispatcher.onBackPressed()
             settle()
-            activity.shows("Contagens neste aparelho")
-            activity.doesNotShow("Para o robô funcionar")
+            activity.shows("Para o robô funcionar", "Mensagens do robô")
         } finally {
-            hold.countDown()
-            blocker.join(10_000)
+            closeLocalDb(session)
         }
-
-        val savedConsent = awaitDb(
-            { db.dao().conversationPreferences()?.metricsConsent },
-            { it == true },
-        )
-        assertEquals("tentar voltar durante a gravação não pode cancelar o salvamento", true, savedConsent)
-        activity.shows("Contagens neste aparelho ativadas.")
-        settle()
-        activity.onBackPressedDispatcher.onBackPressed()
-        settle()
-        activity.shows("Para o robô funcionar", "Mensagens do robô")
     }
 
     @Test
     fun `rotating while saving message settings keeps success notice on recreated screen`() {
-        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
-        activity.shows("Seu salão", "Nome do salão", "Salvar nome")
-        activity.setText("Nome do salão", "Salão do Álvaro")
-        activity.shows("Alteração não salva")
-
-        val rotated: ShellTestActivity
-        val hold = CountDownLatch(1)
-        val holding = CountDownLatch(1)
-        val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val session = GatedPrefsDb(context)
+        val dbLocal = session.db
+        ShellTestActivity.database = dbLocal
         try {
-            assertTrue(holding.await(10, TimeUnit.SECONDS))
-            activity.click("Salvar nome")
-            Thread.sleep(100)
-            rotated = recreateActivity()
-        } finally {
-            hold.countDown()
-            blocker.join(10_000)
-        }
+            val dest = AppNavigationState()
+                .navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS))
+            val activity = launch(dest)
+            activity.shows("Seu salão", "Nome do salão", "Salvar nome")
+            activity.setText("Nome do salão", "Salão do Álvaro")
+            activity.shows("Alteração não salva")
 
-        val savedName = awaitDb(
-            { businessNameOf(db.dao().conversationPreferences()?.frameTitle.orEmpty()) },
-            { it == "Salão do Álvaro" },
-        )
-        assertEquals("Salão do Álvaro", savedName)
-        rotated.shows("Nome do salão salvo. Já vale para as próximas mensagens.")
+            val rotated: ShellTestActivity
+            val gate = session.armPrefsSelect()
+            try {
+                activity.click("Salvar nome")
+                assertTrue(
+                    "esperava a gravação do nome consultar as preferências",
+                    gate.entered.await(10, TimeUnit.SECONDS),
+                )
+                rotated = recreateActivity()
+            } finally {
+                session.release(gate)
+            }
+
+            val savedName = awaitDb(
+                { businessNameOf(dbLocal.dao().conversationPreferences()?.frameTitle.orEmpty()) },
+                { it == "Salão do Álvaro" },
+            )
+            assertEquals("Salão do Álvaro", savedName)
+            rotated.shows("Nome do salão salvo. Já vale para as próximas mensagens.")
+        } finally {
+            closeLocalDb(session)
+        }
     }
 
     @Test
     fun `rotating while saving message settings keeps error notice on recreated screen when database fails`() {
-        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
-        activity.shows("Seu salão", "Nome do salão", "Salvar nome")
-        activity.setText("Nome do salão", "Salão do Caetano")
-        activity.shows("Alteração não salva")
-
-        val rotated: ShellTestActivity
-        val hold = CountDownLatch(1)
-        val holding = CountDownLatch(1)
-        blockTableWrites("conversation_preferences")
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val session = GatedPrefsDb(context)
+        val dbLocal = session.db
+        ShellTestActivity.database = dbLocal
         try {
-            val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
-            try {
-                assertTrue(holding.await(10, TimeUnit.SECONDS))
-                activity.click("Salvar nome")
-                Thread.sleep(100)
-                rotated = recreateActivity()
-            } finally {
-                hold.countDown()
-                blocker.join(10_000)
-            }
+            val dest = AppNavigationState()
+                .navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS))
+            val activity = launch(dest)
+            activity.shows("Seu salão", "Nome do salão", "Salvar nome")
+            activity.setText("Nome do salão", "Salão do Caetano")
+            activity.shows("Alteração não salva")
 
-            rotated.shows(saveErrorMessage)
-            assertEquals(
-                "com falha no banco o nome não pode ter sido salvo",
-                "",
-                businessNameOf(runBlocking { db.dao().conversationPreferences()?.frameTitle.orEmpty() }),
-            )
-            rotated.shows("Alteração não salva")
+            val rotated: ShellTestActivity
+            blockTableWrites("conversation_preferences", dbLocal)
+            try {
+                val gate = session.armPrefsSelect()
+                try {
+                    activity.click("Salvar nome")
+                    assertTrue(
+                        "esperava a gravação do nome consultar as preferências",
+                        gate.entered.await(10, TimeUnit.SECONDS),
+                    )
+                    rotated = recreateActivity()
+                } finally {
+                    session.release(gate)
+                }
+
+                rotated.shows(saveErrorMessage)
+                assertEquals(
+                    "com falha no banco o nome não pode ter sido salvo",
+                    "",
+                    businessNameOf(
+                        runBlocking {
+                            dbLocal.dao().conversationPreferences()?.frameTitle.orEmpty()
+                        },
+                    ),
+                )
+                rotated.shows("Alteração não salva")
+            } finally {
+                unblockTableWrites("conversation_preferences", dbLocal)
+            }
         } finally {
-            unblockTableWrites("conversation_preferences")
+            closeLocalDb(session)
         }
     }
 
     @Test
     fun `rotating while resetting timeout keeps unsaved input when database fails and external timeout arrives`() {
-        runBlocking {
-            db.dao().saveConversationPreferences(ConversationPreferencesEntity(timeoutMinutes = 45))
-        }
-        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
-        activity.shows("Jeito de falar", "Mais opções")
-        activity.click("Mais opções")
-        activity.shows("Tempo de espera da conversa", "Minutos sem resposta", "Voltar para 30 minutos")
-        assertEquals("45", activity.editableText("Minutos sem resposta"))
-
-        activity.setText("Minutos sem resposta", "90")
-        activity.shows("Alteração não salva")
-
-        val rotated: ShellTestActivity
-        val hold = CountDownLatch(1)
-        val holding = CountDownLatch(1)
-        blockTableWrites("conversation_preferences")
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val session = GatedPrefsDb(context)
+        val dbLocal = session.db
+        ShellTestActivity.database = dbLocal
         try {
-            val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+            runBlocking {
+                dbLocal.dao().saveConversationPreferences(
+                    ConversationPreferencesEntity(timeoutMinutes = 45),
+                )
+            }
+            val dest = AppNavigationState()
+                .navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS))
+            val activity = launch(dest)
+            activity.shows("Jeito de falar", "Mais opções")
+            activity.click("Mais opções")
+            activity.shows(
+                "Tempo de espera da conversa",
+                "Minutos sem resposta",
+                "Voltar para 30 minutos",
+            )
+            assertEquals("45", activity.editableText("Minutos sem resposta"))
+
+            activity.setText("Minutos sem resposta", "90")
+            activity.shows("Alteração não salva")
+
+            val rotated: ShellTestActivity
+            blockTableWrites("conversation_preferences", dbLocal)
             try {
-                assertTrue(holding.await(10, TimeUnit.SECONDS))
-                activity.click("Voltar para 30 minutos")
-                Thread.sleep(100)
-                rotated = recreateActivity()
+                val gate = session.armPrefsSelect()
+                try {
+                    activity.click("Voltar para 30 minutos")
+                    assertTrue(
+                        "esperava o reset de tempo consultar as preferências",
+                        gate.entered.await(10, TimeUnit.SECONDS),
+                    )
+                    rotated = recreateActivity()
+                } finally {
+                    session.release(gate)
+                }
+
+                rotated.shows(saveErrorMessage)
+                rotated.awaitReloaded()
             } finally {
-                hold.countDown()
-                blocker.join(10_000)
+                unblockTableWrites("conversation_preferences", dbLocal)
             }
 
-            rotated.shows(saveErrorMessage)
-            rotated.awaitReloaded()
-        } finally {
-            unblockTableWrites("conversation_preferences")
-        }
-
-        runBlocking {
-            val current = db.dao().conversationPreferences() ?: ConversationPreferencesEntity()
-            db.dao().saveConversationPreferences(
-                current.copy(
-                    timeoutMinutes = 30,
-                    frameTitle = encodeBusinessName("Salão Externo"),
-                ),
+            runBlocking {
+                val current = dbLocal.dao().conversationPreferences()
+                    ?: ConversationPreferencesEntity()
+                dbLocal.dao().saveConversationPreferences(
+                    current.copy(
+                        timeoutMinutes = 30,
+                        frameTitle = encodeBusinessName("Salão Externo"),
+                    ),
+                )
+            }
+            val persistedTimeout = awaitDb(
+                { dbLocal.dao().conversationPreferences()?.timeoutMinutes },
+                { it == 30 },
             )
+            assertEquals(30, persistedTimeout)
+            awaitCondition(
+                "a emissão externa do Flow com timeout=30 precisa chegar ao SettingsPanel",
+            ) {
+                rotated.editableText("Nome do salão") == "Salão Externo"
+            }
+            assertEquals("90", rotated.editableText("Minutos sem resposta"))
+            rotated.shows("Alteração não salva")
+        } finally {
+            closeLocalDb(session)
         }
-        val persistedTimeout = awaitDb(
-            { db.dao().conversationPreferences()?.timeoutMinutes },
-            { it == 30 },
-        )
-        assertEquals(30, persistedTimeout)
-        awaitCondition("a emissão externa do Flow com timeout=30 precisa chegar ao SettingsPanel") {
-            rotated.editableText("Nome do salão") == "Salão Externo"
-        }
-        assertEquals("90", rotated.editableText("Minutos sem resposta"))
-        rotated.shows("Alteração não salva")
     }
 
     @Test
