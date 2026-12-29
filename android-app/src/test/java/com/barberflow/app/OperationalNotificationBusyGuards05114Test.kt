@@ -641,6 +641,80 @@ class OperationalNotificationBusyGuards05114Test {
     }
 
     @Test(timeout = 30_000)
+    fun `OperationalApp discards late OpenDocument pickBackup URI after ON_RESUME leaves COPIA`() {
+        val database = openInMemoryDb()
+        var pendingPickRequestCode: Int? = null
+        var openDocumentLaunches = 0
+        var openTabRequest by mutableIntStateOf(0)
+        var openTab by mutableStateOf<MainTab?>(null)
+        val registry = object : ActivityResultRegistry() {
+            override fun <I, O> onLaunch(
+                requestCode: Int,
+                contract: ActivityResultContract<I, O>,
+                input: I,
+                options: ActivityOptionsCompat?,
+            ) {
+                if (contract is ActivityResultContracts.OpenDocument) {
+                    openDocumentLaunches++
+                    pendingPickRequestCode = requestCode
+                }
+            }
+        }
+        val owner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry = registry
+        }
+        val lateUri = Uri.parse("content://com.barberflow.test/late-copia.json")
+
+        val hostController = launchHost {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                OperationalApp(
+                    db = database,
+                    initialState = AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.COPIA)),
+                    openTabRequest = openTabRequest,
+                    openTab = openTab,
+                )
+            }
+        }
+        val activity = hostController.get()
+        shows(activity, "Restaurar cópia")
+
+        click(activity, "Restaurar cópia")
+        assertEquals(1, openDocumentLaunches)
+        val lateRequest = requireNotNull(pendingPickRequestCode)
+        assertFalse(findBackButton(activity).isEnabled())
+
+        openTab = MainTab.HOJE
+        openTabRequest += 1
+        Snapshot.sendApplyNotifications()
+        settle(activity)
+        shows(activity, "Restaurar cópia")
+        doesNotShow(activity, "PREVISTO NO DIA")
+
+        // ON_RESUME libera filePickerGuard antes do resultado tardio, permitindo navegar para HOJE.
+        hostController.pause().resume()
+        settle(activity)
+        shows(activity, "PREVISTO NO DIA")
+
+        registry.dispatchResult(lateRequest, Activity.RESULT_OK, Intent().setData(lateUri))
+        settle(activity)
+        doesNotShow(activity, "Restaurar substitui a agenda atual. Continuar?")
+
+        // Ao voltar para Cópia, nenhum diálogo fantasma abre; escolhendo dentro de Cópia, abre normalmente.
+        click(activity, "Instalação")
+        shows(activity, "Para o robô funcionar")
+        click(activity, "Cópia de segurança")
+        shows(activity, "Restaurar cópia")
+        doesNotShow(activity, "Restaurar substitui a agenda atual. Continuar?")
+
+        click(activity, "Restaurar cópia")
+        assertEquals(2, openDocumentLaunches)
+        val insideRequest = requireNotNull(pendingPickRequestCode)
+        registry.dispatchResult(insideRequest, Activity.RESULT_OK, Intent().setData(lateUri))
+        settle(activity)
+        shows(activity, "Restaurar substitui a agenda atual. Continuar?")
+    }
+
+    @Test(timeout = 30_000)
     fun `RoboGuiaScreen emits onBusyChange for salvandoTermo ligandoRobo and clears on dispose`() {
         val busyEvents = mutableListOf<Boolean>()
         var show by mutableStateOf(true)
