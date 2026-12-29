@@ -28,6 +28,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.HistoryDataFlows
 import com.barberflow.app.OperationsHistoryPanel
+import com.barberflow.app.historyNowEpochMs
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.TestKeys
@@ -63,7 +64,6 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
-import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlin.math.abs
@@ -90,6 +90,7 @@ class ShellBannerUi05114Test : ClientesHarness() {
 
     @After
     fun limpaEstado05114() {
+        historyNowEpochMs = System::currentTimeMillis
         fechaHarness()
         openedDbs.forEach { runCatching { it.close() } }
         openedDbs.clear()
@@ -404,9 +405,11 @@ class ShellBannerUi05114Test : ClientesHarness() {
     @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
     fun `OperationsHistoryPanel renders full date and time without clipping at 320dp 2x`() {
         val zone = ZoneId.of("America/Sao_Paulo")
-        val todayYear = LocalDate.now(zone).year
-        // Garante o formato longo "dd/MM/yyyy HH:mm" (16 caracteres) independentemente do ano do relógio do runner.
-        val eventYear = if (todayYear == 2026) 2025 else 2026
+        historyNowEpochMs = {
+            LocalDateTime.of(2026, 12, 26, 11, 0).atZone(zone).toInstant().toEpochMilli()
+        }
+        // Garante "dd/MM/yyyy HH:mm" (16 caracteres) com relógio fixo em 2026 e evento em 2025.
+        val eventYear = 2025
         val occurredAt = LocalDateTime.of(eventYear, 8, 28, 20, 48).atZone(zone).toInstant().toEpochMilli()
         val expectedDateLabel = "28/08/$eventYear 20:48"
 

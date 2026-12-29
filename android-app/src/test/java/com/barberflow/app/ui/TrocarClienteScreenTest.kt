@@ -122,7 +122,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         return condition()
     }
 
-    @Test fun `tapping Trocar cliente, picking another client and confirming moves the appointment in the database`() {
+    @Test(timeout = 30_000)
+    fun `tapping Trocar cliente, picking another client and confirming moves the appointment in the database`() {
         assumeNotNearMidnight(zone)
         val today = LocalDate.now(zone)
         val start = today.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
@@ -169,7 +170,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         activity.doesNotShow("Passar horário", "Cancelar agendamento")
     }
 
-    @Test fun `tapping Cancelar in the confirmation dialog keeps the original client unchanged`() {
+    @Test(timeout = 30_000)
+    fun `tapping Cancelar in the confirmation dialog keeps the original client unchanged`() {
         assumeNotNearMidnight(zone)
         val today = LocalDate.now(zone)
         val start = today.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
@@ -204,7 +206,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         assertEquals("c1", persisted?.clientId)
     }
 
-    @Test fun `search box appears when there are more than 8 registered clients`() {
+    @Test(timeout = 30_000)
+    fun `search box appears when there are more than 8 registered clients`() {
         assumeNotNearMidnight(zone)
         val today = LocalDate.now(zone)
         val start = today.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
@@ -226,7 +229,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         assertTrue("dica 'Buscar por nome' precisa aparecer na árvore sem mesclar", "Buscar por nome" in unmergedTexts(activity))
     }
 
-    @Test fun `Remarcar rejects confirming a slot that became past and preserves original appointment`() {
+    @Test(timeout = 30_000)
+    fun `Remarcar rejects confirming a slot that became past and preserves original appointment`() {
         assumeNotNearMidnight(zone)
         val today = LocalDate.now(zone)
         val originalStart = today.atTime(17, 0).atZone(zone).toInstant().toEpochMilli()
@@ -265,7 +269,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         }
     }
 
-    @Test fun `Remarcar refreshes clock on resume and removes elapsed slots`() {
+    @Test(timeout = 30_000)
+    fun `Remarcar refreshes clock on resume and removes elapsed slots`() {
         assumeNotNearMidnight(zone)
         val today = LocalDate.now(zone)
         val originalStart = today.atTime(17, 0).atZone(zone).toInstant().toEpochMilli()
@@ -298,7 +303,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         }
     }
 
-    @Test fun `changing client cancels pending reminder and announces old client name while leaving done reminder silent`() {
+    @Test(timeout = 30_000)
+    fun `changing client cancels pending reminder and announces old client name while leaving done reminder silent`() {
         val day = LocalDate.of(2031, 2, 12)
         val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
         val start12 = LocalDateTime.of(day, LocalTime.of(12, 0)).atZone(zone).toInstant().toEpochMilli()
@@ -364,7 +370,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         }
     }
 
-    @Test fun `RemarcarSheet refuses reschedule, cancel, and changeClient with assertive error when robot moved the slot`() {
+    @Test(timeout = 30_000)
+    fun `RemarcarSheet refuses reschedule, cancel, and changeClient with assertive error when robot moved the slot`() {
         val day = LocalDate.of(2031, 2, 12) // quarta-feira
         val tomorrow = day.plusDays(1) // quinta-feira
         val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
@@ -494,7 +501,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         }
     }
 
-    @Test fun `Remarcar step shows current appointment time and updates it live when robot moves the slot`() {
+    @Test(timeout = 30_000)
+    fun `Remarcar step shows current appointment time and updates it live when robot moves the slot`() {
         val day = LocalDate.of(2031, 2, 12) // quarta-feira
         val tomorrow = day.plusDays(1) // quinta-feira
         val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
@@ -543,7 +551,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         }
     }
 
-    @Test fun `SUMMARY Remarcar and Trocar cliente sync seenStartsAtEpochMs without cancelError while still catching later moves`() {
+    @Test(timeout = 30_000)
+    fun `SUMMARY Remarcar and Trocar cliente sync seenStartsAtEpochMs without cancelError while still catching later moves`() {
         val day = LocalDate.of(2031, 2, 12) // quarta-feira
         val tomorrow = day.plusDays(1) // quinta-feira
         val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
@@ -645,7 +654,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         }
     }
 
-    @Test fun `Remarcar after time-changed notice succeeds after picking another slot, day or encaixe and warns again if robot moves twice`() {
+    @Test(timeout = 30_000)
+    fun `Remarcar after time-changed notice succeeds after picking another slot, day or encaixe and warns again if robot moves twice`() {
         val day = LocalDate.of(2031, 2, 19) // quarta-feira
         val tomorrow = day.plusDays(1) // quinta-feira
         val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
@@ -773,7 +783,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         }
     }
 
-    @Test fun `Trocar cliente after time-changed notice updates dialog date after search and warns again if robot moves twice`() {
+    @Test(timeout = 30_000)
+    fun `Trocar cliente after time-changed notice updates dialog date after search and warns again if robot moves twice`() {
         val day = LocalDate.of(2031, 2, 19) // quarta-feira
         val tomorrow = day.plusDays(1) // quinta-feira
         val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
@@ -878,7 +889,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         }
     }
 
-    @Test fun `RemarcarSheet closes cancel dialog and date picker when robot cancels appointment while owner cancel still shows success`() {
+    @Test(timeout = 30_000)
+    fun `RemarcarSheet closes cancel dialog and date picker when robot cancels appointment while owner cancel still shows success`() {
         val day = LocalDate.of(2031, 2, 19) // quarta-feira
         val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
         val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
@@ -951,7 +963,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         }
     }
 
-    @Test fun `TrocarCliente confirmation shows year when appointment is in another year relative to schedule clock`() {
+    @Test(timeout = 30_000)
+    fun `TrocarCliente confirmation shows year when appointment is in another year relative to schedule clock`() {
         val dec31 = LocalDate.of(2026, 12, 31)
         val jan2Next = LocalDate.of(2027, 1, 2)
         val fakeNow = LocalDateTime.of(dec31, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
@@ -994,7 +1007,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         }
     }
 
-    @Test fun `Trocar cliente hides provisional robot client with conversation while keeping current appointment client name visible`() {
+    @Test(timeout = 30_000)
+    fun `Trocar cliente hides provisional robot client with conversation while keeping current appointment client name visible`() {
         val day = LocalDate.of(2031, 2, 12)
         val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
         val start12 = LocalDateTime.of(day, LocalTime.of(12, 0)).atZone(zone).toInstant().toEpochMilli()
@@ -1078,7 +1092,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         }
     }
 
-    @Test fun `rotating while rescheduling, changing client or cancelling in RemarcarSheet finishes saving and closes the sheet`() {
+    @Test(timeout = 30_000)
+    fun `rotating while rescheduling, changing client or cancelling in RemarcarSheet finishes saving and closes the sheet`() {
         val day = LocalDate.of(2031, 2, 12) // quarta-feira
         val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
         val start11 = LocalDateTime.of(day, LocalTime.of(11, 0)).atZone(zone).toInstant().toEpochMilli()

@@ -332,7 +332,7 @@ class RemarcarSheetBusyDismissTest {
         settle()
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `H2 RemarcarSheet ignores back and sheet dismiss while busy and closes when idle`() {
         val (data, appointment) = sampleData(status = "CONFIRMED")
         var busy by mutableStateOf(true)
@@ -393,7 +393,7 @@ class RemarcarSheetBusyDismissTest {
         activity.doesNotShow("Confirmado", "Remarcar horário")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `H2 RemarcarSheet disables Fechar button for cancelled appointment while busy`() {
         val (data, appointment) = sampleData(status = "CANCELLED")
         var busy by mutableStateOf(true)
@@ -441,7 +441,7 @@ class RemarcarSheetBusyDismissTest {
         activity.doesNotShow("Fechar")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `RemarcarSheet displays snapshotted appointment price instead of repriced service and falls back when zero`() {
         val client = ClientEntity("c1", "Maria", "34991234567")
         val professional = ProfessionalEntity("p1", "Rafael")
@@ -487,7 +487,7 @@ class RemarcarSheetBusyDismissTest {
         activity.shows("Corte · Rafael · R$ 50")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `RemarcarSheet shows R$ 0 for deleted service with frozen zero price and explains missing client`() {
         val professional = ProfessionalEntity("p1", "Rafael")
         val workingHours = WorkingHoursEntity("w1", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
@@ -553,7 +553,7 @@ class RemarcarSheetBusyDismissTest {
         activity.doesNotShow("Serviço ou profissional inativo — não é possível remarcar.")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `RemarcarSheet back button returns to summary from Remarcar and Trocar cliente and stays blocked while busy`() {
         val (baseData, appointment) = sampleData(status = "CONFIRMED")
         val data = baseData.copy(
@@ -639,7 +639,7 @@ class RemarcarSheetBusyDismissTest {
         awaitCondition("no resumo, voltar deve fechar a folha") { dismissCount == 1 && !open }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `TrocarCliente disables Limpar busca while busy`() {
         val (baseData, appointment) = sampleData(status = "CONFIRMED")
         val manyClients = baseData.clients + (2..9).map { index ->
@@ -691,7 +691,7 @@ class RemarcarSheetBusyDismissTest {
         assertEquals("", activity.findSearchField().config.getOrNull(SemanticsProperties.EditableText)?.text)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while rescheduling keeps Confirmar novo horario disabled and finishes without time changed error`() {
         val start10 = LocalDateTime.of(day, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
         val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
@@ -771,7 +771,7 @@ class RemarcarSheetBusyDismissTest {
         rotated.showsInDescription("Sérgio Lemos")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while reschedule or cancel fails shows error and disarms saving markers`() {
         val start11 = LocalDateTime.of(day, LocalTime.of(11, 0)).atZone(zone).toInstant().toEpochMilli()
         val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
@@ -932,7 +932,7 @@ class RemarcarSheetBusyDismissTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `tapping a notification while reschedule fails with or without rotation navigates and shows the error once`() {
         val start11 = LocalDateTime.of(day, LocalTime.of(11, 0)).atZone(zone).toInstant().toEpochMilli()
         val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
@@ -1117,7 +1117,7 @@ class RemarcarSheetBusyDismissTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotated reschedule with stale flow succeeds on second confirmation once updated time arrives and never overwrites unseen change`() {
         val start10 = LocalDateTime.of(day, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
         val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
@@ -1213,7 +1213,7 @@ class RemarcarSheetBusyDismissTest {
         )
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while rescheduling closes sheet and shows Agendamento atualizado once`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val segurarUpdate = AtomicBoolean(false)
@@ -1319,7 +1319,7 @@ class RemarcarSheetBusyDismissTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while cancelling closes sheet and shows Agendamento cancelado once`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val segurarUpdate = AtomicBoolean(false)

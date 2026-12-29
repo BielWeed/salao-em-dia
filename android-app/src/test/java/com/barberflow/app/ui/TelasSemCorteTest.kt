@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.OperationsHistoryPanel
+import com.barberflow.app.historyNowEpochMs
 import com.barberflow.app.agenda.RemarcarSheet
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.clientesconversas.BlocoWhatsApp
@@ -48,7 +49,6 @@ import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.screens.hojeNowEpochMs
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.SubHeader
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
@@ -89,6 +89,7 @@ class TelasSemCorteTest : ClientesHarness() {
     fun limpa() {
         hojeNowEpochMs = System::currentTimeMillis
         agendaNowEpochMs = System::currentTimeMillis
+        historyNowEpochMs = System::currentTimeMillis
         escopo?.cancel()
         escopo = null
         db?.close()
@@ -453,11 +454,11 @@ class TelasSemCorteTest : ClientesHarness() {
         medeHorarioDetalhe("RemarcarSheet 360@2x")
 
     private fun medeHistoricoExpandido(onde: String) {
+        historyNowEpochMs = { agoraFixo }
         val aberto = abreBanco()
-        val agoraReal = System.currentTimeMillis()
-        val anoAnterior = Instant.ofEpochMilli(agoraReal).atZone(fuso).year - 1
+        val anoAnterior = hoje.year - 1
         val eventoAnoAnterior = ms(LocalDate.of(anoAnterior, 12, 26), 11, 0)
-        val rotuloAnoAnterior = formatHistoryDateTime(eventoAnoAnterior, fuso, agoraReal)
+        val rotuloAnoAnterior = formatHistoryDateTime(eventoAnoAnterior, fuso, agoraFixo)
         runBlocking {
             val dao = aberto.dao()
             val dados = dadosHoje()
@@ -465,9 +466,13 @@ class TelasSemCorteTest : ClientesHarness() {
             dados.professionals.forEach { dao.saveProfessional(it) }
             dados.clients.forEach { dao.saveClient(it) }
             dados.appointments.forEach { dao.insertAppointment(it) }
-            dao.insertAuditEvent(AuditEventEntity("ev1", "BOOKED", "a2", agoraReal - 3_600_000L))
-            dao.insertAuditEvent(AuditEventEntity("ev2", "CANCELLED", "a2", agoraReal - 1_800_000L))
-            dao.insertAuditEvent(AuditEventEntity("ev3", "RESCHEDULED", "a2", agoraReal - 900_000L))
+            dao.insertAuditEvent(AuditEventEntity("ev1", "BOOKED", "a2", agoraFixo - 3_600_000L))
+            dao.insertAuditEvent(
+                AuditEventEntity("ev2", "CANCELLED", "a2", agoraFixo - 1_800_000L),
+            )
+            dao.insertAuditEvent(
+                AuditEventEntity("ev3", "RESCHEDULED", "a2", agoraFixo - 900_000L),
+            )
             dao.insertAuditEvent(AuditEventEntity("ev4", "BOOKED", "a2", eventoAnoAnterior))
         }
         mostrar(fontScale = 2f) {

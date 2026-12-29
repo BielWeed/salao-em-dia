@@ -109,7 +109,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         shadowOf(context.packageManager).installPackage(info)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `robot guide shows dedicated number card and install button when WhatsApp Business is missing with market to web fallback`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertFalse(isWhatsAppBusinessInstalled(context))
@@ -154,7 +154,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         assertFalse(abrirLojaWhatsAppBusiness(noHandlerWrapper))
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `robot guide shows dedicated number card and hides install button when WhatsApp Business is installed`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         installFakePackage(context, WHATSAPP_BUSINESS_PACKAGE)
@@ -169,7 +169,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         activity.doesNotShow("Instalar WhatsApp Business")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `regular WhatsApp package does not satisfy WhatsApp Business check and still shows install button`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         installFakePackage(context, "com.whatsapp")
@@ -179,7 +179,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         activity.shows("Use um número só do salão", "Instalar WhatsApp Business")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `disabled WhatsApp Business package does not count as installed and still shows install button`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         installFakePackage(context, WHATSAPP_BUSINESS_PACKAGE, enabled = false)
@@ -189,7 +189,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         activity.shows("Use um número só do salão", "Instalar WhatsApp Business")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `without WhatsApp Business robot guide hides Pronto banner and Hoje shows install warning instead of green`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -250,7 +250,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `app details shortcut failing with SecurityException keeps guide alive and points to Apps Salao em Dia`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -271,7 +271,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `android 8 disables robot in Clientes RoboGuia Hoje and Onboarding with unsupported message`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -342,7 +342,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `android 8 hides continuar configuracao button in Instalacao when only robot is missing without claiming robot ready`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val previousSdkProvider = robotSdkIntProvider
@@ -381,7 +381,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `step shortcut guidance survives resume and rotation and clears when shortcut opens or step advances`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -434,7 +434,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `store guidance survives resume and rotation and clears when store opens or WhatsApp Business is installed`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val previousLauncher = settingsActivityLauncher
@@ -480,7 +480,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `start robot error survives resume and rotation and clears when robot turns on`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -567,7 +567,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         return node.config.contains(SemanticsProperties.Disabled)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while starting robot keeps button disabled until failure then re-enables with error`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -695,7 +695,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         return Triple(token, deviceId, keys.verifier)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `start robot button routes through RobotToggle clearing license flags arming watchdog and running hook before unpause`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -766,7 +766,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `start robot button respects keepAlivePermanentFailure in apk unpausing and arming watchdog without starting KeepAlive`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -819,7 +819,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `start robot button with disconnected listener shows step 3 without error and still unpauses`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -890,7 +890,7 @@ class RoboGuiaScreenTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `start robot button skips hook and stays paused when prerequisites turn invalid before ligarRoboDetalhado`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -953,7 +953,7 @@ class RoboGuiaScreenTest : ShellHarness() {
     }
 
     @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
-    @Test
+    @Test(timeout = 30_000)
     fun `step 3 waits REBIND_WAIT_MS on main looper before showing Como religar o servico`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)

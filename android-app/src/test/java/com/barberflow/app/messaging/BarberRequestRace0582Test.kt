@@ -81,7 +81,7 @@ class BarberRequestRace0582Test {
         context.deleteDatabase("barber-request-race-0582-test.db")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `raise skips notify and onPosted when stillValid returns false or notifier throws`() {
         var notified = false
         var onPostedCalls = 0
@@ -109,7 +109,7 @@ class BarberRequestRace0582Test {
         assertEquals("não pode gastar throttle quando entrega lança", 0, onPostedCalls)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `ownerReturned before raise invalidates generation so no phantom notification or throttle entry is recorded`() {
         val throttle = BarberRequestThrottle(context)
         val genBefore = BarberRequestAlerts.generationOf(chat)
@@ -129,7 +129,7 @@ class BarberRequestRace0582Test {
         assertTrue("janela de 30 min não pode ser gasta por aviso abortado", throttle.allows(chat, clock))
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `ownerReturned waiting on lock cancels notification and clears throttle recorded by concurrent raise`() {
         val throttle = BarberRequestThrottle(context)
         val gen = BarberRequestAlerts.generationOf(chat)
@@ -177,7 +177,7 @@ class BarberRequestRace0582Test {
         assertTrue("ownerReturned limpou o throttle recém-gravado", throttle.allows(chat, clock))
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `ReturnToRobotReceiver, cancelAll and eviction cap invalidate stale generations while fresh generations still post`() = runBlocking {
         val processor = OperationalMessageProcessor(
             db,

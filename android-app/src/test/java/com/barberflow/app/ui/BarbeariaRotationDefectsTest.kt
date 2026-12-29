@@ -66,7 +66,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         assertTrue("esperava descrição '$description' na tela; textos: ${texts(this)}", present())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while the professional name is being saved finishes saving and preserves text typed afterwards`() {
         runBlocking {
             db.dao().saveProfessional(ProfessionalEntity("p-giro", "Bruno Lima", active = true))
@@ -111,7 +111,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         assertEquals("Bruno Reis", rotated.awaitEditableText("Nome do profissional", "Bruno Reis"))
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while saving a new or edited service finishes saving and closes the sheet`() {
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
         activity.shows("Serviços")
@@ -177,7 +177,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         assertTrue("a folha de editar serviço deve fechar após o dado salvo chegar", awaitCondition { texts(rotatedAfterEdit).none { it == "Editar serviço" } })
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while saving an unchanged service closes the sheet on success and keeps it open with error on failure`() {
         val original = ServiceEntity("s-unchanged-ok", "Corte clássico", 30, 4_000L, active = true)
         runBlocking {
@@ -245,7 +245,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         assertEquals("o erro precisa aparecer uma vez só", 1, errorCount)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while saving working hours or a time block finishes saving and clears the draft`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val monday = LocalDate.of(2031, 2, 3)
@@ -323,7 +323,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while a professional name save fails clears the pending marker so leaving warns and restoring the real name leaves directly`() {
         runBlocking {
             db.dao().saveProfessional(ProfessionalEntity("p-giro-falha", "Mateus Vieira", active = true))
@@ -380,7 +380,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         rotated.doesNotShow("Sair sem salvar?")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while a professional name save succeeds still preserves extra typing and leaves directly when unchanged`() {
         runBlocking {
             db.dao().saveProfessional(ProfessionalEntity("p-giro-ok-1", "Marcos Silva", active = true))
@@ -451,7 +451,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         assertEquals("Renan Souza", awaitDb({ db.dao().professional("p-giro-ok-2")?.name }, { it == "Renan Souza" }))
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while saving time block clears draft and shows block notice once`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val monday = LocalDate.of(2031, 4, 7)
@@ -515,7 +515,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while repricing service with future appointments closes sheet and shows price notice once`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val monday = LocalDate.of(2031, 4, 14)
@@ -592,7 +592,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while saving duplicate service name shows duplicate error once`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val segurarLeitura = AtomicBoolean(false)
@@ -675,7 +675,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while saving duplicate professional name shows duplicate error once`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val segurarLeitura = AtomicBoolean(false)
@@ -754,7 +754,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while saving refused overlapping time block shows error once`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val monday = LocalDate.of(2031, 5, 5)
@@ -811,7 +811,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while checking working hours conflict warns nothing was saved and the next tap asks again`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val monday = LocalDate.of(2031, 5, 12)
@@ -882,7 +882,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while saving duplicate new professional shows duplicate error only inside sheet`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val segurarLeitura = AtomicBoolean(false)
@@ -965,7 +965,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while editing service with duplicate name shows error only inside sheet`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val segurarLeitura = AtomicBoolean(false)
@@ -1044,7 +1044,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while deactivating last active service and reactivating with pending edit keeps notices inside sheet`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val segurarGravacao = AtomicBoolean(false)
@@ -1145,7 +1145,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while checking deactivate service conflict does not deactivate and warns inside sheet`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val zone = ZoneId.of("America/Sao_Paulo")
@@ -1233,7 +1233,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while checking working hours removal conflict warns nothing was saved and the next tap asks again`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val monday = LocalDate.of(2031, 5, 19)

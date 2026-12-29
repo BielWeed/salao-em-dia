@@ -125,7 +125,8 @@ class BookingAlertsTest {
 
     // ---------- os textos aprovados ----------
 
-    @Test fun `approved texts, word for word`() {
+    @Test(timeout = 30_000)
+    fun `approved texts, word for word`() {
         val at = epoch("2026-12-18", "15:30") // sexta-feira
         val booked = BookingNotice(BookingChangeKind.BOOKED, "a1", "Maria Souza", at, null, "Corte", "Marcos", zone)
         assertEquals("Novo horário: Maria Souza", BookingAlerts.title(BookingChangeKind.BOOKED, "Maria Souza"))
@@ -141,7 +142,8 @@ class BookingAlertsTest {
         assertEquals("Novo horário marcado pelo robô", BookingAlerts.publicTitle(BookingChangeKind.BOOKED))
     }
 
-    @Test fun `tags are separate per kind of event, the rescheduled one carries the new start`() {
+    @Test(timeout = 30_000)
+    fun `tags are separate per kind of event, the rescheduled one carries the new start`() {
         val at = epoch("2026-12-18", "15:30")
         val base = BookingNotice(BookingChangeKind.BOOKED, "a1", "Maria", at, null, "Corte", "Marcos", zone)
         assertEquals("novo:a1", BookingAlerts.tagFor(base))
@@ -151,7 +153,8 @@ class BookingAlertsTest {
 
     // ---------- marcar ----------
 
-    @Test fun `a booking made by the robot posts one notice with the channel, the texts and Hoje as the target`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `a booking made by the robot posts one notice with the channel, the texts and Hoje as the target`() = runBlocking {
         val appointment = bookThroughTheRobot()
         assertEquals(1, delivered)
         val notification = requireNotNull(posted("novo:${appointment.id}"))
@@ -177,7 +180,8 @@ class BookingAlertsTest {
 
     private fun Notification.setOnlyAlertOnceFlag(): Boolean = (flags and Notification.FLAG_ONLY_ALERT_ONCE) == 0
 
-    @Test fun `a replayed event posts nothing more and thanks after the booking is not a booking`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `a replayed event posts nothing more and thanks after the booking is not a booking`() = runBlocking {
         val appointment = bookThroughTheRobot()
         assertEquals(1, delivered)
         // O mesmo evento de confirmação chegando de novo (reconexão): já gravado, nada a avisar.
@@ -191,7 +195,8 @@ class BookingAlertsTest {
         assertNotNull(posted("novo:${appointment.id}"))
     }
 
-    @Test fun `a booking that fails because the slot got taken posts nothing`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `a booking that fails because the slot got taken posts nothing`() = runBlocking {
         sayAll("oi", "1", "1", "1", "1", "1")
         val chosen = requireNotNull(db.dao().conversation(chat))
         // Outra pessoa ocupa o horário escolhido antes do "1" de confirmar.
@@ -202,7 +207,8 @@ class BookingAlertsTest {
         assertTrue(notifications().isEmpty())
     }
 
-    @Test fun `a batch that rolls back after the booking never notifies`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `a batch that rolls back after the booking never notifies`() = runBlocking {
         sayAll("oi", "1", "1", "1", "1", "1")
         say("1", key = "confirm-rollback", p = processor(snapshotCurrent = { db.appointmentsCount() == 0 }))
         assertEquals("o agendamento foi desfeito junto com o lote", 0, db.appointmentsCount())
@@ -212,7 +218,8 @@ class BookingAlertsTest {
 
     private suspend fun AppDatabase.appointmentsCount(): Int = dao().appointments().first().count { it.status == "CONFIRMED" }
 
-    @Test fun `the simulator coordinator never reports a booking change`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `the simulator coordinator never reports a booking change`() = runBlocking {
         val simulator = PersistentConversationCoordinator(db, operational = false, pauseGate = { false })
         var last: com.barberflow.app.conversation.ProcessResult? = null
         for ((i, body) in listOf("oi", "1", "1", "1", "1", "1", "1").withIndex()) {
@@ -225,7 +232,8 @@ class BookingAlertsTest {
 
     // ---------- cancelar ----------
 
-    @Test fun `a cancellation by the robot posts its own notice and does not replace the booking notice`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `a cancellation by the robot posts its own notice and does not replace the booking notice`() = runBlocking {
         val appointment = bookThroughTheRobot()
         // Uma conversa COMPLETE só recomeça quando a sessão expira; aqui a sessão velha some, como no uso real depois de um tempo.
         db.dao().deleteConversation(chat)
@@ -242,7 +250,8 @@ class BookingAlertsTest {
         assertEquals(2, notifications().size)
     }
 
-    @Test fun `confirming a cancel that someone already did, in the app, is not a new event`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `confirming a cancel that someone already did, in the app, is not a new event`() = runBlocking {
         val appointment = reserve("bk-cancel", "16:00")
         sayAll("oi", "2", "1", "2")
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
@@ -255,7 +264,8 @@ class BookingAlertsTest {
 
     // ---------- remarcar ----------
 
-    @Test fun `a reschedule by the robot shows the old and the new time under its own tag`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `a reschedule by the robot shows the old and the new time under its own tag`() = runBlocking {
         val appointment = reserve("bk-move", "16:00")
         sayAll("oi", "2", "1", "1", "1", "1")
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
@@ -278,7 +288,8 @@ class BookingAlertsTest {
         processor().process(OperationalBatch(chat, OperationalIdentitySource.SHORTCUT, "Contato", events))
     }
 
-    @Test fun `a client who books and sends a reschedule burst in the same batch stops at review until the summary is sent`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `a client who books and sends a reschedule burst in the same batch stops at review until the summary is sent`() = runBlocking {
         sayAll("oi", "1", "1", "1", "1", "1")
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
         // Confirma o horário (resumo já saiu) e, na mesma rajada, tenta remarcar antes de ver o novo resumo.
@@ -305,7 +316,8 @@ class BookingAlertsTest {
     private fun change(kind: BookingChangeKind, id: String, previous: Long? = null) =
         OwnerNotice.BookingChanged(BookingChange(kind, id, previous))
 
-    @Test fun `a burst is consolidated into what the owner needs to know, one notice per appointment`() {
+    @Test(timeout = 30_000)
+    fun `a burst is consolidated into what the owner needs to know, one notice per appointment`() {
         val a = epoch("2026-09-16", "10:00")
         val b = epoch("2026-09-16", "11:00")
         // marcado + remarcado = um marcado só (o horário final vem do banco)
@@ -339,7 +351,8 @@ class BookingAlertsTest {
         assertEquals(emptyList<OwnerNotice>(), consolidateOwnerNotices(emptyList()))
     }
 
-    @Test fun `a reschedule that ended back at the original time posts nothing`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `a reschedule that ended back at the original time posts nothing`() = runBlocking {
         val appointment = reserve("bk-back", "16:00")
         // A->B e B->A no mesmo lote: o consolidado é "remarcado, partindo do A", e o horário final no banco é o próprio A.
         val consolidated = consolidateOwnerNotices(
@@ -358,7 +371,8 @@ class BookingAlertsTest {
 
     // ---------- nunca derruba o robô ----------
 
-    @Test fun `without permission or with a system error nothing is posted and nothing is thrown`() {
+    @Test(timeout = 30_000)
+    fun `without permission or with a system error nothing is posted and nothing is thrown`() {
         val at = epoch("2026-12-18", "15:30")
         val notice = BookingNotice(BookingChangeKind.BOOKED, "a1", "Maria", at, null, "Corte", "Marcos", zone)
         shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
@@ -370,13 +384,15 @@ class BookingAlertsTest {
         assertEquals(1, notifications().size)
     }
 
-    @Test fun `a failing sink never breaks the booking itself`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `a failing sink never breaks the booking itself`() = runBlocking {
         sayAll("oi", "1", "1", "1", "1", "1")
         say("1", key = "confirm-booking", p = processor(sink = { throw IllegalStateException("sistema falhou") }))
         assertEquals(1, db.appointmentsCount())
     }
 
-    @Test fun `texts include the year only on dates outside the notice year evaluating each reschedule date independently`() {
+    @Test(timeout = 30_000)
+    fun `texts include the year only on dates outside the notice year evaluating each reschedule date independently`() {
         val now2026 = epoch("2026-12-28", "09:00")
         val dec29 = epoch("2026-12-29", "10:00")
         val dec30 = epoch("2026-12-30", "14:00")
@@ -414,7 +430,8 @@ class BookingAlertsTest {
         )
     }
 
-    @Test fun `booking delivered across year boundary carries the batch clock into the notification text`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `booking delivered across year boundary carries the batch clock into the notification text`() = runBlocking {
         // 1) Fluxo completo pelo OperationalMessageProcessor: em 31/12/2026 o primeiro dia livre é sábado 02/01/2027.
         db.dao().saveWorkingHours(WorkingHoursEntity("sat", "barber", 6, 9 * 60, 18 * 60))
         t = epoch("2026-12-31", "09:00")
@@ -438,7 +455,8 @@ class BookingAlertsTest {
         assertEquals("31/12 às 10:00 → 02/01/2027 às $hhmm", movedNotice.bigText())
     }
 
-    @Test fun `cancelAll in the middle of deliverBooking prevents the booking notification from being posted`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `cancelAll in the middle of deliverBooking prevents the booking notification from being posted`() = runBlocking {
         val dbName = "booking-alerts-race-test.db"
         context.deleteDatabase(dbName)
         val executor = Executors.newSingleThreadExecutor()
@@ -482,7 +500,8 @@ class BookingAlertsTest {
         }
     }
 
-    @Test fun `deliverBooking and BookingAlerts raise abort while DataMaintenanceLock maintenance is active`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `deliverBooking and BookingAlerts raise abort while DataMaintenanceLock maintenance is active`() = runBlocking {
         val appointment = reserve("bk-maint", "14:00")
         val notice = BookingNotice(
             BookingChangeKind.BOOKED,
@@ -508,7 +527,8 @@ class BookingAlertsTest {
         assertEquals(1, notifications().size)
     }
 
-    @Test fun `BookingAlerts raise drops delivery when invalidateAll bumped the generation token`() {
+    @Test(timeout = 30_000)
+    fun `BookingAlerts raise drops delivery when invalidateAll bumped the generation token`() {
         val at = epoch("2026-12-18", "15:30")
         val notice = BookingNotice(BookingChangeKind.BOOKED, "a-gen", "Maria", at, null, "Corte", "Marcos", zone)
         val generation = BookingAlerts.currentGeneration()

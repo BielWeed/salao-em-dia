@@ -197,7 +197,7 @@ class BackgroundReliabilityDefectsTest {
             CommitSpyPreferences(context.getSharedPreferences(name, mode), commitResult, commitCalls, applyCalls)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `bug 1 - saveEntries uses commit and returns false without scheduling when commit fails`() {
         val commits = AtomicInteger(0)
         val applies = AtomicInteger(0)
@@ -238,7 +238,7 @@ class BackgroundReliabilityDefectsTest {
         assertNotNull("commit falho na janela nova preserva a notificação da janela anterior", blindNotice())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `bug 1 - delayed post runs on background executor under a short WakeLock released on success, delivery error and dispatch error`() {
         val windowFrom = 1_800_000_000_000L
 
@@ -306,7 +306,7 @@ class BackgroundReliabilityDefectsTest {
         assertEquals(1, postedAfterRejection.get())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `bug 1 - watchdog retries pending blind notice when operational and skips when disabled, and AppEntry calls retryPending on IO`() {
         val windowFrom = 1_800_000_000_000L
         RobotWatchdog.clock = { windowFrom + 5_000L }
@@ -360,7 +360,7 @@ class BackgroundReliabilityDefectsTest {
 
     private fun service(): Service = Robolectric.buildService(RoboLigadoService::class.java).create().get()
 
-    @Test
+    @Test(timeout = 30_000)
     fun `bug 2 - RoboLigadoService isRunning tracks foreground entry, failure, self-stop and onDestroy`() {
         assertFalse(RoboLigadoService.isRunning)
         val controller = Robolectric.buildService(RoboLigadoService::class.java).create()
@@ -429,7 +429,7 @@ class BackgroundReliabilityDefectsTest {
         assertFalse("onDestroy da instância ativa desliga isRunning", RoboLigadoService.isRunning)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `bug 2 - permanent foreground failure stops watchdog restart loop until package update, disable, clear or real success`() {
         val keysDir = temporary.newFolder("wd-perm-fgs")
         val fixedNow = Instant.parse("2026-03-18T15:00:00Z")
@@ -499,7 +499,7 @@ class BackgroundReliabilityDefectsTest {
         assertFalse("KeepAlive desabilitado limpa keepAlivePermanentFailure", state.keepAlivePermanentFailure)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `bug 2 - watchdog restarts KeepAlive when licensed and service is not running even with keepAliveStartRefused false`() {
         val keysDir = temporary.newFolder("wd-restart-fgs")
         val fixedNow = Instant.parse("2026-03-18T15:00:00Z")
@@ -548,7 +548,7 @@ class BackgroundReliabilityDefectsTest {
 
     // ---------- Bug 3: Tokens únicos contra corrida de START_STICKY ----------
 
-    @Test
+    @Test(timeout = 30_000)
     fun `bug 3 - KeepAlive tracks unique start tokens so START_STICKY null intent and invalid tokens never consume a pending start`() {
         val starts = mutableListOf<Intent>()
         KeepAlive.starter = { _, intent -> starts += intent }
@@ -587,7 +587,7 @@ class BackgroundReliabilityDefectsTest {
         assertFalse(KeepAlive.isStartPending())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `bug 3 - pending token expiration is tracked per token so an old expired start never hides a fresh start`() {
         var now = 10_000L
         KeepAlive.clock = { now }
@@ -615,7 +615,7 @@ class BackgroundReliabilityDefectsTest {
 
     // ---------- Bug 4: RobotWatchdog.arm() checa operationalEnabled ----------
 
-    @Test
+    @Test(timeout = 30_000)
     fun `bug 4 - arm does nothing when robot is not operational`() {
         MessagingSettings(context).operationalEnabled = false
         RobotWatchdog.arm(context)
@@ -630,7 +630,7 @@ class BackgroundReliabilityDefectsTest {
 
     // ---------- Bug 5: BOOT_COMPLETED tardio não apaga aviso vivo deste boot/processo ----------
 
-    @Test
+    @Test(timeout = 30_000)
     fun `bug 5 - late BOOT_COMPLETED never clears activeAlertKind after StoppedWithoutWarning or a live tray alert`() {
         // Caso 1: StoppedWithoutWarning já limpou o aviso herdado do boot anterior; aviso novo é levantado e depois chega BOOT_COMPLETED tardio.
         StoppedWithoutWarning.bootCountProvider = { 10 }
@@ -680,7 +680,7 @@ class BackgroundReliabilityDefectsTest {
         assertNull(RobotWatchState(context).activeAlertKind)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `late MY_PACKAGE_REPLACED never clears activeAlertKind after StoppedWithoutWarning or a live tray alert`() {
         // Caso 1: StoppedWithoutWarning já tratou a atualização e a versão nova levantou aviso.
         StoppedWithoutWarning.bootCountProvider = { 10 }
@@ -731,7 +731,7 @@ class BackgroundReliabilityDefectsTest {
 
     // ---------- Bug 6: TrialReminder e PaidReminder checam prefs antes de zone() e resolvem zone() 1x ----------
 
-    @Test
+    @Test(timeout = 30_000)
     fun `bug 6 - TrialReminder and PaidReminder check notified preference before zone and resolve zone only once`() {
         val trialEnd = Instant.parse("2026-12-27T02:59:59Z")
         val trialNow = Instant.parse("2026-12-25T15:00:00Z") // 12:00 SP, <= 2 dias
@@ -788,7 +788,7 @@ class BackgroundReliabilityDefectsTest {
 
     // ---------- Bug 7: onBootOrUpdate aplica shouldStartKeepAlive(settings) ----------
 
-    @Test
+    @Test(timeout = 30_000)
     fun `bug 7 - onBootOrUpdate skips KeepAlive when paused by owner on VALID or UNREADABLE license and starts on hourly pause`() {
         val starts = mutableListOf<Intent>()
         KeepAlive.starter = { _, intent -> starts += intent }
@@ -827,7 +827,7 @@ class BackgroundReliabilityDefectsTest {
 
     // ---------- Lote 0.5.82-B: robotShouldRunForPause, BlindWindowNotice (pending_recorded_at, WakeLock de 1 s, salvar antes de canPost/canal) ----------
 
-    @Test
+    @Test(timeout = 30_000)
     fun `0582-B bug 1 - KeepAlive reconcile and RobotWatchdog use robotShouldRunForPause without double lock-free pause reads`() {
         val keepAliveSource = listOf(
             File("src/main/java/com/barberflow/app/messaging/KeepAlive.kt"),
@@ -874,7 +874,7 @@ class BackgroundReliabilityDefectsTest {
         assertTrue(robotShouldRunForPause(settings))
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `0582-B bug 3 - retryPending measures 24h from pending_recorded_at with fallback to window_from and clears key when finished`() {
         var clock = 1_800_000_000_000L
         val oldWindowFrom = clock - 30 * 60 * 60_000L // janela começou há 30 h
@@ -955,7 +955,7 @@ class BackgroundReliabilityDefectsTest {
         assertFalse(prefs.contains("window_from"))
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `0582-B bug 4 - schedulePostLocked holds short WakeLock across the 1s delay and releases on replace, clear and delivery`() {
         val windowFrom = 1_800_000_000_000L
         BlindWindowNotice.background = { it.run() }
@@ -988,7 +988,7 @@ class BackgroundReliabilityDefectsTest {
         assertNotNull(blindNotice())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `0582-B bug 5 - record saves pending entries before permission or blocked channel check so retryPending delivers after re-enable`() {
         val windowFrom = 1_800_000_000_000L
         val prefs = context.getSharedPreferences(BlindWindowNotice.PREFS_FILE, Context.MODE_PRIVATE)

@@ -133,6 +133,9 @@ import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+@Volatile
+internal var historyNowEpochMs: () -> Long = System::currentTimeMillis
+
 private data class HistoryRawSnapshot(
     val appointments: List<AppointmentEntity>,
     val reminders: List<ReminderEntity>,
@@ -279,9 +282,9 @@ internal fun OperationsHistoryPanel(
     val busy = hostBusy || localBusy
     var retryTrigger by remember { mutableIntStateOf(0) }
     val clockSeq = remember { AtomicLong(0L) }
-    var nowTick by remember { mutableStateOf(System.currentTimeMillis() to clockSeq.incrementAndGet()) }
+    var nowTick by remember { mutableStateOf(historyNowEpochMs() to clockSeq.incrementAndGet()) }
     fun refreshNow() {
-        nowTick = System.currentTimeMillis() to clockSeq.incrementAndGet()
+        nowTick = historyNowEpochMs() to clockSeq.incrementAndGet()
     }
 
     var feedback by rememberSaveable { mutableStateOf("") }
@@ -315,7 +318,7 @@ internal fun OperationsHistoryPanel(
                         reminders = pending,
                         audit = history,
                         zone = zone,
-                        emittedAtEpochMs = System.currentTimeMillis(),
+                        emittedAtEpochMs = historyNowEpochMs(),
                         emittedSeq = clockSeq.incrementAndGet(),
                     )
                 }
@@ -356,7 +359,7 @@ internal fun OperationsHistoryPanel(
                         audit = history,
                         clients = people,
                         zone = zone,
-                        emittedAtEpochMs = System.currentTimeMillis(),
+                        emittedAtEpochMs = historyNowEpochMs(),
                         emittedSeq = clockSeq.incrementAndGet(),
                     )
                 }
@@ -686,7 +689,13 @@ internal fun OperationsHistoryPanel(
                                 val key = reminderRequestKey(booking.id, due)
                                 execute(onResult = showCreateFeedback) {
                                     // O horário que a tela viu vai junto: se o robô remarcou nesse meio-tempo, o lembrete não nasce com vencimento velho.
-                                    val created = store.create(booking.id, due, key, System.currentTimeMillis(), expectedStartsAtEpochMs = booking.startsAtEpochMs)
+                                    val created = store.create(
+                                        booking.id,
+                                        due,
+                                        key,
+                                        historyNowEpochMs(),
+                                        expectedStartsAtEpochMs = booking.startsAtEpochMs,
+                                    )
                                     val latest = if (created == null) db.dao().appointment(booking.id) else null
                                     val unavailable = created == null && (latest == null || latest.status != "CONFIRMED")
                                     val moved = created == null && !unavailable && latest?.startsAtEpochMs != booking.startsAtEpochMs

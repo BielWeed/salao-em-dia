@@ -2,6 +2,7 @@ package com.barberflow.app.messaging
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
@@ -15,7 +16,18 @@ class BlindWindowMergeTest {
     private val base = 1_789_560_000_000L
 
     @Before fun limpa() {
-        RobotWatchState(context).apply { blindFrom = 0L; blindUntil = 0L; lastAliveAt = 0L }
+        limpaEstado()
+    }
+
+    @After fun limpaDepois() {
+        limpaEstado()
+    }
+
+    private fun limpaEstado() {
+        context.getSharedPreferences(RobotWatchState.FILE, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
     }
 
     @Test fun `second outage right after the first joins the windows instead of replacing`() {

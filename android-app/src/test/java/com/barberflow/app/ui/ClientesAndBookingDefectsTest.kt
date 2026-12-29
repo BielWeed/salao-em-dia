@@ -530,7 +530,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         assertEquals("esperava clientes em ordem alfabética pt-BR", expectedNames, visible)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `duplicate phone in ClientesScreen warns without saving and supports Usar esse cliente and Salvar mesmo assim`() {
         runBlocking {
             db.dao().saveClient(ClientEntity("c1", "Maria", "(34) 99123-4567"))
@@ -597,7 +597,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         activity.doesNotShow("Editar cliente")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `duplicate phone in NovoAgendamentoScreen warns without saving and supports Usar esse cliente and Salvar mesmo assim`() {
         runBlocking {
             db.dao().saveClient(ClientEntity("c1", "Maria", "(34) 99123-4567"))
@@ -644,7 +644,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         assertTrue(clients.any { it.name == "João Filho" })
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rescheduling appointment with pending reminder notifies that the reminder was cancelled`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val day = LocalDate.of(2031, 2, 12) // quarta-feira
@@ -703,7 +703,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `NovoAgendamento opens on today instead of past date and DatePicker blocks past days only in NovoAgendamento and Remarcar`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val today = LocalDate.of(2031, 2, 12) // quarta-feira; ontem = terça 11, amanhã = quinta 13
@@ -778,7 +778,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `Clientes, NovoAgendamento and TrocarCliente display clients in pt-BR alphabetical order`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val today = LocalDate.of(2031, 2, 12)
@@ -819,7 +819,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `editing only phone of provisional WhatsApp client keeps nameConfirmed false and renaming confirms it`() {
         val now = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
         runBlocking {
@@ -928,7 +928,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         assertTrue("cliente novo manual deve nascer com nameConfirmed=true", created.nameConfirmed)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `robot renaming client while ClientesScreen edit sheet is open survives when barber saves only phone`() {
         val now = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
         runBlocking {
@@ -980,7 +980,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         assertTrue("nameConfirmed salvo pelo robô precisa sobreviver", saved?.nameConfirmed == true)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while saving new client persists client closes sheet and shows Cliente salvo once`() {
         val context = iniciarTravaDeAnimacao()
         val segurar = AtomicBoolean(false)
@@ -1039,7 +1039,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while saving client edit fails on database shows error only inside sheet`() {
         val context = iniciarTravaDeAnimacao()
         val segurar = AtomicBoolean(false)
@@ -1098,7 +1098,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while removing client does not delete before confirmation and completes removal once confirmed`() {
         val context = iniciarTravaDeAnimacao()
         val segurar = AtomicBoolean(false)
@@ -1160,7 +1160,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while removing client refused by new appointment shows refusal only inside sheet`() {
         val context = iniciarTravaDeAnimacao()
         val zone = ZoneId.of("America/Sao_Paulo")
@@ -1239,7 +1239,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while blocking client does not block before confirmation and finishes without broken undo`() {
         val context = iniciarTravaDeAnimacao()
         val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
@@ -1304,7 +1304,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while undoing block restores conversation and shows Bloqueio desfeito once`() {
         val context = iniciarTravaDeAnimacao()
         val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
@@ -1363,7 +1363,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while unblocking client completes unblock closes sheet and shows Conversa desbloqueada once`() {
         val context = iniciarTravaDeAnimacao()
         val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
@@ -1419,7 +1419,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while separating conversation completes separate closes sheet and shows Conversa separada once`() {
         val context = iniciarTravaDeAnimacao()
         val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
@@ -1479,7 +1479,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while returning to robot from waiting card and detail sheet finishes and warns once`() {
         val context = iniciarTravaDeAnimacao()
         val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
@@ -1572,7 +1572,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while relinking conversation fails shows refusal only inside detail sheet`() {
         val context = iniciarTravaDeAnimacao()
         val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
@@ -1636,7 +1636,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `reopening after process death before blocking commits waits for conversations keeps sheet open and disarms mark`() {
         val context = iniciarTravaDeAnimacao()
         val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
@@ -1749,7 +1749,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `reopening after process death before returning Pediu atendimento commits waits for sessions and disarms mark`() {
         val context = iniciarTravaDeAnimacao()
         val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
@@ -1860,7 +1860,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `reopening after process death before unblocking commits waits for conversations keeps sheet open and disarms mark`() {
         val context = iniciarTravaDeAnimacao()
         val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
@@ -1969,7 +1969,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `reopening after process death before separating commits waits for conversations keeps sheet open and disarms mark`() {
         val context = iniciarTravaDeAnimacao()
         val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
@@ -2082,7 +2082,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `reopening after process death before relinking commits waits for conversations and disarms mark without prior failure`() {
         val context = iniciarTravaDeAnimacao()
         val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
@@ -2189,7 +2189,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `reopening after process death when blocking already committed closes sheet once data loads`() {
         val context = iniciarTravaDeAnimacao()
         val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
@@ -2273,7 +2273,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while saving client edit persists changes closes sheet and shows Cliente salvo once`() {
         val context = iniciarTravaDeAnimacao()
         val segurar = AtomicBoolean(false)
@@ -2333,7 +2333,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while relinking conversation completes relink closes sheet and shows Cliente da conversa atualizado once`() {
         val context = iniciarTravaDeAnimacao()
         val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
@@ -2503,7 +2503,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         return node.config.contains(SemanticsProperties.Disabled)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `client edit sheet fields stay read-only while saving and accept edits again once finished`() {
         val context = iniciarTravaDeAnimacao()
         val segurar = AtomicBoolean(false)

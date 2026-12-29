@@ -125,7 +125,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
                 node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
         } ?: error("nenhum botão '$label' na tela; textos: ${texts(this)}")
 
-    @Test
+    @Test(timeout = 30_000)
     fun `O1 bottom bar tab completes onboarding across reopen while step button keeps guide until done`() {
         finishOnboarding(false)
         val first = launch(null)
@@ -170,7 +170,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         coldReopen.shows("Vamos preparar seu salão", "5 passos. Leva uns 10 minutos.")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `O1 completing all five onboarding steps marks completed and skips guide on reopen`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -245,7 +245,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `O2 create reminder error and success appear inside Novo lembrete card while top feedback serves other actions`() {
         val now = System.currentTimeMillis()
         val soonStart = now + 30 * 60_000L
@@ -361,7 +361,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         )
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `history truncation notice states 100 most recent records without claiming backup exports history`() {
         val baseTime = System.currentTimeMillis() - 10_000_000L
         runBlocking {
@@ -427,7 +427,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         return keysDir
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `onboarding panel polls while resumed and completes step 5 once when listener connects later without leaving screen`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -477,7 +477,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `operational app auto completion polls while resumed and completes once when listener connects later without leaving screen`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -520,7 +520,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `onboarding stays pending without professional service link even when catalog client activation and robot are ready`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
@@ -558,7 +558,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while creating or finishing a reminder finishes saving in database`() {
         val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
         runBlocking {
@@ -623,7 +623,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `leaving reminders screen while creating or cancelling a reminder finishes saving in database`() {
         val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
         runBlocking {
@@ -710,7 +710,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         activity.shows("Para o robô funcionar", "Histórico e lembretes")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while creating or finishing a reminder keeps success notice on recreated screen`() {
         val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
         runBlocking {
@@ -771,7 +771,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         rotatedAfterDone.shows("Lembrete marcado como feito.")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while reminder action fails keeps error notice on recreated screen`() {
         val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
         runBlocking {
