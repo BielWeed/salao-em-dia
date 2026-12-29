@@ -94,7 +94,9 @@ class PerfReconhecimentoEBatchOmp05108Test {
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .setQueryCallback(
                 RoomDatabase.QueryCallback { sql, bindArgs ->
-                    capturedQueries.add(CapturedQuery(sql, bindArgs.toList(), dbRef.inTransaction()))
+                    if (!sql.contains("room_table_modification_log", ignoreCase = true)) {
+                        capturedQueries.add(CapturedQuery(sql, bindArgs.toList(), dbRef.inTransaction()))
+                    }
                 },
                 Executor { it.run() },
             )

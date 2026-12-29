@@ -76,7 +76,8 @@ class DaoConflictingQueryPlan05103Test {
         capturedQueries.clear()
         block()
         val selects = capturedQueries.filter {
-            it.sql.trimStart().startsWith("SELECT", ignoreCase = true)
+            it.sql.trimStart().startsWith("SELECT", ignoreCase = true) &&
+                !it.sql.contains("room_table_modification_log", ignoreCase = true)
         }
         assertEquals("Esperava exatamente 1 SELECT capturado: $selects", 1, selects.size)
         return selects.single()
