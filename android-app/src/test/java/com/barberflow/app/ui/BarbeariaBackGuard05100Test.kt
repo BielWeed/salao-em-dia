@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +25,8 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.LocalOperationalExecutionState
+import com.barberflow.app.OperationalExecutionState
 import com.barberflow.app.ScheduleConflictKind
 import com.barberflow.app.TeamSchedulePanel
 import com.barberflow.app.agenda.agendaNowEpochMs
@@ -576,6 +579,54 @@ class BarbeariaBackGuard05100Test {
         busy = false
         settle()
         assertFalse("LaunchedEffect(busy) precisa liberar callback quando busy volta a false", events.last())
+    }
+
+    @Test(timeout = 30_000)
+    fun `TeamSchedulePanel holds action in-flight while executionState busy is true`() {
+        val (professional, _, _) = seedProfessionalWithFutureAppointment()
+        val execState = OperationalExecutionState()
+        val events = mutableListOf<Boolean>()
+        var busy by mutableStateOf(false)
+
+        val activity = launch {
+            CompositionLocalProvider(LocalOperationalExecutionState provides execState) {
+                TeamSchedulePanel(
+                    db = db,
+                    professionals = listOf(professional),
+                    zone = zone,
+                    busy = busy,
+                    execute = { _ -> execState.onBusyChange(true) },
+                    initialProfessionalId = professional.id,
+                    onActionInFlightChange = { inFlight -> events.add(inFlight) },
+                )
+            }
+        }
+
+        activity.shows("Jornada semanal", "09:00–18:00")
+        events.clear()
+
+        activity.clickByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
+        assertFalse("host.busy segue false", busy)
+        assertTrue("executionState.busy deve estar true", execState.busy)
+        assertEquals(listOf(true), events)
+
+        busy = true
+        settle()
+        busy = false
+        settle()
+        assertEquals(
+            "não pode liberar callback enquanto executionState.busy seguir true",
+            listOf(true),
+            events,
+        )
+
+        execState.onBusyChange(false)
+        settle()
+        assertEquals(
+            "precisa liberar callback quando busy e executionState.busy forem false",
+            listOf(true, false),
+            events,
+        )
     }
 
     @Test(timeout = 30_000)

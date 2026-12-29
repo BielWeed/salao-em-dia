@@ -415,9 +415,10 @@ fun TeamSchedulePanel(
     fun isBusyNow(): Boolean =
         busyNow || currentExecutionState?.busy == true || currentExecutionState?.inFlight?.get() == true
     val executionFailureSeq = executionState?.failureSeq ?: 0
+    val execBusy = executionState?.busy == true
     val onActionInFlightChangeNow by rememberUpdatedState(onActionInFlightChange)
-    LaunchedEffect(busy) {
-        if (!busy) onActionInFlightChangeNow(false)
+    LaunchedEffect(busy, execBusy) {
+        if (!busy && !execBusy) onActionInFlightChangeNow(false)
     }
     DisposableEffect(Unit) {
         onDispose { onActionInFlightChangeNow(false) }

@@ -168,6 +168,16 @@ private const val MAX_DISPLAY_PHONE_LENGTH = 256
 internal fun limitClientPhone(raw: String, maxChars: Int = MAX_PHONE_LENGTH): String =
     safeTake(stripPhoneInvisibleAndControls(raw), maxChars)
 
+private fun hasUnicodeLetter(value: String): Boolean {
+    var i = 0
+    while (i < value.length) {
+        val cp = Character.codePointAt(value, i)
+        if (Character.isLetter(cp)) return true
+        i += Character.charCount(cp)
+    }
+    return false
+}
+
 /**
  * Valida o telefone do cliente: vazio continua permitido; se preenchido, respeita [MAX_PHONE_LENGTH]
  * no texto total, não aceita letras e exige de 8 a 15 dígitos (0-9) antes do primeiro `,`, `;`, `#` ou `*`.
@@ -180,7 +190,7 @@ internal fun isValidClientPhone(raw: String): Boolean {
     if (rawTrimmed.length > MAX_PHONE_LENGTH) return false
     val trimmed = stripPhoneInvisibleAndControls(rawTrimmed).trim(::isPhoneWhitespace)
     if (trimmed.isEmpty()) return false
-    if (trimmed.any { it.isLetter() }) return false
+    if (hasUnicodeLetter(trimmed)) return false
     val main = trimForComparison(trimmed)
     val mainDigits = digitsOnly(main)
     if (startsWithExplicitBrazilDdi(main, mainDigits)) {
@@ -198,7 +208,7 @@ internal fun clientPhoneErrorText(raw: String): String {
     val trimmed = stripPhoneInvisibleAndControls(rawTrimmed).trim(::isPhoneWhitespace)
     val main = trimForComparison(trimmed)
     val mainDigits = digitsOnly(main)
-    val semErroDeTexto = rawTrimmed.length <= MAX_PHONE_LENGTH && trimmed.none { it.isLetter() }
+    val semErroDeTexto = rawTrimmed.length <= MAX_PHONE_LENGTH && !hasUnicodeLetter(trimmed)
     return when {
         semErroDeTexto && startsWithExplicitBrazilDdi(main, mainDigits) && hasExplicitBrazilDdiExcessDigits(mainDigits.drop(2)) ->
             "Com +55, há dígitos a mais: por exemplo +55 34 99999-9999."
@@ -673,8 +683,11 @@ internal fun findDuplicateClientByPhone(
     }
 }
 
-internal fun formatDuplicatePhoneWarning(clientName: String): String =
-    "Já existe um cliente com esse telefone: ${clientName.trimUnicodeSpaces()}."
+internal fun formatDuplicatePhoneWarning(clientName: String): String {
+    val cleanName = stripControlAndInvisibleMarks(clientName, preserveZwj = true)
+        .trimUnicodeSpaces()
+    return "Já existe um cliente com esse telefone: $cleanName."
+}
 
 /** Ordena clientes em ordem alfabética pt-BR sem jogar minúsculas nem acentos para o fim da lista. */
 internal fun sortClientsForDisplay(clients: List<ClientEntity>): List<ClientEntity> {
@@ -686,7 +699,8 @@ internal fun sortClientsForDisplay(clients: List<ClientEntity>): List<ClientEnti
     // A chave de ordenação é calculada uma vez por cliente: comparar os textos de novo a cada par pesava com milhares de cadastros.
     return clients
         .map { client ->
-            val name = client.name.trimUnicodeSpaces()
+            val name = stripControlAndInvisibleMarks(client.name, preserveZwj = true)
+                .trimUnicodeSpaces()
             Triple(collator.getCollationKey(name), name, client)
         }
         .sortedWith { a, b ->
@@ -787,7 +801,9 @@ internal class IndexedClientSearch private constructor(
 internal fun formatPhone(raw: String): String {
     val trimmed = stripPhoneInvisibleAndControls(raw).trim(::isPhoneWhitespace)
     if (trimmed.isEmpty()) return ""
-    if (trimmed.any { it.isLetter() || it == ',' || it == ';' || it == '#' || it == '*' }) {
+    if (hasUnicodeLetter(trimmed) ||
+        trimmed.any { it == ',' || it == ';' || it == '#' || it == '*' }
+    ) {
         return safeTake(trimmed, MAX_DISPLAY_PHONE_LENGTH)
     }
     if (trimmed.startsWith("00")) return safeTake(trimmed, MAX_DISPLAY_PHONE_LENGTH)
