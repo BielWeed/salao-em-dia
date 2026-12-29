@@ -366,8 +366,27 @@ internal object RobotWatchdog {
      * lembrete único (teste grátis a 2 dias ou plano pago a 5 dias). Devolve a vista da ativação (para o chamador
      * saber se o teste ou plano acabou) ou `null` se não deu para ler. Nunca lança.
      */
-    private fun licenseRound(app: Context): ActivationView? = licenseRoundRunner(app)?.also { view ->
+    internal fun licenseRound(app: Context): ActivationView? = licenseRoundRunner(app)?.also { view ->
         reconcilePlanReminders(app, view)
+    }
+
+    /** Cancela os lembretes de bateria, teste e plano pago de forma isolada, sem segurar `startStopLock` nem `RobotAlerts.LOCK`. */
+    internal fun cancelExpiredPlanReminders(app: Context) {
+        try {
+            BatteryReminder.cancel(app)
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "não consegui cancelar o lembrete de bateria: ${error.javaClass.simpleName}")
+        }
+        try {
+            TrialReminder(app).cancel()
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "não consegui cancelar o lembrete do teste: ${error.javaClass.simpleName}")
+        }
+        try {
+            PaidReminder(app).cancel()
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "não consegui cancelar o lembrete do plano: ${error.javaClass.simpleName}")
+        }
     }
 
     private fun isTransientReadError(view: ActivationView): Boolean =
@@ -613,7 +632,7 @@ internal object RobotWatchdog {
     private fun shouldStartKeepAlive(settings: MessagingSettings): Boolean =
         KeepAlive.enabled() && robotShouldRunForPause(settings)
 
-    private fun raiseLicenseAlert(
+    internal fun raiseLicenseAlert(
         app: Context,
         settings: MessagingSettings,
         view: ActivationView?,

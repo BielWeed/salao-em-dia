@@ -233,11 +233,51 @@ object KeepAlive {
         }
     }
 
+    private data class InvalidLicenseOutcome(
+        val status: RobotLicenseRead,
+        val unconfirmedClock: Boolean,
+    )
+
+    /**
+     * Trata `INVALID` fora de [startStopLock] e de `RobotAlerts.LOCK` (ordem fixa de travas):
+     * roda rodada da licença e dispara `7101` (quando deve avisar) antes de cancelar os lembretes,
+     * preservando-os se a licença se recuperar durante `licenseRound` ou `stillInvalid` (inclusive `UNREADABLE`).
+     */
+    private fun handleInvalidLicenseOutsideStartStopLock(
+        app: Context,
+        settings: MessagingSettings,
+        shouldRunByPause: () -> Boolean,
+    ): InvalidLicenseOutcome {
+        var unconfirmedClock = RobotWatchdog.expiredByUnconfirmedClock(app)
+        if (unconfirmedClock) {
+            return InvalidLicenseOutcome(RobotLicenseRead.INVALID, unconfirmedClock = true)
+        }
+        val shouldAlert = shouldRunByPause() && RobotAlerts.canPost(app)
+        val view = if (shouldAlert) RobotWatchdog.licenseRound(app) else null
+        var effectiveStatus = if (shouldAlert) readRobotLicenseStatus(app) else RobotLicenseRead.INVALID
+        if (effectiveStatus == RobotLicenseRead.INVALID) {
+            unconfirmedClock = if (shouldAlert) RobotWatchdog.expiredByUnconfirmedClock(app) else false
+        }
+        if (effectiveStatus == RobotLicenseRead.INVALID && !unconfirmedClock && shouldAlert) {
+            RobotWatchdog.raiseLicenseAlert(app, settings, view) {
+                readRobotLicenseStatus(app) == RobotLicenseRead.INVALID
+            }
+            effectiveStatus = readRobotLicenseStatus(app)
+            if (effectiveStatus == RobotLicenseRead.INVALID) {
+                unconfirmedClock = RobotWatchdog.expiredByUnconfirmedClock(app)
+            }
+        }
+        if (effectiveStatus == RobotLicenseRead.INVALID && !unconfirmedClock && settings.operationalEnabled) {
+            RobotWatchdog.cancelExpiredPlanReminders(app)
+        }
+        return InvalidLicenseOutcome(effectiveStatus, unconfirmedClock)
+    }
+
     /**
      * Liga se o robô deve rodar, para se não deve. Lê a licença: chamar só fora da thread principal.
      *
      * Duas fases sob [reconcileLock] (ordem `reconcileLock -> operationalLock | RobotAlerts.LOCK | startStopLock | alarmLock`):
-     * - Fase 1 (fora de [startStopLock]): libera eventual pausa da hora vencida, lê licença e limpa alerta de ativação.
+     * - Fase 1 (fora de [startStopLock]): libera pausa da hora vencida, lê licença, trata `INVALID` (rodada/aviso/lembretes) e limpa alerta de ativação.
      * - Fase 2 (sob [startStopLock], folha): re-lê estado fresco sem trava operacional e atualiza marcas + `start`/`stop`.
      */
     fun reconcile(context: Context) {
@@ -250,10 +290,20 @@ object KeepAlive {
                     watchState.clearKeepAliveRetryFlags()
                 }
                 if (!settings.operationalEnabled) return
-                when (readRobotLicenseStatus(app)) {
+                var licenseStatus = readRobotLicenseStatus(app)
+                var unconfirmedClock = false
+                if (licenseStatus == RobotLicenseRead.INVALID) {
+                    val outcome = handleInvalidLicenseOutsideStartStopLock(app, settings) {
+                        robotShouldRunForPause(settings)
+                    }
+                    licenseStatus = outcome.status
+                    unconfirmedClock = outcome.unconfirmedClock
+                }
+                when (licenseStatus) {
                     RobotLicenseRead.VALID -> {
                         RobotAlerts(app).clearActivationAlert()
                         synchronized(startStopLock) {
+                            if (!settings.operationalEnabled) return
                             watchState.setKeepAliveLicenseState(
                                 stoppedForLicense = false,
                                 stoppedForUnconfirmedClock = false,
@@ -261,14 +311,16 @@ object KeepAlive {
                         }
                     }
                     RobotLicenseRead.INVALID -> {
-                        val unconfirmedClock = RobotWatchdog.expiredByUnconfirmedClock(app)
+                        var cancelWatchdog = false
                         synchronized(startStopLock) {
+                            if (!settings.operationalEnabled) return
+                            cancelWatchdog = !unconfirmedClock
                             watchState.setKeepAliveLicenseState(
                                 stoppedForLicense = true,
                                 stoppedForUnconfirmedClock = unconfirmedClock,
                             )
                         }
-                        if (!unconfirmedClock) RobotWatchdog.cancel(app)
+                        if (cancelWatchdog) RobotWatchdog.cancel(app)
                     }
                     RobotLicenseRead.UNREADABLE -> Unit
                 }
@@ -282,12 +334,19 @@ object KeepAlive {
                 return
             }
             // Fase 1: operações lentas/travas externas ficam fora de startStopLock.
-            robotShouldRunForPause(settings)
-            val licenseStatus = readRobotLicenseStatus(app)
+            val shouldRunByPause = robotShouldRunForPause(settings)
+            var licenseStatus = readRobotLicenseStatus(app)
             var unconfirmedClock = false
             when (licenseStatus) {
                 RobotLicenseRead.VALID -> RobotAlerts(app).clearActivationAlert()
-                RobotLicenseRead.INVALID -> unconfirmedClock = RobotWatchdog.expiredByUnconfirmedClock(app)
+                RobotLicenseRead.INVALID -> {
+                    val outcome = handleInvalidLicenseOutsideStartStopLock(app, settings) { shouldRunByPause }
+                    licenseStatus = outcome.status
+                    unconfirmedClock = outcome.unconfirmedClock
+                    if (licenseStatus == RobotLicenseRead.VALID) {
+                        RobotAlerts(app).clearActivationAlert()
+                    }
+                }
                 RobotLicenseRead.UNREADABLE -> Unit
             }
             // Fase 2: decisão final e transição sob startStopLock (reentrante para start/stop na mesma thread).
