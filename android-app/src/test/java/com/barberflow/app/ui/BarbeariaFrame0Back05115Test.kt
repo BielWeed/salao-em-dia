@@ -293,7 +293,7 @@ class BarbeariaFrame0Back05115Test {
 
     private fun BarbeariaFrame0Back05115Activity.setEditableText(value: String) {
         val field = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
-            node.config.contains(SemanticsProperties.SetText)
+            node.config.contains(SemanticsActions.SetText)
         } ?: error("esperava campo de texto")
         val ok = field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value))
         check(ok) { "campo recusou o texto '$value'" }
