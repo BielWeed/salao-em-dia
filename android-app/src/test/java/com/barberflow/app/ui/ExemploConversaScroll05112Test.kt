@@ -72,16 +72,22 @@ class ExemploConversaScroll05112Test : ClientesHarness() {
 
         val janelaBounds = janela().boundsInRoot
         val viewport = viewportBounds()
-        val ultimoBalao = allNodes().lastOrNull { node ->
+        val scrollRange = viewportConversa().config[SemanticsProperties.VerticalScrollAxisRange]
+        val ultimoBalao = janela().walk().lastOrNull { node ->
             node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text.contains("Horário confirmado") }
         } ?: error("último balão ('Horário confirmado') não encontrado; textos=${texts()}")
-        val balaoBounds = ultimoBalao.boundsInRoot
+        val unclippedTop = ultimoBalao.positionInRoot.y
+        val unclippedBottom = unclippedTop + ultimoBalao.size.height
         assertTrue(
             "último balão deve estar visível dentro do viewport e da janela " +
-                "(balao=$balaoBounds, viewport=$viewport, janela=$janelaBounds)",
-            balaoBounds.height > 0f &&
-                balaoBounds.bottom <= viewport.bottom + 1f &&
-                balaoBounds.bottom <= janelaBounds.bottom + 1f,
+                "(top=$unclippedTop, bottom=$unclippedBottom, size=${ultimoBalao.size}, " +
+                "viewport=$viewport, janela=$janelaBounds, scroll=${scrollRange.value()}/${scrollRange.maxValue()})",
+            ultimoBalao.size.height > 0 &&
+                unclippedTop >= viewport.top - 1f &&
+                unclippedBottom <= viewport.bottom + 1f &&
+                unclippedBottom <= janelaBounds.bottom + 1f &&
+                scrollRange.maxValue() > 0f &&
+                scrollRange.value() >= scrollRange.maxValue() - 1f,
         )
     }
 
@@ -109,14 +115,20 @@ class ExemploConversaScroll05112Test : ClientesHarness() {
             texts().any { it.contains("Que bom ter você no nosso salão.") },
         )
         val viewport = viewportBounds()
+        val scrollDepois = viewportConversa().config[SemanticsProperties.VerticalScrollAxisRange].value()
+        assertTrue(
+            "scroll deveria continuar no topo após trocar estilo (scroll=$scrollDepois)",
+            scrollDepois <= 1f,
+        )
         val primeiroBalao = nodeWithText("Oi")
-        val balaoBounds = primeiroBalao.boundsInRoot
+        val unclippedTop = primeiroBalao.positionInRoot.y
+        val unclippedBottom = unclippedTop + primeiroBalao.size.height
         assertTrue(
             "primeiro balão ('Oi') deve continuar visível no topo do viewport após trocar estilo " +
-                "(balao=$balaoBounds, viewport=$viewport)",
-            balaoBounds.height > 0f &&
-                balaoBounds.top >= viewport.top - 1f &&
-                balaoBounds.bottom <= viewport.bottom + 1f,
+                "(top=$unclippedTop, bottom=$unclippedBottom, size=${primeiroBalao.size}, viewport=$viewport)",
+            primeiroBalao.size.height > 0 &&
+                unclippedTop >= viewport.top - 1f &&
+                unclippedBottom <= viewport.bottom + 1f,
         )
     }
 }
