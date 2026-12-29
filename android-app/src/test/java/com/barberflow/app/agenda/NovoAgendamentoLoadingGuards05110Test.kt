@@ -763,12 +763,16 @@ class NovoAgendamentoLoadingGuards05110Test : ClientesTelaHarness() {
             execucoes = execucoes,
         )
 
-        clicar("Amanhã")
         mostra("Carregando…", "Falta escolher o horário")
+        naoMostra("Hoje", "Amanhã", "Outra data")
+        assertTrue(texts().none { "10:00 às 10:30" in it })
         assertTrue(desligado("Confirmar agendamento"))
 
         state = state.copy(zone = rioBranco)
         zoneLoaded = true
+        settle()
+
+        clicar("Amanhã")
         settle()
 
         naoMostra("Carregando…", "Falta escolher o horário")
@@ -792,13 +796,16 @@ class NovoAgendamentoLoadingGuards05110Test : ClientesTelaHarness() {
             execucoes = execucoes,
         )
 
-        selecionarDataNoDatePicker(dayOfMonth = 22, year = 2026)
         mostra("Carregando…", "Falta escolher o horário")
+        naoMostra("Hoje", "Amanhã", "Outra data")
+        assertTrue(texts().none { "10:00 às 10:30" in it })
         assertTrue(desligado("Confirmar agendamento"))
 
         state = state.copy(zone = rioBranco)
         zoneLoaded = true
         settle()
+
+        selecionarDataNoDatePicker(dayOfMonth = 22, year = 2026)
 
         naoMostra("Carregando…", "Falta escolher o horário")
         mostra("Ter, 22 de dez · 10:00 às 10:30 · R$ 35")
@@ -832,13 +839,17 @@ class NovoAgendamentoLoadingGuards05110Test : ClientesTelaHarness() {
 
         clicar("Barba · 30 min · R$ 25")
         clicar("Bia")
-        clicar("Amanhã")
-        selecionarDataNoDatePicker(dayOfMonth = 22, year = 2026)
         mostra("Horários livres de Bia", "Carregando…", "Falta escolher o horário")
+        naoMostra("Hoje", "Amanhã", "Outra data")
+        assertTrue(desligado("Confirmar agendamento"))
 
         state = state.copy(zone = rioBranco)
         zoneLoaded = true
         settle()
+
+        mostra("Hoje, 20 de dez · 10:00 às 10:30 · R$ 25")
+        clicar("Amanhã")
+        selecionarDataNoDatePicker(dayOfMonth = 22, year = 2026)
 
         naoMostra("Carregando…")
         mostra("Falta escolher o horário")

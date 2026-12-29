@@ -899,7 +899,7 @@ internal fun NovoAgendamentoScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AgendaSectionLabel("Serviço")
-                if (!data.servicesLoaded) {
+                if (!data.servicesLoaded || (filterServicesByProfessional && !data.professionalServicesLoaded)) {
                     EmptySelectionHint("Carregando…", liveRegion = LiveRegionMode.Polite)
                 } else if (activeServices.isEmpty()) {
                     EmptySelectionHint("Nenhum serviço ativo cadastrado. Cadastre em Salão.")
@@ -918,13 +918,14 @@ internal fun NovoAgendamentoScreen(
                                 enabled = !host.busy,
                                 maxLines = Int.MAX_VALUE,
                                 onClick = {
-                                    if (host.busy) return@SelectableChip
+                                    if (host.busy || !data.servicesLoaded) return@SelectableChip
                                     suppressServiceAutoSelect = false
                                     suppressProfessionalAutoSelect = false
                                     serviceId = service.id
                                     encaixeError = null
                                     reserveError = null
                                     savingAppointmentId = null
+                                    if (!data.professionalsLoaded || !data.professionalServicesLoaded) return@SelectableChip
                                     val nextEligible = eligibleProfessionals(
                                         activeProfessionals,
                                         service.id,
@@ -990,7 +991,7 @@ internal fun NovoAgendamentoScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AgendaSectionLabel("Com quem")
-                if (!data.professionalsLoaded) {
+                if (!data.professionalsLoaded || (!filterServicesByProfessional && selectedService != null && !data.professionalServicesLoaded)) {
                     EmptySelectionHint("Carregando…", liveRegion = LiveRegionMode.Polite)
                 } else if (activeProfessionals.isEmpty()) {
                     EmptySelectionHint("Nenhum profissional ativo cadastrado. Cadastre em Salão.")
@@ -1009,7 +1010,7 @@ internal fun NovoAgendamentoScreen(
                                 selected = professional.id == professionalId,
                                 enabled = !host.busy,
                                 onClick = {
-                                    if (host.busy) return@SelectableChip
+                                    if (host.busy || !data.professionalsLoaded) return@SelectableChip
                                     encaixeError = null
                                     reserveError = null
                                     savingAppointmentId = null
@@ -1023,6 +1024,7 @@ internal fun NovoAgendamentoScreen(
                                         suppressProfessionalAutoSelect = false
                                         professionalId = professional.id
                                         filterByProfessional = true
+                                        if (!data.servicesLoaded || !data.professionalServicesLoaded) return@SelectableChip
                                         if (selectedService != null && !performs(professional.id, selectedService.id, data.professionalServices)) {
                                             serviceId = ""
                                             selectedTimeText = ""
@@ -1067,34 +1069,25 @@ internal fun NovoAgendamentoScreen(
             // --- Quando (dia + horários livres) ---
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 AgendaSectionLabel("Quando", modifier = Modifier.padding(horizontal = 24.dp))
-                BookingDaySelectorRow(
-                    days = dayChips,
-                    enabled = !host.busy,
-                    contentPadding = PaddingValues(horizontal = 24.dp),
-                    onSelectDate = { picked ->
-                        if (host.busy) return@BookingDaySelectorRow
-                        userSelectedDate = picked != today
-                        userClearedInitialDate = true
-                        selectedDateText = picked.toString()
-                        encaixeError = null
-                        reserveError = null
-                        savingAppointmentId = null
-                        if (slotsReady && selectedService != null && selectedProfessional != null && selectedLocalTime != null) {
-                            val nextSlots = bookingFreeSlots(
-                                date = picked,
-                                service = selectedService,
-                                professional = selectedProfessional,
-                                nowEpochMs = nowEpochMs,
-                                zone = zone,
-                                workingHours = data.workingHours,
-                                blocks = data.timeBlocks,
-                                appointments = data.appointments,
-                                professionalServices = data.professionalServices,
-                            )
-                            if (reconcileSelectedBookingTime(
-                                    currentSelected = selectedLocalTime,
-                                    availableSlots = nextSlots,
-                                    permitirEncaixe = permitirEncaixe,
+                if (!storeZoneLoaded) {
+                    Box(modifier = Modifier.padding(horizontal = 24.dp)) {
+                        EmptySelectionHint("Carregando…", liveRegion = LiveRegionMode.Polite)
+                    }
+                } else {
+                    BookingDaySelectorRow(
+                        days = dayChips,
+                        enabled = !host.busy && storeZoneLoaded,
+                        contentPadding = PaddingValues(horizontal = 24.dp),
+                        onSelectDate = { picked ->
+                            if (host.busy || !storeZoneLoaded) return@BookingDaySelectorRow
+                            userSelectedDate = picked != today
+                            userClearedInitialDate = true
+                            selectedDateText = picked.toString()
+                            encaixeError = null
+                            reserveError = null
+                            savingAppointmentId = null
+                            if (slotsReady && selectedService != null && selectedProfessional != null && selectedLocalTime != null) {
+                                val nextSlots = bookingFreeSlots(
                                     date = picked,
                                     service = selectedService,
                                     professional = selectedProfessional,
@@ -1104,14 +1097,29 @@ internal fun NovoAgendamentoScreen(
                                     blocks = data.timeBlocks,
                                     appointments = data.appointments,
                                     professionalServices = data.professionalServices,
-                                ) == null
-                            ) {
-                                selectedTimeText = ""
+                                )
+                                if (reconcileSelectedBookingTime(
+                                        currentSelected = selectedLocalTime,
+                                        availableSlots = nextSlots,
+                                        permitirEncaixe = permitirEncaixe,
+                                        date = picked,
+                                        service = selectedService,
+                                        professional = selectedProfessional,
+                                        nowEpochMs = nowEpochMs,
+                                        zone = zone,
+                                        workingHours = data.workingHours,
+                                        blocks = data.timeBlocks,
+                                        appointments = data.appointments,
+                                        professionalServices = data.professionalServices,
+                                    ) == null
+                                ) {
+                                    selectedTimeText = ""
+                                }
                             }
-                        }
-                    },
-                    onOpenDatePicker = { if (!host.busy) showDatePicker = true },
-                )
+                        },
+                        onOpenDatePicker = { if (!host.busy && storeZoneLoaded) showDatePicker = true },
+                    )
+                }
 
                 Column(
                     modifier = Modifier.padding(horizontal = 24.dp),
@@ -1170,13 +1178,14 @@ internal fun NovoAgendamentoScreen(
         }
     }
 
-    if (showDatePicker) {
+    if (showDatePicker && storeZoneLoaded) {
         AgendaDatePickerDialog(
             initialDate = selectedDate,
             minDate = today,
             today = today,
             onDismiss = { showDatePicker = false },
             onSelect = { picked ->
+                if (!storeZoneLoaded) return@AgendaDatePickerDialog
                 userSelectedDate = picked != today
                 userClearedInitialDate = true
                 selectedDateText = picked.toString()
