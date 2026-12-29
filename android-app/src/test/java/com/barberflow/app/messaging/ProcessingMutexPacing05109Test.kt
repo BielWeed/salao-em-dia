@@ -108,7 +108,7 @@ class ProcessingMutexPacing05109Test {
         var t = clock
         val proc = OperationalMessageProcessor(
             db = db,
-            adapter = fake,
+            adapter = FakeMessagingAdapter(),
             enabled = { settings.operationalEnabled && !settings.paused && settings.listenerConnected },
             now = { t },
             settings = settings,
@@ -570,8 +570,8 @@ class ProcessingMutexPacing05109Test {
 
             // Parte 2: manutenção ainda ativa no momento do cancelamento (não pode travar esperando releaseErase).
             seedShop()
-            linkClient()
-            val reviewAt2 = goToReview("cancel-active")
+            linkClient(otherChat, "client-active", "Outro")
+            val reviewAt2 = goToReview("cancel-active", conversationId = otherChat)
             val confirmAt2 = reviewAt2 + 1_000L
             settings.diagnostic("Nenhum evento")
             val enteredPacing2 = CompletableDeferred<Unit>()
@@ -586,7 +586,7 @@ class ProcessingMutexPacing05109Test {
                         enteredPacing2.complete(Unit)
                         finishPacing2.await()
                     },
-                ).process(batch(event("cancel-active-confirm", "1", confirmAt2)))
+                ).process(batch(event("cancel-active-confirm", "1", confirmAt2), conversationId = otherChat, label = "Outro"))
             }
             var eraseJob: Deferred<RestoreCompletion>? = null
             try {
