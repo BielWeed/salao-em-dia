@@ -174,6 +174,21 @@ internal fun formatEndTimeLabel(endTime: LocalTime, endsAtNextDayMidnight: Boole
 internal val AGENDA_WEEK_ANCHOR: LocalDate = LocalDate.of(1970, 1, 5)
 internal const val AGENDA_WEEK_PAGE_COUNT: Int = 10_400
 
+/** Faixa de anos do seletor da Agenda: cobre 1900..2100 e a última semana do pager (2169). */
+internal val AGENDA_YEAR_RANGE: IntRange =
+    1900..maxOf(
+        2100,
+        AGENDA_WEEK_ANCHOR.plusWeeks((AGENDA_WEEK_PAGE_COUNT - 1).toLong()).plusDays(6).year,
+    )
+internal val AGENDA_MIN_DATE: LocalDate = LocalDate.of(AGENDA_YEAR_RANGE.first, 1, 1)
+internal val AGENDA_MAX_DATE: LocalDate = LocalDate.of(AGENDA_YEAR_RANGE.last, 12, 31)
+
+internal fun clampAgendaDate(date: LocalDate): LocalDate = when {
+    date.isBefore(AGENDA_MIN_DATE) -> AGENDA_MIN_DATE
+    date.isAfter(AGENDA_MAX_DATE) -> AGENDA_MAX_DATE
+    else -> date
+}
+
 /** Devolve o intervalo segunda-feira..domingo (inclusive) da semana que contém [date]. */
 internal fun weekRange(date: LocalDate): Pair<LocalDate, LocalDate> {
     val monday = date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))

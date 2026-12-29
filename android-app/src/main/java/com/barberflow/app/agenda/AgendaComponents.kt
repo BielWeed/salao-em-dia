@@ -636,11 +636,23 @@ internal fun AgendaDatePickerDialog(
         val seedDate = parseIsoDateOrNull(currentDateIso)?.let { picked ->
             if (minDate != null && picked.isBefore(minDate)) minDate else picked
         }
+        val clampedSeedDate = seedDate
+            ?.let(::clampAgendaDate)
+            ?.takeIf { minDate == null || !it.isBefore(minDate) }
+        val initialDisplayDate = clampedSeedDate ?: clampAgendaDate(minDate ?: today)
         val selectableDates = remember(minDate) { minDateSelectableDates(minDate) }
         // key(minDate) renova o estado e as células do DatePicker na virada do dia (Material3 guarda enabled por dia em cache).
         val state = key(minDate) {
             rememberDatePickerState(
-                initialSelectedDateMillis = seedDate?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli(),
+                initialSelectedDateMillis = clampedSeedDate
+                    ?.atStartOfDay(ZoneOffset.UTC)
+                    ?.toInstant()
+                    ?.toEpochMilli(),
+                initialDisplayedMonthMillis = initialDisplayDate
+                    .atStartOfDay(ZoneOffset.UTC)
+                    .toInstant()
+                    .toEpochMilli(),
+                yearRange = AGENDA_YEAR_RANGE,
                 selectableDates = selectableDates,
             )
         }
