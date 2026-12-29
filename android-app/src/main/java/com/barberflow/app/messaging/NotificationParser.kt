@@ -287,6 +287,9 @@ object NotificationParser {
                 peers += identity
             } else {
                 val msgSender = normalizedVisibleName(person.name) ?: return LegacyParseOutcome.Ignored
+                if (self.displayName != null && msgSender == self.displayName) {
+                    return LegacyParseOutcome.Ignored
+                }
                 if (anonymousName != null && anonymousName != msgSender) {
                     return LegacyParseOutcome.Ignored
                 }

@@ -628,6 +628,38 @@ class NotificationParsersBidi05107Test {
     }
 
     @Test(timeout = 30_000)
+    fun `NotificationParser rejects homonymous sender when identity falls back to null on invalid or oversized key or uri`() {
+        val self = person("Maria", key = "self-maria")
+        val invalidHomonymousSenders = listOf(
+            person("Maria", uri = "name:" + "a".repeat(1024)),
+            person("Maria", key = ""),
+            person("\u200EMaria", key = "   "),
+            person("Maria", key = "k".repeat(1025)),
+        )
+        invalidHomonymousSenders.forEachIndexed { idx, sender ->
+            val notif = notification(
+                messages = listOf(message("teste salão em dia", 1_000L + idx, sender)),
+                user = self,
+            )
+            assertEquals(
+                "Homônimo inválido índice $idx deve ser recusado em modo fail-closed",
+                LegacyParseOutcome.Ignored,
+                NotificationParser.parseOutcome("com.whatsapp.w4b", "k-invalid-hom-$idx", notif, 1_000L),
+            )
+            assertTrue(NotificationParser.observation(notif, null).contains("próprio: não"))
+        }
+
+        // Controle: quando self não tem displayName visível (null), remetente sem identidade continua Parsed.
+        val blankSelfNotif = notification(
+            messages = listOf(message("teste salão em dia", 2_000L, person("Cliente"))),
+            user = person("   "),
+        )
+        val blankSelfOutcome = NotificationParser.parseOutcome("com.whatsapp.w4b", "k-blank-self", blankSelfNotif, 2_000L)
+        assertTrue("self sem displayName visível deve continuar aceitando remetente distinto", blankSelfOutcome is LegacyParseOutcome.Parsed)
+        assertEquals("Cliente", (blankSelfOutcome as LegacyParseOutcome.Parsed).message.sender)
+    }
+
+    @Test(timeout = 30_000)
     @Config(sdk = [34])
     fun `NotificationParser on API 34 matches self key via EXTRA_MESSAGING_PERSON and ignores wrong parcelable type`() {
         val sameKeyOwn = notification(
