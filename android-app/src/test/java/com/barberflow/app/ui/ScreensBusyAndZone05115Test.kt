@@ -276,15 +276,15 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
             }
         }
 
-        mostra("João")
-        naoMostra("Maria")
+        mostraUnmerged("João")
+        naoMostraUnmerged("Maria")
 
         fakeNow = epochAt(tuesday, 0, 0, 20, saoPaulo)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(31))
         settle()
 
-        mostra("Maria")
-        naoMostra("João")
+        mostraUnmerged("Maria")
+        naoMostraUnmerged("João")
     }
 
     @Test(timeout = 30_000)

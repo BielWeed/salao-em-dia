@@ -448,8 +448,8 @@ class FilePickerGuardRotation05115Test {
             val bytes = requireNotNull(exportedBytes.get())
             assertTrue("arquivo exportado não pode ter 0 byte", bytes.isNotEmpty())
             val exportedText = bytes.toString(Charsets.UTF_8)
-            val json = JSONObject(exportedText)
-            assertTrue("JSON exportado deve conter lista clients", json.has("clients"))
+            val tables = JSONObject(exportedText).getJSONObject("tables")
+            assertTrue("JSON exportado deve conter lista clients", tables.has("clients"))
             assertTrue("JSON exportado deve conter cliente salvo", exportedText.contains("Maria Clara"))
         } finally {
             releaseExport.countDown()
@@ -535,7 +535,7 @@ class FilePickerGuardRotation05115Test {
             val bytes = requireNotNull(exportedBytes.get())
             assertTrue("arquivo exportado não pode ter 0 byte", bytes.isNotEmpty())
             val exportedText = bytes.toString(Charsets.UTF_8)
-            assertTrue(JSONObject(exportedText).has("clients"))
+            assertTrue(JSONObject(exportedText).getJSONObject("tables").has("clients"))
             assertTrue(exportedText.contains("Ana Beatriz"))
         } finally {
             releaseExport.countDown()
