@@ -597,13 +597,21 @@ class MainActivityDeepLinkAndHost05101Test {
             .also { check(it.isNotEmpty()) { "Compose não montou" } }
     }
 
+    @OptIn(InternalComposeUiApi::class)
+    private fun unmergedRoots(activity: ComponentActivity): List<SemanticsNode> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+            .also { check(it.isNotEmpty()) { "Compose não montou" } }
+    }
+
     private fun SemanticsNode.walk(): Sequence<SemanticsNode> = sequence {
         yield(this@walk)
         children.forEach { yieldAll(it.walk()) }
     }
 
     private fun texts(activity: ComponentActivity): List<String> =
-        roots(activity).flatMap { it.walk().toList() }
+        unmergedRoots(activity).flatMap { it.walk().toList() }
             .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
 
     private fun ComponentActivity.shows(vararg expected: String) {

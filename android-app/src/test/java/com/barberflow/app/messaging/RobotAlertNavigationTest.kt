@@ -225,7 +225,7 @@ class RobotAlertNavigationTest {
 
     @OptIn(InternalComposeUiApi::class)
     private fun texts(activity: MainActivity): List<String> {
-        val root = findRoot(activity.window.decorView)?.semanticsOwner?.rootSemanticsNode ?: return emptyList()
+        val root = findRoot(activity.window.decorView)?.semanticsOwner?.unmergedRootSemanticsNode ?: return emptyList()
         return root.walk().toList().flatMap { node ->
             node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
         }

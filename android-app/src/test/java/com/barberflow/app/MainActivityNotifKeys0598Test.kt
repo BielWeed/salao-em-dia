@@ -433,10 +433,10 @@ class MainActivityNotifKeys0598Test {
     }
 
     @OptIn(InternalComposeUiApi::class)
-    private fun roots(activity: MainActivity): List<SemanticsNode> {
+    private fun unmergedRoots(activity: MainActivity): List<SemanticsNode> {
         val windows = listOf(activity.window.decorView) +
             ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
-        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.rootSemanticsNode }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
     }
 
     private fun SemanticsNode.walk(): Sequence<SemanticsNode> = sequence {
@@ -446,7 +446,7 @@ class MainActivityNotifKeys0598Test {
 
     @OptIn(InternalComposeUiApi::class)
     private fun texts(activity: MainActivity): List<String> =
-        roots(activity).flatMap { it.walk().toList() }.flatMap { node ->
+        unmergedRoots(activity).flatMap { it.walk().toList() }.flatMap { node ->
             node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
         }
 
