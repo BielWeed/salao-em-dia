@@ -1100,7 +1100,12 @@ private fun BarbeariaScreenContent(
     val proDetail = rememberBarbeariaProDetailState()
     val nav = rememberBarbeariaNavState(section)
 
-    val ctx = BarbeariaScreenContext(db, data, host, LocalOperationalExecutionState.current)
+    val executionState = LocalOperationalExecutionState.current
+    val currentExecutionState by rememberUpdatedState(executionState)
+    val busyNow by rememberUpdatedState(host.busy)
+    fun isBusyNow(): Boolean =
+        busyNow || currentExecutionState?.busy == true || currentExecutionState?.inFlight?.get() == true
+    val ctx = BarbeariaScreenContext(db, data, host, executionState)
     val service = remember(serviceDraft, serviceFeedback, serviceSave) {
         BarbeariaServiceState(serviceDraft, serviceFeedback, serviceSave)
     }
@@ -1113,13 +1118,16 @@ private fun BarbeariaScreenContent(
     val detailActiveOnScreen = !derived.clearForSectionRequest &&
         (derived.selectedProfessional != null || (proDetail.selectedId != null && !data.professionalsLoaded))
     val detailBackBlocked = detailActiveOnScreen &&
-        host.busy &&
+        isBusyNow() &&
         (proDetail.activeSaveInFlight || proDetail.servicesSaveInFlight || proDetail.scheduleActionInFlight)
     SideEffect { bottomBarBlocked?.value = detailBackBlocked }
     DisposableEffect(bottomBarBlocked) { onDispose { bottomBarBlocked?.value = false } }
 
     val requestCloseProfessionalDetail = {
-        if (!detailBackBlocked) {
+        val blockedNow = detailActiveOnScreen &&
+            isBusyNow() &&
+            (proDetail.activeSaveInFlight || proDetail.servicesSaveInFlight || proDetail.scheduleActionInFlight)
+        if (!detailBackBlocked && !blockedNow) {
             if (derived.hasUnsavedProDetail) {
                 proDetail.confirmDiscard = true
             } else {
@@ -1175,9 +1183,7 @@ private fun BarbeariaScreenContent(
         Box(Modifier.fillMaxSize())
     } else {
         BarbeariaMainListContent(
-            db = db,
-            data = data,
-            host = host,
+            ctx = ctx,
             scroll = scroll,
             service = service,
             newPro = newPro,
@@ -2043,6 +2049,7 @@ private fun BarbeariaProfessionalDetailHost(
             saveProfessionalActiveAction(ctx, proDetail, professional.id, active = active, force = active)
         },
         onToggleService = { svcId, checked ->
+            if (isBarbeariaBusy(ctx)) return@ProfessionalDetailView
             val updated = if (checked) selectedServiceIds + svcId else selectedServiceIds - svcId
             proDetail.editServiceIdsJson = encodeIdSet(updated)
             proDetail.editServicesDirty = true
@@ -2062,15 +2069,16 @@ private fun BarbeariaProfessionalDetailHost(
 
 @Composable
 private fun BarbeariaMainListContent(
-    db: AppDatabase,
-    data: AppData,
-    host: ScreenHost,
+    ctx: BarbeariaScreenContext,
     scroll: ScrollState,
     service: BarbeariaServiceState,
     newPro: BarbeariaNewProState,
     proDetail: BarbeariaProDetailState,
     onEquipePositioned: (Int, Int) -> Unit,
 ) {
+    val db = ctx.db
+    val data = ctx.data
+    val host = ctx.host
     val services = data.services
     val professionals = data.professionals
     val (permitirEncaixe, setPermitirEncaixe) = rememberPermitirEncaixeControl(db)
@@ -2085,7 +2093,7 @@ private fun BarbeariaMainListContent(
         TabHeader(
             overline = "Serviços e equipe",
             title = "Salão",
-            onOpenInstalacao = host::openInstalacao,
+            onOpenInstalacao = { if (!isBarbeariaBusy(ctx)) host.openInstalacao() },
             instalacaoEnabled = !host.busy,
         )
 
@@ -2095,7 +2103,7 @@ private fun BarbeariaMainListContent(
             actionLabel = "+ Adicionar",
             actionContentDescription = "Adicionar serviço",
             onAction = {
-                if (!host.busy) {
+                if (!isBarbeariaBusy(ctx)) {
                     service.openNew(professionals.filter { it.active }.map { it.id })
                 }
             },
@@ -2150,7 +2158,7 @@ private fun BarbeariaMainListContent(
                                 service = item,
                                 noActiveProfessional = item.id in servicesWithoutActivePro,
                                 onClick = {
-                                    if (!host.busy) {
+                                    if (!isBarbeariaBusy(ctx)) {
                                         service.openEdit(
                                             item = item,
                                             proIds = data.professionalServices.filter { it.serviceId == item.id }.map { it.professionalId },
@@ -2173,7 +2181,7 @@ private fun BarbeariaMainListContent(
             actionLabel = "+ Adicionar",
             actionContentDescription = "Adicionar profissional",
             onAction = {
-                if (!host.busy) {
+                if (!isBarbeariaBusy(ctx)) {
                     newPro.openNew(services.map { it.id })
                 }
             },
@@ -2243,7 +2251,7 @@ private fun BarbeariaMainListContent(
                                 scheduleSummary = scheduleSummary,
                                 hasNoServices = person.id in professionalsWithoutActiveService,
                                 onClick = {
-                                    if (!host.busy) {
+                                    if (!isBarbeariaBusy(ctx)) {
                                         proDetail.open(
                                             person = person,
                                             serviceIds = data.professionalServices.filter { it.professionalId == person.id }.map { it.serviceId },
@@ -2441,6 +2449,7 @@ private fun BarbeariaServiceFormBody(
                     selectedName = service.draft.selectedSuggestionName,
                     enabled = !host.busy,
                     onSelect = { suggestion ->
+                        if (isBarbeariaBusy(ctx)) return@ServiceSuggestionsStrip
                         service.clearSavingAfterEdit()
                         service.draft.selectedSuggestionName = suggestion.name
                         service.draft.name = suggestion.name
@@ -2458,6 +2467,7 @@ private fun BarbeariaServiceFormBody(
         OutlinedTextField(
             value = service.draft.name,
             onValueChange = {
+                if (isBarbeariaBusy(ctx)) return@OutlinedTextField
                 service.clearSavingAfterEdit()
                 service.draft.name = limitCatalogName(it)
                 service.draft.selectedSuggestionName = null
@@ -2487,6 +2497,7 @@ private fun BarbeariaServiceFormBody(
         OutlinedTextField(
             value = service.draft.duration,
             onValueChange = {
+                if (isBarbeariaBusy(ctx)) return@OutlinedTextField
                 service.clearSavingAfterEdit()
                 service.draft.duration = it
                 if (service.feedback.durationError && parseDurationMinutes(it) != null) service.feedback.durationError = false
@@ -2515,6 +2526,7 @@ private fun BarbeariaServiceFormBody(
         OutlinedTextField(
             value = service.draft.price,
             onValueChange = {
+                if (isBarbeariaBusy(ctx)) return@OutlinedTextField
                 service.clearSavingAfterEdit()
                 service.draft.price = it
                 if (service.feedback.priceError != null) {
@@ -2674,6 +2686,7 @@ private fun BarbeariaServiceProfessionalsSection(
                         checked = checked,
                         enabled = !ctx.host.busy && linksReady,
                         onCheckedChange = { isChecked ->
+                            if (isBarbeariaBusy(ctx)) return@CheckableOptionRow
                             service.clearSavingAfterEdit()
                             val updated = if (isChecked) selectedServiceProIds + person.id else selectedServiceProIds - person.id
                             service.draft.professionalIdsJson = encodeIdSet(updated)
@@ -2806,6 +2819,7 @@ private fun BarbeariaNewProFormBody(
         OutlinedTextField(
             value = newPro.name,
             onValueChange = {
+                if (isBarbeariaBusy(ctx)) return@OutlinedTextField
                 newPro.clearSavingAfterEdit()
                 newPro.name = limitCatalogName(it)
                 if (newPro.nameError != null) newPro.nameError = null
@@ -2861,6 +2875,7 @@ private fun BarbeariaNewProFormBody(
                             checked = checked,
                             enabled = !host.busy && newProLinksReady,
                             onCheckedChange = { isChecked ->
+                                if (isBarbeariaBusy(ctx)) return@CheckableOptionRow
                                 newPro.clearSavingAfterEdit()
                                 val updated = if (isChecked) selectedNewProServiceIds + service.id else selectedNewProServiceIds - service.id
                                 newPro.serviceIdsJson = encodeIdSet(updated)
@@ -3019,6 +3034,7 @@ private fun BarbeariaConfirmationDialogs(
         ConfirmDiscardChangesDialog(
             busy = ctx.host.busy || ctx.executionState?.busy == true,
             onContinueEditing = {
+                if (isBarbeariaBusy(ctx)) return@ConfirmDiscardChangesDialog
                 service.feedback.confirmDiscard = false
                 nav.pendingSectionScrollOnDiscard = false
             },
@@ -3039,6 +3055,7 @@ private fun BarbeariaConfirmationDialogs(
         ConfirmDiscardChangesDialog(
             busy = ctx.host.busy || ctx.executionState?.busy == true,
             onContinueEditing = {
+                if (isBarbeariaBusy(ctx)) return@ConfirmDiscardChangesDialog
                 newPro.confirmDiscard = false
                 nav.pendingSectionScrollOnDiscard = false
             },
@@ -3059,6 +3076,7 @@ private fun BarbeariaConfirmationDialogs(
         ConfirmDiscardChangesDialog(
             busy = ctx.host.busy || ctx.executionState?.busy == true,
             onContinueEditing = {
+                if (isBarbeariaBusy(ctx)) return@ConfirmDiscardChangesDialog
                 proDetail.confirmDiscard = false
                 nav.pendingSectionScrollOnDiscard = false
             },
@@ -3083,7 +3101,7 @@ private fun ConfirmDiscardChangesDialog(
     onDiscard: () -> Unit,
 ) {
     AlertDialog(
-        onDismissRequest = onContinueEditing,
+        onDismissRequest = { if (!busy) onContinueEditing() },
         title = { BarbeariaDialogTitleText("Sair sem salvar?") },
         text = {
             Text(
@@ -3103,8 +3121,9 @@ private fun ConfirmDiscardChangesDialog(
         },
         dismissButton = {
             TextButton(
+                enabled = !busy,
                 modifier = Modifier.heightIn(min = 48.dp),
-                onClick = onContinueEditing,
+                onClick = { if (!busy) onContinueEditing() },
             ) {
                 BarbeariaDialogButtonText("Continuar editando")
             }

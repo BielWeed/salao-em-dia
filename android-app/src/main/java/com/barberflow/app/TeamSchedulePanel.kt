@@ -410,6 +410,10 @@ fun TeamSchedulePanel(
     var blockEnd by rememberSaveable { mutableIntStateOf(DEFAULT_BLOCK_END) }
     var dateDialog by rememberSaveable { mutableStateOf(false) }
     val executionState = LocalOperationalExecutionState.current
+    val currentExecutionState by rememberUpdatedState(executionState)
+    val busyNow by rememberUpdatedState(busy)
+    fun isBusyNow(): Boolean =
+        busyNow || currentExecutionState?.busy == true || currentExecutionState?.inFlight?.get() == true
     val executionFailureSeq = executionState?.failureSeq ?: 0
     val onActionInFlightChangeNow by rememberUpdatedState(onActionInFlightChange)
     LaunchedEffect(busy) {
@@ -419,7 +423,7 @@ fun TeamSchedulePanel(
         onDispose { onActionInFlightChangeNow(false) }
     }
     fun executeTracked(block: suspend () -> String) {
-        if (busy) return
+        if (isBusyNow()) return
         onActionInFlightChangeNow(true)
         try {
             execute {
@@ -516,7 +520,6 @@ fun TeamSchedulePanel(
             }
         }
     }
-    val busyNow by rememberUpdatedState(busy)
     LaunchedEffect(
         hoursLoaded,
         busy,
@@ -653,7 +656,7 @@ fun TeamSchedulePanel(
                 )
                 OutlinedButton(
                     enabled = !busy,
-                    onClick = { readRetryState.intValue += 1 },
+                    onClick = { if (!isBusyNow()) readRetryState.intValue += 1 },
                 ) { Text("Tentar novamente") }
             }
         }
@@ -662,13 +665,20 @@ fun TeamSchedulePanel(
     // editar os horários de outra pessoa com o nome errado no topo da tela.
     if (initialProfessionalId == null) Text("Escolha o profissional para organizar a jornada e as folgas.")
     if (initialProfessionalId == null) Box {
-        OutlinedButton(enabled = !busy && professionals.isNotEmpty(), onClick = { chooser = true }, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(enabled = !busy && professionals.isNotEmpty(), onClick = { if (!isBusyNow() && professionals.isNotEmpty()) chooser = true }, modifier = Modifier.fillMaxWidth()) {
             Text(professionals.find { it.id == selected }?.name ?: "Cadastre um profissional acima")
         }
         DropdownMenu(expanded = chooser, onDismissRequest = { chooser = false }) {
-            professionals.forEach { person -> DropdownMenuItem(text = { Text(person.name) }, onClick = {
-                selected = person.id; resetWorkingDraft(); resetBlockDraft(); pendingAction = PendingScheduleAction.None; chooser = false
-            }) }
+            professionals.forEach { person ->
+                DropdownMenuItem(
+                    text = { Text(person.name) },
+                    enabled = !busy,
+                    onClick = {
+                        if (isBusyNow()) return@DropdownMenuItem
+                        selected = person.id; resetWorkingDraft(); resetBlockDraft(); pendingAction = PendingScheduleAction.None; chooser = false
+                    },
+                )
+            }
         }
     }
     ScheduleSection("Jornada semanal", "Marque os dias e selecione os horários", workingExpanded, { workingExpanded = !workingExpanded }) {
@@ -678,14 +688,14 @@ fun TeamSchedulePanel(
                     selected = dayMask and (1 shl index) != 0,
                     enabled = !busy,
                     modifier = Modifier.semantics { contentDescription = day },
-                    onClick = { clearSavingDraft(); dayMask = dayMask xor (1 shl index) },
+                    onClick = { if (isBusyNow()) return@FilterChip; clearSavingDraft(); dayMask = dayMask xor (1 shl index) },
                     label = { Text(day.substringBefore('-').take(3), modifier = Modifier.clearAndSetSemantics {}) },
                 )
             }
         }
         ScheduleTimePair(
-            first = { ScheduleTime("Abertura", start, !busy) { clearSavingDraft(); start = it } },
-            second = { ScheduleTime("Fechamento", end, !busy, allowEndOfDay = true) { clearSavingDraft(); end = it } },
+            first = { ScheduleTime("Abertura", start, !busy, isBusy = { isBusyNow() }) { if (!isBusyNow()) { clearSavingDraft(); start = it } } },
+            second = { ScheduleTime("Fechamento", end, !busy, allowEndOfDay = true, isBusy = { isBusyNow() }) { if (!isBusyNow()) { clearSavingDraft(); end = it } } },
         )
         Row(
             modifier = Modifier
@@ -695,7 +705,7 @@ fun TeamSchedulePanel(
                     value = lunch,
                     enabled = !busy,
                     role = Role.Checkbox,
-                    onValueChange = { clearSavingDraft(); lunch = it },
+                    onValueChange = { if (!isBusyNow()) { clearSavingDraft(); lunch = it } },
                 ),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -704,8 +714,8 @@ fun TeamSchedulePanel(
             Text("Tem intervalo?")
         }
         if (lunch) ScheduleTimePair(
-            first = { ScheduleTime("Início do intervalo", lunchStart, !busy) { clearSavingDraft(); lunchStart = it } },
-            second = { ScheduleTime("Fim do intervalo", lunchEnd, !busy) { clearSavingDraft(); lunchEnd = it } },
+            first = { ScheduleTime("Início do intervalo", lunchStart, !busy, isBusy = { isBusyNow() }) { if (!isBusyNow()) { clearSavingDraft(); lunchStart = it } } },
+            second = { ScheduleTime("Fim do intervalo", lunchEnd, !busy, isBusy = { isBusyNow() }) { if (!isBusyNow()) { clearSavingDraft(); lunchEnd = it } } },
         )
         val jornadaFalta = when {
             selected.isEmpty() -> if (professionals.isEmpty()) {
@@ -727,7 +737,7 @@ fun TeamSchedulePanel(
             enabled = !busy && selected.isNotEmpty() && dayMask != 0 && storeZoneLoaded && hoursLoaded,
             modifier = Modifier.semantics { jornadaFalta?.let { stateDescription = it } },
             onClick = {
-            if (busy || selected.isEmpty() || dayMask == 0 || !storeZoneLoaded || !hoursLoaded) return@Button
+            if (isBusyNow() || selected.isEmpty() || dayMask == 0 || !storeZoneLoaded || !hoursLoaded) return@Button
             val person = selected
             val replace = editing
             val mask = dayMask
@@ -813,7 +823,7 @@ fun TeamSchedulePanel(
                 }
             }
         }) { Text(if (editing == null) "Salvar jornada" else "Salvar alteração") }
-        if (editing != null) TextButton(enabled = !busy, onClick = { resetWorkingDraft(); pendingAction = PendingScheduleAction.None }) { Text("Cancelar edição") }
+        if (editing != null) TextButton(enabled = !busy, onClick = { if (!isBusyNow()) { resetWorkingDraft(); pendingAction = PendingScheduleAction.None } }) { Text("Cancelar edição") }
         val ownHours = remember(hours, selected) { hours.filter { it.professionalId == selected } }
         val ownHoursByDay = remember(hours, selected) { ownHours.groupBy { it.dayOfWeek } }
         if (!readError && !hoursLoaded) {
@@ -840,6 +850,7 @@ fun TeamSchedulePanel(
                                             contentDescription = "Editar horário de ${dayNames[day - 1]}, $faixa"
                                         },
                                         onClick = {
+                                            if (isBusyNow()) return@TextButton
                                             editing = row.id; editingSavedSnapshot = workingHoursSnapshot(row); dayMask = 1 shl (day-1); start = row.startMinute; end = row.endMinute; lunch = false; lunchStart = DEFAULT_LUNCH_START; lunchEnd = DEFAULT_LUNCH_END; clearSavingDraft(); workingExpanded = true
                                         },
                                     ) { Box(Modifier.clearAndSetSemantics {}) { Text("Editar horário") } }
@@ -849,7 +860,7 @@ fun TeamSchedulePanel(
                                             contentDescription = "Remover horário de ${dayNames[day - 1]}, $faixa"
                                         },
                                         onClick = {
-                                            if (busy || !storeZoneLoaded) return@TextButton
+                                            if (isBusyNow() || !storeZoneLoaded) return@TextButton
                                             val person = selected
                                             val rowId = row.id
                                             executeTracked {
@@ -883,7 +894,7 @@ fun TeamSchedulePanel(
     }
     var blocksExpanded by rememberSaveable { mutableStateOf(false) }
     ScheduleSection("Folgas e bloqueios", "Dia inteiro ou apenas um período", blocksExpanded, { blocksExpanded = !blocksExpanded }) {
-        OutlinedButton(enabled = !busy, onClick = { dateDialog = true }, modifier = Modifier.fillMaxWidth()) { Text("Data: ${LocalDate.parse(dateValue).format(brazilDate)}") }
+        OutlinedButton(enabled = !busy, onClick = { if (!isBusyNow()) dateDialog = true }, modifier = Modifier.fillMaxWidth()) { Text("Data: ${LocalDate.parse(dateValue).format(brazilDate)}") }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -892,7 +903,7 @@ fun TeamSchedulePanel(
                     value = allDay,
                     enabled = !busy,
                     role = Role.Checkbox,
-                    onValueChange = { savingBlockSignature = null; allDay = it },
+                    onValueChange = { if (!isBusyNow()) { savingBlockSignature = null; allDay = it } },
                 ),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -901,8 +912,8 @@ fun TeamSchedulePanel(
             Text("Dia inteiro")
         }
         if (!allDay) ScheduleTimePair(
-            first = { ScheduleTime("Início", blockStart, !busy) { savingBlockSignature = null; blockStart = it } },
-            second = { ScheduleTime("Fim", blockEnd, !busy, allowEndOfDay = true) { savingBlockSignature = null; blockEnd = it } },
+            first = { ScheduleTime("Início", blockStart, !busy, isBusy = { isBusyNow() }) { if (!isBusyNow()) { savingBlockSignature = null; blockStart = it } } },
+            second = { ScheduleTime("Fim", blockEnd, !busy, allowEndOfDay = true, isBusy = { isBusyNow() }) { if (!isBusyNow()) { savingBlockSignature = null; blockEnd = it } } },
         )
         Text("Agendamentos já marcados não são cancelados. Confira a agenda ao criar uma folga.")
         val bloqueioFalta = when {
@@ -921,7 +932,7 @@ fun TeamSchedulePanel(
             enabled = !busy && selected.isNotEmpty() && storeZoneLoaded && blocksLoaded,
             modifier = Modifier.semantics { bloqueioFalta?.let { stateDescription = it } },
             onClick = {
-            if (busy || selected.isEmpty() || !storeZoneLoaded || !blocksLoaded) return@Button
+            if (isBusyNow() || selected.isEmpty() || !storeZoneLoaded || !blocksLoaded) return@Button
             val person = selected
             val date = LocalDate.parse(dateValue)
             val full = allDay
@@ -1017,6 +1028,7 @@ fun TeamSchedulePanel(
                             detail = "Este período ficará disponível conforme a jornada do profissional.",
                             enabled = !busy,
                             contentDescription = block.removeContentDescription,
+                            isBusyNow = { isBusyNow() },
                         ) { executeTracked { finishDespiteRotation { db.dao().deleteTimeBlock(block.id) }; "Bloqueio removido." } }
                     }
                 }
@@ -1029,6 +1041,7 @@ fun TeamSchedulePanel(
         today = today,
         dismiss = { dateDialog = false },
     ) { picked ->
+        if (isBusyNow()) return@ScheduleDate
         savingBlockSignature = null
         datePicked = picked != today
         dateValue = picked.toString()
@@ -1040,7 +1053,7 @@ fun TeamSchedulePanel(
             PendingScheduleAction.None -> Unit
             is PendingScheduleAction.RemoveWorkingHours -> if (activePending.affectedCount <= 0) {
                 AlertDialog(
-                    onDismissRequest = { pendingAction = PendingScheduleAction.None },
+                    onDismissRequest = { if (!isBusyNow()) pendingAction = PendingScheduleAction.None },
                     title = { ScheduleDialogTitleText("Confirmar remoção") },
                     text = {
                         Text(
@@ -1053,7 +1066,7 @@ fun TeamSchedulePanel(
                             enabled = !busy && storeZoneLoaded && hoursLoaded,
                             modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
-                                if (busy || !storeZoneLoaded || !hoursLoaded) return@TextButton
+                                if (isBusyNow() || !storeZoneLoaded || !hoursLoaded) return@TextButton
                                 pendingAction = PendingScheduleAction.None
                                 executeTracked {
                                     val (result, bookingGapWarning) = deleteWorkingHoursCheckingBookingGap(
@@ -1087,13 +1100,13 @@ fun TeamSchedulePanel(
                     dismissButton = {
                         TextButton(
                             modifier = Modifier.heightIn(min = 48.dp),
-                            onClick = { pendingAction = PendingScheduleAction.None },
+                            onClick = { if (!isBusyNow()) pendingAction = PendingScheduleAction.None },
                         ) { ScheduleDialogButtonText("Cancelar") }
                     },
                 )
             } else {
                 AlertDialog(
-                    onDismissRequest = { pendingAction = PendingScheduleAction.None },
+                    onDismissRequest = { if (!isBusyNow()) pendingAction = PendingScheduleAction.None },
                     title = { ScheduleDialogTitleText(scheduleConflictTitle(ScheduleConflictKind.REMOVE_HOURS)) },
                     text = {
                         Text(
@@ -1106,7 +1119,7 @@ fun TeamSchedulePanel(
                             enabled = !busy && storeZoneLoaded && hoursLoaded,
                             modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
-                                if (busy || !storeZoneLoaded || !hoursLoaded) return@TextButton
+                                if (isBusyNow() || !storeZoneLoaded || !hoursLoaded) return@TextButton
                                 pendingAction = PendingScheduleAction.None
                                 executeTracked {
                                     val (_, bookingGapWarning) = deleteWorkingHoursCheckingBookingGap(
@@ -1130,14 +1143,14 @@ fun TeamSchedulePanel(
                     dismissButton = {
                         TextButton(
                             modifier = Modifier.heightIn(min = 48.dp),
-                            onClick = { pendingAction = PendingScheduleAction.None },
+                            onClick = { if (!isBusyNow()) pendingAction = PendingScheduleAction.None },
                         ) { ScheduleDialogButtonText("Voltar") }
                     },
                 )
             }
 
             is PendingScheduleAction.SaveDraft -> AlertDialog(
-                onDismissRequest = { pendingAction = PendingScheduleAction.None },
+                onDismissRequest = { if (!isBusyNow()) pendingAction = PendingScheduleAction.None },
                 title = { ScheduleDialogTitleText(scheduleConflictTitle(ScheduleConflictKind.SHORTEN_OR_CHANGE_HOURS)) },
                 text = {
                     Text(
@@ -1150,7 +1163,7 @@ fun TeamSchedulePanel(
                         enabled = !busy && storeZoneLoaded && hoursLoaded,
                         modifier = Modifier.heightIn(min = 48.dp),
                         onClick = {
-                            if (busy || !storeZoneLoaded || !hoursLoaded) return@TextButton
+                            if (isBusyNow() || !storeZoneLoaded || !hoursLoaded) return@TextButton
                             pendingAction = PendingScheduleAction.None
                             val draft = ScheduleDraft(
                                 days = daysFromMask(activePending.dayMask),
@@ -1216,13 +1229,13 @@ fun TeamSchedulePanel(
                 dismissButton = {
                     TextButton(
                         modifier = Modifier.heightIn(min = 48.dp),
-                        onClick = { pendingAction = PendingScheduleAction.None },
+                        onClick = { if (!isBusyNow()) pendingAction = PendingScheduleAction.None },
                     ) { ScheduleDialogButtonText("Voltar") }
                 },
             )
 
             is PendingScheduleAction.SaveBlock -> AlertDialog(
-                onDismissRequest = { pendingAction = PendingScheduleAction.None },
+                onDismissRequest = { if (!isBusyNow()) pendingAction = PendingScheduleAction.None },
                 title = { ScheduleDialogTitleText(scheduleConflictTitle(ScheduleConflictKind.BLOCK)) },
                 text = {
                     Text(
@@ -1235,7 +1248,7 @@ fun TeamSchedulePanel(
                         enabled = !busy && storeZoneLoaded && blocksLoaded,
                         modifier = Modifier.heightIn(min = 48.dp),
                         onClick = {
-                            if (busy || !storeZoneLoaded || !blocksLoaded) return@TextButton
+                            if (isBusyNow() || !storeZoneLoaded || !blocksLoaded) return@TextButton
                             pendingAction = PendingScheduleAction.None
                             val expectedBlockSignature =
                                 "${activePending.professionalId}:${activePending.startsAtEpochMs}:${activePending.endsAtEpochMs}"
@@ -1278,7 +1291,7 @@ fun TeamSchedulePanel(
                 dismissButton = {
                     TextButton(
                         modifier = Modifier.heightIn(min = 48.dp),
-                        onClick = { pendingAction = PendingScheduleAction.None },
+                        onClick = { if (!isBusyNow()) pendingAction = PendingScheduleAction.None },
                     ) { ScheduleDialogButtonText("Voltar") }
                 },
             )
@@ -1336,12 +1349,12 @@ private fun ScheduleTimePair(
     }
 }
 
-@Composable private fun ScheduleTime(label: String, value: Int, enabled: Boolean, allowEndOfDay: Boolean = false, change: (Int) -> Unit) {
+@Composable private fun ScheduleTime(label: String, value: Int, enabled: Boolean, allowEndOfDay: Boolean = false, isBusy: () -> Boolean = { false }, change: (Int) -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
     val compact = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
     OutlinedButton(
         enabled = enabled,
-        onClick = { open = true },
+        onClick = { if (!isBusy()) open = true },
         modifier = if (compact) Modifier.heightIn(min = 48.dp) else Modifier,
         contentPadding = if (compact) PaddingValues(horizontal = 16.dp, vertical = 10.dp) else ButtonDefaults.ContentPadding,
     ) {
@@ -1365,8 +1378,10 @@ private fun ScheduleTimePair(
             title = label,
             onDismiss = { open = false },
             onSelect = { picked ->
-                change(minutesOf(picked))
-                open = false
+                if (!isBusy()) {
+                    change(minutesOf(picked))
+                    open = false
+                }
             },
             resultLabel = { clockLabel(minutesOf(it)) },
         )
@@ -1396,6 +1411,7 @@ private fun ScheduleRemove(
     detail: String,
     enabled: Boolean,
     contentDescription: String? = null,
+    isBusyNow: () -> Boolean = { false },
     remove: () -> Unit,
 ) {
     var ask by rememberSaveable { mutableStateOf(false) }
@@ -1406,7 +1422,7 @@ private fun ScheduleRemove(
         } else {
             Modifier
         },
-        onClick = { ask = true },
+        onClick = { if (!isBusyNow()) ask = true },
     ) {
         if (contentDescription != null) {
             Box(Modifier.clearAndSetSemantics {}) { Text(label) }
@@ -1415,20 +1431,24 @@ private fun ScheduleRemove(
         }
     }
     if (ask) AlertDialog(
-        onDismissRequest = { ask = false },
+        onDismissRequest = { if (!isBusyNow()) ask = false },
         title = { ScheduleDialogTitleText("Confirmar remoção") },
         text = { Text(detail, modifier = Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = {
             TextButton(
                 enabled = enabled,
                 modifier = Modifier.heightIn(min = 48.dp),
-                onClick = { ask = false; remove() },
+                onClick = {
+                    if (isBusyNow()) return@TextButton
+                    ask = false
+                    remove()
+                },
             ) { ScheduleDialogButtonText("Remover") }
         },
         dismissButton = {
             TextButton(
                 modifier = Modifier.heightIn(min = 48.dp),
-                onClick = { ask = false },
+                onClick = { if (!isBusyNow()) ask = false },
             ) { ScheduleDialogButtonText("Cancelar") }
         },
     )

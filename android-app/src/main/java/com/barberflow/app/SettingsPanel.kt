@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -197,7 +198,9 @@ fun SettingsPanel(
     var refresh by remember { mutableIntStateOf(0) }
     var localBusy by remember { mutableStateOf(false) }
     val busy = hostBusy || localBusy
+    val busyNow by rememberUpdatedState(busy)
     val executionState = LocalOperationalExecutionState.current
+    val currentExecutionState by rememberUpdatedState(executionState)
     val executionFailureSeq = executionState?.failureSeq ?: 0
     var businessNameFeedback by rememberSaveable { mutableStateOf("") }
     var businessNameFeedbackIsError by rememberSaveable { mutableStateOf(false) }
@@ -406,6 +409,10 @@ fun SettingsPanel(
     }
 
     val executeInFlight = remember { AtomicBoolean(false) }
+    fun isBusyNow(): Boolean =
+        busyNow || executeInFlight.get() ||
+            currentExecutionState?.busy == true ||
+            currentExecutionState?.inFlight?.get() == true
     val runner = hostExecute ?: remember(scope) {
         operationalExecute(
             scope = scope,
@@ -421,7 +428,7 @@ fun SettingsPanel(
         onError: () -> Unit = {},
         action: suspend () -> Unit,
     ) {
-        if (busy) return
+        if (isBusyNow()) return
         clearAllFeedback()
         runner {
             runInsideOverlay(
@@ -470,8 +477,8 @@ fun SettingsPanel(
     val hasUnsavedChanges = hasUnsavedBusinessName || hasUnsavedPreset || hasUnsavedPayment || hasUnsavedTimeout
 
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-    BackHandler(enabled = (busy || hasUnsavedChanges) && !allowExitWithoutSaving) {
-        if (!busy) confirmDiscardExit = true
+    BackHandler(enabled = (busy || executionState?.busy == true || hasUnsavedChanges) && !allowExitWithoutSaving) {
+        if (!isBusyNow()) confirmDiscardExit = true
     }
     LaunchedEffect(allowExitWithoutSaving) {
         if (allowExitWithoutSaving) {
@@ -567,6 +574,7 @@ fun SettingsPanel(
                     OutlinedTextField(
                         value = businessName,
                         onValueChange = {
+                            if (isBusyNow()) return@OutlinedTextField
                             businessNameTouched = true
                             // Corta no limite UTF-16 sem partir cluster de grafema (ZWJ, bandeira, tom de pele, acento, \uFE0F).
                             businessName = safeTake(it, BUSINESS_NAME_MAX_LENGTH)
@@ -589,6 +597,7 @@ fun SettingsPanel(
                         label = "Salvar nome",
                         enabled = canEdit,
                         onClick = {
+                            if (isBusyNow()) return@GuiaPrimaryStepButton
                             val normalized = normalizeBusinessName(businessName)
                             val successMessage = if (normalized.isEmpty()) {
                                 "Nome do salão removido. Não aparece mais nas boas-vindas."
@@ -667,6 +676,7 @@ fun SettingsPanel(
                                 selected = stylePresetId == option.id,
                                 enabled = canEdit,
                                 onSelect = {
+                                    if (isBusyNow()) return@MensagensRadioCard
                                     presetTouched = true
                                     stylePresetId = presetSelectionFor(option.id).stylePresetId
                                     styleFeedback = ""
@@ -678,7 +688,7 @@ fun SettingsPanel(
                     MensagensSecondaryButton(
                         label = "Ver exemplo",
                         enabled = canEdit,
-                        onClick = { exampleDialogOpen = true },
+                        onClick = { if (!isBusyNow()) exampleDialogOpen = true },
                     )
 
                     if (hasUnsavedPreset) {
@@ -689,6 +699,7 @@ fun SettingsPanel(
                         label = "Salvar",
                         enabled = canEdit,
                         onClick = {
+                            if (isBusyNow()) return@GuiaPrimaryStepButton
                             val picked = presetSelectionFor(stylePresetId)
                             presetBeingSaved = picked.stylePresetId
                             presetFailureSeq = executionState?.failureSeq ?: 0
@@ -760,6 +771,7 @@ fun SettingsPanel(
                             selected = paymentMode == "BARBEARIA",
                             enabled = canEdit,
                             onSelect = {
+                                if (isBusyNow()) return@MensagensRadioCard
                                 paymentTouched = true
                                 paymentMode = "BARBEARIA"
                                 pixKeyError = false
@@ -772,6 +784,7 @@ fun SettingsPanel(
                             selected = paymentMode == "PIX",
                             enabled = canEdit,
                             onSelect = {
+                                if (isBusyNow()) return@MensagensRadioCard
                                 paymentTouched = true
                                 paymentMode = "PIX"
                                 pixKeyError = false
@@ -791,6 +804,7 @@ fun SettingsPanel(
                         OutlinedTextField(
                             value = pixKey,
                             onValueChange = {
+                                if (isBusyNow()) return@OutlinedTextField
                                 paymentTouched = true
                                 pixKey = it
                                 pixKeyError = false
@@ -837,6 +851,7 @@ fun SettingsPanel(
                         label = "Salvar",
                         enabled = canEdit,
                         onClick = {
+                            if (isBusyNow()) return@GuiaPrimaryStepButton
                             if (paymentMode == "PIX") {
                                 // A chave já salva aparece no campo sem máscara; salvar de novo não pode recusá-la.
                                 val normalized = pixKey.trim().takeIf { it.isNotEmpty() && it == preferences.pixKey && !isUnpayableSavedPhone(it) }
@@ -927,6 +942,7 @@ fun SettingsPanel(
                     OutlinedTextField(
                         value = timeout,
                         onValueChange = {
+                            if (isBusyNow()) return@OutlinedTextField
                             timeoutTouched = true
                             timeout = it
                             timeoutFeedback = ""
@@ -959,6 +975,7 @@ fun SettingsPanel(
                         label = "Salvar tempo",
                         enabled = canEdit && timeoutValid,
                         onClick = {
+                            if (isBusyNow()) return@GuiaPrimaryStepButton
                             val minutes = timeout.trim().toIntOrNull() ?: return@GuiaPrimaryStepButton
                             val currentGreeting = preferences.greeting
                             val currentInvalidInput = preferences.invalidInput
@@ -999,6 +1016,7 @@ fun SettingsPanel(
                         label = "Voltar para 30 minutos",
                         enabled = canEdit,
                         onClick = {
+                            if (isBusyNow()) return@MensagensSecondaryButton
                             val currentGreeting = preferences.greeting
                             val currentInvalidInput = preferences.invalidInput
                             val previousInput = timeout
@@ -1080,14 +1098,16 @@ fun SettingsPanel(
                                 enabled = canEdit,
                                 role = Role.Checkbox,
                                 onValueChange = { consent ->
-                                    if (!consent) {
-                                        confirmRevoke = true
-                                    } else {
-                                        execute(
-                                            target = SettingsFeedbackTarget.METRICS,
-                                            success = "Contagens neste aparelho ativadas.",
-                                        ) {
-                                            settings.setMetricsConsent(true)
+                                    if (!isBusyNow()) {
+                                        if (!consent) {
+                                            confirmRevoke = true
+                                        } else {
+                                            execute(
+                                                target = SettingsFeedbackTarget.METRICS,
+                                                success = "Contagens neste aparelho ativadas.",
+                                            ) {
+                                                settings.setMetricsConsent(true)
+                                            }
                                         }
                                     }
                                 },
@@ -1164,7 +1184,7 @@ fun SettingsPanel(
 
     if (confirmRevoke) {
         AlertDialog(
-            onDismissRequest = { if (!busy) confirmRevoke = false },
+            onDismissRequest = { if (!isBusyNow()) confirmRevoke = false },
             title = { SettingsDialogTitle("Desativar e apagar contagens?") },
             text = {
                 Text(
@@ -1177,7 +1197,7 @@ fun SettingsPanel(
                     enabled = !busy,
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
-                        if (!confirmRevoke || busy) return@TextButton
+                        if (!confirmRevoke || isBusyNow()) return@TextButton
                         confirmRevoke = false
                         execute(
                             target = SettingsFeedbackTarget.METRICS,
@@ -1192,7 +1212,7 @@ fun SettingsPanel(
                 TextButton(
                     enabled = !busy,
                     modifier = Modifier.heightIn(min = 48.dp),
-                    onClick = { if (!busy) confirmRevoke = false },
+                    onClick = { if (!isBusyNow()) confirmRevoke = false },
                 ) {
                     SettingsDialogButtonText("Manter contagens")
                 }
@@ -1202,7 +1222,7 @@ fun SettingsPanel(
 
     if (confirmDiscardExit) {
         AlertDialog(
-            onDismissRequest = { if (!busy) confirmDiscardExit = false },
+            onDismissRequest = { if (!isBusyNow()) confirmDiscardExit = false },
             title = { SettingsDialogTitle("Sair sem salvar?") },
             text = {
                 Text(
@@ -1216,7 +1236,7 @@ fun SettingsPanel(
                     modifier = Modifier.heightIn(min = 48.dp),
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     onClick = {
-                        if (!confirmDiscardExit || busy) return@TextButton
+                        if (!confirmDiscardExit || isBusyNow()) return@TextButton
                         confirmDiscardExit = false
                         if (onBack != null) {
                             onBack()
@@ -1230,7 +1250,7 @@ fun SettingsPanel(
                 TextButton(
                     enabled = !busy,
                     modifier = Modifier.heightIn(min = 48.dp),
-                    onClick = { if (!busy) confirmDiscardExit = false },
+                    onClick = { if (!isBusyNow()) confirmDiscardExit = false },
                 ) {
                     SettingsDialogButtonText("Continuar editando")
                 }
@@ -1248,11 +1268,12 @@ fun SettingsPanel(
         }
         ExemploConversaDialog(
             initialStylePresetId = stylePresetId,
-            busy = busy,
+            busy = busy || executionState?.busy == true,
             businessName = businessName,
             pixKey = previewPixKey,
             zone = storeZone,
             onUseStyle = { chosen ->
+                if (isBusyNow()) return@ExemploConversaDialog
                 val picked = presetSelectionFor(chosen.stylePresetId)
                 presetTouched = true
                 stylePresetId = picked.stylePresetId
@@ -1281,7 +1302,7 @@ fun SettingsPanel(
                     )
                 }
             },
-            onDismiss = { exampleDialogOpen = false },
+            onDismiss = { if (!isBusyNow()) exampleDialogOpen = false },
         )
     }
 }
