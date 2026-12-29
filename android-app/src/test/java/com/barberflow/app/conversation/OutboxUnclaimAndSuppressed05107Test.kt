@@ -126,6 +126,7 @@ class OutboxUnclaimAndSuppressed05107Test {
         val txSuccessStack = ThreadLocal.withInitial { ArrayDeque<Boolean>() }
         val txHadClaim = ThreadLocal.withInitial { false }
         val txHadUnclaim = ThreadLocal.withInitial { false }
+        val txHadCancelPendingOutbox = ThreadLocal.withInitial { false }
         return Proxy.newProxyInstance(
             SupportSQLiteDatabase::class.java.classLoader,
             arrayOf(SupportSQLiteDatabase::class.java),
@@ -141,6 +142,8 @@ class OutboxUnclaimAndSuppressed05107Test {
                             wrapUnclaimStatement(stmt, txHadUnclaim)
                         sql.contains("UPDATE outbox SET state='UNCERTAIN'", ignoreCase = true) ->
                             wrapClaimStatement(stmt, txHadClaim)
+                        sql.contains("UPDATE outbox SET state='CANCELLED'", ignoreCase = true) ->
+                            wrapCancelPendingOutboxStatement(stmt, txHadCancelPendingOutbox)
                         else -> stmt
                     }
                 }
@@ -150,7 +153,13 @@ class OutboxUnclaimAndSuppressed05107Test {
                 "beginTransactionWithListenerNonExclusive",
                 -> {
                     val result = invokeTarget(delegate, method, args)
-                    txSuccessStack.get()!!.push(false)
+                    val stack = txSuccessStack.get()!!
+                    if (stack.isEmpty()) {
+                        txHadClaim.set(false)
+                        txHadUnclaim.set(false)
+                        txHadCancelPendingOutbox.set(false)
+                    }
+                    stack.push(false)
                     result
                 }
                 "setTransactionSuccessful" -> {
@@ -180,6 +189,13 @@ class OutboxUnclaimAndSuppressed05107Test {
                     } else {
                         false
                     }
+                    val hadCancelPendingOutbox = if (isOutermost) {
+                        val value = txHadCancelPendingOutbox.get() == true
+                        txHadCancelPendingOutbox.set(false)
+                        value
+                    } else {
+                        false
+                    }
                     delegate.endTransaction()
                     if (isOutermost && wasSuccessful) {
                         if (hadClaim) {
@@ -188,7 +204,9 @@ class OutboxUnclaimAndSuppressed05107Test {
                         if (hadUnclaim) {
                             afterUnclaimCommitOnce.getAndSet(null)?.invoke()
                         }
-                        afterExclusiveCommitOnce.getAndSet(null)?.invoke()
+                        if (hadCancelPendingOutbox) {
+                            afterExclusiveCommitOnce.getAndSet(null)?.invoke()
+                        }
                     }
                     null
                 }
@@ -225,6 +243,18 @@ class OutboxUnclaimAndSuppressed05107Test {
     private fun wrapClaimStatement(
         delegate: SupportSQLiteStatement,
         txHadClaim: ThreadLocal<Boolean>,
+    ): SupportSQLiteStatement = wrapTxFlagStatement(delegate, txHadClaim, "Outbox05107ClaimStatement")
+
+    private fun wrapCancelPendingOutboxStatement(
+        delegate: SupportSQLiteStatement,
+        txHadCancelPendingOutbox: ThreadLocal<Boolean>,
+    ): SupportSQLiteStatement =
+        wrapTxFlagStatement(delegate, txHadCancelPendingOutbox, "Outbox05107CancelPendingOutboxStatement")
+
+    private fun wrapTxFlagStatement(
+        delegate: SupportSQLiteStatement,
+        txFlag: ThreadLocal<Boolean>,
+        label: String,
     ): SupportSQLiteStatement =
         Proxy.newProxyInstance(
             SupportSQLiteStatement::class.java.classLoader,
@@ -232,10 +262,10 @@ class OutboxUnclaimAndSuppressed05107Test {
         ) { proxy, method, args ->
             when (method.name) {
                 "executeUpdateDelete" -> {
-                    txHadClaim.set(true)
+                    txFlag.set(true)
                     invokeTarget(delegate, method, args)
                 }
-                "toString" -> "Outbox05107ClaimStatement"
+                "toString" -> label
                 "hashCode" -> System.identityHashCode(proxy)
                 "equals" -> args?.firstOrNull() === proxy
                 else -> invokeTarget(delegate, method, args)
@@ -819,6 +849,7 @@ class OutboxUnclaimAndSuppressed05107Test {
         job.join()
 
         assertTrue(job.isCancelled)
+        assertNull("hook pós-commit do returnToRobot deve ter disparado", afterExclusiveCommitOnce.get())
         val thrown = requireNotNull(caught.get())
         assertTrue(thrown is CancellationException)
         assertEquals(1, root.suppressed.size)
@@ -851,6 +882,7 @@ class OutboxUnclaimAndSuppressed05107Test {
         jobNoCause.join()
 
         assertTrue(jobNoCause.isCancelled)
+        assertNull("hook pós-commit do returnToRobot deve ter disparado", afterExclusiveCommitOnce.get())
         val thrownNoCause = requireNotNull(caughtNoCause.get())
         assertTrue(thrownNoCause is CancellationException)
         assertTrue(
