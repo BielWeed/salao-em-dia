@@ -1187,7 +1187,7 @@ internal fun NovoAgendamentoScreen(
             initialDate = selectedDate,
             minDate = today,
             today = today,
-            onDismiss = { if (!isBusyNow()) showDatePicker = false },
+            onDismiss = { showDatePicker = false },
             onSelect = { picked ->
                 if (isBusyNow() || !storeZoneLoaded) return@AgendaDatePickerDialog
                 userSelectedDate = picked != today
@@ -1245,7 +1245,7 @@ internal fun NovoAgendamentoScreen(
         }
         AgendaTimePickerDialog(
             initialTime = initialTime,
-            onDismiss = { if (!isBusyNow()) showTimePicker = false },
+            onDismiss = { showTimePicker = false },
             onSelect = { picked ->
                 if (isBusyNow()) return@AgendaTimePickerDialog
                 showTimePicker = false

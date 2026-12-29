@@ -562,19 +562,24 @@ internal fun RemarcarSheet(
 
     val dayChips = remember(targetDate, today) { buildBookingDayStrip(targetDate, today) }
     val busyNow by rememberUpdatedState(host.busy)
+    fun isBusyNow(): Boolean = busyNow ||
+        currentExecutionState?.busy == true ||
+        currentExecutionState?.inFlight?.get() == true
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
-        confirmValueChange = { target -> target != SheetValue.Hidden || canDismissRemarcarSheet(busyNow || currentExecutionState?.busy == true) },
+        confirmValueChange = { target ->
+            target != SheetValue.Hidden || canDismissRemarcarSheet(isBusyNow())
+        },
     )
     val fechamento = rememberFechamentoDaFolha(
         sheetState = sheetState,
-        podeFechar = canDismissRemarcarSheet(host.busy),
-        onFechar = { dispatchRemarcarSheetDismiss(busyNow, onDismiss) },
-        podeFecharAoVivo = { canDismissRemarcarSheet(busyNow || currentExecutionState?.busy == true) },
+        podeFechar = canDismissRemarcarSheet(host.busy || currentExecutionState?.busy == true),
+        onFechar = { dispatchRemarcarSheetDismiss(isBusyNow(), onDismiss) },
+        podeFecharAoVivo = { canDismissRemarcarSheet(isBusyNow()) },
     )
 
     val backFromRescheduleToSummary = {
-        if (!host.busy) {
+        if (!isBusyNow()) {
             seenStartsAtEpochMs = appointment.startsAtEpochMs
             rescheduleAnchorEpochMs = appointment.startsAtEpochMs
             pendingAcknowledgedStartEpochMs = null
@@ -586,7 +591,7 @@ internal fun RemarcarSheet(
         }
     }
     val backFromChangeClientToSummary = {
-        if (!host.busy) {
+        if (!isBusyNow()) {
             seenStartsAtEpochMs = appointment.startsAtEpochMs
             rescheduleAnchorEpochMs = appointment.startsAtEpochMs
             pendingAcknowledgedStartEpochMs = null
@@ -757,7 +762,9 @@ internal fun RemarcarSheet(
 
                     Button(
                         onClick = {
-                            if (host.busy || !rescheduleEligibilityLoaded || !canReschedule) return@Button
+                            if (isBusyNow() || !rescheduleEligibilityLoaded || !canReschedule) {
+                                return@Button
+                            }
                             seenStartsAtEpochMs = appointment.startsAtEpochMs
                             rescheduleAnchorEpochMs = appointment.startsAtEpochMs
                             pendingAcknowledgedStartEpochMs = null
@@ -769,7 +776,10 @@ internal fun RemarcarSheet(
                             savingRescheduleStartEpochMs = null
                             sheetStepName = RemarcarSheetStep.RESCHEDULE.name
                         },
-                        enabled = !host.busy && rescheduleEligibilityLoaded && canReschedule,
+                        enabled = !host.busy &&
+                            currentExecutionState?.busy != true &&
+                            rescheduleEligibilityLoaded &&
+                            canReschedule,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 56.dp),
@@ -788,7 +798,7 @@ internal fun RemarcarSheet(
 
                     OutlinedButton(
                         onClick = {
-                            if (host.busy) return@OutlinedButton
+                            if (isBusyNow()) return@OutlinedButton
                             seenStartsAtEpochMs = appointment.startsAtEpochMs
                             pendingAcknowledgedStartEpochMs = null
                             pendingAcknowledgeFlowBaselineEpochMs = null
@@ -801,14 +811,14 @@ internal fun RemarcarSheet(
                             changeClientError = null
                             pendingNewClientId = null
                         },
-                        enabled = !host.busy,
+                        enabled = !host.busy && currentExecutionState?.busy != true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 52.dp),
                         shape = MaterialTheme.shapes.medium,
                         border = BorderStroke(
                             width = 1.dp,
-                            color = if (!host.busy) {
+                            color = if (!host.busy && currentExecutionState?.busy != true) {
                                 MaterialTheme.colorScheme.outline
                             } else {
                                 MaterialTheme.colorScheme.outlineVariant
@@ -836,11 +846,11 @@ internal fun RemarcarSheet(
 
                     TextButton(
                         onClick = {
-                            if (host.busy) return@TextButton
+                            if (isBusyNow()) return@TextButton
                             cancelError = null
                             confirmCancel = true
                         },
-                        enabled = !host.busy,
+                        enabled = !host.busy && currentExecutionState?.busy != true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
@@ -854,8 +864,10 @@ internal fun RemarcarSheet(
                     }
                 } else {
                     TextButton(
-                        onClick = { dispatchRemarcarSheetDismiss(host.busy, onDismiss) },
-                        enabled = canDismissRemarcarSheet(host.busy),
+                        onClick = { dispatchRemarcarSheetDismiss(isBusyNow(), onDismiss) },
+                        enabled = canDismissRemarcarSheet(
+                            host.busy || currentExecutionState?.busy == true,
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
@@ -884,7 +896,7 @@ internal fun RemarcarSheet(
                 ) {
                     IconButton(
                         onClick = backFromRescheduleToSummary,
-                        enabled = !host.busy,
+                        enabled = !host.busy && currentExecutionState?.busy != true,
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
@@ -932,10 +944,12 @@ internal fun RemarcarSheet(
                     AgendaSectionLabel("Novo dia", modifier = Modifier.padding(horizontal = 24.dp))
                     BookingDaySelectorRow(
                         days = dayChips,
-                        enabled = !host.busy && canMutateAppointment,
+                        enabled = !host.busy &&
+                            currentExecutionState?.busy != true &&
+                            canMutateAppointment,
                         contentPadding = PaddingValues(horizontal = 24.dp),
                         onSelectDate = { picked ->
-                            if (host.busy || !canMutateAppointment) return@BookingDaySelectorRow
+                            if (isBusyNow() || !canMutateAppointment) return@BookingDaySelectorRow
                             userSelectedTargetDate = picked != today
                             userClearedInitialTargetDate = true
                             targetDateText = picked.toString()
@@ -944,7 +958,9 @@ internal fun RemarcarSheet(
                             rescheduleError = null
                             savingRescheduleStartEpochMs = null
                         },
-                        onOpenDatePicker = { if (!host.busy && canMutateAppointment) showDatePicker = true },
+                        onOpenDatePicker = {
+                            if (!isBusyNow() && canMutateAppointment) showDatePicker = true
+                        },
                     )
                 }
 
@@ -973,9 +989,9 @@ internal fun RemarcarSheet(
                         TimeSlotGrid(
                             slots = availableSlots,
                             selectedTime = selectedLocalTime,
-                            enabled = !host.busy,
+                            enabled = !host.busy && currentExecutionState?.busy != true,
                             onSelectTime = { slot ->
-                                if (host.busy || !slotsDataLoaded) return@TimeSlotGrid
+                                if (isBusyNow() || !slotsDataLoaded) return@TimeSlotGrid
                                 selectedTimeText = slot.format(TIME_FORMATTER)
                                 encaixeError = null
                                 rescheduleError = null
@@ -989,8 +1005,12 @@ internal fun RemarcarSheet(
                         EncaixeSlotControls(
                             selectedEncaixe = selectedEncaixe,
                             errorMessage = encaixeError,
-                            enabled = !host.busy && slotsDataLoaded,
-                            onOpenTimePicker = { if (!host.busy && slotsDataLoaded) showTimePicker = true },
+                            enabled = !host.busy &&
+                                currentExecutionState?.busy != true &&
+                                slotsDataLoaded,
+                            onOpenTimePicker = {
+                                if (!isBusyNow() && slotsDataLoaded) showTimePicker = true
+                            },
                         )
                     }
                 }
@@ -1009,7 +1029,7 @@ internal fun RemarcarSheet(
 
                 Button(
                     onClick = {
-                        if (host.busy || !slotsDataLoaded || !canReschedule) return@Button
+                        if (isBusyNow() || !slotsDataLoaded || !canReschedule) return@Button
                         val slot = readySlot ?: return@Button
                         val date = targetDate
                         val opId = operationId
@@ -1165,7 +1185,11 @@ internal fun RemarcarSheet(
                             }
                         }
                     },
-                    enabled = !host.busy && slotsDataLoaded && canReschedule && readySlot != null,
+                    enabled = !host.busy &&
+                        currentExecutionState?.busy != true &&
+                        slotsDataLoaded &&
+                        canReschedule &&
+                        readySlot != null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp)
@@ -1193,15 +1217,15 @@ internal fun RemarcarSheet(
                     professionalName = professionalName,
                     searchQuery = clientSearch,
                     errorMessage = changeClientError,
-                    enabled = !host.busy,
+                    enabled = !host.busy && currentExecutionState?.busy != true,
                     onSearchChange = {
-                        if (host.busy || !canConfirmChangeClient) return@TrocarClienteStep
+                        if (isBusyNow() || !canConfirmChangeClient) return@TrocarClienteStep
                         clientSearch = it
                         changeClientError = null
                         savingChangeClientId = null
                     },
                     onSelectClient = { picked ->
-                        if (host.busy || !canConfirmChangeClient) return@TrocarClienteStep
+                        if (isBusyNow() || !canConfirmChangeClient) return@TrocarClienteStep
                         changeClientError = null
                         savingChangeClientId = null
                         pendingNewClientId = picked.id
@@ -1220,7 +1244,7 @@ internal fun RemarcarSheet(
             today = today,
             onDismiss = { showDatePicker = false },
             onSelect = { picked ->
-                if (!canMutateAppointment) return@AgendaDatePickerDialog
+                if (isBusyNow() || !canMutateAppointment) return@AgendaDatePickerDialog
                 userSelectedTargetDate = picked != today
                 userClearedInitialTargetDate = true
                 targetDateText = picked.toString()
@@ -1247,7 +1271,7 @@ internal fun RemarcarSheet(
             initialTime = initialTime,
             onDismiss = { showTimePicker = false },
             onSelect = { picked ->
-                if (!slotsDataLoaded) return@AgendaTimePickerDialog
+                if (isBusyNow() || !slotsDataLoaded) return@AgendaTimePickerDialog
                 showTimePicker = false
                 rescheduleError = null
                 val currentNow = agendaNowEpochMs()
@@ -1284,7 +1308,7 @@ internal fun RemarcarSheet(
 
     if (confirmCancel && isConfirmed) {
         AlertDialog(
-            onDismissRequest = { if (!host.busy) confirmCancel = false },
+            onDismissRequest = { if (!isBusyNow()) confirmCancel = false },
             title = { AgendaDialogTitleText("Cancelar este agendamento?") },
             text = {
                 if (!canMutateAppointment) {
@@ -1303,10 +1327,12 @@ internal fun RemarcarSheet(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !host.busy && canMutateAppointment,
+                    enabled = !host.busy &&
+                        currentExecutionState?.busy != true &&
+                        canMutateAppointment,
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = confirmCancelClick@{
-                        if (host.busy || !canMutateAppointment) return@confirmCancelClick
+                        if (isBusyNow() || !canMutateAppointment) return@confirmCancelClick
                         val apptId = appointment.id
                         val expectedStart = seenStartsAtEpochMs
                         confirmCancel = false
@@ -1398,10 +1424,10 @@ internal fun RemarcarSheet(
             },
             dismissButton = {
                 TextButton(
-                    enabled = !host.busy,
+                    enabled = !host.busy && currentExecutionState?.busy != true,
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
-                        if (host.busy) return@TextButton
+                        if (isBusyNow()) return@TextButton
                         confirmCancel = false
                         savingCancel = false
                     },
@@ -1417,13 +1443,15 @@ internal fun RemarcarSheet(
             zone = zone,
             currentClientName = clientName,
             newClientName = targetName,
-            enabled = !host.busy,
-            onDismiss = { if (!host.busy) pendingNewClientId = null },
+            enabled = !host.busy && currentExecutionState?.busy != true,
+            onDismiss = { if (!isBusyNow()) pendingNewClientId = null },
             nowEpochMs = nowEpochMs,
-            confirmEnabled = !host.busy && canConfirmChangeClient,
+            confirmEnabled = !host.busy &&
+                currentExecutionState?.busy != true &&
+                canConfirmChangeClient,
             dataLoaded = canConfirmChangeClient,
             onConfirm = confirmChangeClient@{
-                if (host.busy || !canConfirmChangeClient) return@confirmChangeClient
+                if (isBusyNow() || !canConfirmChangeClient) return@confirmChangeClient
                 val apptId = appointment.id
                 val targetId = targetClient.id
                 val currentName = clientName
