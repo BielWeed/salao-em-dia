@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -148,5 +149,23 @@ class PaymentScreenTest : ShellHarness() {
             errorRethrown = true
         }
         assertTrue("Throwable fora de Exception deve ser relançado", errorRethrown)
+    }
+
+    @Test
+    fun `pixKeyWarningFlow ignores legacy emails starting with plus and keeps phone warnings`() = runBlocking {
+        assertNull(
+            pixKeyWarningFlow(flowOf(ConversationPreferencesEntity(paymentMode = "PIX", pixKey = "+pix@semponto"))).first(),
+        )
+        assertNull(
+            pixKeyWarningFlow(flowOf(ConversationPreferencesEntity(paymentMode = "PIX", pixKey = "+55@semponto"))).first(),
+        )
+        assertEquals(
+            "Confira a chave Pix: pode estar faltando o 55. Toque aqui.",
+            pixKeyWarningFlow(flowOf(ConversationPreferencesEntity(paymentMode = "PIX", pixKey = "+34999991234"))).first(),
+        )
+        assertEquals(
+            "A chave Pix salva não recebe pagamento. Toque aqui para trocar.",
+            pixKeyWarningFlow(flowOf(ConversationPreferencesEntity(paymentMode = "PIX", pixKey = "+553432101234"))).first(),
+        )
     }
 }

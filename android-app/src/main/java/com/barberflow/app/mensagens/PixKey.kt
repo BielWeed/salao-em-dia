@@ -134,7 +134,7 @@ internal fun isLandlinePixKey(raw: String): Boolean {
  */
 internal fun isUnpayableSavedPhone(key: String): Boolean {
     val cleaned = cleanPixKey(key)
-    return isLandlinePixKey(key) || (cleaned.startsWith("+55") && normalizePixKey(key) == null)
+    return isLandlinePixKey(key) || ('@' !in cleaned && cleaned.startsWith("+55") && normalizePixKey(key) == null)
 }
 
 /**
@@ -143,7 +143,7 @@ internal fun isUnpayableSavedPhone(key: String): Boolean {
  */
 internal fun mayBeMissing55(key: String): Boolean {
     val cleaned = cleanPixKey(key)
-    return cleaned.startsWith("+") && !cleaned.startsWith("+55") && normalizePixKey(key) == null
+    return '@' !in cleaned && cleaned.startsWith("+") && !cleaned.startsWith("+55") && normalizePixKey(key) == null
 }
 
 /** Pode ser certo (dono de fora), mas quase sempre é erro de digitação: a tela precisa dizer isso ANTES de salvar. */

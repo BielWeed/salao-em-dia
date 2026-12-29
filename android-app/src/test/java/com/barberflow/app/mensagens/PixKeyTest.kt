@@ -212,4 +212,85 @@ class PixKeyTest {
         listOf("+5534999991234", "+553432101234", "+351912345678", "+12025550123", "52998224725", "loja@barbearia.com", "")
             .forEach { assertFalse(it, mayBeMissing55(it)) }
     }
+
+    @Test
+    fun `emails starting with plus are never classified as missing 55 or unpayable brazilian phone`() {
+        val missing55FalseEmails = listOf(
+            "+pix@semponto",
+            "+pix@gmail.",
+            "+@",
+            "\u0085+pix@salao.com\u0085",
+            "\u200E\u00A0+pix@semponto\u202F",
+            "+pix@salao.com\n",
+        )
+        missing55FalseEmails.forEach {
+            assertFalse("mayBeMissing55('$it')", mayBeMissing55(it))
+            assertFalse("isUnpayableSavedPhone('$it')", isUnpayableSavedPhone(it))
+        }
+
+        val unpayableFalseEmails = listOf(
+            "+55@semponto",
+            "+55.pix@semponto",
+            "+55 pix@salao.com",
+            "\u0085+55@salao.com\u0085",
+            "\u200E\u00A0+55@semponto\u202F",
+            "+55@salao.com\n",
+        )
+        unpayableFalseEmails.forEach {
+            assertFalse("isUnpayableSavedPhone('$it')", isUnpayableSavedPhone(it))
+            assertFalse("mayBeMissing55('$it')", mayBeMissing55(it))
+        }
+
+        // Controles: e-mails válidos iniciados com '+' seguem aceitos e nunca disparam avisos de telefone.
+        listOf(
+            "+pix@salao.com" to "+pix@salao.com",
+            "+55@salao.com" to "+55@salao.com",
+            "+55.pix@salao.com" to "+55.pix@salao.com",
+            "+Pix.Salao@Exemplo.COM" to "+pix.salao@exemplo.com",
+        ).forEach { (raw, expected) ->
+            assertEquals(raw, expected, normalizePixKey(raw))
+            assertFalse("mayBeMissing55('$raw')", mayBeMissing55(raw))
+            assertFalse("isUnpayableSavedPhone('$raw')", isUnpayableSavedPhone(raw))
+            assertFalse("isForeignPhoneKey('$raw')", isForeignPhoneKey(raw))
+        }
+
+        // Controles: telefones BR válidos seguem aceitos sem aviso.
+        listOf("+5534999991234", "\u200E+55 (34) 99999-1234\u00A0").forEach {
+            assertEquals(it, "+5534999991234", normalizePixKey(it))
+            assertFalse("mayBeMissing55('$it')", mayBeMissing55(it))
+            assertFalse("isUnpayableSavedPhone('$it')", isUnpayableSavedPhone(it))
+            assertFalse("isForeignPhoneKey('$it')", isForeignPhoneKey(it))
+        }
+
+        // Controles: telefones BR não pagáveis seguem sinalizados em isUnpayableSavedPhone.
+        listOf(
+            "+553432101234",
+            "+553478121234",
+            "+5520999991234",
+            "+553499991234",
+            "\u0085+5534999991234",
+        ).forEach {
+            assertTrue("isUnpayableSavedPhone('$it')", isUnpayableSavedPhone(it))
+            assertFalse("mayBeMissing55('$it')", mayBeMissing55(it))
+        }
+
+        // Controles: possíveis telefones sem 55 seguem sinalizados em mayBeMissing55.
+        listOf(
+            "+34999991234",
+            "+534999991234",
+            "+595349999912345",
+            "\u0085+34999991234",
+        ).forEach {
+            assertTrue("mayBeMissing55('$it')", mayBeMissing55(it))
+            assertFalse("isUnpayableSavedPhone('$it')", isUnpayableSavedPhone(it))
+        }
+
+        // Controles: telefones estrangeiros válidos seguem sem aviso de falta de 55 ou telefone não pagável.
+        listOf("+351912345678", "+12025550123").forEach {
+            assertEquals(it, it, normalizePixKey(it))
+            assertFalse("mayBeMissing55('$it')", mayBeMissing55(it))
+            assertFalse("isUnpayableSavedPhone('$it')", isUnpayableSavedPhone(it))
+            assertTrue("isForeignPhoneKey('$it')", isForeignPhoneKey(it))
+        }
+    }
 }
