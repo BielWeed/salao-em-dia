@@ -262,7 +262,8 @@ internal object RobotWatchdog {
                         )
                         KeepAlive.stop(app)
                         // Sem licença o robô não roda: os lembretes de bateria, teste e plano perderam o sentido.
-                        cancelExpiredPlanReminders(app)
+                        // Com data em dúvida, preserva os lembretes caso o relógio volte ao normal.
+                        if (!unconfirmedClock) cancelExpiredPlanReminders(app)
                         return
                     }
                 }
@@ -751,23 +752,29 @@ internal object RobotWatchdog {
                         val shouldAlert = robotShouldRunForPause(settings) && RobotAlerts.canPost(app)
                         val view = if (shouldAlert) licenseRound(app) else null
                         var postRoundStatus = if (shouldAlert) readRobotLicenseStatus(app) else RobotLicenseRead.INVALID
-                        if (postRoundStatus == RobotLicenseRead.INVALID) {
-                            if (shouldAlert) {
-                                raiseLicenseAlert(app, settings, view) {
-                                    readRobotLicenseStatus(app) == RobotLicenseRead.INVALID
-                                }
-                                postRoundStatus = readRobotLicenseStatus(app)
+                        var postRoundUnconfirmed = if (postRoundStatus == RobotLicenseRead.INVALID && shouldAlert) {
+                            expiredByUnconfirmedClock(app)
+                        } else {
+                            false
+                        }
+                        if (postRoundStatus == RobotLicenseRead.INVALID && !postRoundUnconfirmed && shouldAlert) {
+                            raiseLicenseAlert(app, settings, view) {
+                                readRobotLicenseStatus(app) == RobotLicenseRead.INVALID
                             }
+                            postRoundStatus = readRobotLicenseStatus(app)
                             if (postRoundStatus == RobotLicenseRead.INVALID) {
-                                cancel(app)
-                                state.setKeepAliveLicenseState(
-                                    stoppedForLicense = true,
-                                    stoppedForUnconfirmedClock = false,
-                                    startRefused = false,
-                                )
-                                cancelExpiredPlanReminders(app)
-                                return
+                                postRoundUnconfirmed = expiredByUnconfirmedClock(app)
                             }
+                        }
+                        if (postRoundStatus == RobotLicenseRead.INVALID) {
+                            if (!postRoundUnconfirmed) cancel(app)
+                            state.setKeepAliveLicenseState(
+                                stoppedForLicense = true,
+                                stoppedForUnconfirmedClock = postRoundUnconfirmed,
+                                startRefused = false,
+                            )
+                            if (!postRoundUnconfirmed) cancelExpiredPlanReminders(app)
+                            return
                         }
                         if (postRoundStatus != RobotLicenseRead.INVALID) {
                             if (!settings.operationalEnabled) {
