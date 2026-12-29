@@ -2,6 +2,7 @@ package com.barberflow.app
 
 import android.content.Context
 import android.util.Log
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.barberflow.app.agenda.limparPermitirEncaixe
 import com.barberflow.app.agenda.salvarPermitirEncaixe
 import com.barberflow.app.data.AppDatabase
@@ -21,17 +22,43 @@ private const val TAG = "CopiaLimpezaPendente"
 private val reconcileMutex = Mutex()
 
 /**
- * Sentinela atômica gravada em `inbound_events` na mesma transação SQLite de Restaurar/Apagar da tela Cópia.
- * Se o processo morrer (SIGKILL) entre o commit e a limpeza das preferências do aparelho, a próxima abertura
- * reconcilia os passos pós-commit sem deixar o robô ou preferências antigas para trás.
+ * Sentinelas atômicas sob o prefixo `copia_limpeza:` em `inbound_events` (preservado em `pruneOldInboundEvents`).
+ *
+ * - `copia_limpeza:pendente` (`0L` erase, `1L`/`2L`/`3L` restore) é gravada na mesma transação SQLite de
+ *   `restoreValidated`/`erase` para sobreviver a SIGKILL antes de `afterPreferencesAttempt`.
+ * - Após tentativa parcial (`PREFERENCES_CLEANUP_PENDING`) ou expansão na reconciliação, o trabalho é dividido
+ *   em chaves independentes (`danificados`, `encaixe`, `cutoff`, `robo`) para:
+ *   1) fazer retry seletivo apenas dos passos que ainda faltam (sem repetir `VACUUM`/`encaixe`/`cutoff`/`robo`);
+ *   2) permitir que ações explícitas da dona (ligar robô, aceitar termo, mudar `permitir_encaixe`) dispensem
+ *      apenas a pendência correspondente sem perder a limpeza das demais.
  */
 internal object CopiaLimpezaPendente {
     const val PREFIXO_SENTINELA = "copia_limpeza:"
+    private const val LIMITE_PREFIXO_SENTINELA = "copia_limpeza;"
     const val CHAVE_SENTINELA = "copia_limpeza:pendente"
+    const val CHAVE_DANIFICADOS = "copia_limpeza:danificados"
+    const val CHAVE_ENCAIXE = "copia_limpeza:encaixe"
+    const val CHAVE_CUTOFF = "copia_limpeza:cutoff"
+    const val CHAVE_ROBO = "copia_limpeza:robo"
     const val SENTINELA_ERASE = 0L
     const val SENTINELA_RESTORE_ENCAIXE_TRUE = 1L
     const val SENTINELA_RESTORE_ENCAIXE_FALSE = 2L
     const val SENTINELA_RESTORE_ENCAIXE_NULL = 3L
+
+    internal val CHAVES_CONHECIDAS: List<String> = listOf(
+        CHAVE_SENTINELA,
+        CHAVE_DANIFICADOS,
+        CHAVE_ENCAIXE,
+        CHAVE_CUTOFF,
+        CHAVE_ROBO,
+    )
+    private val CHAVES_CONHECIDAS_SET: Set<String> = CHAVES_CONHECIDAS.toSet()
+
+    fun isCodigoValido(codigo: Long): Boolean =
+        codigo == SENTINELA_ERASE ||
+            codigo == SENTINELA_RESTORE_ENCAIXE_TRUE ||
+            codigo == SENTINELA_RESTORE_ENCAIXE_FALSE ||
+            codigo == SENTINELA_RESTORE_ENCAIXE_NULL
 
     fun codigoSentinelaRestore(permitirEncaixe: Boolean?): Long = when (permitirEncaixe) {
         true -> SENTINELA_RESTORE_ENCAIXE_TRUE
@@ -39,26 +66,21 @@ internal object CopiaLimpezaPendente {
         null -> SENTINELA_RESTORE_ENCAIXE_NULL
     }
 
-    /** Grava a sentinela na transação SQLite já aberta por `restoreValidated` ou `erase`. */
+    /** Grava a sentinela pré-commit na transação SQLite já aberta por `restoreValidated` ou `erase`. */
     fun gravarSentinela(db: AppDatabase, codigo: Long) {
-        require(
-            codigo == SENTINELA_ERASE ||
-                codigo == SENTINELA_RESTORE_ENCAIXE_TRUE ||
-                codigo == SENTINELA_RESTORE_ENCAIXE_FALSE ||
-                codigo == SENTINELA_RESTORE_ENCAIXE_NULL,
-        ) { "Código de sentinela inválido: $codigo" }
+        require(isCodigoValido(codigo)) { "Código de sentinela inválido: $codigo" }
         db.openHelper.writableDatabase.execSQL(
             "INSERT OR REPLACE INTO inbound_events(eventKey, receivedAt) VALUES (?, ?)",
             arrayOf<Any>(CHAVE_SENTINELA, codigo),
         )
     }
 
-    /** Apaga a sentinela em melhor esforço: nunca altera o resultado já concluído da operação. */
+    /** Apaga todas as chaves conhecidas de limpeza da Cópia em melhor esforço. */
     fun apagarSentinelaBestEffort(db: AppDatabase) {
         try {
             db.openHelper.writableDatabase.execSQL(
-                "DELETE FROM inbound_events WHERE eventKey = ?",
-                arrayOf<Any>(CHAVE_SENTINELA),
+                "DELETE FROM inbound_events WHERE eventKey IN (?, ?, ?, ?, ?)",
+                arrayOf<Any>(CHAVE_SENTINELA, CHAVE_DANIFICADOS, CHAVE_ENCAIXE, CHAVE_CUTOFF, CHAVE_ROBO),
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -66,11 +88,204 @@ internal object CopiaLimpezaPendente {
             Log.w(TAG, "apagarSentinelaBestEffort falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
         }
     }
+
+    internal fun apagarChaveBestEffort(db: AppDatabase, chave: String) {
+        try {
+            db.openHelper.writableDatabase.execSQL(
+                "DELETE FROM inbound_events WHERE eventKey = ?",
+                arrayOf<Any>(chave),
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            Log.w(TAG, "apagarChaveBestEffort($chave) falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
+        }
+    }
+
+    internal fun hasKnownSentinel(keys: List<String>): Boolean = keys.any { it in CHAVES_CONHECIDAS_SET }
+
+    internal fun limitePrefixo(): String = LIMITE_PREFIXO_SENTINELA
+
+    /**
+     * Chamado em `afterPreferencesAttempt`: apaga tudo em `COMPLETE`, ou expande `copia_limpeza:pendente`
+     * nas chaves granulares em `PREFERENCES_CLEANUP_PENDING` sem recriar `copia_limpeza:robo` se
+     * `clearLocalData()` já concluiu.
+     */
+    fun registrarPendenciaAposTentativa(
+        context: Context,
+        db: AppDatabase,
+        codigo: Long,
+        completion: RestoreCompletion,
+        robotPrefsCleared: Boolean,
+    ) {
+        if (completion == RestoreCompletion.COMPLETE) {
+            apagarSentinelaBestEffort(db)
+            return
+        }
+        val appContext = context.applicationContext ?: context
+        val incluirDanificados = codigo == SENTINELA_ERASE &&
+            db.openHelper.databaseName?.let { BancoDanificado.guardados(appContext, it).isNotEmpty() } == true
+        try {
+            expandirPendenteNoBanco(
+                writable = db.openHelper.writableDatabase,
+                incluirDanificados = incluirDanificados,
+                incluirEncaixe = true,
+                incluirCutoff = true,
+                incluirRobo = !robotPrefsCleared,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            Log.w(TAG, "registrarPendenciaAposTentativa falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
+        }
+    }
+
+    /**
+     * A dona religou o robô ou aceitou o termo explicitamente: remove `copia_limpeza:robo` e `copia_limpeza:cutoff`
+     * (expandindo antes `copia_limpeza:pendente` para preservar `danificados` e `encaixe` ainda pendentes).
+     */
+    suspend fun dispensarPendenciaRobo(db: AppDatabase?) {
+        if (db == null) return
+        withContext(Dispatchers.IO) {
+            try {
+                val writable = db.openHelper.writableDatabase
+                writable.beginTransaction()
+                try {
+                    expandirPendenteDentroDeTransacao(
+                        writable = writable,
+                        incluirDanificados = true,
+                        incluirEncaixe = true,
+                        incluirCutoff = false,
+                        incluirRobo = false,
+                    )
+                    writable.execSQL(
+                        "DELETE FROM inbound_events WHERE eventKey IN (?, ?)",
+                        arrayOf<Any>(CHAVE_ROBO, CHAVE_CUTOFF),
+                    )
+                    writable.setTransactionSuccessful()
+                } finally {
+                    writable.endTransaction()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                Log.w(TAG, "dispensarPendenciaRobo falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
+            }
+        }
+    }
+
+    /**
+     * A dona alterou `permitir_encaixe` explicitamente: remove `copia_limpeza:encaixe`
+     * (expandindo antes `copia_limpeza:pendente` para preservar `danificados`, `cutoff` e `robo` ainda pendentes).
+     */
+    suspend fun dispensarPendenciaEncaixe(db: AppDatabase?) {
+        if (db == null) return
+        withContext(Dispatchers.IO) {
+            try {
+                val writable = db.openHelper.writableDatabase
+                writable.beginTransaction()
+                try {
+                    expandirPendenteDentroDeTransacao(
+                        writable = writable,
+                        incluirDanificados = true,
+                        incluirEncaixe = false,
+                        incluirCutoff = true,
+                        incluirRobo = true,
+                    )
+                    writable.execSQL(
+                        "DELETE FROM inbound_events WHERE eventKey = ?",
+                        arrayOf<Any>(CHAVE_ENCAIXE),
+                    )
+                    writable.setTransactionSuccessful()
+                } finally {
+                    writable.endTransaction()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                Log.w(TAG, "dispensarPendenciaEncaixe falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
+            }
+        }
+    }
+
+    internal fun expandirPendenteNoBanco(
+        writable: SupportSQLiteDatabase,
+        incluirDanificados: Boolean,
+        incluirEncaixe: Boolean,
+        incluirCutoff: Boolean,
+        incluirRobo: Boolean,
+    ): Boolean {
+        writable.beginTransaction()
+        try {
+            val mudou = expandirPendenteDentroDeTransacao(
+                writable = writable,
+                incluirDanificados = incluirDanificados,
+                incluirEncaixe = incluirEncaixe,
+                incluirCutoff = incluirCutoff,
+                incluirRobo = incluirRobo,
+            )
+            writable.setTransactionSuccessful()
+            return mudou
+        } finally {
+            writable.endTransaction()
+        }
+    }
+
+    private fun expandirPendenteDentroDeTransacao(
+        writable: SupportSQLiteDatabase,
+        incluirDanificados: Boolean,
+        incluirEncaixe: Boolean,
+        incluirCutoff: Boolean,
+        incluirRobo: Boolean,
+    ): Boolean {
+        val codigo = writable.query(
+            "SELECT receivedAt FROM inbound_events WHERE eventKey = ?",
+            arrayOf<Any>(CHAVE_SENTINELA),
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null } ?: return false
+        if (!isCodigoValido(codigo)) {
+            writable.execSQL(
+                "DELETE FROM inbound_events WHERE eventKey = ?",
+                arrayOf<Any>(CHAVE_SENTINELA),
+            )
+            return true
+        }
+        val ehErase = codigo == SENTINELA_ERASE
+        val sabor = if (ehErase) SENTINELA_ERASE else SENTINELA_RESTORE_ENCAIXE_TRUE
+        if (incluirDanificados && ehErase) {
+            writable.execSQL(
+                "INSERT OR IGNORE INTO inbound_events(eventKey, receivedAt) VALUES (?, ?)",
+                arrayOf<Any>(CHAVE_DANIFICADOS, SENTINELA_ERASE),
+            )
+        }
+        if (incluirEncaixe) {
+            writable.execSQL(
+                "INSERT OR IGNORE INTO inbound_events(eventKey, receivedAt) VALUES (?, ?)",
+                arrayOf<Any>(CHAVE_ENCAIXE, codigo),
+            )
+        }
+        if (incluirCutoff) {
+            writable.execSQL(
+                "INSERT OR IGNORE INTO inbound_events(eventKey, receivedAt) VALUES (?, ?)",
+                arrayOf<Any>(CHAVE_CUTOFF, sabor),
+            )
+        }
+        if (incluirRobo) {
+            writable.execSQL(
+                "INSERT OR IGNORE INTO inbound_events(eventKey, receivedAt) VALUES (?, ?)",
+                arrayOf<Any>(CHAVE_ROBO, sabor),
+            )
+        }
+        writable.execSQL(
+            "DELETE FROM inbound_events WHERE eventKey = ?",
+            arrayOf<Any>(CHAVE_SENTINELA),
+        )
+        return true
+    }
 }
 
 /**
- * Conclui uma limpeza pós-commit da tela Cópia interrompida por SIGKILL.
- * No caminho normal (sem sentinela) sai rápido fora de qualquer trava e não zera a memória do robô.
+ * Conclui uma limpeza pós-commit da tela Cópia interrompida por SIGKILL ou por falha parcial de preferências.
+ * No caminho normal (sem sentinelas conhecidas) sai rápido fora de qualquer trava e não zera a memória do robô.
  */
 internal suspend fun reconciliarLimpezaPendenteCopia(
     context: Context,
@@ -80,30 +295,115 @@ internal suspend fun reconciliarLimpezaPendenteCopia(
     val appContext = context.applicationContext ?: context
     if (BancoDanificado.observar(appContext).value != null) return@withContext false
     if (DataMaintenanceLock.isMaintenanceActive) return@withContext false
-    // Fast-path fora de mutex/withMaintenance: sem sentinela não bloqueia o boot nem zera a memória do robô.
-    if (db.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA) == null) return@withContext false
+    // Fast-path fora de mutex/withMaintenance: sem sentinela conhecida não bloqueia boot nem zera a memória do robô.
+    val chavesFastPath = db.dao().chavesDeEventos(
+        CopiaLimpezaPendente.PREFIXO_SENTINELA,
+        CopiaLimpezaPendente.limitePrefixo(),
+    )
+    if (!CopiaLimpezaPendente.hasKnownSentinel(chavesFastPath)) return@withContext false
     reconcileMutex.withLock {
         if (BancoDanificado.observar(appContext).value != null) return@withLock false
         if (DataMaintenanceLock.isMaintenanceActive) return@withLock false
-        val reconciledErase = DataMaintenanceLock.withMaintenance {
+        val reconciledDanificados = DataMaintenanceLock.withMaintenance {
             if (BancoDanificado.observar(appContext).value != null) {
                 DataMaintenanceLock.markDatabaseUntouched()
                 return@withMaintenance null
             }
-            val codigo = db.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA)
-            if (codigo == null) {
+            val mapa = db.dao().inboundEventsByKeys(CopiaLimpezaPendente.CHAVES_CONHECIDAS)
+                .associate { it.eventKey to it.receivedAt }
+                .toMutableMap()
+            if (mapa.isEmpty()) {
                 DataMaintenanceLock.markDatabaseUntouched()
                 return@withMaintenance null
             }
-            val ehErase = codigo == CopiaLimpezaPendente.SENTINELA_ERASE
-            val ehRestore = codigo == CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE ||
-                codigo == CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_FALSE ||
-                codigo == CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_NULL
-            if (!ehErase && !ehRestore) {
-                CopiaLimpezaPendente.apagarSentinelaBestEffort(db)
+            var fallbackPendente: Long? = null
+            val codigoPendente = mapa.remove(CopiaLimpezaPendente.CHAVE_SENTINELA)
+            if (codigoPendente != null) {
+                if (!CopiaLimpezaPendente.isCodigoValido(codigoPendente)) {
+                    CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_SENTINELA)
+                } else {
+                    val expandiu = try {
+                        CopiaLimpezaPendente.expandirPendenteNoBanco(
+                            writable = db.openHelper.writableDatabase,
+                            incluirDanificados = codigoPendente == CopiaLimpezaPendente.SENTINELA_ERASE,
+                            incluirEncaixe = true,
+                            incluirCutoff = true,
+                            incluirRobo = true,
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Throwable) {
+                        Log.w(TAG, "expandirPendenteNoBanco falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
+                        false
+                    }
+                    if (expandiu) {
+                        mapa.clear()
+                        db.dao().inboundEventsByKeys(CopiaLimpezaPendente.CHAVES_CONHECIDAS).forEach { row ->
+                            if (row.eventKey != CopiaLimpezaPendente.CHAVE_SENTINELA) {
+                                mapa[row.eventKey] = row.receivedAt
+                            }
+                        }
+                    } else {
+                        fallbackPendente = codigoPendente
+                        val ehErasePendente = codigoPendente == CopiaLimpezaPendente.SENTINELA_ERASE
+                        val sabor = if (ehErasePendente) {
+                            CopiaLimpezaPendente.SENTINELA_ERASE
+                        } else {
+                            CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE
+                        }
+                        if (ehErasePendente) mapa.putIfAbsent(CopiaLimpezaPendente.CHAVE_DANIFICADOS, CopiaLimpezaPendente.SENTINELA_ERASE)
+                        mapa.putIfAbsent(CopiaLimpezaPendente.CHAVE_ENCAIXE, codigoPendente)
+                        mapa.putIfAbsent(CopiaLimpezaPendente.CHAVE_CUTOFF, sabor)
+                        mapa.putIfAbsent(CopiaLimpezaPendente.CHAVE_ROBO, sabor)
+                    }
+                }
+            }
+
+            // Descarta eventuais códigos desconhecidos em chaves filhas sem disparar ações nem reset de memória.
+            var codigoDanificados = mapa[CopiaLimpezaPendente.CHAVE_DANIFICADOS]
+            if (codigoDanificados != null && codigoDanificados != CopiaLimpezaPendente.SENTINELA_ERASE) {
+                CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_DANIFICADOS)
+                codigoDanificados = null
+            }
+            var codigoEncaixe = mapa[CopiaLimpezaPendente.CHAVE_ENCAIXE]
+            if (codigoEncaixe != null && !CopiaLimpezaPendente.isCodigoValido(codigoEncaixe)) {
+                CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_ENCAIXE)
+                codigoEncaixe = null
+            }
+            var codigoCutoff = mapa[CopiaLimpezaPendente.CHAVE_CUTOFF]
+            if (codigoCutoff != null &&
+                codigoCutoff != CopiaLimpezaPendente.SENTINELA_ERASE &&
+                codigoCutoff != CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE
+            ) {
+                CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_CUTOFF)
+                codigoCutoff = null
+            }
+            var codigoRobo = mapa[CopiaLimpezaPendente.CHAVE_ROBO]
+            if (codigoRobo != null &&
+                codigoRobo != CopiaLimpezaPendente.SENTINELA_ERASE &&
+                codigoRobo != CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE
+            ) {
+                CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_ROBO)
+                codigoRobo = null
+            }
+
+            if (codigoDanificados == null && codigoEncaixe == null && codigoCutoff == null && codigoRobo == null) {
+                DataMaintenanceLock.markDatabaseUntouched()
                 return@withMaintenance null
             }
-            val sobrouGuardado = if (ehErase) {
+
+            val ehErase = codigoDanificados != null ||
+                codigoEncaixe == CopiaLimpezaPendente.SENTINELA_ERASE ||
+                codigoCutoff == CopiaLimpezaPendente.SENTINELA_ERASE ||
+                codigoRobo == CopiaLimpezaPendente.SENTINELA_ERASE
+
+            var executouAlgo = false
+            var ranDanificados = false
+            var algumPassoFalhou = false
+
+            if (codigoDanificados != null) {
+                executouAlgo = true
+                ranDanificados = true
                 val nome = db.openHelper.databaseName
                 val guardados = if (nome == null) emptyList() else BancoDanificado.guardados(appContext, nome)
                 val file = runCatching { db.openHelper.writableDatabase }.getOrNull()
@@ -112,53 +412,107 @@ internal suspend fun reconciliarLimpezaPendenteCopia(
                 if (BancoDanificado.observar(appContext).value != null) {
                     return@withMaintenance null
                 }
-                guardados.count { !it.delete() && it.exists() } > 0
-            } else {
-                false
+                val sobrouGuardado = guardados.count { !it.delete() && it.exists() } > 0
+                // Apaga copia_limpeza:danificados mesmo se um diretório ficar preso, evitando VACUUM em loop.
+                CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_DANIFICADOS)
+                if (sobrouGuardado) algumPassoFalhou = true
             }
-            val encaixeOk = try {
-                when (codigo) {
-                    CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE -> salvarPermitirEncaixe(appContext, true)
-                    CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_FALSE -> salvarPermitirEncaixe(appContext, false)
-                    else -> limparPermitirEncaixe(appContext)
+
+            if (codigoEncaixe != null) {
+                val encaixeAtual = if (fallbackPendente != null) {
+                    codigoEncaixe
+                } else {
+                    db.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ENCAIXE)
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-                false
-            }
-            val cutoffOk = try {
-                RobotWatchState(appContext).recordOwnSpeechCutoff(now().coerceAtLeast(0L))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-                false
-            }
-            val robotPrefsOk = try {
-                clearLocalDataAndStopRobotExtras(appContext) {
-                    MessagingSettings(appContext).clearLocalData()
+                if (encaixeAtual != null && CopiaLimpezaPendente.isCodigoValido(encaixeAtual)) {
+                    executouAlgo = true
+                    val encaixeOk = try {
+                        when (encaixeAtual) {
+                            CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE -> salvarPermitirEncaixe(appContext, true)
+                            CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_FALSE -> salvarPermitirEncaixe(appContext, false)
+                            else -> limparPermitirEncaixe(appContext)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (encaixeOk) {
+                        CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_ENCAIXE)
+                    } else {
+                        algumPassoFalhou = true
+                    }
                 }
-                true
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-                false
             }
-            val tudoOk = !sobrouGuardado && encaixeOk && cutoffOk && robotPrefsOk
-            val avisoPersistido = if (tudoOk) {
-                AvisoLimpezaPosDano.limpar(appContext)
-                true
-            } else {
+
+            if (codigoCutoff != null) {
+                val cutoffAtual = if (fallbackPendente != null) {
+                    codigoCutoff
+                } else {
+                    db.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_CUTOFF)
+                }
+                if (cutoffAtual != null) {
+                    executouAlgo = true
+                    val cutoffOk = try {
+                        RobotWatchState(appContext).recordOwnSpeechCutoff(now().coerceAtLeast(0L))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (cutoffOk) {
+                        CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_CUTOFF)
+                    } else {
+                        algumPassoFalhou = true
+                    }
+                }
+            }
+
+            if (codigoRobo != null) {
+                val roboAtual = if (fallbackPendente != null) {
+                    codigoRobo
+                } else {
+                    db.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ROBO)
+                }
+                if (roboAtual != null) {
+                    executouAlgo = true
+                    val robotPrefsOk = try {
+                        clearLocalDataAndStopRobotExtras(appContext) {
+                            MessagingSettings(appContext).clearLocalData()
+                        }
+                        true
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (robotPrefsOk) {
+                        CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_ROBO)
+                    } else {
+                        algumPassoFalhou = true
+                    }
+                }
+            }
+
+            if (!executouAlgo) {
+                DataMaintenanceLock.markDatabaseUntouched()
+                return@withMaintenance null
+            }
+
+            if (fallbackPendente != null && !algumPassoFalhou) {
+                CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_SENTINELA)
+            }
+
+            if (algumPassoFalhou) {
                 val aviso = if (ehErase) ERASE_PREFERENCES_CLEANUP_NOTICE else RESTORE_PREFERENCES_CLEANUP_NOTICE
                 AvisoLimpezaPosDano.guardar(appContext, aviso)
+            } else {
+                AvisoLimpezaPosDano.limpar(appContext)
             }
-            if (tudoOk || avisoPersistido) {
-                CopiaLimpezaPendente.apagarSentinelaBestEffort(db)
-            }
-            ehErase
+            ranDanificados
         }
-        if (reconciledErase == null) return@withLock false
-        if (reconciledErase && BancoDanificado.observar(appContext).value == null) {
+        if (reconciledDanificados == null) return@withLock false
+        if (reconciledDanificados && BancoDanificado.observar(appContext).value == null) {
             // Fora da trava de manutenção (a adoção do fuso exige estar livre).
             try {
                 initializeStoreTimezoneIfEmpty(db)

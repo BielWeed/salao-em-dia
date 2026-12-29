@@ -137,9 +137,11 @@ import com.barberflow.app.conversas.waitingForBarber
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.OutboxEntity
+import com.barberflow.app.CopiaLimpezaPendente
 import com.barberflow.app.messaging.BarberRequestAlerts
 import com.barberflow.app.messaging.CLIENT_LINKED_ELSEWHERE_MESSAGE
 import com.barberflow.app.messaging.ConversationBindings
+import com.barberflow.app.messaging.LIGAR_ROBO_DESCONECTADO_MESSAGE
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.ReturnToRobotResult
 import com.barberflow.app.messaging.RobotStatus
@@ -454,7 +456,15 @@ internal fun ClientesTela(
         // A mesma porta da Instalação (messaging/RobotToggle.kt); o estado novo chega sozinho pelo rememberRobotStatus.
         host.execute {
             val resultado = finishDespiteRotation {
-                if (ligar) ligarRobo(appContext) else desligarRobo(appContext)
+                if (ligar) {
+                    ligarRobo(appContext).also { res ->
+                        if (!res.aviso || res.mensagem == LIGAR_ROBO_DESCONECTADO_MESSAGE) {
+                            CopiaLimpezaPendente.dispensarPendenciaRobo(db)
+                        }
+                    }
+                } else {
+                    desligarRobo(appContext)
+                }
             }
             if (resultado.aviso) throw FeedbackNotice(resultado.mensagem)
             resultado.mensagem

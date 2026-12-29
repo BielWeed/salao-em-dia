@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.AlarmManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.LocalActivityResultRegistryOwner
@@ -23,6 +25,12 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.core.app.ActivityOptionsCompat
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.activation.ActivationController
+import com.barberflow.app.activation.ActivationResult
+import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.MemoryActivationStore
+import com.barberflow.app.activation.MemoryClockStore
+import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.agenda.limparPermitirEncaixe
 import com.barberflow.app.agenda.permitirEncaixe
 import com.barberflow.app.agenda.salvarPermitirEncaixe
@@ -38,8 +46,11 @@ import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.messaging.BrokenDisk
 import com.barberflow.app.messaging.KeepAlive
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.ResultadoRobo
 import com.barberflow.app.messaging.RobotWatchState
 import com.barberflow.app.messaging.RobotWatchdog
+import com.barberflow.app.messaging.WHATSAPP_BUSINESS_PACKAGE
+import com.barberflow.app.messaging.ligarRobo
 import com.barberflow.app.messaging.robotLicenseProvider
 import com.barberflow.app.messaging.sharedPrefsDiskText
 import com.barberflow.app.screens.CopiaActions
@@ -53,6 +64,8 @@ import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
+import com.barberflow.licensing.DeviceCode
+import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -325,9 +338,9 @@ class CopiaSigkillAndUri05109Test : ClientesHarness() {
         assertFalse(MessagingSettings(context).operationalEnabled)
     }
 
-    // 4. Sentinela mantida quando preferencias pos-commit falham (PREFERENCES_CLEANUP_PENDING).
+    // 4. Expandida em chaves granulares quando preferencias pos-commit falham (PREFERENCES_CLEANUP_PENDING).
     @Test(timeout = 30_000)
-    fun `restoreBackupFromCopia mantem sentinela quando gravacao de permitirEncaixe falha pos-commit`() = runBlocking {
+    fun `restoreBackupFromCopia expande apenas pendencias restantes quando permitirEncaixe falha pos-commit`() = runBlocking {
         val database = openInMemoryDb()
         seedMinimalData(database, "Cliente Encaixe")
         val backupFalse = exportBackupFile(database, encaixe = false, fileName = "restore-false.json")
@@ -342,10 +355,16 @@ class CopiaSigkillAndUri05109Test : ClientesHarness() {
         }
 
         assertEquals(RestoreCompletion.PREFERENCES_CLEANUP_PENDING, result)
+        assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA))
         assertEquals(
             CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_FALSE,
-            database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA),
+            database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ENCAIXE),
         )
+        assertNull(
+            "clearLocalData() concluiu, entao copia_limpeza:robo nao pode ser criada",
+            database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ROBO),
+        )
+        assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_DANIFICADOS))
     }
 
     // 5. Reconciliacao de SIGKILL pos-commit de restore para codigos 1L (true), 2L (false) e 3L (null).
@@ -442,6 +461,10 @@ class CopiaSigkillAndUri05109Test : ClientesHarness() {
                 assertTrue(presoDir.exists())
                 assertEquals(ERASE_PREFERENCES_CLEANUP_NOTICE, AvisoLimpezaPosDano.ler(context))
                 assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA))
+                assertNull(
+                    "copia_limpeza:danificados deve sair mesmo com diretorio preso para evitar VACUUM em loop",
+                    database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_DANIFICADOS),
+                )
             } finally {
                 presoDir.deleteRecursively()
             }
@@ -486,12 +509,14 @@ class CopiaSigkillAndUri05109Test : ClientesHarness() {
             assertEquals(CopiaLimpezaPendente.SENTINELA_ERASE, database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA))
             assertTrue(BancoDanificado.tirar(context, dano))
 
-            // Codigo desconhecido: remove a sentinela sem limpar preferencias do robo.
+            // Codigo desconhecido: remove a sentinela sem limpar preferencias do robo nem disparar maintenanceReset.
+            resets.set(0)
             ligarRobo()
             database.dao().deleteInboundEvent(CopiaLimpezaPendente.CHAVE_SENTINELA)
             database.dao().insertEvent(InboundEventEntity(CopiaLimpezaPendente.CHAVE_SENTINELA, 99L))
             assertFalse(reconciliarLimpezaPendenteCopia(context, database))
             assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA))
+            assertEquals("codigo desconhecido deve marcar banco intocado sem disparar reset", 0, resets.get())
             assertTrue(MessagingSettings(context).operationalEnabled)
 
             // Corrida: duas chamadas simultaneas executam a reconciliacao uma unica vez.
@@ -524,7 +549,8 @@ class CopiaSigkillAndUri05109Test : ClientesHarness() {
         assertTrue("versao deve incrementar somente apos commit() no disco", diskSawNoticeOnEmit.get())
         assertTrue(AvisoLimpezaPosDano.limpar(context))
 
-        // Falha ao limpar messaging_safety + aviso duravel gravado: OperationalApp observa versao, mostra banner e apaga sentinela.
+        // Falha ao limpar messaging_safety + aviso duravel gravado: OperationalApp observa versao, mostra banner e
+        // mantem apenas copia_limpeza:robo para retry seletivo no proximo boot/recriacao.
         val discoRobot = BrokenDisk(robotPrefs)
         ligarRobo()
         runBlocking {
@@ -536,26 +562,34 @@ class CopiaSigkillAndUri05109Test : ClientesHarness() {
             awaitCondition("esperava OperationalApp exibir aviso de limpeza pendente") {
                 texts().contains(ERASE_PREFERENCES_CLEANUP_NOTICE)
             }
-            awaitCondition("esperava aviso consumido e sentinela removida") {
+            awaitCondition("esperava aviso consumido e apenas copia_limpeza:robo mantida") {
                 !avisoPrefs.contains("aviso") &&
-                    runBlocking { database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA) } == null
+                    runBlocking { database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA) } == null &&
+                    runBlocking { database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_DANIFICADOS) } == null &&
+                    runBlocking { database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ENCAIXE) } == null &&
+                    runBlocking { database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_CUTOFF) } == null &&
+                    runBlocking { database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ROBO) } == CopiaLimpezaPendente.SENTINELA_ERASE
             }
         } finally {
             discoRobot.heal()
             fechaHarness()
         }
 
-        // Quando ate dados_danificados_aviso falha, a sentinela fica para retry no proximo boot.
+        // Quando ate dados_danificados_aviso falha, apenas copia_limpeza:robo fica para retry no proximo boot.
         val discoAviso = BrokenDisk(avisoPrefs)
         discoRobot.breakIt()
         discoAviso.breakIt()
         try {
             runBlocking {
+                database.dao().deleteInboundEvent(CopiaLimpezaPendente.CHAVE_ROBO)
                 database.dao().insertEvent(InboundEventEntity(CopiaLimpezaPendente.CHAVE_SENTINELA, CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_FALSE))
                 assertTrue(reconciliarLimpezaPendenteCopia(context, database))
+                assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA))
+                assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ENCAIXE))
+                assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_CUTOFF))
                 assertEquals(
-                    CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_FALSE,
-                    database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA),
+                    CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE,
+                    database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ROBO),
                 )
             }
             assertEquals(RESTORE_PREFERENCES_CLEANUP_NOTICE, AvisoLimpezaPosDano.ler(context))
@@ -563,6 +597,175 @@ class CopiaSigkillAndUri05109Test : ClientesHarness() {
             discoAviso.heal()
             discoRobot.heal()
         }
+    }
+
+    // 8b. Regressao BLOQUEIA: apos PREFERENCES_CLEANUP_PENDING ou pendente pre-commit, religar robo e mudar encaixe
+    //     nao sao revertidos pela proxima reconciliacao, e copia_limpeza:danificados segue sendo limpa.
+    @Test(timeout = 30_000)
+    fun `religar robo e mudar encaixe apos pendencia preservam estado vivo e ainda limpam danificados`() {
+        val database = openFileDb()
+        val previousEnabled = KeepAlive.enabled
+        val previousStarter = KeepAlive.starter
+        val previousCutoff = 1_700_000_000_000L
+        val nowInstant = Instant.parse("2026-03-18T15:00:00Z")
+        val vaultDir = File(context.cacheDir, "vault-copia-bloqueia").apply { mkdirs() }
+        val keys = TestKeys(vaultDir)
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val device = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val controller = ActivationController(MemoryActivationStore(), keys.verifier, { device }, MemoryClockStore()) { nowInstant }
+        try {
+            runBlocking { controller.initialize() }
+            ActivationRuntime.setForTest(controller)
+            val issued = keys.issuer(issuedAt = nowInstant).issuePaid(device, 1, null)
+            assertEquals(ActivationResult.ACTIVATED, runBlocking { controller.activate(issued.token) })
+            Settings.Secure.putString(
+                context.contentResolver,
+                "enabled_notification_listeners",
+                "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+            )
+            val waInfo = PackageInfo().apply {
+                packageName = WHATSAPP_BUSINESS_PACKAGE
+                applicationInfo = ApplicationInfo().apply { packageName = WHATSAPP_BUSINESS_PACKAGE }
+            }
+            shadowOf(context.packageManager).installPackage(waInfo)
+            KeepAlive.enabled = { true }
+            KeepAlive.starter = { _, _ -> }
+
+            // Caso A: copia_limpeza:pendente (erase 0L) ainda nao expandida quando a dona aceita termo, liga robo e muda encaixe.
+            val danificado1 = File(principal.parentFile, "barber-flow.db.danificado-1000").apply {
+                parentFile!!.mkdirs()
+                writeText("danificado-1")
+            }
+            runBlocking {
+                salvarPermitirEncaixe(context, false)
+                database.dao().insertEvent(InboundEventEntity(CopiaLimpezaPendente.CHAVE_SENTINELA, CopiaLimpezaPendente.SENTINELA_ERASE))
+                val settings = MessagingSettings(context)
+                settings.operationalEnabled = true
+                settings.setListenerConnected(true)
+                CopiaLimpezaPendente.dispensarPendenciaRobo(database)
+                val res = ligarRobo(context, database)
+                assertEquals(ResultadoRobo("Robô ligado.", aviso = false), res)
+                assertTrue(RobotWatchState(context).recordOwnSpeechCutoff(previousCutoff))
+                assertTrue(salvarPermitirEncaixe(context, true))
+                CopiaLimpezaPendente.dispensarPendenciaEncaixe(database)
+
+                assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA))
+                assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ROBO))
+                assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_CUTOFF))
+                assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ENCAIXE))
+                assertEquals(CopiaLimpezaPendente.SENTINELA_ERASE, database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_DANIFICADOS))
+
+                assertTrue(reconciliarLimpezaPendenteCopia(context, database) { previousCutoff + 60_000L })
+
+                assertTrue("robo religado pela dona nao pode ser apagado", MessagingSettings(context).operationalEnabled)
+                assertFalse("robo religado pela dona nao pode ser pausado", MessagingSettings(context).paused)
+                assertTrue("permitirEncaixe alterado pela dona deve ser preservado", permitirEncaixe(context))
+                assertEquals(
+                    "own_speech_cutoff_at nao pode avancar a forca apos religar robo",
+                    previousCutoff,
+                    RobotWatchState(context).activeOwnSpeechCutoff(previousCutoff + 60_000L),
+                )
+                assertFalse("arquivo .danificado-* pendente deve seguir sendo limpo", danificado1.exists())
+                assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_DANIFICADOS))
+            }
+
+            // Caso B: eraseAllLocalDataFromCopia termina em PREFERENCES_CLEANUP_PENDING por falha em encaixe (clearLocalData OK)
+            // mantendo o diretorio danificado2 preso durante erase() para garantir copia_limpeza:danificados pendente.
+            val danificado2 = File(principal.parentFile, "barber-flow.db.danificado-2000")
+            val danificado2Preso = File(danificado2, "preso.txt").apply {
+                parentFile!!.mkdirs()
+                writeText("preso")
+            }
+            seedMinimalData(database, "Cliente Erase")
+            val discoEncaixe = BrokenDisk(encaixePrefs)
+            discoEncaixe.breakIt()
+            val eraseOutcome = try {
+                runBlocking { eraseAllLocalDataFromCopia(context, database) }
+            } finally {
+                discoEncaixe.heal()
+            }
+            assertEquals(RestoreCompletion.PREFERENCES_CLEANUP_PENDING, eraseOutcome)
+            runBlocking {
+                assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA))
+                assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ROBO))
+                assertEquals(CopiaLimpezaPendente.SENTINELA_ERASE, database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ENCAIXE))
+                assertEquals(CopiaLimpezaPendente.SENTINELA_ERASE, database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_DANIFICADOS))
+
+                val settings = MessagingSettings(context)
+                settings.operationalEnabled = true
+                settings.setListenerConnected(true)
+                assertEquals(ResultadoRobo("Robô ligado.", aviso = false), ligarRobo(context, database))
+                assertTrue(salvarPermitirEncaixe(context, true))
+                CopiaLimpezaPendente.dispensarPendenciaEncaixe(database)
+
+                // Libera o arquivo interno para que a reconciliacao consiga remover o diretorio danificado2.
+                assertTrue(danificado2Preso.delete())
+                assertTrue(reconciliarLimpezaPendenteCopia(context, database) { previousCutoff + 120_000L })
+                assertTrue(MessagingSettings(context).operationalEnabled)
+                assertFalse(MessagingSettings(context).paused)
+                assertTrue(permitirEncaixe(context))
+                assertFalse(danificado2.exists())
+                assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_DANIFICADOS))
+            }
+        } finally {
+            ActivationRuntime.resetForTest()
+            KeepAlive.enabled = previousEnabled
+            KeepAlive.starter = previousStarter
+            MessagingSettings(context).setListenerConnected(false)
+            RobotWatchdog.cancel(context)
+            KeepAlive.resetPendingForTest()
+        }
+    }
+
+    // 8c. ANTES DE CRESCER: falha transitoria em messaging_safety mantem apenas copia_limpeza:robo e nao repete os demais passos.
+    @Test(timeout = 30_000)
+    fun `retry seletivo apos falha transitoria de messaging_safety executa apenas copia_limpeza_robo`() = runBlocking {
+        val database = openFileDb()
+        val t1 = 1_700_000_100_000L
+        val t2 = t1 + 5_000L
+        val danificado1 = File(principal.parentFile, "barber-flow.db.danificado-1000").apply {
+            parentFile!!.mkdirs()
+            writeText("antigo")
+        }
+        salvarPermitirEncaixe(context, false)
+        ligarRobo()
+        database.dao().insertEvent(InboundEventEntity(CopiaLimpezaPendente.CHAVE_SENTINELA, CopiaLimpezaPendente.SENTINELA_ERASE))
+
+        val discoRobot = BrokenDisk(robotPrefs)
+        discoRobot.breakIt()
+        try {
+            assertTrue(reconciliarLimpezaPendenteCopia(context, database) { t1 })
+            assertFalse(danificado1.exists())
+            assertFalse(encaixePrefs.contains("permitir_encaixe"))
+            assertEquals(t1, RobotWatchState(context).activeOwnSpeechCutoff(t1))
+            assertEquals(ERASE_PREFERENCES_CLEANUP_NOTICE, AvisoLimpezaPosDano.ler(context))
+            assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA))
+            assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_DANIFICADOS))
+            assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ENCAIXE))
+            assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_CUTOFF))
+            assertEquals(CopiaLimpezaPendente.SENTINELA_ERASE, database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ROBO))
+        } finally {
+            discoRobot.heal()
+        }
+
+        // Marca para provar que danificados, encaixe e cutoff nao reexecutam no retry.
+        val danificadoNovo = File(principal.parentFile, "barber-flow.db.danificado-9999").apply {
+            parentFile!!.mkdirs()
+            writeText("novo")
+        }
+        salvarPermitirEncaixe(context, true)
+        assertTrue(reconciliarLimpezaPendenteCopia(context, database) { t2 })
+
+        assertFalse(MessagingSettings(context).operationalEnabled)
+        assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ROBO))
+        assertNull(AvisoLimpezaPosDano.ler(context))
+        assertTrue("retry de copia_limpeza:robo nao pode rodar limpeza de danificados", danificadoNovo.exists())
+        assertTrue("retry de copia_limpeza:robo nao pode reverter permitir_encaixe", permitirEncaixe(context))
+        assertEquals(
+            "retry de copia_limpeza:robo nao pode avancar own_speech_cutoff_at",
+            t1,
+            RobotWatchState(context).activeOwnSpeechCutoff(t2),
+        )
     }
 
     // 9a. runAppBootSteps(appContext, db) reconcilia limpeza pendente ANTES de reconcileRobotExtras.
@@ -676,6 +879,9 @@ class CopiaSigkillAndUri05109Test : ClientesHarness() {
         assertTrue(findBackButton().isEnabled())
 
         inFlight = true
+        // Mesmo frame, antes de settle()/recomposicao: o clique sincrono tambem precisa ser bloqueado.
+        findBackButton().config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+        assertEquals("clique antes de recompor nao pode sair enquanto seletor esta aberto", 0, backCalls)
         settle()
         val blockedBack = findBackButton()
         assertFalse("seta Voltar deve desabilitar enquanto seletor está aberto", blockedBack.isEnabled())

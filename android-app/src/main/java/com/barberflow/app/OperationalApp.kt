@@ -1008,6 +1008,7 @@ internal fun OperationalApp(
                         onBack = { backFrom(Destination.RoboGuia) },
                         etapasPendentes = etapasPendentes,
                         onProximo = openEtapaInstalacao,
+                        db = db,
                     )
                 }
                 Destination.Instalacao -> InstalacaoScreen(db, data, host, onBack = { backFrom(Destination.Instalacao) }, onOpen = { navigate(Destination.InstalacaoItem(it)) })
@@ -1297,6 +1298,8 @@ internal suspend fun restoreBackupFromCopia(
     val appContext = context.applicationContext ?: context
     val messaging = com.barberflow.app.messaging.MessagingSettings(appContext)
     val transfer = LocalDataTransfer(db, context = appContext)
+    var sentinelaCodigo = CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_NULL
+    var robotPrefsCleared = false
     // Read and validate once in streaming: an invalid or newer-version file pauses nothing and changes nothing.
     return restoreBackupFromUri(
         context = appContext,
@@ -1305,12 +1308,13 @@ internal suspend fun restoreBackupFromCopia(
         validateStream = { transfer.validateBackupStream(it) },
         maintenancePause = MaintenancePause(messaging),
         restoreValidated = { validated ->
+            sentinelaCodigo = CopiaLimpezaPendente.codigoSentinelaRestore(validated.permitirEncaixe)
             transfer.restoreValidated(
                 validated = validated,
                 beforeTransactionCommit = {
                     CopiaLimpezaPendente.gravarSentinela(
                         db = db,
-                        codigo = CopiaLimpezaPendente.codigoSentinelaRestore(validated.permitirEncaixe),
+                        codigo = sentinelaCodigo,
                     )
                 },
             )
@@ -1318,11 +1322,16 @@ internal suspend fun restoreBackupFromCopia(
         clearPreferences = {
             // O robô vai ficar desligado: o aviso de parada, o modo "robô ligado" e o vigia saem junto.
             com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras(appContext) { messaging.clearLocalData() }
+            robotPrefsCleared = true
         },
         afterPreferencesAttempt = { completion ->
-            if (completion == RestoreCompletion.COMPLETE) {
-                CopiaLimpezaPendente.apagarSentinelaBestEffort(db)
-            }
+            CopiaLimpezaPendente.registrarPendenciaAposTentativa(
+                context = appContext,
+                db = db,
+                codigo = sentinelaCodigo,
+                completion = completion,
+                robotPrefsCleared = robotPrefsCleared,
+            )
         },
     )
 }
@@ -1334,6 +1343,7 @@ internal suspend fun eraseAllLocalDataFromCopia(
     val appContext = context.applicationContext ?: context
     val messaging = com.barberflow.app.messaging.MessagingSettings(appContext)
     val maintenancePause = MaintenancePause(messaging)
+    var robotPrefsCleared = false
     return eraseAllLocalData(
         pauseBeforeWrite = maintenancePause::pause,
         undoPauseOnFailure = maintenancePause::undo,
@@ -1350,11 +1360,16 @@ internal suspend fun eraseAllLocalDataFromCopia(
         },
         clearPreferences = {
             com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras(appContext) { messaging.clearLocalData() }
+            robotPrefsCleared = true
         },
         afterPreferencesAttempt = { completion ->
-            if (completion == RestoreCompletion.COMPLETE) {
-                CopiaLimpezaPendente.apagarSentinelaBestEffort(db)
-            }
+            CopiaLimpezaPendente.registrarPendenciaAposTentativa(
+                context = appContext,
+                db = db,
+                codigo = CopiaLimpezaPendente.SENTINELA_ERASE,
+                completion = completion,
+                robotPrefsCleared = robotPrefsCleared,
+            )
         },
         afterErase = { initializeStoreTimezoneIfEmpty(db) },
     )

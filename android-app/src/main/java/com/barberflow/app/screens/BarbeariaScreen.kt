@@ -1168,6 +1168,7 @@ private fun BarbeariaScreenContent(
         Box(Modifier.fillMaxSize())
     } else {
         BarbeariaMainListContent(
+            db = db,
             data = data,
             host = host,
             scroll = scroll,
@@ -2045,6 +2046,7 @@ private fun BarbeariaProfessionalDetailHost(
 
 @Composable
 private fun BarbeariaMainListContent(
+    db: AppDatabase,
     data: AppData,
     host: ScreenHost,
     scroll: ScrollState,
@@ -2055,7 +2057,7 @@ private fun BarbeariaMainListContent(
 ) {
     val services = data.services
     val professionals = data.professionals
-    val (permitirEncaixe, setPermitirEncaixe) = rememberPermitirEncaixeControl()
+    val (permitirEncaixe, setPermitirEncaixe) = rememberPermitirEncaixeControl(db)
 
     Column(
         modifier = Modifier

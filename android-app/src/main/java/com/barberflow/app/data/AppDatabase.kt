@@ -489,6 +489,8 @@ abstract class AppDatabase : RoomDatabase() {
         internal fun appContextFor(db: AppDatabase): Context? =
             if (instance === db) instanceAppContext else null
 
+        internal fun openInstanceOrNull(): AppDatabase? = instance
+
         internal fun resetForTest() {
             synchronized(this) {
                 val current = instance

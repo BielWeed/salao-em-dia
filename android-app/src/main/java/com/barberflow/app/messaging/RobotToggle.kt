@@ -2,7 +2,9 @@ package com.barberflow.app.messaging
 
 import android.content.Context
 import androidx.core.app.NotificationManagerCompat
+import com.barberflow.app.CopiaLimpezaPendente
 import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.instalacao.MotivoNaoPodeLigarRobo
 import com.barberflow.app.instalacao.motivoNaoPodeLigarRobo
 import com.barberflow.app.instalacao.podeLigarRobo
@@ -30,13 +32,19 @@ internal fun desligarRobo(context: Context): ResultadoRobo {
     return ResultadoRobo("Automação pausada.", aviso = false)
 }
 
+internal const val LIGAR_ROBO_DESCONECTADO_MESSAGE =
+    "Serviço de notificações desconectado. O robô não responde até reconectar no passo a passo “Ligar o robô”."
+
 /**
  * Liga o robô só se todos os pré-requisitos estão de pé (a mesma regra do guia "Ligar o robô"). Com o serviço de
  * notificações desconectado liga mesmo assim, mas avisa que o robô não responde até reconectar. Na distribuição da Play o
  * `KeepAlive` é um no-op: ligar nunca inicia o serviço em primeiro plano. Repetir é seguro: ligar duas vezes dá a mesma
  * resposta e o vigia só se arma se ainda não houver um.
  */
-internal suspend fun ligarRobo(context: Context): ResultadoRobo {
+internal suspend fun ligarRobo(
+    context: Context,
+    db: AppDatabase? = AppDatabase.openInstanceOrNull(),
+): ResultadoRobo {
     val settings = MessagingSettings(context)
     val activation = ActivationRuntime.get(context).also { it.initialize() }
     val permission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
@@ -62,13 +70,14 @@ internal suspend fun ligarRobo(context: Context): ResultadoRobo {
     // Lido ANTES de religar, como a Instalação sempre fez: a decisão do texto não depende do que o religar grava.
     val servicoConectado = settings.listenerConnected
     settings.setPausedByOwner(context, false)
+    CopiaLimpezaPendente.dispensarPendenciaRobo(db)
     RobotWatchdog.ensureArmed(context)
     KeepAlive.start(context)
     return if (servicoConectado) {
         ResultadoRobo("Robô ligado.", aviso = false)
     } else {
         ResultadoRobo(
-            "Serviço de notificações desconectado. O robô não responde até reconectar no passo a passo “Ligar o robô”.",
+            LIGAR_ROBO_DESCONECTADO_MESSAGE,
             aviso = true,
         )
     }

@@ -71,7 +71,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.AppStartup
+import com.barberflow.app.CopiaLimpezaPendente
 import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.messaging.AlertsAction
 import com.barberflow.app.messaging.KeepAlive
 import com.barberflow.app.messaging.MessagingSettings
@@ -181,6 +183,7 @@ fun RoboGuiaScreen(
     etapasPendentes: List<EtapaInstalacao>? = emptyList(),
     onProximo: ((EtapaInstalacao) -> Unit)? = null,
     onOpenActivation: (() -> Unit)? = null,
+    db: AppDatabase? = null,
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext ?: context }
@@ -391,6 +394,7 @@ fun RoboGuiaScreen(
                             if (podeLigarRobo(termo, permissao, licenca, whatsappBusiness, suportado)) {
                                 roboGuiaAntesDeLigarHook()
                                 settings.setPausedByOwner(appContext, false)
+                                CopiaLimpezaPendente.dispensarPendenciaRobo(db ?: AppDatabase.openInstanceOrNull())
                                 RobotWatchdog.ensureArmed(appContext)
                                 KeepAlive.start(appContext)
                                 LigarRoboResultado(
@@ -605,6 +609,7 @@ fun RoboGuiaScreen(
                                                 val (atualizado, pausadoAgora) = finishDespiteRotation {
                                                     withContext(Dispatchers.IO) {
                                                         settings.operationalEnabled = true
+                                                        CopiaLimpezaPendente.dispensarPendenciaRobo(db ?: AppDatabase.openInstanceOrNull())
                                                         settings.operationalEnabled to settings.paused
                                                     }
                                                 }

@@ -13,6 +13,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.barberflow.app.CopiaLimpezaPendente
+import com.barberflow.app.data.AppDatabase
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -101,7 +103,7 @@ internal fun rememberPermitirEncaixe(): State<Boolean> {
 }
 
 @Composable
-internal fun rememberPermitirEncaixeControl(): Pair<Boolean, (Boolean) -> Unit> {
+internal fun rememberPermitirEncaixeControl(db: AppDatabase? = null): Pair<Boolean, (Boolean) -> Unit> {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext ?: context }
     val sync = remember(appContext) { EncaixeToggleSync() }
@@ -117,7 +119,10 @@ internal fun rememberPermitirEncaixeControl(): Pair<Boolean, (Boolean) -> Unit> 
                 try {
                     toggleWriteMutex.withLock {
                         if (seq == sync.latestSeq.get()) {
-                            aplicarToggleEncaixe(appContext, permitirEncaixe(appContext), novoValor)
+                            val saved = salvarPermitirEncaixe(appContext, novoValor)
+                            if (saved) {
+                                CopiaLimpezaPendente.dispensarPendenciaEncaixe(db ?: AppDatabase.openInstanceOrNull())
+                            }
                         }
                     }
                 } finally {
