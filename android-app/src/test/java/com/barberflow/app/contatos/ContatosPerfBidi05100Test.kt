@@ -84,6 +84,18 @@ class ContatosPerfBidi05100Test {
     private fun ehScanSessions(s: String): Boolean =
         s.startsWith("select * from conversation_sessions order by")
 
+    private fun ehSessionClientIds(s: String): Boolean =
+        s == "select distinct clientid from conversation_sessions"
+
+    private fun ehMessagingBindingsByIds(s: String): Boolean =
+        s.startsWith("select * from messaging_bindings where conversationid in")
+
+    private fun ehBindingClientIdsForClients(s: String): Boolean =
+        s.startsWith("select distinct clientid from messaging_bindings where clientid in")
+
+    private fun ehBindingsForClientsBatch(s: String): Boolean =
+        s.startsWith("select * from messaging_bindings where clientid in") && s.contains("blocked = 0")
+
     private fun ehClientPorId(s: String): Boolean =
         s.startsWith("select * from clients where id =") || s.startsWith("select * from clients where id=?")
 
@@ -94,7 +106,10 @@ class ContatosPerfBidi05100Test {
         s.startsWith("select * from messaging_bindings where clientid") && !s.contains("blocked")
 
     private fun ehBindingsForClient(s: String): Boolean =
-        s.startsWith("select * from messaging_bindings where clientid") && s.contains("blocked")
+        (
+            s.startsWith("select * from messaging_bindings where clientid = ?") ||
+                s.startsWith("select * from messaging_bindings where clientid=?")
+            ) && s.contains("blocked")
 
     private fun ehSessionCount(s: String): Boolean =
         s.startsWith("select count(*) from conversation_sessions where clientid")
@@ -408,8 +423,12 @@ class ContatosPerfBidi05100Test {
         queries.clear()
         val previsao = prever(recibo)
         val sqlPrevisao = queries.toList()
-        assertEquals(1, contar(sqlPrevisao, ::ehScanMessagingBindings))
-        assertEquals(1, contar(sqlPrevisao, ::ehScanSessions))
+        assertEquals(0, contar(sqlPrevisao, ::ehScanMessagingBindings))
+        assertEquals(0, contar(sqlPrevisao, ::ehScanSessions))
+        assertEquals(1, contar(sqlPrevisao, ::ehSessionClientIds))
+        assertEquals(1, contar(sqlPrevisao, ::ehMessagingBindingsByIds))
+        assertEquals(1, contar(sqlPrevisao, ::ehBindingClientIdsForClients))
+        assertEquals(1, contar(sqlPrevisao, ::ehBindingsForClientsBatch))
         assertEquals(1, contar(sqlPrevisao, ::ehClientsByIds))
         assertEquals(0, contar(sqlPrevisao, ::ehClientPorId))
         assertEquals(0, contar(sqlPrevisao, ::ehBindingsOfClientAll))
@@ -423,8 +442,12 @@ class ContatosPerfBidi05100Test {
         assertEquals(19, efeito.saem.size)
         assertEquals(6, efeito.continuamSemTelefone.size)
         assertEquals(10, efeito.desbloqueados.size)
-        assertEquals(1, contar(sqlDesfazer, ::ehScanMessagingBindings))
-        assertEquals(1, contar(sqlDesfazer, ::ehScanSessions))
+        assertEquals(0, contar(sqlDesfazer, ::ehScanMessagingBindings))
+        assertEquals(0, contar(sqlDesfazer, ::ehScanSessions))
+        assertEquals(1, contar(sqlDesfazer, ::ehSessionClientIds))
+        assertEquals(1, contar(sqlDesfazer, ::ehMessagingBindingsByIds))
+        assertEquals(1, contar(sqlDesfazer, ::ehBindingClientIdsForClients))
+        assertEquals(1, contar(sqlDesfazer, ::ehBindingsForClientsBatch))
         assertEquals(1, contar(sqlDesfazer, ::ehClientsByIds))
         // 19 vindos de ClientesAcoes.removerCliente (0 de Desfazimento.desfazerCliente).
         assertEquals(19, contar(sqlDesfazer, ::ehBindingsOfClientAll))

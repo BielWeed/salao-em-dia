@@ -160,6 +160,12 @@ internal class ContatosRenomeSyncReads0597Test {
                 Regex("""source\s*=\s*'contatos'""").containsMatchIn(it)
         }
 
+    private fun contarContactSourcesWithNames(queries: List<String>): Int =
+        queries.count {
+            it.startsWith("select source from clients") &&
+                it.contains("where source > 'contatos\u2063'")
+        }
+
     private fun contarContactPreBlocks(queries: List<String>): Int =
         queries.count {
             it.startsWith("select ") &&
@@ -244,7 +250,8 @@ internal class ContatosRenomeSyncReads0597Test {
         assertEquals(0, r.marcadoresAtualizados)
         assertEquals("Carlos Novo", origemDe("c-carlos").nomeNoWhatsApp)
         assertEquals(1, contarContactPreBlocks(queriesAntesDaLeitura))
-        assertEquals(1, contarClientsFromContacts(queriesAntesDaLeitura))
+        assertEquals(0, contarClientsFromContacts(queriesAntesDaLeitura))
+        assertEquals(1, contarContactSourcesWithNames(queriesAntesDaLeitura))
         assertEquals(1, contarSelectAllClients(queriesNaTransacao))
         assertEquals(1, contarSelectAllBindings(queriesNaTransacao))
         assertEquals(0, contarClientsFromContacts(queriesNaTransacao))

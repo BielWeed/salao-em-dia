@@ -66,6 +66,24 @@ data class RobotStatusAttentionRow(
     /** Todos os clientes e todas as linhas de conversa (marcadores inclusive), para checar se um nome já é de outra pessoa. */
     @Query("SELECT * FROM clients") suspend fun allClients(): List<ClientEntity>
     @Query("SELECT * FROM messaging_bindings") suspend fun allMessagingBindings(): List<MessagingBindingEntity>
+    /** Vínculos bloqueados (`blocked = 1`), usando `index_messaging_bindings_blocked_lastSeenAt`. */
+    @Query("SELECT * FROM messaging_bindings WHERE blocked = 1")
+    suspend fun blockedMessagingBindings(): List<MessagingBindingEntity>
+    /** Vínculos ativos (`blocked = 0`), usando `index_messaging_bindings_blocked_lastSeenAt`. */
+    @Query("SELECT * FROM messaging_bindings WHERE blocked = 0")
+    suspend fun activeMessagingBindings(): List<MessagingBindingEntity>
+    /** Ids distintos de clientes com sessão aberta, usando o índice de cobertura `index_conversation_sessions_clientId`. */
+    @Query("SELECT DISTINCT clientId FROM conversation_sessions")
+    suspend fun sessionClientIds(): List<String>
+    /** Vínculos pelos `conversationId` informados (quem chama checa `isEmpty()` e fatia em `chunked(500)`). */
+    @Query("SELECT * FROM messaging_bindings WHERE conversationId IN (:ids)")
+    suspend fun messagingBindingsByIds(ids: List<String>): List<MessagingBindingEntity>
+    /** Ids distintos de clientes que possuem algum vínculo (ativo ou bloqueado) no lote informado (`chunked(500)`). */
+    @Query("SELECT DISTINCT clientId FROM messaging_bindings WHERE clientId IN (:clientIds)")
+    suspend fun bindingClientIdsForClients(clientIds: List<String>): List<String>
+    /** Vínculos ativos (`blocked = 0`) dos clientes no lote informado (quem chama checa `isEmpty()` e fatia em `chunked(500)`). */
+    @Query("SELECT * FROM messaging_bindings WHERE clientId IN (:clientIds) AND blocked = 0")
+    suspend fun bindingsForClients(clientIds: List<String>): List<MessagingBindingEntity>
     /**
      * Linhas enxutas para calcular `(needsYou, blocked)` sem ler `displayLabel`, `bookingKey`,
      * conversas ativas comuns nem sessões fora de `HUMAN` (como `COMPLETE`).

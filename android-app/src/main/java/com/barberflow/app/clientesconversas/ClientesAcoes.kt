@@ -275,7 +275,7 @@ class ClientesAcoes(
         }
         if (candidatos.isEmpty()) return emptySet()
         val chavesOutrasBloqueadas = HashSet<String>()
-        for (outra in clientes.allMessagingBindings()) {
+        for (outra in clientes.blockedMessagingBindings()) {
             if (!outra.blocked || outra.conversationId in idsDoPedido || !isMatchableLabel(outra.displayLabel)) continue
             chavesOutrasBloqueadas += contactNameKey120(outra.displayLabel)
         }
@@ -463,7 +463,7 @@ class ClientesAcoes(
             "devolver" -> alvos.singleOrNull()?.let { id ->
                 val atual = dao.messagingBinding(id) ?: return@let true
                 val sessao = dao.conversation(id)
-                val compartilhados = sharedClientIds(clientes.allMessagingBindings())
+                val compartilhados = sharedClientIds(clientes.activeMessagingBindings())
                 val estado = estadoDaConversa(atual, sessao, compartilhados, now, roboGeralLigado = true)
                 estado !is ConversaEstado.ComVoceRespondeu &&
                     estado != ConversaEstado.ComVoceCorrigiu &&

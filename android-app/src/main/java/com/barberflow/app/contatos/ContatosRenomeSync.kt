@@ -220,8 +220,8 @@ internal class ContatosRenomeSync(
     /** Só vale ler os contatos se há um cliente com nome pendente e chave, ou um bloqueio antes de escrever. */
     private suspend fun haOQueAprender(): Boolean =
         clientes.contactPreBlocks().isNotEmpty() ||
-            clientes.clientsFromContacts().any { cliente ->
-                val origem = decodeOrigem(cliente.source) as? OrigemCliente.Contatos
+            clientes.contactSourcesWithNames().any { source ->
+                val origem = decodeOrigem(source) as? OrigemCliente.Contatos
                 origem?.nomeNoWhatsApp != null && origem.chaveHash != null
             }
 
