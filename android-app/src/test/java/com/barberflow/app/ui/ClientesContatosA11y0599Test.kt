@@ -40,6 +40,13 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 class ClientesContatosA11y0599Test : ClientesScreenTestBase() {
+    private fun clicarFiltro(nome: String) {
+        val no = tocaveis().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == nome || it.startsWith("$nome, ") }
+        } ?: error("nenhum filtro '$nome' na tela; descrições: ${descriptions()}")
+        tocar(no, nome)
+    }
+
     private val carlos = ContatoCelular(
         1L,
         "k-carlos",
@@ -221,7 +228,7 @@ class ClientesContatosA11y0599Test : ClientesScreenTestBase() {
         )
 
         buscar("")
-        clicar("Bloqueados")
+        clicarFiltro("Bloqueados")
         assertEquals(
             LiveRegionMode.Polite,
             nodeWithText(ClientesTextos.BLOQUEADOS_LEGENDA).config.getOrNull(SemanticsProperties.LiveRegion),

@@ -20,6 +20,12 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 class ClientesScreenLetraGrandeTest : ClientesTelaHarness() {
+    private fun clicarFiltro(nome: String) {
+        val no = tocaveis().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == nome || it.startsWith("$nome, ") }
+        } ?: error("nenhum filtro '$nome' na tela; descrições: ${descriptions()}")
+        tocar(no, nome)
+    }
 
     private fun comFoto() = assumeTrue("sem BF_CAPTURAS não há foto", !System.getenv("BF_CAPTURAS").isNullOrBlank())
 
@@ -44,7 +50,7 @@ class ClientesScreenLetraGrandeTest : ClientesTelaHarness() {
         abrirTela(escala = 1.3f)
         mostra("André Souza", "Bruno Lima")
         confereToque("tela 1,3x")
-        clicar("Com você")
+        clicarFiltro("Com você")
         mostra("Bruno Lima")
         confereToque("com você 1,3x")
     }
@@ -64,7 +70,7 @@ class ClientesScreenLetraGrandeTest : ClientesTelaHarness() {
         )
         naoMostra("Buscar", "Buscar por nome ou telefone")
         confereToque("tela 2x")
-        clicar("Com você")
+        clicarFiltro("Com você")
         mostra("Instalação")
         confereToque("com você 2x")
     }
@@ -84,7 +90,7 @@ class ClientesScreenLetraGrandeTest : ClientesTelaHarness() {
         comFoto()
         semearElenco()
         abrirTela()
-        clicar("Com você")
+        clicarFiltro("Com você")
         mostra("Bruno Lima")
         capturar("t7-02-com-voce")
     }

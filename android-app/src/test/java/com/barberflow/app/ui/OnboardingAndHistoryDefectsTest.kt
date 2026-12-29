@@ -56,6 +56,19 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
     override val semAnimacao = true
 
 
+    private fun ShellTestActivity.showsContentDescription(description: String) {
+        fun descriptions() = roots(this).flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+        var on = descriptions()
+        var tries = 0
+        while (description !in on && tries++ < 200) {
+            Thread.sleep(25)
+            settle()
+            on = descriptions()
+        }
+        assertTrue("esperava descrição '$description' na tela; tem: $on", description in on)
+    }
+
     private fun onboardingCompleted(): Boolean =
         ApplicationProvider.getApplicationContext<Context>()
             .getSharedPreferences("onboarding", Context.MODE_PRIVATE)
@@ -120,13 +133,15 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
 
         // 1) Tocar num botão de passo ("Cadastrar serviço") leva ao destino, mas NÃO conclui o passo a passo.
         first.click("Cadastrar serviço")
-        first.shows("Serviços", "+ Adicionar")
+        first.shows("Serviços")
+        first.showsContentDescription("Adicionar serviço")
         first.doesNotShow("Vamos preparar seu salão")
         assertFalse("tocar num botão de passo não pode gravar completed = true", onboardingCompleted())
 
         // Rotação mantém a tela do passo sem concluir o guia; reabertura fria volta ao passo a passo.
         val rotatedInStep = recreateActivity()
-        rotatedInStep.shows("Serviços", "+ Adicionar")
+        rotatedInStep.shows("Serviços")
+        rotatedInStep.showsContentDescription("Adicionar serviço")
         rotatedInStep.doesNotShow("Vamos preparar seu salão")
         assertFalse("rotação após botão de passo não pode concluir o guia", onboardingCompleted())
 

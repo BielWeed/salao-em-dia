@@ -97,7 +97,9 @@ class UiA11yEstados0598Test : ClientesSheetHarness() {
 
     private fun botoesAdicionar() = roots().asReversed().flatMap { it.walk().toList() }.filter { node ->
         node.config.contains(SemanticsActions.OnClick) &&
-            node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "+ Adicionar" } }
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any {
+                it == "Adicionar serviço" || it == "Adicionar profissional"
+            }
     }
 
     private fun botoesCorrigir() = roots().asReversed().flatMap { it.walk().toList() }.filter { node ->
@@ -283,10 +285,25 @@ class UiA11yEstados0598Test : ClientesSheetHarness() {
 
         val botoes = botoesAdicionar()
         assertEquals(2, botoes.size)
-        assertEquals(listOf("+ Adicionar"), botoes[0].config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text })
+        assertEquals(Role.Button, botoes[0].role())
+        assertTrue(botoes[0].config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty())
+        assertTrue(botoes[0].children.isEmpty())
         assertEquals(listOf("Adicionar serviço"), botoes[0].config.getOrNull(SemanticsProperties.ContentDescription))
-        assertEquals(listOf("+ Adicionar"), botoes[1].config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text })
+        assertEquals(Role.Button, botoes[1].role())
+        assertTrue(botoes[1].config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty())
+        assertTrue(botoes[1].children.isEmpty())
         assertEquals(listOf("Adicionar profissional"), botoes[1].config.getOrNull(SemanticsProperties.ContentDescription))
+        assertEquals(
+            0,
+            allNodes().count { it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { t -> t.text == "+ Adicionar" } },
+        )
+        for (botao in botoes) {
+            val unmergedTexts = allUnmergedNodes().first { it.id == botao.id }
+                .walk()
+                .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }
+                .toList()
+            assertEquals(listOf("+ Adicionar"), unmergedTexts)
+        }
     }
 
     @Test

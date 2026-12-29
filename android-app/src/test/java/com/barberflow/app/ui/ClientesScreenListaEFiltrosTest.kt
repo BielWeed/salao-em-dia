@@ -24,6 +24,13 @@ import org.robolectric.annotation.Config
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
+    private fun clicarFiltro(nome: String) {
+        val no = tocaveis().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == nome || it.startsWith("$nome, ") }
+        } ?: error("nenhum filtro '$nome' na tela; descrições: ${descriptions()}")
+        tocar(no, nome)
+    }
+
     // ---- Tela 01 -----------------------------------------------------------------------------------------------------------
 
     @Test
@@ -77,7 +84,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
     fun `com voce filter shows rows with own state lines`() {
         semearElenco()
         abrirTela()
-        clicar("Com você")
+        clicarFiltro("Com você")
         mostra(
             "Renato Dias", "Você corrigiu a conversa", "Só volta quando você devolver",
             "Thiago", "Você respondeu", "Volta sozinho às 09:40", "Bruno Lima", "Volta sozinho às 09:58",
@@ -94,7 +101,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
     fun `com voce with nobody waiting says ninguem esperando voce and keeps the new client button`() {
         semear(listOf(andre), listOf(conversaAndre))
         abrirTela()
-        clicar("Com você")
+        clicarFiltro("Com você")
         mostra("Ninguém esperando você", "O robô está cuidando de todas as conversas.", "Novo cliente")
     }
 
@@ -102,7 +109,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
     fun `blocked filter shows the legend the blocked people and a hook that does nothing yet`() {
         semearElenco()
         abrirTela()
-        clicar("Bloqueados")
+        clicarFiltro("Bloqueados")
         mostra("O robô não responde estas pessoas.", "Rodrigo Alves", "+55 34 98811-0022", "Bloquear dos contatos")
         textoSolto("Buscar em Bloqueados")
         naoMostra("Trazer dos contatos", "Bruno Lima")
@@ -182,7 +189,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         mostra("1 resultado em Todos", "Bruno Lima")
         naoMostra("André Souza", "Renato Dias")
 
-        clicar("Bloqueados")
+        clicarFiltro("Bloqueados")
         mostra("Nenhum cliente encontrado", "Limpar busca")
         naoMostra("Bruno Lima")
         clicar("Limpar busca")
@@ -321,7 +328,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
     fun `rotation keeps filter, query and open sheet`() {
         semearElenco()
         abrirTela()
-        clicar("Bloqueados")
+        clicarFiltro("Bloqueados")
         buscar("Rod")
         mostra("Rodrigo Alves")
         clicar("Rodrigo Alves")
@@ -359,7 +366,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
     fun `unblocking the last blocked stranger with nobody registered brings todos back instead of an empty blocked filter`() {
         semear(conversas = listOf(estranhoBloqueado))
         abrirTela()
-        clicar("Bloqueados")
+        clicarFiltro("Bloqueados")
         mostra("+55 34 98811-0022", "Bloquear dos contatos")
         clicar("+55 34 98811-0022")
         clicar("Desbloquear")
@@ -377,7 +384,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
     fun `rotation with the blocked filter chosen keeps it while the data is still loading`() {
         semear(listOf(andre, rodrigo), listOf(conversaAndre, conversaRodrigo))
         abrirTela()
-        clicar("Bloqueados")
+        clicarFiltro("Bloqueados")
         mostra("Rodrigo Alves")
         // Depois de girar a tela os dados chegam vazios por um instante: o filtro escolhido não pode ser apagado por isso.
         dados = lerDados(carregado = false).copy(clients = emptyList(), messagingBindings = emptyList(), conversations = emptyList())

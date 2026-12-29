@@ -114,10 +114,11 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
     @Test
     fun `rotating while saving a new or edited service finishes saving and closes the sheet`() {
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
-        activity.shows("Serviços", "+ Adicionar")
+        activity.shows("Serviços")
+        activity.awaitContentDescription("Adicionar serviço")
 
         // 1) Novo serviço: girar durante a gravação conclui o salvamento no banco e fecha a folha na tela recriada.
-        activity.click("+ Adicionar")
+        activity.clickByContentDescription("Adicionar serviço")
         activity.shows("Novo serviço", "Adicionar serviço")
         activity.setText("Nome do serviço", "Corte Navalhado")
         activity.setText("Duração em minutos", "40")
@@ -635,8 +636,8 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
                 flows = flows,
                 database = dbLocal,
             )
-            activity.flowShows("Corte navalhado", "+ Adicionar")
-            activity.flowClick("+ Adicionar")
+            activity.flowShows("Corte navalhado")
+            activity.flowClickByContentDescription("Adicionar serviço")
             activity.flowShows("Novo serviço", "Adicionar serviço")
             activity.flowSetText("Nome do serviço", "Platinado")
 
@@ -926,7 +927,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
                 database = dbLocal,
             )
             activity.flowShows("Serviços", "Equipe", "Sérgio Braga")
-            activity.flowClickLast("+ Adicionar")
+            activity.flowClickByContentDescription("Adicionar profissional")
             activity.flowShows("Novo profissional", "Adicionar profissional")
             activity.flowSetText("Nome do profissional", "Murilo Teles")
 

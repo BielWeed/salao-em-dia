@@ -60,9 +60,18 @@ class UiLoadingEstados0595Test : ClientesTelaHarness() {
         zone = zone,
     )
 
+    private fun clicarFiltro(nome: String) {
+        val no = tocaveis().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == nome || it.startsWith("$nome, ") }
+        } ?: error("nenhum filtro '$nome' na tela; descrições: ${descriptions()}")
+        tocar(no, nome)
+    }
+
     private fun botoesAdicionar() = roots().asReversed().flatMap { it.walk().toList() }.filter { node ->
         node.config.contains(SemanticsActions.OnClick) &&
-            node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "+ Adicionar" } }
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any {
+                it == "Adicionar serviço" || it == "Adicionar profissional"
+            }
     }
 
     // ---- ClientesScreen ----
@@ -122,7 +131,7 @@ class UiLoadingEstados0595Test : ClientesTelaHarness() {
         assertTrue(texts().none { it.contains("atendendo ") })
         assertTrue(texts().none { it.contains("Com você · volta") })
 
-        clicar("Com você")
+        clicarFiltro("Com você")
         mostra("Carregando…")
         naoMostra(ClientesTextos.VAZIO_COM_VOCE_TITULO, ClientesTextos.ERRO_TITULO, "Bruno Lima")
         assertTrue(texts().none { it.contains("Volta sozinho às") })
@@ -133,7 +142,7 @@ class UiLoadingEstados0595Test : ClientesTelaHarness() {
         assertTrue(texts().none { it.contains("resultados em Com você") })
         buscar("")
 
-        clicar("Todos")
+        clicarFiltro("Todos")
         clicar("André Souza")
         mostra("Bloquear", "Carregando…", "Conferindo a conversa no aparelho.")
         naoMostra(

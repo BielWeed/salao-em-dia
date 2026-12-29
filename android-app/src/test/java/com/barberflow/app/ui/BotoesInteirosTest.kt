@@ -981,8 +981,8 @@ class BotoesInteirosTest : ClientesHarness() {
         mostrar(fontScale = 2.0f) {
             BarbeariaScreen(db = banco, data = dados, host = hostAgora(), section = BarbeariaSection.SERVICOS)
         }
-        esperar("botão + Adicionar apareceu") { texts().any { it == "+ Adicionar" } }
-        clicar("+ Adicionar")
+        esperar("botão Adicionar serviço apareceu") { descriptions().any { it == "Adicionar serviço" } }
+        tocar(botaoDaJanelaPorDescricao(janelaPrincipal(), "Adicionar serviço"), "Adicionar serviço")
         esperar("folha Novo serviço abriu") {
             texts().any { it == "Novo serviço" } && texts().any { it == "Sobrancelha com henna" }
         }

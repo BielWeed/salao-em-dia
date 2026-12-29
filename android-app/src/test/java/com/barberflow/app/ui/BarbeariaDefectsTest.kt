@@ -84,8 +84,9 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
     @Test
     fun `B1 service sheet rejects price above 99999_99 inside sheet and accepts exact ceiling`() {
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
-        activity.shows("Serviços", "+ Adicionar")
-        activity.click("+ Adicionar")
+        activity.shows("Serviços")
+        activity.awaitContentDescription("Adicionar serviço")
+        activity.clickByContentDescription("Adicionar serviço")
         activity.shows("Novo serviço", "Nome do serviço", "Preço em reais", "Adicionar serviço")
 
         activity.setText("Nome do serviço", "Pacote VIP")
@@ -116,7 +117,7 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
         activity.shows("Corte Clássico", "Barba", "João", "Lucas")
 
         // 1) Novo serviço com nome duplicado (sem caixa, sem acento, espaços extras)
-        activity.click("+ Adicionar")
+        activity.clickByContentDescription("Adicionar serviço")
         activity.shows("Novo serviço", "Adicionar serviço")
         activity.setText("Nome do serviço", "  corte   classico  ")
         activity.click("Adicionar serviço")
@@ -145,7 +146,7 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
         activity.doesNotShow("Editar serviço")
 
         // 3) Novo profissional com nome duplicado
-        activity.clickLast("+ Adicionar")
+        activity.clickByContentDescription("Adicionar profissional")
         activity.shows("Novo profissional", "Adicionar profissional")
         activity.setText("Nome do profissional", "  joao  ")
         activity.click("Adicionar profissional")
@@ -670,7 +671,7 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
         activity.flowDoesNotShow("Editar serviço")
 
         // 2) Cadastro novo de serviço continua salvando normalmente.
-        activity.flowClick("+ Adicionar")
+        activity.flowClickByContentDescription("Adicionar serviço")
         activity.flowShows("Novo serviço", "Adicionar serviço")
         activity.flowSetText("Nome do serviço", "Platinado")
         activity.flowSetText("Duração em minutos", "60")
@@ -863,7 +864,7 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
         activity.shows("Serviços", "Equipe")
 
         // 1) Novo serviço: corta em 120 sem partir emoji ao meio e aceita 120 exatos.
-        activity.click("+ Adicionar")
+        activity.clickByContentDescription("Adicionar serviço")
         activity.shows("Novo serviço", "Nome do serviço", "Adicionar serviço")
         activity.setText("Nome do serviço", "A".repeat(119) + "😀" + "Z".repeat(50))
         assertEquals("A".repeat(119), activity.editableText("Nome do serviço"))
@@ -890,7 +891,7 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
         activity.doesNotShow("Editar serviço")
 
         // 3) Novo profissional: corta em 120 sem partir emoji ao meio.
-        activity.clickLast("+ Adicionar")
+        activity.clickByContentDescription("Adicionar profissional")
         activity.shows("Novo profissional", "Nome do profissional", "Adicionar profissional")
         activity.setText("Nome do profissional", "M".repeat(119) + "💈" + "Z".repeat(30))
         assertEquals("M".repeat(119), activity.editableText("Nome do profissional"))
@@ -1040,12 +1041,12 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
         assertEquals(3_000L, runBlocking { db.dao().service("s1")?.priceCents })
 
         // 3) Novo serviço: folha intacta fecha direto; com texto preenchido pergunta; salvar não pergunta.
-        rotated.click("+ Adicionar")
+        rotated.clickByContentDescription("Adicionar serviço")
         rotated.shows("Novo serviço", "Adicionar serviço")
         rotated.click("Cancelar")
         rotated.doesNotShow("Sair sem salvar?", "Novo serviço")
 
-        rotated.click("+ Adicionar")
+        rotated.clickByContentDescription("Adicionar serviço")
         rotated.shows("Novo serviço")
         rotated.setText("Nome do serviço", "Sobrancelha")
         rotated.click("Cancelar")
@@ -1059,7 +1060,7 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
         rotated.doesNotShow("Sair sem salvar?", "Novo serviço")
 
         // Novo serviço com só o preço alterado do padrão também pergunta.
-        rotated.click("+ Adicionar")
+        rotated.clickByContentDescription("Adicionar serviço")
         rotated.shows("Novo serviço")
         rotated.setText("Preço em reais", "65,00")
         rotated.tapOutsideSheet()
@@ -1243,19 +1244,19 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
         activity.shows("Serviços", "Equipe")
 
         // 1) Folha vazia fecha direto por Cancelar e voltar.
-        activity.clickLast("+ Adicionar")
+        activity.clickByContentDescription("Adicionar profissional")
         activity.shows("Novo profissional", "Adicionar profissional")
         activity.click("Cancelar")
         activity.doesNotShow("Sair sem salvar?", "Novo profissional")
 
-        activity.clickLast("+ Adicionar")
+        activity.clickByContentDescription("Adicionar profissional")
         activity.shows("Novo profissional")
         pressTopDialogBack()
         assertTrue("folha vazia deve fechar no voltar", awaitCondition { texts(activity).none { it == "Novo profissional" } })
         activity.doesNotShow("Sair sem salvar?")
 
         // 2) Com nome preenchido: pergunta em Cancelar, voltar, tocar fora e arrastar/Dismiss, e sobrevive ao giro.
-        activity.clickLast("+ Adicionar")
+        activity.clickByContentDescription("Adicionar profissional")
         activity.shows("Novo profissional")
         activity.setText("Nome do profissional", "Gustavo Melo")
 
@@ -1284,7 +1285,7 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
         assertTrue(runBlocking { db.dao().professionals().first() }.isEmpty())
 
         // 3) Depois de salvar, fecha direto sem perguntar.
-        rotated.clickLast("+ Adicionar")
+        rotated.clickByContentDescription("Adicionar profissional")
         rotated.shows("Novo profissional")
         rotated.setText("Nome do profissional", "Gustavo Melo")
         rotated.click("Adicionar profissional")
@@ -1307,7 +1308,7 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
         activity.shows("Serviços", "Equipe")
 
         // 1) Novo serviço com quebra de linha e tabulação coladas.
-        activity.click("+ Adicionar")
+        activity.clickByContentDescription("Adicionar serviço")
         activity.shows("Novo serviço", "Adicionar serviço")
         activity.setText("Nome do serviço", "Corte\nNavalhado\tVIP")
         assertEquals("Corte Navalhado VIP", activity.editableText("Nome do serviço"))
@@ -1326,7 +1327,7 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
         activity.shows("Serviço salvo.", "Barba Tradicional")
 
         // 3) Novo profissional com quebra de linha colada.
-        activity.clickLast("+ Adicionar")
+        activity.clickByContentDescription("Adicionar profissional")
         activity.shows("Novo profissional", "Adicionar profissional")
         activity.setText("Nome do profissional", "Matheus\nAlmeida")
         assertEquals("Matheus Almeida", activity.editableText("Nome do profissional"))
@@ -1823,8 +1824,8 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
             state = AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)),
             flows = flows,
         )
-        activity.flowShows("Barba modelada", "+ Adicionar")
-        activity.flowClick("+ Adicionar")
+        activity.flowShows("Barba modelada")
+        activity.flowClickByContentDescription("Adicionar serviço")
         activity.flowShows("Novo serviço", "Adicionar serviço")
         activity.flowSetText("Nome do serviço", "Selagem")
         activity.flowClick("Adicionar serviço")
@@ -1875,8 +1876,8 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
                 flows = OperationalDataFlows.from(dbLocal),
                 database = dbLocal,
             )
-            activity.flowShows("Serviços", "Corte social", "+ Adicionar")
-            activity.flowClick("+ Adicionar")
+            activity.flowShows("Serviços", "Corte social")
+            activity.flowClickByContentDescription("Adicionar serviço")
             activity.flowShows("Novo serviço", "Nome do serviço", "Duração em minutos", "Preço em reais", "Adicionar serviço")
 
             // Antes da gravação os campos aceitam texto normalmente.
@@ -2000,7 +2001,7 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
                 database = dbLocal,
             )
             activity.flowShows("Serviços", "Equipe", "Diego Ramos")
-            activity.flowClickLast("+ Adicionar")
+            activity.flowClickByContentDescription("Adicionar profissional")
             activity.flowShows("Novo profissional", "Nome do profissional", "Adicionar profissional")
 
             // Antes da gravação o campo aceita texto normalmente.

@@ -227,8 +227,8 @@ class FeedbackVisibilityTest : ShellHarness() {
 
             // 1) BarbeariaScreen: ModalBottomSheet "Novo profissional"
             val barbearia = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
-            barbearia.shows("Serviços", "Equipe", "+ Adicionar")
-            barbearia.clickLast("+ Adicionar")
+            barbearia.shows("Serviços", "Equipe")
+            barbearia.clickByContentDescription("Adicionar profissional")
             barbearia.shows("Novo profissional", "Adicionar profissional")
             barbearia.setText("Nome do profissional", "Lucas")
             blockTableWrites("professionals")

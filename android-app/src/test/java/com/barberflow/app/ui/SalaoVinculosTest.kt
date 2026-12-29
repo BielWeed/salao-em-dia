@@ -76,7 +76,7 @@ internal class SalaoVinculosTest : SalaoVinculosTestBase() {
         val naoChegou = CompletableDeferred<Unit>()
         try {
             abrir(vinculosDepoisDe(naoChegou))
-            clicar("+ Adicionar")
+            clicarDescricao("Adicionar serviço")
             mostra("Novo serviço", "Quem faz este serviço")
             assertFalse(desligado("Adicionar serviço"))
             assertEquals(ToggleableState.On, caixa("Ana"))
@@ -99,7 +99,7 @@ internal class SalaoVinculosTest : SalaoVinculosTestBase() {
                     }
                 },
             )
-            clicar("+ Adicionar")
+            clicarDescricao("Adicionar serviço")
             mostra("Novo serviço", "Quem faz este serviço")
             assertTrue("sem a equipe carregada não pode salvar serviço novo com zero vínculos", desligado("Adicionar serviço"))
 
@@ -129,7 +129,7 @@ internal class SalaoVinculosTest : SalaoVinculosTestBase() {
                 esperarManicure = false,
             )
             mostra("Ana")
-            clicarUltimo("+ Adicionar")
+            clicarDescricao("Adicionar profissional")
             mostra("Novo profissional", "Serviços que faz")
             assertTrue("sem os serviços carregados não pode salvar profissional novo com zero vínculos", desligado("Adicionar profissional"))
             assertFalse("não pode avisar que não faz serviços antes de carregar", textos().any { it == "Não faz nenhum serviço ainda" })
@@ -176,7 +176,7 @@ internal class SalaoVinculosTest : SalaoVinculosTestBase() {
             mostra("Serviços que faz", "Tintura antiga", "Não faz nenhum serviço ainda")
 
             voltar()
-            clicarUltimo("+ Adicionar")
+            clicarDescricao("Adicionar profissional")
             mostra("Novo profissional", "Tintura antiga", "Não faz nenhum serviço ainda")
         } finally {
             servicosChegou.complete(Unit)
@@ -282,7 +282,7 @@ internal class SalaoVinculosTest : SalaoVinculosTestBase() {
         semear()
         abrir(vinculos = { db.dao().professionalServices() })
 
-        clicar("+ Adicionar")
+        clicarDescricao("Adicionar serviço")
         mostra("Novo serviço")
         clicar("Bia")
         clicar("Cancelar")
@@ -292,7 +292,7 @@ internal class SalaoVinculosTest : SalaoVinculosTestBase() {
         clicar("Cancelar")
         naoMostra("Sair sem salvar?", "Novo serviço")
 
-        clicarUltimo("+ Adicionar")
+        clicarDescricao("Adicionar profissional")
         mostra("Novo profissional")
         clicar("Manicure")
         clicar("Cancelar")
@@ -390,7 +390,7 @@ internal class SalaoVinculosTest : SalaoVinculosTestBase() {
                     }
                 },
             )
-            clicar("+ Adicionar")
+            clicarDescricao("Adicionar serviço")
             mostra("Novo serviço", "Carregando…")
             chegou.complete(Unit)
             mostra("Bia")
@@ -452,7 +452,7 @@ internal class SalaoVinculosTest : SalaoVinculosTestBase() {
     fun `rotating while adding a service keeps who does it and closes the sheet`() {
         semear()
         abrir(vinculos = { db.dao().professionalServices() })
-        clicar("+ Adicionar")
+        clicarDescricao("Adicionar serviço")
         mostra("Novo serviço")
         escrever("Nome do serviço", "Escova")
         escrever("Duração em minutos", "40")
@@ -472,7 +472,7 @@ internal class SalaoVinculosTest : SalaoVinculosTestBase() {
         runBlocking { db.dao().saveService(ServiceEntity("s2", "Pedicure", 45, 5_000L)) }
         abrir(vinculos = { db.dao().professionalServices() })
         mostra("Pedicure")
-        clicarUltimo("+ Adicionar")
+        clicarDescricao("Adicionar profissional")
         mostra("Novo profissional")
         escrever("Nome do profissional", "Carla")
         clicar("Manicure")

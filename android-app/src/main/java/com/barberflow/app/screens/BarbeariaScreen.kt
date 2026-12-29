@@ -3368,11 +3368,18 @@ private fun SectionHeader(
                     },
                 contentPadding = PaddingValues(start = 12.dp, top = 16.dp, end = 0.dp, bottom = 8.dp),
             ) {
-                Text(
-                    text = actionLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                val actionText: @Composable () -> Unit = {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (actionContentDescription != null) {
+                    Box(Modifier.clearAndSetSemantics {}) { actionText() }
+                } else {
+                    actionText()
+                }
             }
         },
         modifier = modifier.fillMaxWidth(),

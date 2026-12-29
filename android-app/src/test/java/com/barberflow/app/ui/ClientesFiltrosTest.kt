@@ -48,10 +48,16 @@ class ClientesFiltrosTest : ClientesHarness() {
 
     private val nomes = listOf("Todos", "Com você", "Bloqueados")
 
-    /** O nó tocável do filtro: o que tem o papel de aba e contém o nome. */
+    /** O nó tocável do filtro: o que tem o papel de aba e a descrição do filtro ("Todos", "Com você, 6"...). */
     private fun chip(nome: String): SemanticsNode =
-        tocaveis().firstOrNull { no -> no.walk().any { f -> f.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == nome } } }
-            ?: error("o filtro '$nome' não está na tela; tem: ${texts()}")
+        tocaveis().firstOrNull { no ->
+            no.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == nome || it.startsWith("$nome, ") }
+        } ?: error("o filtro '$nome' não está na tela; descrições: ${descriptions()}")
+
+    private fun mostraSemMesclar(vararg esperados: String) {
+        val on = allUnmergedNodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+        for (texto in esperados) assertTrue("esperava '$texto' na árvore sem mesclar; tem: $on", on.any { it == texto })
+    }
 
     private fun layoutDoTexto(no: SemanticsNode): TextLayoutResult {
         val resultados = mutableListOf<TextLayoutResult>()
@@ -62,7 +68,8 @@ class ClientesFiltrosTest : ClientesHarness() {
     @Test
     fun `shows the three filters with counts and the chosen one selected`() {
         filtros(escolhido = FiltroClientes.COM_VOCE)
-        mostra("Todos", "Com você", "6", "Bloqueados", "3")
+        naoMostra("Todos", "Com você", "6", "Bloqueados", "3")
+        mostraSemMesclar("Todos", "Com você", "6", "Bloqueados", "3")
         assertEquals(true, chip("Com você").config.getOrNull(SemanticsProperties.Selected))
         assertEquals(false, chip("Todos").config.getOrNull(SemanticsProperties.Selected))
         assertEquals(false, chip("Bloqueados").config.getOrNull(SemanticsProperties.Selected))
@@ -88,8 +95,8 @@ class ClientesFiltrosTest : ClientesHarness() {
     @Test
     fun `error hides counts`() {
         filtros(comVoce = null, bloqueados = null)
-        mostra("Todos", "Com você", "Bloqueados")
-        naoMostra("6", "3", "0")
+        naoMostra("Todos", "Com você", "Bloqueados", "6", "3", "0")
+        mostraSemMesclar("Todos", "Com você", "Bloqueados")
         assertTrue("Com você" in descriptions())
         assertTrue("Bloqueados" in descriptions())
         assertTrue("sem número com erro, nem na descrição: ${descriptions()}", descriptions().none { it.any(Char::isDigit) })
@@ -99,8 +106,8 @@ class ClientesFiltrosTest : ClientesHarness() {
     @Test
     fun `zero shows no number like the empty screens 02c and 03b`() {
         filtros(escolhido = FiltroClientes.COM_VOCE, comVoce = 0, bloqueados = 3)
-        mostra("Com você", "3")
-        naoMostra("0")
+        naoMostra("Com você", "3", "0")
+        mostraSemMesclar("Com você", "3")
         assertTrue("Com você" in descriptions())
         capturar("t5b-02c-filtros-zero")
     }
@@ -157,7 +164,8 @@ class ClientesFiltrosTest : ClientesHarness() {
     @Test
     fun `sample of the test screen 12 with the row at four sizes`() {
         mostrar { filtros4() }
-        mostra("4", "12", "25")
+        naoMostra("4", "12", "25")
+        mostraSemMesclar("4", "12", "25")
         capturar("t5b-12-amostra")
     }
 

@@ -138,6 +138,15 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
                 node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
         } ?: error("nenhum botão '$label' na janela de cima; textos: ${texts(activity)}")
 
+    private fun ShellTestActivity.clickByContentDescription(description: String) {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
+            candidate.config.contains(SemanticsActions.OnClick) &&
+                candidate.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
+        } ?: error("nenhum botão com descrição '$description' na tela; textos: ${texts(this)}")
+        check(node.config[SemanticsActions.OnClick].action!!.invoke()) { "o botão '$description' recusou o toque" }
+        settle()
+    }
+
     private fun ShellTestActivity.clickLast(label: String) {
         val node = roots(this).asReversed().flatMap { it.walk().toList() }.lastOrNull { candidate ->
             candidate.config.contains(SemanticsActions.OnClick) &&
@@ -490,8 +499,8 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
         }
         ShellTestActivity.fontScale = 1.5f
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
-        activity.shows("Serviços", "+ Adicionar")
-        activity.click("+ Adicionar")
+        activity.shows("Serviços")
+        activity.clickByContentDescription("Adicionar serviço")
         activity.shows("Novo serviço", "Nome do serviço", "Adicionar serviço")
         repeat(4) { settle() }
 
@@ -555,10 +564,10 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
         }
         ShellTestActivity.fontScale = 2.0f
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
-        activity.shows("Serviços", "+ Adicionar", "Barba tradicional")
+        activity.shows("Serviços", "Barba tradicional")
 
         // 1) Novo serviço sem nome em 2.0x: 1º e 2º toque com altura inteira da mensagem visível.
-        activity.click("+ Adicionar")
+        activity.clickByContentDescription("Adicionar serviço")
         activity.shows("Novo serviço", "Adicionar serviço")
         repeat(4) { settle() }
 
@@ -631,7 +640,7 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
         ShellTestActivity.fontScale = 2.0f
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
         activity.shows("Serviços", "Equipe")
-        activity.clickLast("+ Adicionar")
+        activity.clickByContentDescription("Adicionar profissional")
         activity.shows("Novo profissional", "Adicionar profissional")
         repeat(4) { settle() }
 

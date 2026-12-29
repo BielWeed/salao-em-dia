@@ -28,23 +28,43 @@ import org.robolectric.annotation.Config
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34])
 class ShellScreensTest : ShellHarness() {
+    private fun ShellTestActivity.showsContentDescription(description: String) {
+        fun descriptions() = roots(this).flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+        var on = descriptions()
+        var tries = 0
+        while (description !in on && tries++ < 200) {
+            Thread.sleep(25)
+            settle()
+            on = descriptions()
+        }
+        assertTrue("esperava descrição '$description' na tela; tem: $on", description in on)
+    }
+
     @Test fun `each tab opens its own screen with the bottom bar and the Instalacao pill`() {
         val expected = mapOf(
             MainTab.HOJE to "PREVISTO NO DIA",
             MainTab.AGENDA to "Novo agendamento",
             MainTab.CLIENTES to "NENHUM CADASTRADO",
-            MainTab.BARBEARIA to "+ Adicionar",
+            MainTab.BARBEARIA to "Serviços",
         )
         for ((tab, marker) in expected) {
             controller?.let { runCatching { it.pause().stop().destroy() } }
             val activity = launch(AppNavigationState().navigate(Destination.Tab(tab)))
             activity.shows(marker, "Instalação", *barLabels.toTypedArray())
+            if (tab == MainTab.BARBEARIA) {
+                activity.showsContentDescription("Adicionar serviço")
+                activity.showsContentDescription("Adicionar profissional")
+            }
             assertFalse("a aba ${tab.name} não pode estar vazia", activity.isFinishing)
         }
     }
 
     @Test fun `Barbearia carries both services and team`() {
-        launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA))).shows("Serviços", "Equipe", "+ Adicionar")
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Serviços", "Equipe")
+        activity.showsContentDescription("Adicionar serviço")
+        activity.showsContentDescription("Adicionar profissional")
     }
 
     // --- cada item da Instalação abre, sem barra inferior ---

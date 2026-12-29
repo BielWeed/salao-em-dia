@@ -48,6 +48,13 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 class ClientesContatosFluxoTest : ClientesTelaHarness() {
+    private fun clicarFiltro(nome: String) {
+        val no = tocaveis().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == nome || it.startsWith("$nome, ") }
+        } ?: error("nenhum filtro '$nome' na tela; descrições: ${descriptions()}")
+        tocar(no, nome)
+    }
+
     /** A agenda do celular: conta as leituras e pode segurar a resposta num portão. */
     private class AgendaFalsa(@Volatile var leitura: LeituraContatos) : ContatosFonte {
         val leituras = AtomicInteger()
@@ -138,7 +145,7 @@ class ClientesContatosFluxoTest : ClientesTelaHarness() {
     fun `bloquear dos contatos asks with the blocking wording`() {
         semearElenco()
         abrirTela()
-        clicar("Bloqueados")
+        clicarFiltro("Bloqueados")
 
         clicar("Bloquear dos contatos")
 
@@ -374,7 +381,7 @@ class ClientesContatosFluxoTest : ClientesTelaHarness() {
         recriar()
         naoMostra("Salvar escolhas")
 
-        clicar("Bloqueados")
+        clicarFiltro("Bloqueados")
         clicar("Bloquear dos contatos")
         esperar("a lista abriu de novo") { texts().contains("Carlos Mendes") }
         mostra("Nada escolhido ainda", "Diego Costa")
@@ -470,7 +477,7 @@ class ClientesContatosFluxoTest : ClientesTelaHarness() {
     fun `process death on BLOQUEAR explanation preserves caminho and opens list on ON_RESUME after granting permission`() {
         semearElenco()
         abrirTela()
-        clicar("Bloqueados")
+        clicarFiltro("Bloqueados")
         clicar("Bloquear dos contatos")
         mostra(ContatosTextos.BLOQUEAR_TITULO, "Continuar")
         naoMostra(ContatosTextos.TRAZER_TITULO)
@@ -503,7 +510,7 @@ class ClientesContatosFluxoTest : ClientesTelaHarness() {
     fun `process death after NEGOU_DE_VEZ preserves caminho and opens list automatically on ON_RESUME`() {
         semearElenco()
         abrirTela()
-        clicar("Bloqueados")
+        clicarFiltro("Bloqueados")
         clicar("Bloquear dos contatos")
         mostra(ContatosTextos.BLOQUEAR_TITULO, "Continuar")
 

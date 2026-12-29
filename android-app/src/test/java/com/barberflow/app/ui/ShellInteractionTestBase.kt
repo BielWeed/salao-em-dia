@@ -69,15 +69,16 @@ abstract class ShellInteractionTestBase : ShellHarness() {
     }
 
     protected fun ShellTestActivity.clickAddButton(index: Int) {
-        val addButtons = roots(this).asReversed().flatMap { it.walk().toList() }.filter { node ->
-            node.config.contains(SemanticsActions.OnClick) &&
-                node.walk().any { child ->
-                    child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "+ Adicionar" }
-                }
+        val descriptions = listOf("Adicionar serviço", "Adicionar profissional")
+        val addButtons = descriptions.mapNotNull { expected ->
+            roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == expected }
+            }
         }
         assertEquals("esperava os dois botões + Adicionar (Serviços e Equipe)", 2, addButtons.size)
         val ok = addButtons[index].config[SemanticsActions.OnClick].action!!.invoke()
-        check(ok) { "o botão '+ Adicionar' ($index) recusou o toque" }
+        check(ok) { "o botão '${descriptions[index]}' recusou o toque" }
         settle()
     }
 

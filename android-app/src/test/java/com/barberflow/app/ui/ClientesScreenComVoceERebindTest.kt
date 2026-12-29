@@ -28,6 +28,13 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
+    private fun clicarFiltro(nome: String) {
+        val no = tocaveis().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == nome || it.startsWith("$nome, ") }
+        } ?: error("nenhum filtro '$nome' na tela; descrições: ${descriptions()}")
+        tocar(no, nome)
+    }
+
     @Test
     fun `while another save is running the undo strip stays, is off, and works when the save ends`() {
         semearElenco()
@@ -157,7 +164,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         mostra("Bruno Lima", "Renato Dias")
         naoMostra("André Souza")
         // O dono troca de filtro por conta própria: nada o puxa de volta a Com você, e o pedido não é refeito.
-        clicar("Todos")
+        clicarFiltro("Todos")
         assertTrue(filtroSelecionado("Todos") == true)
         settle()
         assertTrue("o filtro escolhido depois continua", filtroSelecionado("Com você, 3") == false)
@@ -168,7 +175,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
     fun `the com voce request beats the filter and the search the person had left behind`() {
         semearElenco()
         abrirTela()
-        clicar("Bloqueados")
+        clicarFiltro("Bloqueados")
         buscar("Rod")
         mostra("Rodrigo Alves")
         pedidoComVoce = true
@@ -230,7 +237,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         // Era o teste "reordenar conversas ativas e bloqueadas preserva a identidade do cartão e age na conversa certa".
         semearElenco()
         abrirTela()
-        clicar("Com você")
+        clicarFiltro("Com você")
         mostra("Bruno Lima", "Renato Dias")
         // Antes: Renato (não volta sozinho) vem antes de Bruno (volta 09:58).
         assertTrue("Renato primeiro", topo("Renato Dias") < topo("Bruno Lima"))
@@ -292,7 +299,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         semear(listOf(andre), emptyList())
         robo = robotLigado().copy(paused = true)
         abrirTela()
-        clicar("Com você")
+        clicarFiltro("Com você")
         mostra("Ninguém esperando você", ClientesTextos.VAZIO_COM_VOCE_TEXTO_ROBO_PARADO)
         naoMostra(ClientesTextos.VAZIO_COM_VOCE_TEXTO)
         // Quando o robô volta a atender, a frase boa volta.
@@ -307,7 +314,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         semear(listOf(andre), emptyList())
         robo = robotLigado().copy(licensed = false)
         abrirTela()
-        clicar("Com você")
+        clicarFiltro("Com você")
         mostra("Ninguém esperando você", ClientesTextos.VAZIO_COM_VOCE_TEXTO_ROBO_PARADO)
         naoMostra(ClientesTextos.VAZIO_COM_VOCE_TEXTO)
     }
@@ -317,7 +324,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         semear(listOf(andre), emptyList())
         robo = null
         abrirTela()
-        clicar("Com você")
+        clicarFiltro("Com você")
         mostra("Ninguém esperando você", ClientesTextos.VAZIO_COM_VOCE_TEXTO_CONFERINDO)
         naoMostra(ClientesTextos.VAZIO_COM_VOCE_TEXTO, ClientesTextos.VAZIO_COM_VOCE_TEXTO_ROBO_PARADO)
     }

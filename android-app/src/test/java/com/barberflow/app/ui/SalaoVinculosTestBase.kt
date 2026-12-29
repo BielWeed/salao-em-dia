@@ -192,6 +192,15 @@ internal abstract class SalaoVinculosTestBase : ShellHarness() {
         assenta()
     }
 
+    protected fun clicarDescricao(descricao: String) {
+        val no = nos().firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == descricao }
+        } ?: error("nenhum botão com descrição '$descricao'; na tela: ${textos()}")
+        check(no.config[SemanticsActions.OnClick].action!!.invoke()) { "o botão '$descricao' recusou o toque" }
+        assenta()
+    }
+
     private fun SemanticsNode.temTexto(rotulo: String) =
         walk().any { no -> no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == rotulo } }
 

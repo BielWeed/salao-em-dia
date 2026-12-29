@@ -252,13 +252,26 @@ class AccessibilityDefectsTest : ShellHarness() {
 
         // 4) Filtros de Clientes: o chip escolhido expõe `selected` (o cabeçalho recolhível "Bloqueados" da Conversas saiu com o painel)
         val conv = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        conv.shows("Bloqueados")
+        fun filtroNode(nome: String): SemanticsNode? = roots(conv).asReversed().flatMap { it.walk().toList() }
+            .firstOrNull { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                        .any { it == nome || it.startsWith("$nome, ") }
+            }
+        var tentativasFiltro = 0
+        while (filtroNode("Bloqueados") == null && tentativasFiltro++ < 200) {
+            Thread.sleep(25)
+            settle()
+        }
+        val bloqueadosNode = filtroNode("Bloqueados")
+            ?: error("nenhum filtro 'Bloqueados' na tela; textos: ${texts(conv)}")
         fun chipEscolhido(nome: String): Boolean? = roots(conv).flatMap { it.walk().toList() }
             .filter { node -> node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.startsWith(nome) } }
             .firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.Selected) }
         assertEquals(true, chipEscolhido("Todos"))
         assertEquals(false, chipEscolhido("Bloqueados"))
-        conv.click("Bloqueados")
+        check(bloqueadosNode.config[SemanticsActions.OnClick].action!!.invoke()) { "o filtro 'Bloqueados' recusou o toque" }
+        settle()
         conv.shows("Spam Comercial")
         assertEquals(true, chipEscolhido("Bloqueados"))
         assertEquals(false, chipEscolhido("Todos"))
@@ -345,7 +358,8 @@ class AccessibilityDefectsTest : ShellHarness() {
 
             // 2) BarbeariaScreen: supportingText de nome, duração e preço
             val barbearia = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
-            barbearia.click("+ Adicionar")
+            barbearia.shows("Serviços")
+            barbearia.clickByContentDescription("Adicionar serviço")
             barbearia.shows("Novo serviço", "Adicionar serviço")
             barbearia.setText("Duração em minutos", "0")
             barbearia.setText("Preço em reais", "100000,00")

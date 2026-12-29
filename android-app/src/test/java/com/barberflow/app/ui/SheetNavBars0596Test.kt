@@ -250,11 +250,11 @@ class SheetNavBars0596Test : ClientesSheetHarness() {
         clicar("Cancelar")
         esperar("folha Editar serviço fechou") { ShadowDialog.getShownDialogs().none { it.isShowing } }
 
-        val adicionarProfissional = roots().asReversed().flatMap { it.walk().toList() }.lastOrNull { no ->
+        val adicionarProfissional = roots().asReversed().flatMap { it.walk().toList() }.firstOrNull { no ->
             no.config.contains(SemanticsActions.OnClick) &&
-                no.walk().any { f -> f.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "+ Adicionar" } }
-        } ?: error("nenhum botão '+ Adicionar' encontrado em BarbeariaScreen")
-        tocar(adicionarProfissional, "+ Adicionar")
+                no.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == "Adicionar profissional" }
+        } ?: error("nenhum botão 'Adicionar profissional' encontrado em BarbeariaScreen")
+        tocar(adicionarProfissional, "Adicionar profissional")
         esperar("folha Novo profissional abriu") { ShadowDialog.getShownDialogs().any { it.isShowing } }
         conferirBarrasClaras("BarbeariaScreen novo profissional")
     }

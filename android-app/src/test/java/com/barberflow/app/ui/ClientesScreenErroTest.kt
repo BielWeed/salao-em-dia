@@ -26,6 +26,12 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 class ClientesScreenErroTest : ClientesTelaHarness() {
+    private fun clicarFiltro(nome: String) {
+        val no = tocaveis().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == nome || it.startsWith("$nome, ") }
+        } ?: error("nenhum filtro '$nome' na tela; descrições: ${descriptions()}")
+        tocar(no, nome)
+    }
 
     /** A leitura das conversas falha com o que já tinha sido lido ainda em mãos (é o pior caso: estado velho não pode valer). */
     private fun falharConversas() {
@@ -104,7 +110,7 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         semearElenco()
         abrirTela()
         falharConversas()
-        clicar("Com você")
+        clicarFiltro("Com você")
         mostra(ClientesTextos.ERRO_TITULO)
         naoMostra("Ninguém esperando você", ClientesTextos.VAZIO_COM_VOCE_TEXTO, "Bruno Lima", "Renato Dias", "Thiago")
         assertTrue("nenhuma linha", descriptions().none { it.startsWith("Bruno Lima, ") || it.startsWith("Renato Dias, ") })
@@ -112,7 +118,7 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         mostra(ClientesTextos.ERRO_TITULO)
         naoMostra(ClientesTextos.SEM_RESULTADO_TITULO, ClientesTextos.resultadosEm(0, ClientesTextos.FILTRO_COM_VOCE))
         buscar("")
-        clicar("Bloqueados")
+        clicarFiltro("Bloqueados")
         mostra(ClientesTextos.ERRO_TITULO, "Rodrigo Alves", "+55 34 98811-0022")
         naoMostra("André Souza", "Ninguém bloqueado")
     }
@@ -122,7 +128,7 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         semear(listOf(andre), listOf(conversaAndre))
         abrirTela()
         falharConversas()
-        clicar("Bloqueados")
+        clicarFiltro("Bloqueados")
         mostra(ClientesTextos.ERRO_TITULO)
         naoMostra("Ninguém bloqueado", "André Souza", ClientesTextos.LINK_BLOQUEAR_DOS_CONTATOS)
     }

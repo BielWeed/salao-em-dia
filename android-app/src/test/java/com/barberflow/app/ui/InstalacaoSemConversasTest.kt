@@ -56,6 +56,16 @@ class InstalacaoSemConversasTest : ShellHarness() {
         return value
     }
 
+    private fun ShellTestActivity.clickFiltro(nome: String) {
+        val no = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                    .any { it == nome || it.startsWith("$nome, ") }
+        } ?: error("nenhum filtro '$nome' na tela; textos: ${texts(this)}")
+        check(no.config[SemanticsActions.OnClick].action!!.invoke()) { "o filtro '$nome' recusou o toque" }
+        settle()
+    }
+
     /** O chip do filtro (descrição "Com você, 1") está escolhido? `null` = não há chip com esse nome na tela. */
     private fun ShellTestActivity.filtroEscolhido(nome: String): Boolean? =
         roots(this).flatMap { it.walk().toList() }
@@ -168,7 +178,7 @@ class InstalacaoSemConversasTest : ShellHarness() {
         activity.shows("Lucas Andrade")
         assertEquals(true, activity.filtroEscolhido("Com você"))
         // Ele mesmo troca para Todos. Se o pedido da Hoje ficasse vivo no estado salvo, girar a tela o traria de volta a Com você.
-        activity.click("Todos")
+        activity.clickFiltro("Todos")
         activity.shows("Maria Souza")
         assertEquals(true, activity.filtroEscolhido("Todos"))
         val girada = recriarActivity()

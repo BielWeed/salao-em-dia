@@ -339,11 +339,11 @@ class ModalSheetsTopInsets0592Test : ClientesSheetHarness() {
         conferirTopoRespeitado("BarbeariaScreen editar serviço", "Editar serviço", topoEsperadoDp = 44)
 
         clicar("Cancelar")
-        val adicionarProfissional = roots().asReversed().flatMap { it.walk().toList() }.lastOrNull { no ->
+        val adicionarProfissional = roots().asReversed().flatMap { it.walk().toList() }.firstOrNull { no ->
             no.config.contains(SemanticsActions.OnClick) &&
-                no.walk().any { f -> f.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "+ Adicionar" } }
-        } ?: error("nenhum botão '+ Adicionar' encontrado em BarbeariaScreen")
-        tocar(adicionarProfissional, "+ Adicionar")
+                no.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == "Adicionar profissional" }
+        } ?: error("nenhum botão 'Adicionar profissional' encontrado em BarbeariaScreen")
+        tocar(adicionarProfissional, "Adicionar profissional")
         aplicarInsetsTopo(statusDp = 32, cutoutDp = 44)
         conferirTopoRespeitado("BarbeariaScreen novo profissional", "Novo profissional", topoEsperadoDp = 44)
     }

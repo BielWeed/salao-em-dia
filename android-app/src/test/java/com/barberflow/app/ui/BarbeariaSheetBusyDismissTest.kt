@@ -234,6 +234,16 @@ class BarbeariaSheetBusyDismissTest {
         settle()
     }
 
+    private fun BarbeariaSheetBusyTestActivity.clickByContentDescription(description: String) {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
+        } ?: error("nenhum botão com descrição '$description' na tela; tem: ${texts(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão '$description' recusou o toque" }
+        settle()
+    }
+
     private fun BarbeariaSheetBusyTestActivity.clickLast(label: String) {
         val node = roots(this).asReversed().flatMap { it.walk().toList() }.lastOrNull { node ->
             node.config.contains(SemanticsActions.OnClick) &&
@@ -361,7 +371,7 @@ class BarbeariaSheetBusyDismissTest {
         }
 
         activity.shows("Serviços", "Equipe", "Rafael")
-        activity.clickLast("+ Adicionar")
+        activity.clickByContentDescription("Adicionar profissional")
         activity.shows("Novo profissional", "Adicionar profissional", "Cancelar")
 
         busy = true
@@ -624,7 +634,7 @@ class BarbeariaSheetBusyDismissTest {
         }
 
         activity.shows("Serviços", "Equipe", "Lucas")
-        activity.clickLast("+ Adicionar")
+        activity.clickByContentDescription("Adicionar profissional")
         activity.shows("Novo profissional", "Adicionar profissional", "Cancelar")
 
         val sheetDialog = ShadowDialog.getShownDialogs().lastOrNull { it.isShowing } as? ComponentDialog
