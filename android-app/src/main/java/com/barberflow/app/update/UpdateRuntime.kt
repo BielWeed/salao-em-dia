@@ -353,7 +353,10 @@ object UpdateRuntime {
                 abandonSessionsOutsideLock(abandoned)
                 // A consulta deu certo e o canal não oferece versão válida: o aviso da versão retirada sai da bandeja, como no
                 // vigia. Sem isto a consulta gravava `last_check`, o vigia pulava a rede e o aviso ficava até 1 h a mais.
-                if (shouldClearNotice) clearWithdrawnNotice(appContext, readingStamp, expectedNotice)
+                val noticeSnapshot = expectedNotice
+                if (shouldClearNotice && noticeSnapshot != null) {
+                    clearWithdrawnNotice(appContext, readingStamp, noticeSnapshot)
+                }
             }
         } else {
             val abandoned = synchronized(scopeLock) {
@@ -394,15 +397,15 @@ object UpdateRuntime {
     private fun clearWithdrawnNotice(
         context: Context?,
         readingIssuedAt: Long,
-        expectedNotice: NotifiedNoticeSnapshot? = null,
+        expectedNotice: NotifiedNoticeSnapshot,
     ) {
         val target = context?.let { it.applicationContext ?: it } ?: lastAppContext ?: return
         runCatching {
             UpdateNotification(target).clearIfWithdrawn(
                 installedVersionCode = installedVersionCodeProvider(),
                 readingIssuedAt = readingIssuedAt,
-                expectedNotifiedVersionCode = expectedNotice?.versionCode,
-                expectedNotifiedIssuedAt = expectedNotice?.issuedAt,
+                expectedNotifiedVersionCode = expectedNotice.versionCode,
+                expectedNotifiedIssuedAt = expectedNotice.issuedAt,
             )
         }
     }
@@ -953,8 +956,9 @@ object UpdateRuntime {
         }
         // Sessão abandonada e aviso retirado rodam fora de [scopeLock], evitando IPC sob trava.
         abandonSessionsOutsideLock(abandoned)
-        if (withdrawnWatermark > ManifestReading.UNKNOWN_ISSUED_AT) {
-            clearWithdrawnNotice(appContext, withdrawnWatermark, expectedNotice)
+        val noticeSnapshot = expectedNotice
+        if (withdrawnWatermark > ManifestReading.UNKNOWN_ISSUED_AT && noticeSnapshot != null) {
+            clearWithdrawnNotice(appContext, withdrawnWatermark, noticeSnapshot)
         }
     }
 
@@ -1257,9 +1261,12 @@ object UpdateRuntime {
                                     _state.value = UpdateCheckState.UpToDate
                                     // A oferta que o cache guarda pode ser de OUTRA versão que a da tela: ela tem a prova dela.
                                     clearCachedOfferIfWithdrawn(targetContext, reading.issuedAt)
-                                    withdrawn = true
-                                    withdrawnContext = targetContext
-                                    expectedNotice = readNotifiedSnapshotLocked(store)
+                                    val noticeSnapshot = readNotifiedSnapshotLocked(store)
+                                    if (noticeSnapshot != null) {
+                                        withdrawn = true
+                                        withdrawnContext = targetContext
+                                        expectedNotice = noticeSnapshot
+                                    }
                                 } else {
                                     val kept = newestKnownOfferLocked(store) ?: offer
                                     _availableBannerUpdate.value = kept
@@ -1295,7 +1302,10 @@ object UpdateRuntime {
                         }
                     }
                     // Fora da trava da tela: consulta manual que deu certo e não achou versão tira o aviso da versão retirada (como o vigia).
-                    if (withdrawn) clearWithdrawnNotice(withdrawnContext, reading.issuedAt, expectedNotice)
+                    val noticeSnapshot = expectedNotice
+                    if (withdrawn && noticeSnapshot != null) {
+                        clearWithdrawnNotice(withdrawnContext, reading.issuedAt, noticeSnapshot)
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
@@ -1693,8 +1703,9 @@ object UpdateRuntime {
             session
         }
         abandonSessionsOutsideLock(abandoned)
-        if (withdrawnWatermark > ManifestReading.UNKNOWN_ISSUED_AT) {
-            clearWithdrawnNotice(appContext, withdrawnWatermark, expectedNotice)
+        val noticeSnapshot = expectedNotice
+        if (withdrawnWatermark > ManifestReading.UNKNOWN_ISSUED_AT && noticeSnapshot != null) {
+            clearWithdrawnNotice(appContext, withdrawnWatermark, noticeSnapshot)
         }
     }
 

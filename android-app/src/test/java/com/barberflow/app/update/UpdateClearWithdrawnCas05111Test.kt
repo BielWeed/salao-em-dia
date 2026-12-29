@@ -576,21 +576,37 @@ class UpdateClearWithdrawnCas05111Test {
                 assertTrue(UpdateNotification(app).notifyIfNew(v6, installedVersionCode = installedVersion, manifestIssuedAt = 1_000L))
             }
             val fetched = AtomicBoolean(false)
+            val installedVersionCallsAfterFetch = AtomicInteger(0)
             val raceTriggered = AtomicBoolean(false)
+            val raceError = AtomicReference<Throwable?>(null)
             UpdateRuntime.manifestReader = {
                 fetched.set(true)
                 ManifestReading(null, 3_000L)
             }
             UpdateRuntime.installedVersionCodeProvider = {
-                if (fetched.get() && raceTriggered.compareAndSet(false, true)) {
-                    assertScopeLockIsFree(label)
-                    assertTrue(
-                        UpdateNotification(app).notifyIfNew(
-                            v7,
-                            installedVersionCode = installedVersion,
-                            manifestIssuedAt = 3_000L,
-                        ),
-                    )
+                if (fetched.get()) {
+                    // 1a chamada ocorre sob scopeLock (currentOfferLocked); 2a ocorre fora (clearWithdrawnNotice).
+                    val callIndex = installedVersionCallsAfterFetch.incrementAndGet()
+                    if (callIndex == 2 && raceTriggered.compareAndSet(false, true)) {
+                        try {
+                            assertScopeLockIsFree(label)
+                            assertNull("$label: cache deve estar vazio na janela", store.readCachedUpdate())
+                            assertEquals(
+                                "$label: withdrawnWatermark deve ser 3_000L na janela",
+                                3_000L,
+                                store.readMaxManifestIssuedAt(),
+                            )
+                            assertTrue(
+                                UpdateNotification(app).notifyIfNew(
+                                    v7,
+                                    installedVersionCode = installedVersion,
+                                    manifestIssuedAt = 3_000L,
+                                ),
+                            )
+                        } catch (error: Throwable) {
+                            raceError.compareAndSet(null, error)
+                        }
+                    }
                 }
                 installedVersion
             }
@@ -598,6 +614,12 @@ class UpdateClearWithdrawnCas05111Test {
             UpdateRuntime.checkForUpdates(app)
             UpdateRuntime.awaitIdleForTest()
 
+            assertNull("$label: erro na corrida antes de clearIfWithdrawn: ${raceError.get()}", raceError.get())
+            assertEquals(
+                "$label: esperado exatamente 2 chamadas pos-fetch (currentOfferLocked e clearWithdrawnNotice)",
+                2,
+                installedVersionCallsAfterFetch.get(),
+            )
             assertTrue("$label: corrida deve ter disparado antes de clearIfWithdrawn", raceTriggered.get())
             assertEquals(UpdateCheckState.UpToDate, UpdateRuntime.state.value)
             assertV7NoticeIntact(label)

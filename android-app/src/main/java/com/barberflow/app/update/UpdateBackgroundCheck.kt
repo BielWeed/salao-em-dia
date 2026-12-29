@@ -276,12 +276,15 @@ internal object UpdateBackgroundCheck {
                     val noUpdateResult = UpdateRuntime.publishBackgroundNoUpdateWithNoticeSnapshot(appContext, readingStamp)
                     if (noUpdateResult.admitted) {
                         backgroundStore.commitSuccess(nowMs)
-                        notifications.clearIfWithdrawn(
-                            installedVersionCode = installedVersion,
-                            readingIssuedAt = readingStamp,
-                            expectedNotifiedVersionCode = noUpdateResult.noticeSnapshot?.versionCode,
-                            expectedNotifiedIssuedAt = noUpdateResult.noticeSnapshot?.issuedAt,
-                        )
+                        val noticeSnapshot = noUpdateResult.noticeSnapshot
+                        if (noticeSnapshot != null) {
+                            notifications.clearIfWithdrawn(
+                                installedVersionCode = installedVersion,
+                                readingIssuedAt = readingStamp,
+                                expectedNotifiedVersionCode = noticeSnapshot.versionCode,
+                                expectedNotifiedIssuedAt = noticeSnapshot.issuedAt,
+                            )
+                        }
                         runCatching { store.writeLastBackgroundDiagnostic("up_to_date") }
                     }
                     false
