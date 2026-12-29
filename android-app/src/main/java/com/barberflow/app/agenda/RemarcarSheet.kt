@@ -199,6 +199,8 @@ internal fun RemarcarSheet(
     var rescheduleAnchorEpochMs by rememberSaveable(appointment.id) { mutableLongStateOf(appointment.startsAtEpochMs) }
     // Se o aviso chegar antes de o Flow atualizar a tela, só considera o dono ciente quando esse horário aparecer.
     var pendingAcknowledgedStartEpochMs by rememberSaveable(appointment.id) { mutableStateOf<Long?>(null) }
+    // Horário que o Flow exibia quando o aviso foi reconhecido: se o Flow pular para outro horário (ex.: T0->T1->T2), libera.
+    var pendingAcknowledgeFlowBaselineEpochMs by rememberSaveable(appointment.id) { mutableStateOf<Long?>(null) }
     // Após giro, consulta o horário atual no banco antes de dar o aviso por visto (a memória pode estar atrasada).
     var pendingDbAcknowledge by rememberSaveable(appointment.id) { mutableStateOf(false) }
     val currentStartsAtEpochMs by rememberUpdatedState(appointment.startsAtEpochMs)
@@ -218,6 +220,20 @@ internal fun RemarcarSheet(
     var showTimePicker by rememberSaveable(appointment.id) { mutableStateOf(false) }
     var encaixeError by rememberSaveable(appointment.id) { mutableStateOf<String?>(null) }
     var rescheduleError by rememberSaveable(appointment.id) { mutableStateOf<String?>(null) }
+    fun resetRescheduleSelection() {
+        val resetTargetDate = maxOf(
+            today,
+            Instant.ofEpochMilli(appointment.startsAtEpochMs).atZone(zone).toLocalDate(),
+        )
+        userSelectedTargetDate = false
+        userClearedInitialTargetDate = false
+        targetDateText = resetTargetDate.toString()
+        selectedTimeText = ""
+        encaixeError = null
+        rescheduleError = null
+        showDatePicker = false
+        showTimePicker = false
+    }
     LaunchedEffect(zone, today, initialTargetDate, storeZoneLoaded, effectiveAppointmentsLoaded, host.busy) {
         if (!storeZoneLoaded || !effectiveAppointmentsLoaded || host.busy) return@LaunchedEffect
         val currentTarget = parseIsoDateOrDefault(targetDateText, initialTargetDate)
@@ -260,8 +276,10 @@ internal fun RemarcarSheet(
         if (currentStartsAtEpochMs == observedDbStart) {
             seenStartsAtEpochMs = observedDbStart
             pendingAcknowledgedStartEpochMs = null
+            pendingAcknowledgeFlowBaselineEpochMs = null
         } else {
             pendingAcknowledgedStartEpochMs = observedDbStart
+            pendingAcknowledgeFlowBaselineEpochMs = currentStartsAtEpochMs
         }
     }
     LaunchedEffect(appointment.id, appointment.startsAtEpochMs, pendingDbAcknowledge, hasTimeChangedNotice) {
@@ -285,13 +303,24 @@ internal fun RemarcarSheet(
             }
         }
     }
-    LaunchedEffect(appointment.startsAtEpochMs, pendingAcknowledgedStartEpochMs, hasTimeChangedNotice) {
+    LaunchedEffect(
+        appointment.startsAtEpochMs,
+        pendingAcknowledgedStartEpochMs,
+        pendingAcknowledgeFlowBaselineEpochMs,
+        hasTimeChangedNotice,
+    ) {
         val pending = pendingAcknowledgedStartEpochMs ?: return@LaunchedEffect
         if (!hasTimeChangedNotice) {
             pendingAcknowledgedStartEpochMs = null
-        } else if (appointment.startsAtEpochMs == pending) {
-            seenStartsAtEpochMs = pending
+            pendingAcknowledgeFlowBaselineEpochMs = null
+        } else if (
+            appointment.startsAtEpochMs == pending ||
+            (pendingAcknowledgeFlowBaselineEpochMs != null &&
+                appointment.startsAtEpochMs != pendingAcknowledgeFlowBaselineEpochMs)
+        ) {
+            seenStartsAtEpochMs = appointment.startsAtEpochMs
             pendingAcknowledgedStartEpochMs = null
+            pendingAcknowledgeFlowBaselineEpochMs = null
         }
     }
     val permitirEncaixe by rememberPermitirEncaixe()
@@ -421,21 +450,20 @@ internal fun RemarcarSheet(
         }
         if (effectiveAppointmentsLoaded && !isConfirmed) {
             sheetStepName = RemarcarSheetStep.SUMMARY.name
-            rescheduleError = null
+            resetRescheduleSelection()
             changeClientError = null
             cancelError = null
             pendingNewClientId = null
             clientSearch = ""
             confirmCancel = false
-            showDatePicker = false
             pendingAcknowledgedStartEpochMs = null
+            pendingAcknowledgeFlowBaselineEpochMs = null
             pendingDbAcknowledge = false
             savingRescheduleStartEpochMs = null
             savingChangeClientId = null
         } else if (rescheduleEligibilityLoaded && isConfirmed && !canReschedule && sheetStep == RemarcarSheetStep.RESCHEDULE) {
             sheetStepName = RemarcarSheetStep.SUMMARY.name
-            rescheduleError = null
-            showDatePicker = false
+            resetRescheduleSelection()
             savingRescheduleStartEpochMs = null
         }
     }
@@ -459,6 +487,7 @@ internal fun RemarcarSheet(
         }
         if (message == APPOINTMENT_TIME_CHANGED_MESSAGE) {
             pendingAcknowledgedStartEpochMs = null
+            pendingAcknowledgeFlowBaselineEpochMs = null
             pendingDbAcknowledge = true
         }
         return message
@@ -549,10 +578,10 @@ internal fun RemarcarSheet(
             seenStartsAtEpochMs = appointment.startsAtEpochMs
             rescheduleAnchorEpochMs = appointment.startsAtEpochMs
             pendingAcknowledgedStartEpochMs = null
+            pendingAcknowledgeFlowBaselineEpochMs = null
             pendingDbAcknowledge = false
             sheetStepName = RemarcarSheetStep.SUMMARY.name
-            encaixeError = null
-            rescheduleError = null
+            resetRescheduleSelection()
             savingRescheduleStartEpochMs = null
         }
     }
@@ -561,6 +590,7 @@ internal fun RemarcarSheet(
             seenStartsAtEpochMs = appointment.startsAtEpochMs
             rescheduleAnchorEpochMs = appointment.startsAtEpochMs
             pendingAcknowledgedStartEpochMs = null
+            pendingAcknowledgeFlowBaselineEpochMs = null
             pendingDbAcknowledge = false
             sheetStepName = RemarcarSheetStep.SUMMARY.name
             clientSearch = ""
@@ -731,7 +761,9 @@ internal fun RemarcarSheet(
                             seenStartsAtEpochMs = appointment.startsAtEpochMs
                             rescheduleAnchorEpochMs = appointment.startsAtEpochMs
                             pendingAcknowledgedStartEpochMs = null
+                            pendingAcknowledgeFlowBaselineEpochMs = null
                             pendingDbAcknowledge = false
+                            resetRescheduleSelection()
                             cancelError = null
                             savingCancel = false
                             savingRescheduleStartEpochMs = null
@@ -759,6 +791,7 @@ internal fun RemarcarSheet(
                             if (host.busy) return@OutlinedButton
                             seenStartsAtEpochMs = appointment.startsAtEpochMs
                             pendingAcknowledgedStartEpochMs = null
+                            pendingAcknowledgeFlowBaselineEpochMs = null
                             pendingDbAcknowledge = false
                             cancelError = null
                             savingCancel = false

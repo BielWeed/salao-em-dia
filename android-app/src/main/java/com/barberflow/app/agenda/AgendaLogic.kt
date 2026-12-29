@@ -851,12 +851,20 @@ private fun resolveGapBookingTime(
     firstGridSlot: LocalTime?,
 ): LocalTime? {
     if (firstGridSlot != null) return firstGridSlot
-    if (unambiguousEpochMs(date, startTime, zone) != null) return startTime
     val rem = Math.floorMod(gapStartMs, 60_000L)
+    if (rem == 0L && startTime.second == 0 && startTime.nano == 0 &&
+        unambiguousEpochMs(date, startTime, zone) != null
+    ) {
+        return startTime
+    }
     var candidateMs = if (rem == 0L) gapStartMs + 60_000L else gapStartMs + (60_000L - rem)
     while (candidateMs < nextDayStartEpochMs && gapEndMs - candidateMs >= shortestDurationMs) {
         val candidateLocal = Instant.ofEpochMilli(candidateMs).atZone(zone).toLocalDateTime()
-        if (candidateLocal.toLocalDate() == date && zone.rules.getValidOffsets(candidateLocal).size == 1) {
+        if (candidateLocal.toLocalDate() == date &&
+            candidateLocal.second == 0 &&
+            candidateLocal.nano == 0 &&
+            zone.rules.getValidOffsets(candidateLocal).size == 1
+        ) {
             return candidateLocal.toLocalTime()
         }
         candidateMs += 60_000L
