@@ -261,10 +261,8 @@ internal object RobotWatchdog {
                             startRefused = false,
                         )
                         KeepAlive.stop(app)
-                        // Sem licença o robô não roda: o lembrete de bateria ("para o robô não parar") perdeu o sentido.
-                        BatteryReminder.cancel(app)
-                        TrialReminder(app).cancel()
-                        PaidReminder(app).cancel()
+                        // Sem licença o robô não roda: os lembretes de bateria, teste e plano perderam o sentido.
+                        cancelExpiredPlanReminders(app)
                         return
                     }
                 }
@@ -767,6 +765,7 @@ internal object RobotWatchdog {
                                     stoppedForUnconfirmedClock = false,
                                     startRefused = false,
                                 )
+                                cancelExpiredPlanReminders(app)
                                 return
                             }
                         }

@@ -4,7 +4,9 @@ import android.Manifest
 import android.app.AlarmManager
 import android.app.NotificationManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.SharedPreferences
 import android.provider.Settings
 import com.barberflow.app.AppStartup
 import com.barberflow.app.activation.ActivationController
@@ -19,6 +21,7 @@ import com.barberflow.licensing.DeviceCode
 import java.io.File
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -63,6 +66,53 @@ class WatchdogKeepAliveAndFutureAlive05110Test {
     private var elapsedMs = 5_000L
     private var rebinds = 0
     private val starts = mutableListOf<Intent>()
+
+    private class SpyWatchEditor(
+        private val delegate: SharedPreferences.Editor,
+        private val applyCalls: AtomicInteger,
+        private val commitCalls: AtomicInteger,
+    ) : SharedPreferences.Editor {
+        override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply { delegate.putString(key, value) }
+        override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = apply { delegate.putStringSet(key, values) }
+        override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply { delegate.putInt(key, value) }
+        override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply { delegate.putLong(key, value) }
+        override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply { delegate.putFloat(key, value) }
+        override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply { delegate.putBoolean(key, value) }
+        override fun remove(key: String?): SharedPreferences.Editor = apply { delegate.remove(key) }
+        override fun clear(): SharedPreferences.Editor = apply { delegate.clear() }
+        override fun commit(): Boolean {
+            commitCalls.incrementAndGet()
+            return delegate.commit()
+        }
+        override fun apply() {
+            applyCalls.incrementAndGet()
+            delegate.apply()
+        }
+    }
+
+    private class SpyWatchPrefs(
+        private val delegate: SharedPreferences,
+        private val applyCalls: AtomicInteger,
+        private val commitCalls: AtomicInteger,
+    ) : SharedPreferences by delegate {
+        override fun edit(): SharedPreferences.Editor =
+            SpyWatchEditor(delegate.edit(), applyCalls, commitCalls)
+    }
+
+    private fun spyWatchContext(
+        applyCalls: AtomicInteger,
+        commitCalls: AtomicInteger,
+    ): Context = object : ContextWrapper(context) {
+        override fun getApplicationContext(): Context = this
+        override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+            val real = context.getSharedPreferences(name, mode)
+            return if (name == RobotWatchState.FILE) {
+                SpyWatchPrefs(real, applyCalls, commitCalls)
+            } else {
+                real
+            }
+        }
+    }
 
     private fun alarms() = shadowOf(alarmManager).scheduledAlarms
     private fun grantListener(granted: Boolean) =
@@ -192,10 +242,27 @@ class WatchdogKeepAliveAndFutureAlive05110Test {
         watchPrefs.edit().clear().commit()
         state.recordAlive(Long.MAX_VALUE, force = true)
         assertTrue(state.markPauseReleasedAndAlive(Long.MAX_VALUE))
+        assertEquals(Long.MAX_VALUE, state.lastAliveAt)
+        assertEquals(Long.MAX_VALUE, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
         assertTrue(state.markPauseReleasedAndAlive(Long.MAX_VALUE - FUTURE_GENERATION_TOLERANCE_MS))
         assertEquals(Long.MAX_VALUE, state.lastAliveAt)
+        assertEquals(Long.MAX_VALUE, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
         val maxPullback = Long.MAX_VALUE - FUTURE_GENERATION_TOLERANCE_MS - 1L
         assertTrue(state.markPauseReleasedAndAlive(maxPullback))
+        assertEquals(maxPullback, state.lastAliveAt)
+        assertEquals(Long.MAX_VALUE, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
+
+        // Sobrecarga de 2 parâmetros (at, clockNow) na borda Long.MAX_VALUE: usa clockNow e preserva barreira.
+        watchPrefs.edit().clear().commit()
+        state.recordAlive(Long.MAX_VALUE, force = true)
+        assertTrue(state.markPauseReleasedAndAlive(Long.MAX_VALUE))
+        assertEquals(Long.MAX_VALUE, state.lastAliveAt)
+        assertEquals(Long.MAX_VALUE, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
+        val maxExactClock = Long.MAX_VALUE - FUTURE_GENERATION_TOLERANCE_MS
+        assertTrue(state.markPauseReleasedAndAlive(at = t0, clockNow = maxExactClock))
+        assertEquals(Long.MAX_VALUE, state.lastAliveAt)
+        assertEquals(Long.MAX_VALUE, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
+        assertTrue(state.markPauseReleasedAndAlive(at = t0, clockNow = maxPullback))
         assertEquals(maxPullback, state.lastAliveAt)
         assertEquals(Long.MAX_VALUE, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
     }
@@ -275,78 +342,95 @@ class WatchdogKeepAliveAndFutureAlive05110Test {
     }
 
     @Test fun `clearBlindWindowIfExpired handles future alive boundaries with and without blind window`() {
+        val applyCalls = AtomicInteger(0)
+        val commitCalls = AtomicInteger(0)
         val state = watch()
+        val spyState = RobotWatchState(spyWatchContext(applyCalls, commitCalls), now = { nowMs })
         val exactFuture = t0 + FUTURE_GENERATION_TOLERANCE_MS
         val beyondFuture = exactFuture + 1L
 
-        // 1) blindUntil == 0L e lastAliveAt na borda exata (== TOLERANCE): no-op, retorna false.
+        fun measureClear(
+            label: String,
+            expectedApply: Int,
+            expectedCommit: Int,
+            block: () -> Boolean,
+        ): Boolean {
+            applyCalls.set(0)
+            commitCalls.set(0)
+            val result = block()
+            assertEquals("$label: applyCalls", expectedApply, applyCalls.get())
+            assertEquals("$label: commitCalls", expectedCommit, commitCalls.get())
+            return result
+        }
+
+        // 1) blindUntil == 0L e lastAliveAt na borda exata (== TOLERANCE): no-op (0 apply, 0 commit), retorna false.
         state.lastAliveAt = exactFuture
-        assertFalse(state.clearBlindWindowIfExpired(t0))
+        assertFalse(measureClear("no-op exactFuture", 0, 0) { spyState.clearBlindWindowIfExpired(t0) })
         assertEquals(exactFuture, state.lastAliveAt)
         assertEquals(0L, state.blindUntil)
 
-        // 2) blindUntil == 0L e lastAliveAt além da tolerância (TOLERANCE + 1L): puxa lastAliveAt, retorna false.
+        // 2) blindUntil == 0L e lastAliveAt além da tolerância (TOLERANCE + 1L): só staleAlive (1 apply, 0 commit), retorna false.
         state.lastAliveAt = beyondFuture
-        assertFalse(state.clearBlindWindowIfExpired(t0))
+        assertFalse(measureClear("staleAlive sem janela", 1, 0) { spyState.clearBlindWindowIfExpired(t0) })
         assertEquals(t0, state.lastAliveAt)
         assertEquals(0L, state.blindFrom)
         assertEquals(0L, state.blindUntil)
         assertEquals(0L, state.blindResumeAt)
 
-        // 3) Janela futura válida (dentro da tolerância) + lastAliveAt além da tolerância: mantém janela, puxa alive, retorna false.
+        // 3) Janela futura válida (dentro da tolerância) + lastAliveAt além da tolerância: só staleAlive (1 apply, 0 commit), mantém janela, retorna false.
         val validFutureFrom = t0 - 5 * minute
         val validFutureUntil = t0 + 5 * minute
         state.blindFrom = validFutureFrom
         state.blindUntil = validFutureUntil
         state.blindResumeAt = validFutureUntil
         state.lastAliveAt = beyondFuture
-        assertFalse(state.clearBlindWindowIfExpired(t0))
+        assertFalse(measureClear("staleAlive com janela válida", 1, 0) { spyState.clearBlindWindowIfExpired(t0) })
         assertEquals(validFutureFrom, state.blindFrom)
         assertEquals(validFutureUntil, state.blindUntil)
         assertEquals(validFutureUntil, state.blindResumeAt)
         assertEquals(t0, state.lastAliveAt)
 
-        // 4) Janela futura além da tolerância + lastAliveAt além da tolerância: limpa janela e puxa alive, retorna true.
+        // 4) Janela futura além da tolerância + lastAliveAt além da tolerância: ambos (1 único apply, 0 commit), retorna true.
         state.blindFrom = t0 + 5 * minute
         state.blindUntil = beyondFuture
         state.blindResumeAt = beyondFuture
         state.lastAliveAt = beyondFuture
-        assertTrue(state.clearBlindWindowIfExpired(t0))
+        assertTrue(measureClear("staleWindow+staleAlive futura", 1, 0) { spyState.clearBlindWindowIfExpired(t0) })
         assertEquals(0L, state.blindFrom)
         assertEquals(0L, state.blindUntil)
         assertEquals(0L, state.blindResumeAt)
         assertEquals(t0, state.lastAliveAt)
 
-        // 5) Janela expirada no passado + lastAliveAt além da tolerância: limpa janela e puxa alive, retorna true.
+        // 5) Janela expirada no passado + lastAliveAt além da tolerância: ambos (1 único apply, 0 commit), retorna true.
         val expiredUntil = t0 - OperationalEventAge.BLIND_ANSWER_LIMIT_MS - 1L
         state.blindFrom = expiredUntil - 5 * minute
         state.blindUntil = expiredUntil
         state.blindResumeAt = expiredUntil
         state.lastAliveAt = beyondFuture
-        assertTrue(state.clearBlindWindowIfExpired(t0))
+        assertTrue(measureClear("staleWindow+staleAlive expirada", 1, 0) { spyState.clearBlindWindowIfExpired(t0) })
         assertEquals(0L, state.blindFrom)
         assertEquals(0L, state.blindUntil)
         assertEquals(0L, state.blindResumeAt)
         assertEquals(t0, state.lastAliveAt)
 
-        // 6) Janela futura além da tolerância + lastAliveAt na borda exata: limpa janela, preserva alive, retorna true.
+        // 6) Janela futura além da tolerância + lastAliveAt na borda exata: só staleWindow (1 apply, 0 commit), preserva alive, retorna true.
         state.blindFrom = t0 + 5 * minute
         state.blindUntil = beyondFuture
         state.blindResumeAt = beyondFuture
         state.lastAliveAt = exactFuture
-        assertTrue(state.clearBlindWindowIfExpired(t0))
+        assertTrue(measureClear("staleWindow sem staleAlive", 1, 0) { spyState.clearBlindWindowIfExpired(t0) })
         assertEquals(0L, state.blindFrom)
         assertEquals(0L, state.blindUntil)
         assertEquals(0L, state.blindResumeAt)
         assertEquals(exactFuture, state.lastAliveAt)
 
-        // 7) at <= 0L: não limpa janela nem puxa lastAliveAt.
+        // 7) at <= 0L: no-op (0 apply, 0 commit), não limpa janela nem puxa lastAliveAt.
         state.blindFrom = t0 + 5 * minute
         state.blindUntil = beyondFuture
         state.blindResumeAt = beyondFuture
         state.lastAliveAt = beyondFuture
-        assertFalse(state.clearBlindWindowIfExpired(0L))
-        assertFalse(state.clearBlindWindowIfExpired(-1L))
+        assertFalse(measureClear("at=0L", 0, 0) { spyState.clearBlindWindowIfExpired(0L) })
+        assertFalse(measureClear("at=-1L", 0, 0) { spyState.clearBlindWindowIfExpired(-1L) })
         assertEquals(beyondFuture, state.blindUntil)
         assertEquals(beyondFuture, state.lastAliveAt)
 
@@ -355,10 +439,10 @@ class WatchdogKeepAliveAndFutureAlive05110Test {
         state.blindUntil = 0L
         state.blindResumeAt = 0L
         state.lastAliveAt = Long.MAX_VALUE
-        assertFalse(state.clearBlindWindowIfExpired(Long.MAX_VALUE - FUTURE_GENERATION_TOLERANCE_MS))
+        assertFalse(measureClear("Long.MAX_VALUE exato", 0, 0) { spyState.clearBlindWindowIfExpired(Long.MAX_VALUE - FUTURE_GENERATION_TOLERANCE_MS) })
         assertEquals(Long.MAX_VALUE, state.lastAliveAt)
         val maxPullback = Long.MAX_VALUE - FUTURE_GENERATION_TOLERANCE_MS - 1L
-        assertFalse(state.clearBlindWindowIfExpired(maxPullback))
+        assertFalse(measureClear("Long.MAX_VALUE pullback", 1, 0) { spyState.clearBlindWindowIfExpired(maxPullback) })
         assertEquals(maxPullback, state.lastAliveAt)
     }
 
