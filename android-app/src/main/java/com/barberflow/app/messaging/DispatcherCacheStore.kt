@@ -39,6 +39,7 @@ internal sealed interface DispatcherCacheReadResult {
     data class Loaded(val snapshot: DispatcherCacheSnapshot) : DispatcherCacheReadResult
     data object Empty : DispatcherCacheReadResult
     data object TemporarilyUnavailable : DispatcherCacheReadResult
+    data object KeyUnavailable : DispatcherCacheReadResult
 }
 
 /**
@@ -93,6 +94,7 @@ internal class FileDispatcherCacheStore internal constructor(
         is DispatcherCacheReadResult.Loaded -> result.snapshot
         DispatcherCacheReadResult.Empty,
         DispatcherCacheReadResult.TemporarilyUnavailable,
+        DispatcherCacheReadResult.KeyUnavailable,
         -> DispatcherCacheSnapshot.EMPTY
     }
 
@@ -110,10 +112,7 @@ internal class FileDispatcherCacheStore internal constructor(
                 raw.startsWith(ENCRYPTED_V1_PREFIX) -> try {
                     legacySecretBox.decrypt(raw)
                 } catch (error: Exception) {
-                    if (isPreservableKeyStoreReadFailure(error)) {
-                        throw KeyStoreTemporarilyUnavailableException(error)
-                    }
-                    throw error
+                    wrapIfPreservableReadFailure(error)
                 }
                 else -> {
                     // Legado em texto claro (<= 0.5.95): leitura transparente para migração; próximo write() regrava em enc2:.
@@ -150,7 +149,11 @@ internal class FileDispatcherCacheStore internal constructor(
             val cause = error.cause ?: error
             val causeName = cause.javaClass.simpleName.ifBlank { "Exception" }
             Log.w(TAG, "cache do dispatcher temporariamente indisponível; preservado: $causeName")
-            DispatcherCacheReadResult.TemporarilyUnavailable
+            if (error.keyUnavailable) {
+                DispatcherCacheReadResult.KeyUnavailable
+            } else {
+                DispatcherCacheReadResult.TemporarilyUnavailable
+            }
         } catch (error: Exception) {
             Log.w(TAG, "cache do dispatcher ilegível; descartado: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
             runCatching { file.delete() }
@@ -188,11 +191,20 @@ internal class FileDispatcherCacheStore internal constructor(
         }
     }
 
-    private class KeyStoreTemporarilyUnavailableException(cause: Throwable) : RuntimeException(cause)
+    private class KeyStoreTemporarilyUnavailableException(
+        cause: Throwable,
+        val keyUnavailable: Boolean,
+    ) : RuntimeException(cause)
 
-    private fun isPreservableKeyStoreReadFailure(error: Throwable): Boolean =
-        AndroidKeyStoreSecretBox.isTransientOrUserAuthFailure(error) ||
-            error is AndroidKeyStoreSecretBox.KeyUnavailableException
+    private fun wrapIfPreservableReadFailure(error: Exception): Nothing {
+        if (AndroidKeyStoreSecretBox.isTransientOrUserAuthFailure(error)) {
+            throw KeyStoreTemporarilyUnavailableException(error, keyUnavailable = false)
+        }
+        if (error is AndroidKeyStoreSecretBox.KeyUnavailableException) {
+            throw KeyStoreTemporarilyUnavailableException(error, keyUnavailable = true)
+        }
+        throw error
+    }
 
     private sealed interface EncodeResult {
         class Ready(val bytes: ByteArray) : EncodeResult
@@ -302,10 +314,7 @@ internal class FileDispatcherCacheStore internal constructor(
         val dekBytes = try {
             dekBox.decryptBytes(wrappedDek)
         } catch (error: Exception) {
-            if (isPreservableKeyStoreReadFailure(error)) {
-                throw KeyStoreTemporarilyUnavailableException(error)
-            }
-            throw error
+            wrapIfPreservableReadFailure(error)
         }
         var dekKey: SecretKeySpec? = null
         return try {

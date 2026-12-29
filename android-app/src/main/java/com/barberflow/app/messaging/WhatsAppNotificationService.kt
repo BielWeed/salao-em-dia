@@ -142,13 +142,7 @@ internal class OperationalEventDispatcher(
                     val currentTime = now()
                     val wasAlreadyLoaded = cacheLoaded
                     ensureCacheLoadedLocked(currentTime)
-                    if (wasAlreadyLoaded &&
-                        cacheLoadDeferredByTransient &&
-                        store != null &&
-                        store.currentClearEpoch() == snapshotClearEpoch
-                    ) {
-                        loadCacheFromStoreLocked(store, currentTime)
-                    }
+                    if (wasAlreadyLoaded) reloadIfDeferredLocked(store, currentTime)
                     firstSeenAt.size
                 }
             }
@@ -316,6 +310,15 @@ internal class OperationalEventDispatcher(
         loadCacheFromStoreLocked(store, currentTime)
     }
 
+    private fun reloadIfDeferredLocked(store: DispatcherCacheStore?, currentTime: Long) {
+        if (cacheLoadDeferredByTransient &&
+            store != null &&
+            store.currentClearEpoch() == snapshotClearEpoch
+        ) {
+            loadCacheFromStoreLocked(store, currentTime)
+        }
+    }
+
     private fun loadCacheFromStoreLocked(
         store: DispatcherCacheStore,
         currentTime: Long,
@@ -325,7 +328,9 @@ internal class OperationalEventDispatcher(
             applyLoadedSnapshotLocked(result.snapshot, currentTime)
             true
         }
-        DispatcherCacheReadResult.Empty -> {
+        DispatcherCacheReadResult.Empty,
+        DispatcherCacheReadResult.KeyUnavailable,
+        -> {
             cacheLoadDeferredByTransient = false
             true
         }
@@ -336,6 +341,7 @@ internal class OperationalEventDispatcher(
     }
 
     private fun applyLoadedSnapshotLocked(snapshot: DispatcherCacheSnapshot, currentTime: Long) {
+        var firstSeenChanged = false
         for ((key, seenAt) in snapshot.firstSeenAt) {
             if (seenAt > 0L &&
                 currentTime - seenAt <= OperationalEventAge.ANSWER_LIMIT_MS &&
@@ -344,11 +350,13 @@ internal class OperationalEventDispatcher(
                 val existing = firstSeenAt[key]
                 if (existing == null || seenAt < existing) {
                     firstSeenAt[key] = seenAt
+                    firstSeenChanged = true
                 }
             }
         }
         val maxOwnAge = OperationalEventAge.OWN_OBSERVABLE_MS +
             OperationalEventAge.BLIND_ANSWER_LIMIT_MS
+        var ownMemoryChanged = false
         for (entry in snapshot.ownConversations) {
             if (entry.rememberedAt > 0L &&
                 currentTime - entry.rememberedAt <= OperationalEventAge.OWN_OBSERVABLE_MS &&
@@ -376,10 +384,13 @@ internal class OperationalEventDispatcher(
                             restoredFromDisk = true,
                         )
                     } else {
+                        val existingKeys = existing.events.mapTo(HashSet()) { it.eventKey }
+                        val hasDiskOnlyEvent = validEvents.any { it.eventKey !in existingKeys }
                         val mergedEvents = (validEvents + existing.events)
                             .distinctBy { it.eventKey }
                             .sortedBy { it.timestamp }
                             .takeLast(MAX_CARRIED_OWN_EVENTS)
+                        val mergedKeys = mergedEvents.mapTo(HashSet()) { it.eventKey }
                         val displayLabel = existing.displayLabel.ifEmpty { entry.displayLabel }
                         val identitySource = if (existing.displayLabel.isNotEmpty()) {
                             existing.identitySource
@@ -388,17 +399,71 @@ internal class OperationalEventDispatcher(
                         }
                         RememberedOwn(
                             events = mergedEvents,
-                            receivedAt = entry.receivedAt + existing.receivedAt,
+                            receivedAt = mergeMinTimestamps(
+                                entry.receivedAt,
+                                existing.receivedAt,
+                                mergedKeys,
+                            ),
                             rememberedAt = maxOf(existing.rememberedAt, entry.rememberedAt),
                             displayLabel = displayLabel,
                             identitySource = identitySource,
-                            restoredFromDisk = existing.restoredFromDisk,
+                            restoredFromDisk = existing.restoredFromDisk || hasDiskOnlyEvent,
                             precedence = existing.precedence,
                         )
                     }
+                    ownMemoryChanged = true
                 }
             }
         }
+        if (firstSeenChanged) reorderFirstSeenAtLocked()
+        if (ownMemoryChanged) reorderOwnMemoryLocked()
+    }
+
+    private fun reorderFirstSeenAtLocked() {
+        if (firstSeenAt.size <= 1) return
+        val sorted = firstSeenAt.entries
+            .map { it.key to it.value }
+            .sortedBy { it.second }
+        firstSeenAt.clear()
+        for ((key, value) in sorted) {
+            firstSeenAt[key] = value
+        }
+    }
+
+    private fun reorderOwnMemoryLocked() {
+        if (ownMemory.size <= 1) return
+        val sorted = ownMemory.entries
+            .map { it.key to it.value }
+            .sortedBy { it.second.rememberedAt }
+        ownMemory.clear()
+        for ((key, value) in sorted) {
+            ownMemory[key] = value
+        }
+    }
+
+    private fun mergeMinTimestamps(
+        first: Map<String, Long>,
+        second: Map<String, Long>,
+        allowedKeys: Set<String>,
+    ): Map<String, Long> {
+        val merged = LinkedHashMap<String, Long>(allowedKeys.size)
+        for ((key, value) in first) {
+            if (key in allowedKeys && value > 0L) {
+                val current = merged[key]
+                if (current == null || value < current) {
+                    merged[key] = value
+                }
+            }
+        }
+        for ((key, value) in second) {
+            if (key in allowedKeys && value > 0L) {
+                val current = merged[key]
+                if (current == null || value < current) {
+                    merged[key] = value
+                }
+            }
+        }
+        return merged
     }
 
     private fun buildPersistSnapshotLocked(currentTime: Long): DispatcherCacheSnapshot {
@@ -447,8 +512,11 @@ internal class OperationalEventDispatcher(
                 .takeLast(DispatcherCacheStore.MAX_PERSISTED_OWN_EVENTS)
             if (combinedEvents.isEmpty()) return
             val ownKeys = combinedEvents.mapTo(HashSet()) { it.eventKey }
-            val combinedReceived = ((existing?.receivedAt ?: emptyMap()) + receivedAt)
-                .filterKeys { it in ownKeys }
+            val combinedReceived = mergeMinTimestamps(
+                existing?.receivedAt ?: emptyMap(),
+                receivedAt,
+                ownKeys,
+            )
             val label = displayLabel.ifEmpty { existing?.displayLabel ?: "" }
             val source = if (displayLabel.isNotEmpty()) identitySource else (existing?.identitySource ?: identitySource)
             mergedOwn[id] = PersistedOwnConversation(
@@ -579,13 +647,7 @@ internal class OperationalEventDispatcher(
                 val currentTime = now()
                 val wasAlreadyLoaded = cacheLoaded
                 ensureCacheLoadedLocked(currentTime)
-                if (wasAlreadyLoaded &&
-                    cacheLoadDeferredByTransient &&
-                    store != null &&
-                    store.currentClearEpoch() == snapshotClearEpoch
-                ) {
-                    loadCacheFromStoreLocked(store, currentTime)
-                }
+                if (wasAlreadyLoaded) reloadIfDeferredLocked(store, currentTime)
                 val result = ArrayList<QueuedOperationalWork>()
                 val updated = ArrayList<Pair<String, RememberedOwn>>()
                 for ((id, entry) in ownMemory) {
@@ -644,13 +706,7 @@ internal class OperationalEventDispatcher(
                 val arrivedAt = now()
                 val wasAlreadyLoaded = cacheLoaded
                 ensureCacheLoadedLocked(arrivedAt)
-                if (wasAlreadyLoaded &&
-                    cacheLoadDeferredByTransient &&
-                    store != null &&
-                    store.currentClearEpoch() == snapshotClearEpoch
-                ) {
-                    loadCacheFromStoreLocked(store, arrivedAt)
-                }
+                if (wasAlreadyLoaded) reloadIfDeferredLocked(store, arrivedAt)
                 val id = batch.identityHash
                 val previous = waiting[id]
                 // Reentrega idêntica não cancela backoff nem zera attempt/skewAttempt/trayAttempt.
@@ -775,13 +831,59 @@ internal class OperationalEventDispatcher(
             if (key in ownKeys) mergeOwnPrecedence(precedence, overflowed, key, preceded)
         }
         val id = work.batch.identityHash
+        val existingDisk = ownMemory[id]?.takeIf { entry ->
+            entry.restoredFromDisk &&
+                entry.rememberedAt > 0L &&
+                rememberedAt - entry.rememberedAt <= OperationalEventAge.OWN_OBSERVABLE_MS &&
+                entry.rememberedAt - rememberedAt <= FUTURE_GENERATION_TOLERANCE_MS
+        }
+        val maxOwnAge = OperationalEventAge.OWN_OBSERVABLE_MS +
+            OperationalEventAge.BLIND_ANSWER_LIMIT_MS
+        val validDiskEvents = existingDisk?.events?.filter {
+            it.own &&
+                rememberedAt - it.timestamp <= maxOwnAge &&
+                it.timestamp - rememberedAt <= FUTURE_GENERATION_TOLERANCE_MS
+        }.orEmpty()
+        val diskToMerge = existingDisk?.takeIf { validDiskEvents.isNotEmpty() }
+        val mergedEvents = if (diskToMerge != null) {
+            (validDiskEvents + own)
+                .distinctBy { it.eventKey }
+                .sortedBy { it.timestamp }
+                .takeLast(MAX_CARRIED_OWN_EVENTS)
+        } else {
+            own
+        }
+        val mergedReceivedAt = if (diskToMerge != null) {
+            mergeMinTimestamps(
+                diskToMerge.receivedAt,
+                work.receivedAt,
+                mergedEvents.mapTo(HashSet()) { it.eventKey },
+            )
+        } else {
+            work.receivedAt
+        }
+        val mergedRememberedAt = if (diskToMerge != null) {
+            maxOf(diskToMerge.rememberedAt, rememberedAt)
+        } else {
+            rememberedAt
+        }
+        val mergedDisplayLabel = if (diskToMerge != null) {
+            work.batch.displayLabel.ifEmpty { diskToMerge.displayLabel }
+        } else {
+            work.batch.displayLabel
+        }
+        val mergedIdentitySource = if (diskToMerge != null && work.batch.displayLabel.isEmpty()) {
+            diskToMerge.identitySource
+        } else {
+            work.batch.identitySource
+        }
         ownMemory.remove(id)
         ownMemory[id] = RememberedOwn(
-            events = own,
-            receivedAt = work.receivedAt,
-            rememberedAt = rememberedAt,
-            displayLabel = work.batch.displayLabel,
-            identitySource = work.batch.identitySource,
+            events = mergedEvents,
+            receivedAt = mergedReceivedAt,
+            rememberedAt = mergedRememberedAt,
+            displayLabel = mergedDisplayLabel,
+            identitySource = mergedIdentitySource,
             restoredFromDisk = false,
             precedence = precedence,
         )

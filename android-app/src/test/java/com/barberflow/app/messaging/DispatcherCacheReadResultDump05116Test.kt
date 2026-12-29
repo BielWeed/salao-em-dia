@@ -92,9 +92,11 @@ class DispatcherCacheReadResultDump05116Test {
         initialKey: Key? = null,
         initialContainsAlias: Boolean = initialKey != null,
     ) : AndroidKeyStoreBridge {
-        var currentKey: Key? = initialKey
-        var aliasPresent: Boolean = initialContainsAlias
-        var onGetKey: ((String) -> Key?)? = null
+        @Volatile var currentKey: Key? = initialKey
+        @Volatile var aliasPresent: Boolean = initialContainsAlias
+        @Volatile var onGetKey: ((String) -> Key?)? = null
+        val deleteCalls = AtomicInteger(0)
+        val generateCalls = AtomicInteger(0)
 
         override fun openKeyStore(): KeyStoreHandle = object : KeyStoreHandle {
             override fun getKey(alias: String): Key? {
@@ -105,17 +107,20 @@ class DispatcherCacheReadResultDump05116Test {
             override fun containsAlias(alias: String): Boolean = aliasPresent
 
             override fun deleteEntry(alias: String) {
+                deleteCalls.incrementAndGet()
                 currentKey = null
                 aliasPresent = false
             }
         }
 
-        override fun generateKey(alias: String): SecretKey =
-            KeyGenerator.getInstance("AES").apply { init(256, SecureRandom()) }.generateKey()
+        override fun generateKey(alias: String): SecretKey {
+            generateCalls.incrementAndGet()
+            return KeyGenerator.getInstance("AES").apply { init(256, SecureRandom()) }.generateKey()
                 .also {
                     currentKey = it
                     aliasPresent = true
                 }
+        }
 
         override fun createCipher(): Cipher = Cipher.getInstance("AES/GCM/NoPadding")
     }
@@ -134,10 +139,11 @@ class DispatcherCacheReadResultDump05116Test {
 
     private fun initialSnapshot(): DispatcherCacheSnapshot = DispatcherCacheSnapshot(
         firstSeenAt = linkedMapOf(
-            "ev-init" to baseClock - 10_000L,
             "ev-shared" to baseClock - 20_000L,
             "ev-own-init" to baseClock - 15_000L,
+            "ev-own-dup" to baseClock - 14_000L,
             "ev-chat1-init" to baseClock - 12_000L,
+            "ev-init" to baseClock - 10_000L,
         ),
         ownConversations = listOf(
             PersistedOwnConversation(
@@ -145,12 +151,21 @@ class DispatcherCacheReadResultDump05116Test {
                 displayLabel = "Ana Inicial",
                 identitySource = OperationalIdentitySource.SHORTCUT,
                 rememberedAt = baseClock - 5_000L,
-                receivedAt = linkedMapOf("ev-own-init" to baseClock - 15_000L),
+                receivedAt = linkedMapOf(
+                    "ev-own-init" to baseClock - 15_000L,
+                    "ev-own-dup" to baseClock - 14_000L,
+                ),
                 events = listOf(
                     OperationalEvent(
                         eventKey = "ev-own-init",
                         body = "Resposta inicial Ana",
                         timestamp = baseClock - 15_000L,
+                        own = true,
+                    ),
+                    OperationalEvent(
+                        eventKey = "ev-own-dup",
+                        body = "Resposta repetida Ana",
+                        timestamp = baseClock - 14_000L,
                         own = true,
                     ),
                 ),
@@ -180,6 +195,7 @@ class DispatcherCacheReadResultDump05116Test {
         label: String,
         at: Long,
         extraInboundKey: String? = null,
+        extraOwnEvent: OperationalEvent? = null,
     ): OperationalBatch {
         val events = ArrayList<OperationalEvent>()
         if (extraInboundKey != null) {
@@ -191,6 +207,9 @@ class DispatcherCacheReadResultDump05116Test {
                     own = false,
                 ),
             )
+        }
+        if (extraOwnEvent != null) {
+            events.add(extraOwnEvent)
         }
         events.add(
             OperationalEvent(
@@ -255,6 +274,12 @@ class DispatcherCacheReadResultDump05116Test {
                         label = "Ana Nova",
                         at = baseClock - 1_000L,
                         extraInboundKey = "ev-shared",
+                        extraOwnEvent = OperationalEvent(
+                            eventKey = "ev-own-dup",
+                            body = "Resposta repetida Ana",
+                            timestamp = baseClock - 14_000L,
+                            own = true,
+                        ),
                     ),
                     "k-novo",
                 ),
@@ -280,16 +305,18 @@ class DispatcherCacheReadResultDump05116Test {
         assertEquals(baseClock - 10_000L, after.firstSeenAt["ev-init"])
         assertEquals(baseClock - 20_000L, after.firstSeenAt["ev-shared"])
         assertEquals(baseClock - 15_000L, after.firstSeenAt["ev-own-init"])
+        assertEquals(baseClock - 14_000L, after.firstSeenAt["ev-own-dup"])
         assertEquals(baseClock - 12_000L, after.firstSeenAt["ev-chat1-init"])
         assertEquals(baseClock, after.firstSeenAt["ev-novo"])
 
         val mergedChat0 = after.ownConversations.firstOrNull { it.id == chat0 }
         assertNotNull(mergedChat0)
         assertEquals(
-            listOf("ev-own-init", "ev-novo"),
+            listOf("ev-own-init", "ev-own-dup", "ev-novo"),
             mergedChat0!!.events.map { it.eventKey },
         )
         assertEquals(baseClock - 15_000L, mergedChat0.receivedAt["ev-own-init"])
+        assertEquals(baseClock - 14_000L, mergedChat0.receivedAt["ev-own-dup"])
         assertEquals(baseClock, mergedChat0.receivedAt["ev-novo"])
         assertEquals(baseClock, mergedChat0.rememberedAt)
 
@@ -349,8 +376,14 @@ class DispatcherCacheReadResultDump05116Test {
 
             bridge.onGetKey = null
             val restored = dispatcher.takeRestoredOwnToFlush(emptySet())
-            assertEquals(listOf(chat1), restored.map { it.batch.identityHash })
-            assertEquals(5, dispatcher.trackedReceipts)
+            assertEquals(listOf(chat1, chat0), restored.map { it.batch.identityHash })
+            val restoredChat0 = restored.first { it.batch.identityHash == chat0 }
+            assertEquals(
+                listOf("ev-own-init", "ev-own-dup", "ev-novo"),
+                restoredChat0.carriedOwnEvents.map { it.eventKey },
+            )
+            assertTrue(dispatcher.takeRestoredOwnToFlush(emptySet()).isEmpty())
+            assertEquals(6, dispatcher.trackedReceipts)
         } finally {
             dispatcher.stopAndJoin()
             scope.cancel()
@@ -358,7 +391,10 @@ class DispatcherCacheReadResultDump05116Test {
 
         val after = (store.readResult() as DispatcherCacheReadResult.Loaded).snapshot
         val mergedChat0 = checkNotNull(after.ownConversations.firstOrNull { it.id == chat0 })
-        assertEquals(listOf("ev-own-init", "ev-novo"), mergedChat0.events.map { it.eventKey })
+        assertEquals(
+            listOf("ev-own-init", "ev-own-dup", "ev-novo"),
+            mergedChat0.events.map { it.eventKey },
+        )
     }
 
     @Test(timeout = 30_000)
@@ -413,6 +449,7 @@ class DispatcherCacheReadResultDump05116Test {
             val bridge = FakeKeyStoreBridge(initialKey = newAesKey())
             val store = FileDispatcherCacheStore(cacheFile, dekBox = newDekBox(bridge))
             assertTrue(store.write(snapshotInicial, store.currentClearEpoch()))
+            val bytesAntes = cacheFile.readBytes()
             val flushReadSeen = CountDownLatch(2)
             bridge.onGetKey = {
                 flushReadSeen.countDown()
@@ -433,6 +470,8 @@ class DispatcherCacheReadResultDump05116Test {
                     ),
                 )
                 assertTrue(flushReadSeen.await(5L, TimeUnit.SECONDS))
+                assertTrue(cacheFile.exists())
+                assertArrayEquals(bytesAntes, cacheFile.readBytes())
                 assertTrue(cacheFile.delete())
                 bridge.onGetKey = null
             } finally {
@@ -493,6 +532,198 @@ class DispatcherCacheReadResultDump05116Test {
             assertFalse(loaded.firstSeenAt.containsKey("ev-before-reset"))
             assertFalse(loaded.firstSeenAt.containsKey("ev-init"))
         }
+    }
+
+    @Test(timeout = 30_000)
+    fun `dispatcher avoids lockout on KeyUnavailableException while read preserves file`() =
+        runBlocking {
+            val snapshotInicial = initialSnapshot()
+            val bridge = FakeKeyStoreBridge(initialKey = newAesKey())
+            val store = FileDispatcherCacheStore(cacheFile, dekBox = newDekBox(bridge))
+            assertTrue(store.write(snapshotInicial, store.currentClearEpoch()))
+            val bytesAntes = cacheFile.readBytes()
+
+            bridge.currentKey = null
+            bridge.aliasPresent = true
+            assertEquals(DispatcherCacheReadResult.KeyUnavailable, store.readResult())
+            assertTrue(cacheFile.exists())
+            assertArrayEquals(bytesAntes, cacheFile.readBytes())
+
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val dispatcher = OperationalEventDispatcher(
+                scope = scope,
+                now = { baseClock },
+                cacheStore = store,
+                processAttempt = { null },
+            )
+            try {
+                assertTrue(
+                    dispatcher.enqueue(
+                        ownBatch(chat0, "ev-orphan", "Orfao", "Ana", baseClock - 1_000L),
+                        "k-orphan",
+                    ),
+                )
+            } finally {
+                dispatcher.stopAndJoin()
+                scope.cancel()
+            }
+
+            assertTrue(bridge.deleteCalls.get() >= 1)
+            assertTrue(bridge.generateCalls.get() >= 1)
+            val loaded = (store.readResult() as DispatcherCacheReadResult.Loaded).snapshot
+            assertTrue(loaded.firstSeenAt.containsKey("ev-orphan"))
+        }
+
+    @Test(timeout = 30_000)
+    fun `rememberOwn preserves disk restored own event after reload while waiting`() =
+        runBlocking {
+            val snapshotInicial = initialSnapshot()
+            val bridge = FakeKeyStoreBridge(initialKey = newAesKey())
+            val store = FileDispatcherCacheStore(cacheFile, dekBox = newDekBox(bridge))
+            assertTrue(store.write(snapshotInicial, store.currentClearEpoch()))
+            val bytesAntes = cacheFile.readBytes()
+
+            bridge.onGetKey = { throw UserNotAuthenticatedException("segredo-race") }
+            val blocker = "wa:" + "c".repeat(64)
+            val blockerEntered = CountDownLatch(1)
+            val releaseBlocker = CountDownLatch(1)
+            val chat0Processed = CountDownLatch(1)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val dispatcher = OperationalEventDispatcher(
+                scope = scope,
+                now = { baseClock },
+                cacheStore = store,
+                processAttempt = { work ->
+                    if (work.batch.identityHash == blocker) {
+                        blockerEntered.countDown()
+                        releaseBlocker.await(5L, TimeUnit.SECONDS)
+                    } else if (work.batch.identityHash == chat0) {
+                        chat0Processed.countDown()
+                    }
+                    null
+                },
+            )
+            try {
+                assertTrue(
+                    dispatcher.enqueue(
+                        ownBatch(blocker, "ev-blk", "Blk", "Blk", baseClock - 2_000L),
+                        "k-blk",
+                    ),
+                )
+                assertTrue(blockerEntered.await(5L, TimeUnit.SECONDS))
+                assertTrue(
+                    dispatcher.enqueue(
+                        ownBatch(chat0, "ev-novo", "Nova Ana", "Ana Nova", baseClock - 1_000L),
+                        "k-chat0",
+                    ),
+                )
+                assertEquals(DispatcherCacheReadResult.TemporarilyUnavailable, store.readResult())
+                assertArrayEquals(bytesAntes, cacheFile.readBytes())
+
+                // Recarrega enquanto chat0 segue em waiting (ownMemory[chat0].restoredFromDisk).
+                bridge.onGetKey = null
+                assertEquals(7, dispatcher.trackedReceipts)
+
+                releaseBlocker.countDown()
+                assertTrue(chat0Processed.await(5L, TimeUnit.SECONDS))
+            } finally {
+                releaseBlocker.countDown()
+                dispatcher.stopAndJoin()
+                scope.cancel()
+            }
+
+            val loaded = (store.readResult() as DispatcherCacheReadResult.Loaded).snapshot
+            val mergedChat0 = checkNotNull(loaded.ownConversations.firstOrNull { it.id == chat0 })
+            assertEquals(
+                listOf("ev-own-init", "ev-own-dup", "ev-novo"),
+                mergedChat0.events.map { it.eventKey },
+            )
+            assertEquals(baseClock - 15_000L, mergedChat0.receivedAt["ev-own-init"])
+            assertEquals(baseClock - 14_000L, mergedChat0.receivedAt["ev-own-dup"])
+            assertEquals(baseClock, mergedChat0.receivedAt["ev-novo"])
+        }
+
+    @Test(timeout = 30_000)
+    fun `reload keeps newest receipts and conversations at cache capacity`() = runBlocking {
+        val receipts = LinkedHashMap<String, Long>()
+        for (i in 0 until DispatcherCacheStore.MAX_PERSISTED_RECEIPTS) {
+            val key = "old-r-${i.toString().padStart(3, '0')}"
+            receipts[key] = baseClock - 600_000L + i * 1_000L
+        }
+        val conversations = ArrayList<PersistedOwnConversation>()
+        for (i in 0 until DispatcherCacheStore.MAX_PERSISTED_CONVERSATIONS) {
+            val id = "wa:" + i.toString(16).padStart(64, '0')
+            val ts = baseClock - 300_000L + i * 1_000L
+            conversations.add(
+                PersistedOwnConversation(
+                    id = id,
+                    displayLabel = "Old $i",
+                    identitySource = OperationalIdentitySource.SHORTCUT,
+                    rememberedAt = ts,
+                    receivedAt = linkedMapOf("old-own-$i" to ts),
+                    events = listOf(
+                        OperationalEvent(
+                            eventKey = "old-own-$i",
+                            body = "Oi $i",
+                            timestamp = ts,
+                            own = true,
+                        ),
+                    ),
+                ),
+            )
+        }
+        val fullSnapshot = DispatcherCacheSnapshot(receipts, conversations)
+        val oldestConvId = conversations.first().id
+        val newestConvId = "wa:" + "f".repeat(64)
+
+        val bridge = FakeKeyStoreBridge(initialKey = newAesKey())
+        val store = FileDispatcherCacheStore(cacheFile, dekBox = newDekBox(bridge))
+        assertTrue(store.write(fullSnapshot, store.currentClearEpoch()))
+        val bytesAntes = cacheFile.readBytes()
+
+        val flushReadSeen = CountDownLatch(2)
+        bridge.onGetKey = {
+            flushReadSeen.countDown()
+            throw UserNotAuthenticatedException("segredo-cap")
+        }
+        val processed = CountDownLatch(1)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dispatcher = OperationalEventDispatcher(
+            scope = scope,
+            now = { baseClock },
+            cacheStore = store,
+            processAttempt = {
+                processed.countDown()
+                null
+            },
+        )
+        try {
+            assertTrue(
+                dispatcher.enqueue(
+                    ownBatch(newestConvId, "ev-cap-new", "Nova", "Nova", baseClock - 500L),
+                    "k-cap",
+                ),
+            )
+            assertTrue(processed.await(5L, TimeUnit.SECONDS))
+            assertTrue(flushReadSeen.await(5L, TimeUnit.SECONDS))
+            assertArrayEquals(bytesAntes, cacheFile.readBytes())
+            bridge.onGetKey = null
+        } finally {
+            dispatcher.stopAndJoin()
+            scope.cancel()
+        }
+
+        val loaded = (store.readResult() as DispatcherCacheReadResult.Loaded).snapshot
+        assertEquals(DispatcherCacheStore.MAX_PERSISTED_RECEIPTS, loaded.firstSeenAt.size)
+        assertTrue(loaded.firstSeenAt.containsKey("ev-cap-new"))
+        assertFalse(loaded.firstSeenAt.containsKey("old-r-000"))
+
+        assertEquals(
+            DispatcherCacheStore.MAX_PERSISTED_CONVERSATIONS,
+            loaded.ownConversations.size,
+        )
+        assertTrue(loaded.ownConversations.any { it.id == newestConvId })
+        assertFalse(loaded.ownConversations.any { it.id == oldestConvId })
     }
 
     @Test(timeout = 30_000)
