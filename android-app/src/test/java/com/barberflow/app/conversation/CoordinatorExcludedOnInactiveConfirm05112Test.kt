@@ -8,6 +8,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
@@ -422,5 +423,82 @@ class CoordinatorExcludedOnInactiveConfirm05112Test {
             result,
             "O profissional mudou ou não está mais disponível. Escolha novamente antes de confirmar.",
         )
+    }
+
+    @Test fun `TimezoneUnavailable preserves Step DATE TIME and REVIEW without unavailable_professional_warning or menuRebuilt`() = runBlocking {
+        val dao = db.dao()
+        val service = ServiceEntity("corte-tz", "Corte TZ", 30, 4500L, active = true)
+        val p1 = ProfessionalEntity("p1", "Paula", active = true)
+        val p2 = ProfessionalEntity("p2", "Pedro", active = false)
+        dao.saveService(service)
+        dao.saveProfessional(p1)
+        dao.saveProfessional(p2)
+        dao.saveProfessionalService(ProfessionalServiceEntity("p1", "corte-tz"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("p2", "corte-tz"))
+        dao.saveWorkingHours(WorkingHoursEntity("wh-p1-wed", "p1", 3, 9 * 60, 18 * 60))
+        dao.saveSettings(BotSettingsEntity(paused = false, timezone = "Invalid/Zone"))
+
+        val serviceChoice = MenuChoice(
+            service.id,
+            service.name,
+            org.json.JSONArray(listOf(service.id, service.name, service.durationMinutes, service.priceCents, service.active)).toString(),
+            formatServiceDetail(service.priceCents, service.durationMinutes),
+        )
+        val p2Choice = MenuChoice(
+            p2.id,
+            p2.name,
+            org.json.JSONArray(listOf(p2.id, p2.name, p2.active)).toString(),
+        )
+        val unavailableWarning = "Esse profissional não está mais disponível. Escolha outro:"
+
+        data class TzCase(val step: Step, val menuKind: String, val items: List<MenuChoice>, val date: String?, val time: String?)
+        val cases = listOf(
+            TzCase(Step.DATE, "DATE", listOf(MenuChoice("2026-09-16", "Hoje 16/09", "2026-09-16")), date = null, time = null),
+            TzCase(Step.TIME, "TIME", listOf(MenuChoice("09:30", "09:30", "2026-09-16")), date = "2026-09-16", time = null),
+            TzCase(Step.REVIEW, "TIME", listOf(MenuChoice("09:30", "09:30", "2026-09-16")), date = "2026-09-16", time = "09:30"),
+        )
+
+        for (case in cases) {
+            val chat = "chat-tz-unavail-${case.step.name.lowercase()}"
+            dao.saveConversation(
+                ConversationSessionEntity(
+                    conversationId = chat,
+                    clientId = "client",
+                    step = case.step.name,
+                    service = service.id,
+                    professional = p2.id,
+                    date = case.date,
+                    time = case.time,
+                    paused = false,
+                    updatedAt = now,
+                    bookingKey = "bk-${case.step.name.lowercase()}",
+                    mode = ConversationMode.BOOK.name,
+                ),
+            )
+            db.menus().save(
+                MenuSnapshot(
+                    kind = case.menuKind,
+                    items = case.items,
+                    service = serviceChoice,
+                    professional = p2Choice,
+                    rebuiltOutboxId = "prev-rebuilt",
+                    outboxId = "prev-outbox",
+                    excludedProfessionalIds = listOf("p1"),
+                ).entity(chat, now),
+            )
+
+            val result = send(chat, "1")
+            val reply = requireNotNull(result.reply)
+            assertTrue("${case.step}: esperava erro de fuso; veio: $reply", reply.contains("Não consegui consultar os horários agora."))
+            assertFalse("${case.step}: não deve prefixar unavailable_professional_warning; veio: $reply", reply.contains(unavailableWarning))
+            assertFalse("${case.step}: não deve prefixar aviso de profissional alterado; veio: $reply", reply.contains("O profissional mudou"))
+            assertEquals("${case.step}: deve preservar passo", case.step, result.session.step)
+            assertEquals("${case.step}: deve preservar profissional", p2.id, result.session.professional)
+
+            val afterSnap = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+            assertEquals("${case.step}: menuRebuilt deve ser false", "prev-rebuilt", afterSnap.rebuiltOutboxId)
+            assertEquals("${case.step}: outboxId não pode ser sobrescrito", "prev-outbox", afterSnap.outboxId)
+            assertEquals("${case.step}: excludedProfessionalIds deve permanecer intacto", listOf("p1"), afterSnap.excludedProfessionalIds)
+        }
     }
 }

@@ -16,12 +16,14 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.LocalOperationalExecutionState
 import com.barberflow.app.OperationalExecutionState
+import com.barberflow.app.barbearia.DUPLICATE_PROFESSIONAL_NAME_MESSAGE
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.screens.AppData
 import com.barberflow.app.screens.BarbeariaScreen
 import com.barberflow.app.screens.ScreenHost
@@ -90,12 +92,13 @@ class BarbeariaSameFrameBusyRace05113Test : ClientesHarness() {
         ),
         clients: List<ClientEntity> = emptyList(),
         appointments: List<AppointmentEntity> = emptyList(),
+        workingHours: List<WorkingHoursEntity> = emptyList(),
     ): AppData = AppData(
         services = services,
         professionals = professionals,
         clients = clients,
         appointments = appointments,
-        workingHours = emptyList(),
+        workingHours = workingHours,
         timeBlocks = emptyList(),
         messagingBindings = emptyList(),
         botSettings = null,
@@ -565,7 +568,134 @@ class BarbeariaSameFrameBusyRace05113Test : ClientesHarness() {
         }
     }
 
+    @Test(timeout = 30_000)
+    fun `Salvar nome does not scroll detail view or set error while executionState inFlight is true`() {
+        val database = openInMemoryDb()
+        val services = (1..10).map { idx ->
+            ServiceEntity("s$idx", "Serviço $idx", 30, 3_500L + idx * 100L, active = true)
+        }
+        val pros = listOf(
+            ProfessionalEntity("p1", "Rafael", active = true),
+            ProfessionalEntity("p2", "Lucas", active = true),
+        )
+        val links = services.map { ProfessionalServiceEntity("p1", it.id) }
+        val hours = listOf(
+            WorkingHoursEntity("w1", "p1", dayOfWeek = 1, startMinute = 9 * 60, endMinute = 18 * 60),
+            WorkingHoursEntity("w2", "p1", dayOfWeek = 2, startMinute = 9 * 60, endMinute = 18 * 60),
+        )
+        runBlocking {
+            database.dao().saveServices(services)
+            database.dao().saveProfessionals(pros)
+            database.dao().saveProfessionalServices(links)
+            hours.forEach { database.dao().saveWorkingHours(it) }
+        }
+
+        val executionState = OperationalExecutionState()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main).also { testScope = it }
+        var executeInvocations = 0
+
+        mostrar {
+            val runExecute = remember(scope, executionState) {
+                operationalExecute(
+                    scope = scope,
+                    onBusyChange = executionState::onBusyChange,
+                    onFeedback = { message, kind -> executionState.deliverFeedback(Any(), message, kind) },
+                    inFlight = executionState.inFlight,
+                )
+            }
+            CompositionLocalProvider(LocalOperationalExecutionState provides executionState) {
+                BarbeariaScreen(
+                    db = database,
+                    data = sampleData(
+                        services = services,
+                        professionals = pros,
+                        professionalServices = links,
+                        workingHours = hours,
+                    ),
+                    // Mantém host.busy = false para isolar o retorno precoce via executionState.inFlight.
+                    host = ScreenHost(
+                        busy = false,
+                        execute = { block ->
+                            executeInvocations += 1
+                            runExecute(block)
+                        },
+                        navigate = {},
+                        onOpenAppointment = {},
+                    ),
+                )
+            }
+        }
+
+        fun verticalScrollNode(): SemanticsNode =
+            allNodes().firstOrNull {
+                it.config.contains(SemanticsActions.ScrollBy) &&
+                    it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
+            } ?: error("nenhuma coluna rolável vertical encontrada; textos=${texts()}")
+
+        fun scrollValue(): Float =
+            verticalScrollNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+
+        fun scrollToBottom(): Float {
+            val node = verticalScrollNode()
+            val axis = node.config[SemanticsProperties.VerticalScrollAxisRange]
+            val delta = axis.maxValue() - axis.value()
+            assertTrue("esperava folga vertical na tela de detalhe; maxValue=${axis.maxValue()}", axis.maxValue() > 0f)
+            if (delta > 0f) {
+                check(node.config[SemanticsActions.ScrollBy].action!!.invoke(0f, delta)) {
+                    "rolagem vertical recusada ($delta)"
+                }
+                settle()
+            }
+            return scrollValue()
+        }
+
+        clicar("Rafael")
+        awaitCondition("esperava detalhe de Rafael aberto") {
+            texts().any { it == "Salvar nome" } && texts().any { it == "Serviço 10" }
+        }
+
+        // 1) Nome válido + executionState.inFlight = true (host.busy = false): não rola nem preenche erro.
+        val scrollBeforeBusy = scrollToBottom()
+        assertTrue("esperava detailScroll rolado para baixo; scroll=$scrollBeforeBusy", scrollBeforeBusy > 0f)
+        executeInvocations = 0
+        executionState.inFlight.set(true)
+        invokeOnClickDirectly(clickableWithText("Salvar nome"))
+        repeat(3) { settle() }
+
+        assertEquals("isBarbeariaBusy deveria retornar cedo sem executar", 0, executeInvocations)
+        assertEquals(
+            "Salvar nome ocupado não pode rolar detailScroll",
+            scrollBeforeBusy,
+            scrollValue(),
+            0.5f,
+        )
+        naoMostra(PROFESSIONAL_NAME_REQUIRED_MESSAGE, DUPLICATE_PROFESSIONAL_NAME_MESSAGE)
+
+        // 2) Livre + nome vazio: continua exibindo erro e rolando de volta para o campo "nome".
+        executionState.inFlight.set(false)
+        setTextField("Nome do profissional", "")
+        val scrollBeforeEmpty = scrollToBottom()
+        assertTrue("esperava detailScroll rolado para baixo antes do erro de vazio", scrollBeforeEmpty > 0f)
+        invokeOnClickDirectly(clickableWithText("Salvar nome"))
+        awaitCondition("esperava erro de nome vazio e rolagem até o topo") {
+            texts().any { it == PROFESSIONAL_NAME_REQUIRED_MESSAGE } && scrollValue() < scrollBeforeEmpty
+        }
+
+        // 3) Livre + nome duplicado: continua exibindo erro e rolando de volta para o campo "nome".
+        setTextField("Nome do profissional", "Lucas")
+        naoMostra(PROFESSIONAL_NAME_REQUIRED_MESSAGE)
+        val scrollBeforeDup = scrollToBottom()
+        assertTrue("esperava detailScroll rolado para baixo antes do erro de duplicado", scrollBeforeDup > 0f)
+        invokeOnClickDirectly(clickableWithText("Salvar nome"))
+        awaitCondition("esperava erro de nome duplicado e rolagem até o topo") {
+            texts().any { it == DUPLICATE_PROFESSIONAL_NAME_MESSAGE } && scrollValue() < scrollBeforeDup
+        }
+        assertEquals(0, executeInvocations)
+    }
+
     companion object {
+        private const val PROFESSIONAL_NAME_REQUIRED_MESSAGE =
+            "Informe o nome do profissional."
         private const val SERVICE_ACTIVE_UPDATED_MESSAGE =
             "Serviço atualizado. Agendamentos existentes foram preservados."
         private const val SIMULATED_FAILURE_MESSAGE = "Erro simulado de teste."

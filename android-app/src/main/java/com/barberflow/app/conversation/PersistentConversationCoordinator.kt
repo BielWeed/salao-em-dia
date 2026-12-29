@@ -1621,24 +1621,32 @@ class PersistentConversationCoordinator(
                 }
         } else {
             val selectedService = menuSnapshot?.service ?: current.service?.let { db.dao().service(it) }?.let(::serviceChoice)
-            professionalsMenu(
-                conversationId,
-                now,
-                current,
-                selectedService,
-                menusOnly,
-                excludedProfessionalIds = menuSnapshot?.excludedProfessionalIds.orEmpty(),
-            ).let {
-                val notice = if (it.session.step == Step.START) {
-                    "Esse profissional não está mais disponível."
-                } else {
-                    text("unavailable_professional_warning")
+            val serviceId = current.service ?: selectedService?.id.orEmpty()
+            val excludedProfessionalIds = menuSnapshot?.excludedProfessionalIds.orEmpty()
+            val resolution = resolveEligibleProfessionals(serviceId, current, now, excludedProfessionalIds)
+            if (resolution == EligibleProfessionalsResolution.TimezoneUnavailable) {
+                unavailableProfessionalsTransition(conversationId, current, resolution, menusOnly)
+            } else {
+                professionalsMenu(
+                    conversationId,
+                    now,
+                    current,
+                    selectedService,
+                    menusOnly,
+                    excludedProfessionalIds = excludedProfessionalIds,
+                    precomputedResolution = resolution,
+                ).let {
+                    val notice = if (it.session.step == Step.START) {
+                        "Esse profissional não está mais disponível."
+                    } else {
+                        text("unavailable_professional_warning")
+                    }
+                    it.copy(
+                        reply = joinBlocks(notice, it.reply),
+                        messageKey = null,
+                        menuRebuilt = it.session.step == Step.PROFESSIONAL,
+                    )
                 }
-                it.copy(
-                    reply = joinBlocks(notice, it.reply),
-                    messageKey = null,
-                    menuRebuilt = it.session.step == Step.PROFESSIONAL,
-                )
             }
         }
 
@@ -1821,13 +1829,20 @@ class PersistentConversationCoordinator(
             }
         }
         if (professionals.isEmpty()) {
+            val targetSession = session.copy(step = Step.PROFESSIONAL, professional = null, date = null, time = null)
+            val serviceId = targetSession.service ?: expectedService.id
+            val resolution = resolveEligibleProfessionals(serviceId, targetSession, now, expected.excludedProfessionalIds)
+            if (resolution == EligibleProfessionalsResolution.TimezoneUnavailable) {
+                return unavailableProfessionalsTransition(conversationId, session, resolution, menusOnly)
+            }
             return professionalsMenu(
                 conversationId,
                 now,
-                session.copy(step = Step.PROFESSIONAL, professional = null, date = null, time = null),
+                targetSession,
                 expectedService,
                 menusOnly,
                 excludedProfessionalIds = expected.excludedProfessionalIds,
+                precomputedResolution = resolution,
             ).let {
                 val notice = if (it.session.step == Step.START) {
                     "O profissional mudou ou não está mais disponível."

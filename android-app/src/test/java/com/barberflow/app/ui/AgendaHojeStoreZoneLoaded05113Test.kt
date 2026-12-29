@@ -44,6 +44,7 @@ import java.time.ZoneId
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -635,5 +636,78 @@ class AgendaHojeStoreZoneLoaded05113Test : ClientesHarness() {
         Snapshot.sendApplyNotifications()
         settle()
         mostra("Dia livre por enquanto")
+    }
+
+    @Test
+    fun `agenda day strip hides today and selection and disables clicks while storeZoneLoaded is false`() {
+        // 2031-02-04T03:30:00Z = 03/02 22:30 em Rio Branco, mas já 04/02 00:30 no fallback São Paulo.
+        val fakeNow = Instant.parse("2031-02-04T03:30:00Z").toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        val openedDb = openInMemoryDb()
+        val mondayStart = epochAt(monday, 10, 0, rioBranco)
+        val tuesdayStart = epochAt(tuesday, 11, 0, rioBranco)
+        storeZoneLoadedState = false
+        var dataState by mutableStateOf(
+            appDataBase(zone = saoPaulo).copy(
+                services = listOf(corte),
+                professionals = listOf(ana),
+                professionalServices = listOf(vinculoAnaCorte),
+                clients = listOf(joao, maria),
+                appointments = listOf(
+                    AppointmentEntity("a-mon", joao.id, ana.id, corte.id, mondayStart, mondayStart + 1_800_000L, "CONFIRMED"),
+                    AppointmentEntity("a-tue", maria.id, ana.id, corte.id, tuesdayStart, tuesdayStart + 1_800_000L, "CONFIRMED"),
+                ),
+            ),
+        )
+
+        mostrar {
+            CompositionLocalProvider(LocalStoreZoneLoaded provides storeZoneLoadedState) {
+                AgendaScreen(db = openedDb, data = dataState, host = hostIdle())
+            }
+        }
+
+        val chipsBefore = allNodes().filter { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { ", dia " in it }
+        }
+        assertTrue("esperava chips na day-strip; descrições=${descriptions()}", chipsBefore.isNotEmpty())
+        assertTrue(
+            "nenhum chip pode anunciar ', hoje' enquanto storeZoneLoaded=false; descrições=${descriptions()}",
+            chipsBefore.none { node ->
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { ", hoje" in it }
+            },
+        )
+        assertTrue(
+            "nenhum chip pode ficar selecionado enquanto storeZoneLoaded=false; descrições=${descriptions()}",
+            chipsBefore.none { it.config.getOrNull(SemanticsProperties.Selected) == true },
+        )
+        assertTrue(
+            "todos os chips devem ficar desabilitados enquanto storeZoneLoaded=false",
+            chipsBefore.none { it.isEnabled() },
+        )
+
+        val day4Locked = nodeWithDescription("Ter, dia 4")
+        assertEquals(false, day4Locked.config.getOrNull(SemanticsProperties.Selected))
+        assertFalse("chip Ter, dia 4 deve ficar desabilitado antes do fuso chegar", day4Locked.isEnabled())
+        day4Locked.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+        settle()
+
+        storeZoneLoadedState = true
+        dataState = dataState.copy(zone = rioBranco)
+        Snapshot.sendApplyNotifications()
+        settle()
+
+        val segHoje = allNodes().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                .any { it == "Seg, dia 3, hoje" || it.startsWith("Seg, dia 3, hoje, ") }
+        } ?: error("esperava 'Seg, dia 3' anunciando ', hoje' após carregar Rio Branco; descrições=${descriptions()}")
+        assertEquals(true, segHoje.config.getOrNull(SemanticsProperties.Selected))
+        assertTrue("chip Seg, dia 3 deve estar habilitado após carregar Rio Branco", segHoje.isEnabled())
+        assertTrue(
+            "Ter, dia 4 não pode virar hoje nem ficar selecionado após carregar Rio Branco; descrições=${descriptions()}",
+            descriptions().none { it.startsWith("Ter, dia 4, hoje") },
+        )
+        assertEquals(false, nodeWithDescription("Ter, dia 4, com agendamentos").config.getOrNull(SemanticsProperties.Selected))
+        mostra("João")
+        naoMostra("Ir para hoje", "Maria Souza")
     }
 }

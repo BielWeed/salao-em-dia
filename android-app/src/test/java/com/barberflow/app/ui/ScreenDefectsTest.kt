@@ -116,6 +116,19 @@ class ScreenDefectsTest : ShellHarness() {
         assertTrue("esperava descrição '$description' na tela; textos: ${texts(this)}", present())
     }
 
+    private fun ShellTestActivity.awaitEnabledByContentDescription(description: String) {
+        var tries = 0
+        while (tries++ < 40) {
+            val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
+                candidate.config.contains(SemanticsActions.OnClick) &&
+                    candidate.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
+            }
+            if (node != null && !node.config.contains(SemanticsProperties.Disabled)) return
+            Thread.sleep(25)
+            settle()
+        }
+    }
+
     private fun ShellTestActivity.clickByContentDescription(description: String) {
         val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
             node.config.contains(SemanticsActions.OnClick) &&
@@ -622,7 +635,7 @@ class ScreenDefectsTest : ShellHarness() {
 
         // 2) ScheduleRemove: confirmação de remoção sobrevive à rotação
         timeRotated.shows("Segunda-feira", "09:00–18:00")
-        timeRotated.awaitContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
+        timeRotated.awaitEnabledByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
         timeRotated.clickByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
         timeRotated.shows("Confirmar remoção", "Remover este horário? Os agendamentos existentes serão mantidos.")
         val removeRotated = recreateActivity()

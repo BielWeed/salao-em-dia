@@ -434,6 +434,19 @@ abstract class BarbeariaDefectsBase : ShellHarness() {
         }
     }
 
+    protected fun ShellTestActivity.awaitEnabledByContentDescription(description: String) {
+        var tries = 0
+        while (tries++ < 40) {
+            val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
+                candidate.config.contains(SemanticsActions.OnClick) &&
+                    candidate.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
+            }
+            if (node != null && !node.config.contains(SemanticsProperties.Disabled)) return
+            Thread.sleep(25)
+            settle()
+        }
+    }
+
     protected fun ShellTestActivity.tapOutsideSheet() {
         val scrim = roots(this).last().walk().firstOrNull { node ->
             node.config.contains(SemanticsActions.OnClick) &&

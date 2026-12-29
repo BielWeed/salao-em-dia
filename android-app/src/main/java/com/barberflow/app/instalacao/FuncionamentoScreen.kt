@@ -161,7 +161,7 @@ internal fun FuncionamentoPanel(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            // Sem primeira leitura concluída, não exibe estado vazio falso; depois, mantém os últimos valores conhecidos.
+            // Sem primeira leitura concluída ou sem aviso conhecido, exibe erro de leitura; se já há aviso exibido ou dispensado, mantém os últimos valores conhecidos.
             diagnosticFailed = true
             Log.w("FuncionamentoScreen", "não consegui ler diagnóstico do robô: ${error.javaClass.simpleName}")
         }

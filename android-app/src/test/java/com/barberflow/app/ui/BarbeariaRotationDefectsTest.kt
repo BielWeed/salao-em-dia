@@ -1267,7 +1267,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
             activity.shows("Cláudio Rezende")
             activity.click("Cláudio Rezende")
             activity.shows("Segunda-feira", "09:00–18:00")
-            activity.awaitContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
+            activity.awaitEnabledByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
 
             val rotated: ShellTestActivity
             try {
@@ -1287,7 +1287,7 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
                 runBlocking { db.dao().allWorkingHours().filter { it.professionalId == "p-rem-exp" }.map { it.id }.sorted() },
             )
 
-            rotated.awaitContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
+            rotated.awaitEnabledByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
             rotated.clickByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
             rotated.shows("Remover horário?", expectedMsg, "Confirmar", "Voltar")
             rotated.click("Confirmar")

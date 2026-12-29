@@ -55,19 +55,6 @@ import kotlin.concurrent.thread
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
 class BarbeariaDefectsTest : BarbeariaDefectsBase() {
 
-    private fun ShellTestActivity.awaitEnabledByContentDescription(description: String) {
-        var tries = 0
-        while (tries++ < 40) {
-            val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
-                candidate.config.contains(SemanticsActions.OnClick) &&
-                    candidate.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
-            }
-            if (node != null && !node.config.contains(SemanticsProperties.Disabled)) return
-            Thread.sleep(25)
-            settle()
-        }
-    }
-
     @Test
     fun `B1 service sheet rejects price above 99999_99 inside sheet and accepts exact ceiling`() {
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
@@ -1752,8 +1739,8 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
             activity.shows("Eduardo")
             activity.click("Eduardo")
             activity.shows("Segunda-feira", "Terça-feira")
-            activity.awaitContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
-            activity.awaitContentDescription("Remover horário de Terça-feira, 09:00–18:00")
+            activity.awaitEnabledByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
+            activity.awaitEnabledByContentDescription("Remover horário de Terça-feira, 09:00–18:00")
 
             // 1) Remove segunda enquanto terça ainda existe: mensagem simples, sem aviso do robô.
             activity.clickByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
@@ -1764,7 +1751,7 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
             activity.assertDoesNotContain(warning)
 
             // 2) Remove terça (último horário da jornada, com agendamento futuro): confirma e mostra aviso do robô.
-            activity.awaitContentDescription("Remover horário de Terça-feira, 09:00–18:00")
+            activity.awaitEnabledByContentDescription("Remover horário de Terça-feira, 09:00–18:00")
             activity.clickByContentDescription("Remover horário de Terça-feira, 09:00–18:00")
             activity.shows("Remover horário?", "Confirmar", "Voltar")
             activity.click("Confirmar")
@@ -1778,7 +1765,7 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
                 db.dao().saveWorkingHours(WorkingHoursEntity("w-wed", "p-gap", 3, 9 * 60, 18 * 60))
             }
             activity.shows("Quarta-feira")
-            activity.awaitContentDescription("Remover horário de Quarta-feira, 09:00–18:00")
+            activity.awaitEnabledByContentDescription("Remover horário de Quarta-feira, 09:00–18:00")
             activity.clickByContentDescription("Remover horário de Quarta-feira, 09:00–18:00")
             activity.shows("Confirmar remoção", "Remover")
             activity.click("Remover")

@@ -1737,8 +1737,9 @@ private fun saveProfessionalNameAction(
     ctx: BarbeariaScreenContext,
     proDetail: BarbeariaProDetailState,
     selectedProfessional: ProfessionalEntity,
-): Boolean {
-    if (isBarbeariaBusy(ctx)) return false
+    detailErrorScroll: RolagemDeErro,
+) {
+    if (isBarbeariaBusy(ctx)) return
     val dao = ctx.db.dao()
     val trimmed = proDetail.editName.trim()
     val error = when {
@@ -1748,7 +1749,10 @@ private fun saveProfessionalNameAction(
         else -> null
     }
     proDetail.editNameError = error
-    if (error != null) return false
+    if (error != null) {
+        detailErrorScroll.mostrar("nome")
+        return
+    }
 
     val targetId = selectedProfessional.id
     proDetail.nameBeingSaved = trimmed
@@ -1786,7 +1790,6 @@ private fun saveProfessionalNameAction(
         }
         "Profissional salvo."
     }
-    return true
 }
 
 private fun saveProfessionalServicesAction(
@@ -2030,8 +2033,8 @@ private fun BarbeariaProfessionalDetailHost(
             proDetail.editName = limitCatalogName(it)
             if (proDetail.editNameError != null) proDetail.editNameError = null
         },
-        onSaveName = {
-            saveProfessionalNameAction(ctx, proDetail, professional)
+        onSaveName = { detailErrorScroll ->
+            saveProfessionalNameAction(ctx, proDetail, professional, detailErrorScroll)
         },
         onToggleActive = { active ->
             saveProfessionalActiveAction(ctx, proDetail, professional.id, active = active, force = active)
@@ -3146,7 +3149,7 @@ private fun ProfessionalDetailView(
     selectedServiceIds: Set<String>,
     backBlocked: Boolean,
     onNameChange: (String) -> Unit,
-    onSaveName: () -> Boolean,
+    onSaveName: (RolagemDeErro) -> Unit,
     onToggleActive: (Boolean) -> Unit,
     onToggleService: (String, Boolean) -> Unit,
     onSaveServices: () -> Unit,
@@ -3192,11 +3195,7 @@ private fun ProfessionalDetailView(
 
                     Button(
                         enabled = !host.busy,
-                        onClick = {
-                            if (!onSaveName()) {
-                                detailErrorScroll.mostrar("nome")
-                            }
-                        },
+                        onClick = { onSaveName(detailErrorScroll) },
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {

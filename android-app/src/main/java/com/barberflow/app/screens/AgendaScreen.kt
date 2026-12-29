@@ -199,7 +199,8 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         initialPage = targetWeekPage,
         pageCount = { AGENDA_WEEK_PAGE_COUNT },
     )
-    LaunchedEffect(targetWeekPage) {
+    LaunchedEffect(targetWeekPage, storeZoneLoaded) {
+        if (!storeZoneLoaded) return@LaunchedEffect
         if (weekPagerState.currentPage != targetWeekPage) {
             weekPagerState.scrollToPage(targetWeekPage)
         }
@@ -346,6 +347,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     ) {
                         HorizontalPager(
                             state = weekPagerState,
+                            userScrollEnabled = storeZoneLoaded,
                             modifier = Modifier.weight(1f),
                         ) { page ->
                             val weekStart = weekMondayForPage(page)
@@ -372,13 +374,20 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                                 selectedDate,
                                 today,
                                 datesWithConfirmed,
+                                storeZoneLoaded,
                             ) {
                                 buildAgendaWeekStrip(
                                     weekStart = weekStart,
                                     selectedDate = selectedDate,
                                     today = today,
                                     datesWithConfirmed = datesWithConfirmed,
-                                )
+                                ).let { chips ->
+                                    if (storeZoneLoaded) {
+                                        chips
+                                    } else {
+                                        chips.map { it.copy(isSelected = false, isToday = false, isPast = false) }
+                                    }
+                                }
                             }
                             if (scrollableStrip) {
                                 val dayScrollState = rememberScrollState()
@@ -398,9 +407,12 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                                     weekChips.forEach { chip ->
                                         AgendaDayChipCard(
                                             chip = chip,
+                                            enabled = storeZoneLoaded,
                                             onClick = {
-                                                userSelectedDate = chip.date != today
-                                                selectedDateText = chip.date.toString()
+                                                if (storeZoneLoaded) {
+                                                    userSelectedDate = chip.date != today
+                                                    selectedDateText = chip.date.toString()
+                                                }
                                             },
                                             modifier = Modifier.widthIn(min = 48.dp),
                                             horizontalPadding = 4.dp,
@@ -415,9 +427,12 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                                     weekChips.forEach { chip ->
                                         AgendaDayChipCard(
                                             chip = chip,
+                                            enabled = storeZoneLoaded,
                                             onClick = {
-                                                userSelectedDate = chip.date != today
-                                                selectedDateText = chip.date.toString()
+                                                if (storeZoneLoaded) {
+                                                    userSelectedDate = chip.date != today
+                                                    selectedDateText = chip.date.toString()
+                                                }
                                             },
                                             modifier = Modifier.weight(1f),
                                         )
@@ -697,6 +712,7 @@ private fun AgendaDayChipCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 0.dp,
+    enabled: Boolean = true,
 ) {
     val containerColor = when {
         chip.isSelected -> MaterialTheme.colorScheme.primary
@@ -744,7 +760,7 @@ private fun AgendaDayChipCard(
                     Modifier
                 },
             )
-            .clickable(role = Role.Tab, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Tab, onClick = onClick)
             .semantics {
                 selected = chip.isSelected
                 contentDescription = dayDescription
