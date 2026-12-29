@@ -92,12 +92,15 @@ internal suspend fun <T> validateAndRestoreWithCompletion(
 /**
  * Roda a pausa do robô e a troca dos dados; se QUALQUER das duas FALHAR (a exceção sai antes de qualquer gravação: depois do commit as falhas viram
  * [RestoreCompletion.PREFERENCES_CLEANUP_PENDING] e nunca chegam aqui), devolve o robô ao estado de antes da pausa.
- * Cancelamento não desfaz: não se sabe até onde a troca chegou, e robô pausado é o lado seguro.
+ * Cancelamento e [VirtualMachineError] não desfazem: não se sabe até onde a troca chegou (ex.: `erase` pode relançar
+ * [VirtualMachineError] após o commit), e robô pausado com reset de memória é o lado seguro.
  */
 internal suspend fun <R> undoPauseIfItFailed(undoPause: () -> Unit, block: suspend () -> R): R = try {
     block()
 } catch (cancelled: CancellationException) {
     throw cancelled
+} catch (vm: VirtualMachineError) {
+    throw vm
 } catch (failure: Throwable) {
     // O banco não mudou: a memória do robô (fala da dona, espera, janela cega) continua valendo e a manutenção não a zera.
     DataMaintenanceLock.markDatabaseUntouched()
