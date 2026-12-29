@@ -24,6 +24,7 @@ class OperationalAndroidAdapter(
     private val blindUntil: Long = 0L,
     private val onTrayUnreadable: () -> Unit = {},
     private val blindResumedAt: Long = 0L,
+    private val persistedRetryEventKeys: Set<String> = emptySet(),
 ) : MessagingAdapter {
     private val applicationContext = context.applicationContext
     override suspend fun send(conversationId: String, body: String): SendResult {
@@ -51,13 +52,14 @@ class OperationalAndroidAdapter(
                     blindFrom = if (useBlind) blindFrom else 0L,
                     blindUntil = if (useBlind) blindUntil else 0L,
                 ) || (
-                    // Resposta já decidida numa varredura da janela que juntou com uma 2ª queda: a chegada gravada
+                    // Resposta já decidida numa varredura da janela que juntou com quedas seguintes: a chegada gravada
                     // ficou antes do novo blindUntil. Mesma condição do processador (que só deixa passar linha PENDING),
-                    // exigindo janela ativa válida e respeitando blindResumedAt quando informado.
+                    // exigindo janela ativa válida; respeita blindResumedAt para mensagens ainda não persistidas em PENDING,
+                    // enquanto persistedRetryEventKeys preserva retries legítimos já gravados em outbox (ex.: 3 quedas).
                     useBlind && receivedAt != null &&
                         it.timestamp in blindFrom..blindUntil &&
                         (
-                            if (blindResumedAt > 0L) {
+                            if (blindResumedAt > 0L && it.eventKey !in persistedRetryEventKeys) {
                                 blindResumedAt < blindUntil &&
                                     it.timestamp <= blindResumedAt &&
                                     receivedAt >= blindResumedAt

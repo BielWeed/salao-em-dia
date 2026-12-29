@@ -2808,3 +2808,18 @@ internal suspend fun resolveOperationalReceivedAt(
     }
     return resolved
 }
+
+/** Chaves de texto do cliente cuja resposta `reply:<eventKey>` já está persistida em `PENDING` com tentativas restantes. */
+internal suspend fun loadPendingBlindRetryEventKeys(
+    db: AppDatabase,
+    conversationId: String,
+    events: List<OperationalEvent>,
+): Set<String> {
+    val clientTextEvents = events.filter { !it.own && !it.media && it.eventKey.isNotBlank() }
+    if (clientTextEvents.isEmpty()) return emptySet()
+    val rows = loadOutboxByIds(db, clientTextEvents.map { "reply:${it.eventKey}" })
+    return clientTextEvents.mapNotNullTo(HashSet()) { event ->
+        val row = rows["reply:${event.eventKey}"] ?: return@mapNotNullTo null
+        event.eventKey.takeIf { row.conversationId == conversationId && row.state == "PENDING" && row.attempts < 3 }
+    }
+}

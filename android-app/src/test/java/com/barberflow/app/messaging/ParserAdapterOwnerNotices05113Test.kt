@@ -21,8 +21,10 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -40,9 +42,13 @@ import java.time.Instant
 /**
  * Regressões cirúrgicas da frente 05113 (parser, adaptador e avisos ao dono):
  * - #1: janela juntada em OperationalAndroidAdapter exige blindFrom > 0 e blindUntil > blindFrom,
- *       blindWindowActive(...) e respeita blindResumedAt quando informado.
+ *       blindWindowActive(...), respeita blindResumedAt para mensagens ainda não persistidas em PENDING,
+ *       preserva retries legítimos em PENDING (ex.: 3 quedas seguidas) via persistedRetryEventKeys e lê a janela
+ *       ativa numa única aquisição de BLIND_LOCK (activeBlindWindowSnapshot).
  * - #2: OperationalNotificationParser reconhece mensagem própria por URI de self em EXTRA_MESSAGING_PERSON
- *       (mesmo quando key está ausente na mensagem) e não cai no fallback de nome se houver identidade própria.
+ *       (mesmo quando key está ausente na mensagem), recusa conflito explícito de key/uri com self, checa
+ *       uri.length > MAX_IDENTITY antes do prefixo "name:" e só cai no fallback de nome quando a pessoa não traz
+ *       key/uri válida própria.
  * - #4: OperationalNotificationParser agrupa eventos com mesmo eventKey preservando ordem e anexo real.
  * - #5: OwnerNoticeDelivery.deliver resolve o fuso com resolveStoreTimeZone (trim em America/Manaus ).
  */
@@ -59,6 +65,7 @@ class ParserAdapterOwnerNotices05113Test {
     @Before
     fun setup() {
         app.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
         BarberRequestThrottle(app).clear()
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java).build()
@@ -125,6 +132,8 @@ class ParserAdapterOwnerNotices05113Test {
         blindFrom: Long,
         blindUntil: Long,
         blindResumedAt: Long = 0L,
+        persistedRetryEventKeys: Set<String> = emptySet(),
+        deliver: suspend (() -> SendResult) -> SendResult = { effect -> effect() },
     ): OperationalAndroidAdapter = OperationalAndroidAdapter(
         context = app,
         expected = expected,
@@ -132,13 +141,14 @@ class ParserAdapterOwnerNotices05113Test {
         currentNotification = { sbn },
         profileSerial = { 7L },
         authorized = { true },
-        deliver = { effect -> effect() },
+        deliver = deliver,
         now = { nowMs },
         maxEventAgeMs = { OperationalAndroidAdapter.MAX_EVENT_AGE_MS },
         eventReceivedAt = receivedAt,
         blindFrom = blindFrom,
         blindUntil = blindUntil,
         blindResumedAt = blindResumedAt,
+        persistedRetryEventKeys = persistedRetryEventKeys,
     )
 
     // ---------- #1: janela juntada em OperationalAndroidAdapter ----------
@@ -219,6 +229,167 @@ class ParserAdapterOwnerNotices05113Test {
         assertEquals(SendResult.Unavailable("Evento fora do prazo"), singleWindow)
     }
 
+    @Test
+    fun `three consecutive blind outages preserve legitimate pending retry from second outage and read snapshot atomically`() = runBlocking {
+        val peer = person("Ana", key = "ana-key")
+        val self = person("Você", key = "self-key")
+        val t0 = base // 10:00
+        val u1 = base + 20 * minute // 10:20
+        val u2 = base + 30 * minute // 10:30
+        val msg2Ts = base + 24 * minute // 10:24 (nasceu na 2ª queda, entre u1 e u2)
+        val msg2Rec = base + 31 * minute // 10:31 (vista após u2; 7 min > 5 min regular)
+        val u3 = base + 40 * minute // 10:40
+
+        var clock = t0
+        val state = RobotWatchState(app, now = { clock })
+        val settings = MessagingSettings(app, now = { clock }).apply {
+            setListenerConnected(false)
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        val dao = db.dao()
+        dao.saveSettings(BotSettingsEntity(paused = true))
+        dao.saveClient(ClientEntity(id = "c-ana", name = "Ana", phone = "", nameConfirmed = true))
+        dao.saveService(ServiceEntity(id = "s1", name = "Corte", durationMinutes = 30, priceCents = 5_000L))
+        dao.saveProfessional(ProfessionalEntity(id = "p1", name = "Marcos"))
+        dao.saveWorkingHours(WorkingHoursEntity("wed", "p1", 3, 9 * 60, 18 * 60))
+
+        val sbn = replySbn(
+            messages = listOf(Notification.MessagingStyle.Message("oi", msg2Ts, peer)),
+            user = self,
+            shortcut = "chat-three-outages",
+            at = msg2Ts,
+        )
+        val batch = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbn.notification))
+        val msg2 = batch.events.single()
+        ConversationBindings(db).observe(batch.identityHash, "Ana", t0 - 60 * minute)
+
+        // 1ª queda: 10:00..10:20
+        state.recordAlive(t0, force = true)
+        clock = u1
+        assertTrue(state.onListenerConnectedHeartbeat(at = u1))
+        assertEquals(BlindWindowSnapshot(from = t0, until = u1, resumedAt = u1), state.activeBlindWindowSnapshot(clock))
+
+        // 2ª queda: 10:21..10:30 (junta com a 1ª; resumedAt permanece u1 = 10:20)
+        state.recordAlive(u1 + minute, force = true)
+        clock = u2
+        assertTrue(state.onListenerConnectedHeartbeat(at = u2))
+        assertEquals(BlindWindowSnapshot(from = t0, until = u2, resumedAt = u1), state.activeBlindWindowSnapshot(clock))
+
+        // Varredura em 10:31 decide a resposta de msg2 (nascida na 2ª queda), mas o envio fica PENDING para retry.
+        clock = msg2Rec
+        val busy = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String) =
+                SendResult.Unavailable("Notificação indisponível")
+        }
+        val firstResult = OperationalMessageProcessor(
+            db = db,
+            adapter = busy,
+            enabled = { true },
+            now = { clock },
+            settings = settings,
+            blindWindow = { at -> state.activeBlindWindow(at) },
+            blindResumeAt = { at -> state.activeBlindResumeAt(at) },
+        ).process(batch, receivedAt = mapOf(msg2.eventKey to msg2Rec))
+        assertEquals(SendResult.Unavailable("Notificação indisponível"), firstResult)
+        val pendingRow = requireNotNull(dao.outboxMessage("reply:${msg2.eventKey}"))
+        assertEquals("PENDING", pendingRow.state)
+        assertEquals(1, pendingRow.attempts)
+
+        // 3ª queda: 10:32..10:40 (junta novamente; blindUntil avança para u3 e resumedAt continua em u1 = 10:20).
+        state.recordAlive(u2 + 2 * minute, force = true)
+        clock = u3
+        assertTrue(state.onListenerConnectedHeartbeat(at = u3))
+        val snapshot = state.activeBlindWindowSnapshot(clock)
+        assertEquals(BlindWindowSnapshot(from = t0, until = u3, resumedAt = u1), snapshot)
+        assertTrue(snapshot.isActive)
+
+        val effectiveReceivedAt = resolveOperationalReceivedAt(db, batch.events, mapOf(msg2.eventKey to msg2Rec))
+        // Sem persistedRetryEventKeys, o adaptador continua barrando msg2 (não pode liberar mensagem não persistida).
+        val blockedWithoutPersisted = adapterFor(
+            sbn = sbn,
+            expected = batch,
+            receivedAt = effectiveReceivedAt,
+            nowMs = clock,
+            blindFrom = snapshot.from,
+            blindUntil = snapshot.until,
+            blindResumedAt = snapshot.resumedAt,
+            persistedRetryEventKeys = emptySet(),
+        ).send(batch.identityHash, "Resposta")
+        assertEquals(SendResult.Unavailable("Evento fora do prazo"), blockedWithoutPersisted)
+
+        // Com persistedRetryEventKeys carregado do outbox (como WNS.kt), o retry legítimo em PENDING sai uma vez.
+        val persistedKeys = loadPendingBlindRetryEventKeys(db, batch.identityHash, batch.events)
+        assertEquals(setOf(msg2.eventKey), persistedKeys)
+        var sendCount = 0
+        val realAdapter = adapterFor(
+            sbn = sbn,
+            expected = batch,
+            receivedAt = effectiveReceivedAt,
+            nowMs = clock,
+            blindFrom = snapshot.from,
+            blindUntil = snapshot.until,
+            blindResumedAt = snapshot.resumedAt,
+            persistedRetryEventKeys = persistedKeys,
+            deliver = { effect ->
+                sendCount++
+                effect()
+            },
+        )
+        val retryResult = OperationalMessageProcessor(
+            db = db,
+            adapter = realAdapter,
+            enabled = { true },
+            now = { clock },
+            settings = settings,
+            blindWindow = { at -> state.activeBlindWindow(at) },
+            blindResumeAt = { at -> state.activeBlindResumeAt(at) },
+        ).process(batch, receivedAt = effectiveReceivedAt)
+        assertEquals(SendResult.Sent, retryResult)
+        assertEquals(1, sendCount)
+        assertEquals("SENT", dao.outboxMessage("reply:${msg2.eventKey}")?.state)
+        assertTrue(loadPendingBlindRetryEventKeys(db, batch.identityHash, batch.events).isEmpty())
+
+        // Reprocessar após SENT não reenvia.
+        OperationalMessageProcessor(
+            db = db,
+            adapter = realAdapter,
+            enabled = { true },
+            now = { clock },
+            settings = settings,
+            blindWindow = { at -> state.activeBlindWindow(at) },
+            blindResumeAt = { at -> state.activeBlindResumeAt(at) },
+        ).process(batch, receivedAt = effectiveReceivedAt)
+        assertEquals(1, sendCount)
+
+        // Controle de filtros de loadPendingBlindRetryEventKeys: exclui exhausted (attempts=3), outra conversa, media e own.
+        val okEvent = OperationalEvent("k-ok", "oi", msg2Ts, own = false, media = false)
+        val exhaustedEvent = OperationalEvent("k-exhausted", "oi", msg2Ts, own = false, media = false)
+        val otherChatEvent = OperationalEvent("k-other-chat", "oi", msg2Ts, own = false, media = false)
+        val mediaEvent = OperationalEvent("k-media", "📷 Foto", msg2Ts, own = false, media = true)
+        val ownEvent = OperationalEvent("k-own", "resposta", msg2Ts, own = true, media = false)
+        dao.enqueue(OutboxEntity("reply:k-ok", batch.identityHash, "r", "d-ok", state = "PENDING", attempts = 2))
+        dao.enqueue(OutboxEntity("reply:k-exhausted", batch.identityHash, "r", "d-ex", state = "PENDING", attempts = 3))
+        dao.enqueue(OutboxEntity("reply:k-other-chat", "wa:" + "f".repeat(64), "r", "d-oc", state = "PENDING", attempts = 0))
+        dao.enqueue(OutboxEntity("reply:k-media", batch.identityHash, "r", "d-md", state = "PENDING", attempts = 0))
+        dao.enqueue(OutboxEntity("reply:k-own", batch.identityHash, "r", "d-ow", state = "PENDING", attempts = 0))
+        assertEquals(
+            setOf("k-ok"),
+            loadPendingBlindRetryEventKeys(
+                db,
+                batch.identityHash,
+                listOf(okEvent, exhaustedEvent, otherChatEvent, mediaEvent, ownEvent),
+            ),
+        )
+
+        // Janela expirada limpa o estado em disco e devolve BlindWindowSnapshot.NONE na mesma aquisição de BLIND_LOCK.
+        assertEquals(BlindWindowSnapshot.NONE, state.activeBlindWindowSnapshot(u3 + 60 * minute + 1L))
+        assertEquals(0L, state.blindFrom)
+        assertEquals(0L, state.blindUntil)
+        assertEquals(0L, state.blindResumeAt)
+    }
+
     // ---------- #2: self uri em EXTRA_MESSAGING_PERSON ----------
 
     @Test
@@ -273,6 +444,62 @@ class ParserAdapterOwnerNotices05113Test {
         )
         val rejected = OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, ambiguous.notification)
         assertTrue("Esperava Rejected para URI distinta, veio $rejected", rejected is OperationalParseOutcome.Rejected)
+
+        // Conflito explícito de key com self mesmo quando URI coincide não vira fala própria -> Rejected.
+        val otherKeySameUri = person("Você", key = "other-key", uri = selfUri)
+        val conflictKeySbn = replySbn(
+            messages = listOf(
+                Notification.MessagingStyle.Message("oi", 1_000L, ana),
+                Notification.MessagingStyle.Message("não sou você", 2_000L, otherKeySameUri),
+            ),
+            user = self,
+            shortcut = "chat-self-uri",
+            extraMessagingPerson = self,
+        )
+        val conflictKeyOutcome = OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, conflictKeySbn.notification)
+        assertTrue("Esperava Rejected para conflito de key com mesma URI, veio $conflictKeyOutcome", conflictKeyOutcome is OperationalParseOutcome.Rejected)
+
+        // Conflito explícito de URI com self mesmo quando key coincide não vira fala própria -> Rejected.
+        val sameKeyOtherUri = person("Você", key = "self-key", uri = "tel:+5511888888888")
+        val conflictUriSbn = replySbn(
+            messages = listOf(
+                Notification.MessagingStyle.Message("oi", 1_000L, ana),
+                Notification.MessagingStyle.Message("outra uri", 2_000L, sameKeyOtherUri),
+            ),
+            user = self,
+            shortcut = "chat-self-uri",
+            extraMessagingPerson = self,
+        )
+        val conflictUriOutcome = OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, conflictUriSbn.notification)
+        assertTrue("Esperava Rejected para conflito de URI com mesma key, veio $conflictUriOutcome", conflictUriOutcome is OperationalParseOutcome.Rejected)
+
+        // URI "name:" acima de MAX_IDENTITY (1024) é recusada antes de ignorar o prefixo legado, sem cair no fallback de nome.
+        val oversizedNameUri = person("Você", key = null, uri = "name:" + "a".repeat(1024))
+        val oversizedUriSbn = replySbn(
+            messages = listOf(
+                Notification.MessagingStyle.Message("oi", 1_000L, ana),
+                Notification.MessagingStyle.Message("uri gigante", 2_000L, oversizedNameUri),
+            ),
+            user = self,
+            shortcut = "chat-self-uri",
+            extraMessagingPerson = self,
+        )
+        val oversizedUriOutcome = OperationalNotificationParser.parseOutcome("com.whatsapp.w4b", 7L, oversizedUriSbn.notification)
+        assertTrue("Esperava Rejected para URI name: acima de MAX_IDENTITY, veio $oversizedUriOutcome", oversizedUriOutcome is OperationalParseOutcome.Rejected)
+
+        // Quando self só tem key (sem uri válida), mensagem com mesma key e uri própria ainda é reconhecida como própria.
+        val ownWithExtraUri = person("Você", key = "self-key", uri = selfUri)
+        val selfWithoutUriSbn = replySbn(
+            messages = listOf(
+                Notification.MessagingStyle.Message("oi", 1_000L, ana),
+                Notification.MessagingStyle.Message("sou eu", 2_000L, ownWithExtraUri),
+            ),
+            user = selfKeyOnly,
+            shortcut = "chat-self-uri",
+            extraMessagingPerson = selfKeyOnly,
+        )
+        val selfWithoutUriBatch = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, selfWithoutUriSbn.notification))
+        assertEquals(listOf(false, true), selfWithoutUriBatch.events.map { it.own })
     }
 
     // ---------- #4: dedup de mídia preserva anexo real e ordem ----------

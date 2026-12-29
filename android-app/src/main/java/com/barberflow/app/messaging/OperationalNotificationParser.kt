@@ -410,10 +410,12 @@ object OperationalNotificationParser {
         val validKey = validIdentityKey(key)
         val validUri = validIdentityUri(uri)
         if ((key != null && validKey == null) ||
-            (uri != null && validUri == null && !uri.startsWith("name:", ignoreCase = true))
+            (uri != null && validUri == null && (uri.length > MAX_IDENTITY || !uri.startsWith("name:", ignoreCase = true)))
         ) {
             return false
         }
+        if (validKey != null && self.keys.isNotEmpty() && validKey !in self.keys) return false
+        if (validUri != null && self.uris.isNotEmpty() && validUri !in self.uris) return false
         if (validKey != null && validKey in self.keys) return true
         if (validUri != null && validUri in self.uris) return true
         if (validKey != null || validUri != null) return false

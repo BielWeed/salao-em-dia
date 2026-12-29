@@ -600,6 +600,22 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         blindResumeAt.takeIf { it in from..until } ?: until
     }
 
+    /** Leitura atômica da janela ativa `(blindFrom, blindUntil, resumedAt)` em [at] sob uma única aquisição de [BLIND_LOCK], limpando-a em disco se venceu ou ficou no futuro além da tolerância. */
+    fun activeBlindWindowSnapshot(at: Long = now()): BlindWindowSnapshot = synchronized(BLIND_LOCK) {
+        val from = blindFrom
+        val until = blindUntil
+        if (isBlindWindowStale(until, at)) {
+            preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L).apply()
+            return@synchronized BlindWindowSnapshot.NONE
+        }
+        if (!OperationalEventAge.blindWindowActive(from, until, at)) return@synchronized BlindWindowSnapshot.NONE
+        BlindWindowSnapshot(
+            from = from,
+            until = until,
+            resumedAt = blindResumeAt.takeIf { it in from..until } ?: until,
+        )
+    }
+
     /**
      * Fim de uma pausa do robô que NÃO foi a da dona (a do limite por hora, que vence sozinha). Uma janela de cegueira que terminou
      * ANTES dele nunca mais se junta a uma queda nova: juntar faria o início voltar por cima do tempo pausado, e o que chegou nele
@@ -765,6 +781,19 @@ internal data class BlindStatsSnapshot(
     val maxDurationMs: Long,
     val lastDurationMs: Long,
 )
+
+/** Foto atômica da janela de cegueira ativa e de sua 1ª reconexão em `robot_watch`. */
+internal data class BlindWindowSnapshot(
+    val from: Long,
+    val until: Long,
+    val resumedAt: Long,
+) {
+    val isActive: Boolean get() = from > 0L && until > from
+
+    companion object {
+        val NONE = BlindWindowSnapshot(from = 0L, until = 0L, resumedAt = 0L)
+    }
+}
 
 /** O que a reconexão do ouvinte gravou: se abriu uma janela de cegueira e o horário (`lastAliveAt`) que ela usou. */
 internal data class ListenerHeartbeat(val opened: Boolean, val at: Long)

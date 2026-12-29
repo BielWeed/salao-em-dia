@@ -1934,9 +1934,16 @@ class WhatsAppNotificationService : NotificationListenerService() {
         val bindings = ConversationBindings(db)
         val state = watchState()
         val blindAt = clock()
-        val (blindFrom, blindUntil) = state.activeBlindWindow(blindAt)
-        val blindResumedAt = state.activeBlindResumeAt(blindAt)
+        val blindSnapshot = state.activeBlindWindowSnapshot(blindAt)
+        val blindFrom = blindSnapshot.from
+        val blindUntil = blindSnapshot.until
+        val blindResumedAt = blindSnapshot.resumedAt
         val effectiveReceivedAt = resolveOperationalReceivedAt(db, batch.events, work.receivedAt)
+        val persistedRetryEventKeys = if (blindSnapshot.isActive) {
+            loadPendingBlindRetryEventKeys(db, batch.identityHash, batch.events)
+        } else {
+            emptySet()
+        }
         var expectedBinding: ConversationBinding? = null
         var pacingElapsedMs = 0L
         val pacedRunner = ReplyPacing {
@@ -2003,6 +2010,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             blindFrom = blindFrom,
             blindUntil = blindUntil,
             blindResumedAt = blindResumedAt,
+            persistedRetryEventKeys = persistedRetryEventKeys,
             onTrayUnreadable = {
                 trayUnreadableSeen.set(true)
                 trayUnreadableInSend.set(true)
