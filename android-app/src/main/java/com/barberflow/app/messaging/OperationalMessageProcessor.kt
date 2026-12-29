@@ -2096,7 +2096,7 @@ class OperationalMessageProcessor(
                 .map { "reply:${it.eventKey}" }
                 .toSet()
             if (!allInConversation && batchOutboxIds.isEmpty()) return@withProcessingIfIdle
-            db.runCommittedTransaction(
+            db.runCommittedTransaction<StaleCancelledConfirmations>(
                 needsPostCommit = { it.cancelledIds.isNotEmpty() },
                 postCommit = { outcome ->
                     val unwarned = outcome.cancelledIds.filter {
@@ -2129,6 +2129,7 @@ class OperationalMessageProcessor(
                     cancelledIds = cancelled.distinct(),
                 )
             }
+            Unit
         }
     }
 
