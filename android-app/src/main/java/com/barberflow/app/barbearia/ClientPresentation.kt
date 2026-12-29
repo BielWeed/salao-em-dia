@@ -1,5 +1,6 @@
 package com.barberflow.app.barbearia
 
+import com.barberflow.app.contatos.isIgnoredNameProbeCodePoint
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.messaging.safeTake
@@ -95,11 +96,11 @@ internal fun stripInvisibleFormatMarks(raw: String, preserveZwj: Boolean = false
     }
 }
 
-private fun isPhoneDisallowedCodePoint(cp: Int): Boolean {
-    if (cp == 0x2028 || cp == 0x2029 || Character.isISOControl(cp)) return true
-    val type = Character.getType(cp)
-    return type == Character.FORMAT.toInt() || type == Character.SURROGATE.toInt()
-}
+private fun isPhoneDisallowedCodePoint(cp: Int): Boolean =
+    cp == 0x2028 ||
+        cp == 0x2029 ||
+        Character.isISOControl(cp) ||
+        isIgnoredNameProbeCodePoint(cp)
 
 /**
  * Reconhece espaços ASCII e Unicode (`\u0085`, `\u00A0`, `\u1680`, `\u2000-\u200A`,
@@ -115,8 +116,10 @@ private fun isPhoneWhitespace(ch: Char): Boolean =
     ch.isWhitespace() || Character.isSpaceChar(ch)
 
 /**
- * Remove marcas invisíveis/bidi/formato Unicode (`Cf`, incluindo ZWJ, `\u2061..\u2064` e tags suplementares
- * `U+E0001..U+E007F`), controles C0/DEL/C1, separadores `\u2028`/`\u2029` e surrogates soltos de textos de
+ * Remove marcas invisíveis/bidi/formato Unicode (`Cf`, incluindo ZWJ, `\u2061..\u2064` e tags
+ * suplementares `U+E0001..U+E007F`), seletores de variação (`U+FE00..U+FE0F`, `U+E0100..U+E01EF`),
+ * `U+20E3`, fillers (`U+034F`, `U+115F..U+1160`, `U+17B4..U+17B5`, `U+180E`, `U+2800`, `U+3164`,
+ * `U+FFA0`), controles C0/DEL/C1, separadores `\u2028`/`\u2029` e surrogates soltos de textos de
  * telefone, preservando pares substitutos válidos.
  */
 internal fun stripPhoneInvisibleAndControls(raw: String): String {
