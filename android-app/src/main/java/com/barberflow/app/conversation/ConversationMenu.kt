@@ -5,6 +5,8 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Upsert
+import com.barberflow.app.barbearia.SEARCH_WHITESPACE
+import com.barberflow.app.barbearia.trimUnicodeSpaces
 import com.barberflow.app.contatos.stripIgnoredNameProbeCodePoints
 import com.barberflow.app.messaging.truncateWithEllipsis
 import com.barberflow.app.today.formatBrl
@@ -19,7 +21,6 @@ private val MENU_LINE_BREAKS = Regex("[\r\n\t\\u000B\\u000C\\u0085\\u2028\\u2029
 private val MENU_DISPLAY_INVISIBLE_MARKS = Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2063\\u2066-\\u2069\\uFEFF]+")
 private val MENU_CONTROL_CHARS = Regex("[\\u0000-\\u0008\\u000E-\\u001F\\u007F-\\u0084\\u0086-\\u009F]+")
 private val MENU_INLINE_SPACES = Regex(" +")
-private val MENU_SPACES = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 private val MENU_OPTION_WORD = Regex("(?iu)^(?:op[çc][ãa]o|n[úu]mero)[\\s\\u00A0\\u2007\\u202F]+(?=\\S)")
 private const val WHATSAPP_FORMAT_WRAPPERS = "*_~`"
 
@@ -33,9 +34,9 @@ private fun foldFullWidthDigits(text: String): String {
 }
 
 private fun unwrapWhatsAppFormatting(text: String): String {
-    var current = text.trim()
+    var current = text.trimUnicodeSpaces()
     while (current.length >= 2 && current.first() == current.last() && current.first() in WHATSAPP_FORMAT_WRAPPERS) {
-        current = current.substring(1, current.length - 1).trim()
+        current = current.substring(1, current.length - 1).trimUnicodeSpaces()
     }
     return current
 }
@@ -52,7 +53,7 @@ internal fun menuOptionNumber(text: String): Int? {
     val normalized = foldFullWidthDigits(
         Normalizer.normalize(stripIgnoredNameProbeCodePoints(text), Normalizer.Form.NFC),
     )
-        .replace(MENU_SPACES, " ")
+        .replace(SEARCH_WHITESPACE, " ")
     val cleaned = unwrapWhatsAppFormatting(
         unwrapWhatsAppFormatting(normalized)
             .replace(MENU_OPTION_WORD, "")

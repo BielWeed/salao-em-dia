@@ -1,5 +1,7 @@
 package com.barberflow.app.conversation
 
+import com.barberflow.app.barbearia.SEARCH_WHITESPACE
+import com.barberflow.app.barbearia.trimUnicodeSpaces
 import com.barberflow.app.contatos.stripIgnoredNameProbeCodePoints
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ConversationPreferencesEntity
@@ -19,10 +21,61 @@ private val INVISIBLE_MARKS = Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200E\\u200F
 private val INLINE_CONTROL_CHARS = Regex("[\\u0000-\\u0008\\u000E-\\u001F\\u007F-\\u0084\\u0086-\\u009F]+")
 private val INLINE_LINE_BREAKS = Regex("[\\r\\n\\u000B\\u000C\\u0085\\u2028\\u2029]")
 private val INLINE_FORMAT_CHARS = Regex("[*_~`]+")
-private val SPACE_RUN = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 private val CURLY_APOSTROPHES = Regex("[\u2018\u2019\u00B4`]")
 private val INLINE_WHITESPACE = Regex("\\s+")
 private val PT_BR_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
+
+internal fun hasNameLetterAndNoDigit(text: String): Boolean {
+    var hasLetter = false
+    var i = 0
+    while (i < text.length) {
+        val cp = Character.codePointAt(text, i)
+        if (Character.isDigit(cp)) return false
+        if (Character.isLetter(cp)) hasLetter = true
+        i += Character.charCount(cp)
+    }
+    return hasLetter
+}
+
+internal fun isValidNameWord(word: String): Boolean {
+    var hasLetter = false
+    var i = 0
+    while (i < word.length) {
+        val cp = Character.codePointAt(word, i)
+        val isLetter = Character.isLetter(cp)
+        val isMark = Character.getType(cp) == Character.NON_SPACING_MARK.toInt()
+        if (!isLetter && !isMark && cp != '-'.code && cp != '\''.code) return false
+        if (isLetter) hasLetter = true
+        i += Character.charCount(cp)
+    }
+    return hasLetter
+}
+
+internal fun trimStartToFirstLetter(text: String): String {
+    var i = 0
+    while (i < text.length) {
+        val cp = Character.codePointAt(text, i)
+        if (Character.isLetter(cp)) return text.substring(i)
+        i += Character.charCount(cp)
+    }
+    return ""
+}
+
+internal fun capitalizeFirstCodePoint(word: String, locale: Locale): String {
+    if (word.isEmpty()) return word
+    val cp = Character.codePointAt(word, 0)
+    val count = Character.charCount(cp)
+    val first = word.substring(0, count)
+    val rest = word.substring(count)
+    val head = if (count == 1) {
+        val ch = word[0]
+        if (ch.isLowerCase()) ch.titlecase(locale) else first
+    } else {
+        val titled = Character.toTitleCase(cp)
+        if (titled != cp) StringBuilder(count).appendCodePoint(titled).toString() else first
+    }
+    return head + rest
+}
 
 /**
  * Extracts and capitalizes the customer's first name for natural WhatsApp greetings.
@@ -32,20 +85,16 @@ internal fun extractFirstName(raw: String): String? {
     if (raw.any { it == '\n' || it == '\r' || it.code < 32 }) return null
     val cleaned = Normalizer.normalize(stripIgnoredNameProbeCodePoints(raw), Normalizer.Form.NFC)
         .replace(CURLY_APOSTROPHES, "'")
-        .replace(SPACE_RUN, " ")
-        .trim()
+        .replace(SEARCH_WHITESPACE, " ")
+        .trimUnicodeSpaces()
     if (cleaned.isEmpty()) return null
     if (cleaned.startsWith("wa:", ignoreCase = true)) return null
     if (PHONE_DIGIT_RUN.containsMatchIn(cleaned)) return null
     // Mantém a regra de BotCommunicationPolishTest: emoji/símbolo na frente não é pulado (rejeita "😀 Carlos").
     val first = cleaned.substringBefore(' ').trim { it == '-' || it == '\'' }
-    if (first.length !in 2..40) return null
-    if (first.none { it.isLetter() } || first.any { it.isDigit() }) return null
-    if (!first.all { it.isLetter() || it == '-' || it == '\'' }) return null
-    val lower = first.lowercase(PT_BR_LOCALE)
-    return lower.replaceFirstChar { ch ->
-        if (ch.isLowerCase()) ch.titlecase(PT_BR_LOCALE) else ch.toString()
-    }
+    if (first.codePointCount(0, first.length) !in 2..40) return null
+    if (!isValidNameWord(first)) return null
+    return capitalizeFirstCodePoint(first.lowercase(PT_BR_LOCALE), PT_BR_LOCALE)
 }
 
 private fun cleanInline(value: String): String =

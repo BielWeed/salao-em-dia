@@ -1,5 +1,7 @@
 package com.barberflow.app.conversation
 
+import com.barberflow.app.barbearia.SEARCH_WHITESPACE
+import com.barberflow.app.barbearia.trimUnicodeSpaces
 import com.barberflow.app.contatos.stripIgnoredNameProbeCodePoints
 import java.text.Normalizer
 import java.util.Locale
@@ -24,7 +26,6 @@ sealed interface Command {
     data class RescheduleBooking(val appointmentId: String, val date: String, val time: String): Command
 }
 
-private val ENGINE_SPACES = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 private val ENGINE_COMBINING_MARKS = Regex("\\p{M}+")
 internal const val ENGINE_COMMAND_START_TRIM = "*_~` "
 internal const val ENGINE_COMMAND_END_TRIM = "*_~`.,)! "
@@ -44,8 +45,8 @@ class ConversationEngine(private val greeting: String = "Olá!", private val inv
     init { require(greeting.isNotBlank() && greeting.length <= 240 && invalidInput.isNotBlank() && invalidInput.length <= 240) }
     fun handle(current: Session, raw: String): Transition {
         val input = stripIgnoredNameProbeCodePoints(raw)
-            .replace(ENGINE_SPACES, " ")
-            .trim()
+            .replace(SEARCH_WHITESPACE, " ")
+            .trimUnicodeSpaces()
             .lowercase(Locale.ROOT)
         if (current.paused || current.step == Step.HUMAN) return Transition(current, "")
         val commandInput = trimCommandFormatting(
@@ -59,8 +60,15 @@ class ConversationEngine(private val greeting: String = "Olá!", private val inv
         if (input.isBlank()) return invalid(current)
         return when (current.step) {
             Step.START, Step.ASK_NAME -> menu(current.copy(step=Step.SERVICE))
-            Step.SERVICE -> selected(current.copy(step=Step.PROFESSIONAL, service=raw.trim()), "Escolha o profissional (ou digite qualquer):")
-            Step.PROFESSIONAL -> Transition(current.copy(step=Step.DATE, professional=raw.trim()), "Informe a data (DD/MM ou DD/MM/AAAA):", messageKey = "choose_date")
+            Step.SERVICE -> selected(
+                current.copy(step = Step.PROFESSIONAL, service = raw.trimUnicodeSpaces()),
+                "Escolha o profissional (ou digite qualquer):",
+            )
+            Step.PROFESSIONAL -> Transition(
+                current.copy(step = Step.DATE, professional = raw.trimUnicodeSpaces()),
+                "Informe a data (DD/MM ou DD/MM/AAAA):",
+                messageKey = "choose_date",
+            )
             Step.DATE -> if (validDate(input)) selected(current.copy(step=Step.TIME, date=input), "Informe o horário (HH:mm):") else invalid(current)
             Step.TIME -> if (CLOCK_TIME_REGEX.matches(input)) selected(current.copy(step=Step.REVIEW, time=input), "Revise os dados e digite confirmar.") else invalid(current)
             Step.REVIEW -> if (commandInput == "confirmar") {

@@ -2,6 +2,8 @@ package com.barberflow.app.conversation
 
 import androidx.room.withTransaction
 import com.barberflow.app.agenda.FreeSlotsIndex
+import com.barberflow.app.barbearia.SEARCH_WHITESPACE
+import com.barberflow.app.barbearia.trimUnicodeSpaces
 import com.barberflow.app.contatos.stripIgnoredNameProbeCodePoints
 import com.barberflow.app.data.*
 import com.barberflow.app.domain.performs
@@ -81,7 +83,6 @@ private val NOT_A_NAME_START = Regex(
 )
 
 private val CURLY_APOSTROPHES = Regex("[\u2018\u2019\u00B4`]")
-private val SPACE_RUN = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 private val COMBINING_MARKS = Regex("\\p{M}+")
 
 private val INTRO_NAME_PHRASES: List<List<String>> = listOf(
@@ -107,7 +108,7 @@ private val INTRO_NAME_PHRASES: List<List<String>> = listOf(
 )
 
 private fun isEdgeNoiseCodePoint(cp: Int): Boolean {
-    if (Character.isWhitespace(cp) || Character.isSpaceChar(cp)) return true
+    if (Character.isWhitespace(cp) || Character.isSpaceChar(cp) || cp == 0x85) return true
     if (cp == '!'.code || cp == '.'.code || cp == ','.code || cp == ';'.code ||
         cp == ':'.code || cp == '~'.code || cp == '*'.code || cp == '_'.code ||
         cp == '-'.code || cp == '\''.code
@@ -179,7 +180,7 @@ private fun stripLeadingGreeting(text: String): String {
         }
         if (matches) {
             return trimEdgeNoise(tokens.drop(phrase.size).joinToString(" "))
-                .replace(SPACE_RUN, " ")
+                .replace(SEARCH_WHITESPACE, " ")
         }
     }
     return text
@@ -203,13 +204,22 @@ private fun stripIntroPhrase(text: String): String {
         }
         if (matches) {
             return trimEdgeNoise(tokens.drop(phrase.size).joinToString(" "))
-                .replace(SPACE_RUN, " ")
+                .replace(SEARCH_WHITESPACE, " ")
         }
     }
     return text
 }
 
-/** Validates and formats a customer name replied on first WhatsApp contact (2..40 chars, <= 4 words, no digits, >= 1 letter). */
+/** Normalizes text for conversation commands and lookup comparisons using Unicode whitespace. */
+internal fun normalizeConversationText(value: String): String = Normalizer.normalize(
+    stripIgnoredNameProbeCodePoints(value)
+        .replace(SEARCH_WHITESPACE, " ")
+        .trimUnicodeSpaces()
+        .lowercase(Locale.ROOT),
+    Normalizer.Form.NFD,
+).replace(COMBINING_MARKS, "")
+
+/** Validates a customer name on first contact (2..40 code points, <= 4 words, no digits). */
 internal fun parseClientName(raw: String): String? {
     if (raw.any { it == '\n' || it == '\r' || it.code < 32 }) return null
     // O teclado do iPhone troca o apóstrofo reto pelo curvo ("D’Ávila"); outros mandam o acento solto ("D´Ávila").
@@ -217,32 +227,33 @@ internal fun parseClientName(raw: String): String? {
         .replace(CURLY_APOSTROPHES, "'")
     val trimmed = trimEdgeNoise(nfc)
     if ('?' in trimmed) return null
-    val collapsed = trimmed.replace(SPACE_RUN, " ")
+    val collapsed = trimmed.replace(SEARCH_WHITESPACE, " ")
     if (collapsed.isEmpty()) return null
     val cleaned = stripIntroPhrase(stripLeadingGreeting(collapsed))
-    if (cleaned.length !in 2..40) return null
-    if (cleaned.none { it.isLetter() } || cleaned.any { it.isDigit() }) return null
+    if (cleaned.codePointCount(0, cleaned.length) !in 2..40) return null
+    if (!hasNameLetterAndNoDigit(cleaned)) return null
     val rawWords = cleaned.split(" ")
     if (rawWords.size > 4) return null
     val words = rawWords.map { word -> word.trim { it == '-' || it == '\'' } }
-    if (words.any { word -> word.none { it.isLetter() } || !word.all { it.isLetter() || it == '-' || it == '\'' } }) {
+    if (words.any { word -> !isValidNameWord(word) }) {
         return null
     }
     val joined = words.joinToString(" ")
-    if (joined.length !in 2..40) return null
-    val normalized = stripAccentsLower(joined).trimStart { !it.isLetter() }
+    if (joined.codePointCount(0, joined.length) !in 2..40) return null
+    val normalized = trimStartToFirstLetter(stripAccentsLower(joined))
     if (REJECTED_NAME_PREFIXES.any { prefix ->
-            normalized == prefix ||
-                (normalized.startsWith(prefix) && !normalized[prefix.length].isLetter())
+            if (normalized == prefix) {
+                true
+            } else {
+                normalized.startsWith(prefix) &&
+                    !Character.isLetter(Character.codePointAt(normalized, prefix.length))
+            }
         }
     ) return null
     if (HOLIDAY_WISH.containsMatchIn(normalized) || NOT_A_NAME_START.containsMatchIn(normalized)) return null
     val locale = Locale.forLanguageTag("pt-BR")
     return words.joinToString(" ") { word ->
-        val lower = word.lowercase(locale)
-        lower.replaceFirstChar { ch ->
-            if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
-        }
+        capitalizeFirstCodePoint(word.lowercase(locale), locale)
     }
 }
 
@@ -250,7 +261,7 @@ private val TYPED_TIME_REGEX = Regex("^(\\d{1,2})(?::(\\d{2})|[hH](\\d{2})?)$")
 
 /** Parses a direct time typed by the customer ("15:00", "9:30", "15h", "15h30") into canonical "HH:mm". */
 internal fun parseTypedTime(raw: String): String? {
-    val trimmed = raw.trim()
+    val trimmed = raw.trimUnicodeSpaces()
     val match = TYPED_TIME_REGEX.matchEntire(trimmed) ?: return null
     val hour = match.groupValues[1].toIntOrNull() ?: return null
     val minutePart = match.groupValues[2].ifEmpty { match.groupValues[3] }
@@ -1477,7 +1488,10 @@ class PersistentConversationCoordinator(
                 else if (menusOnly) "Responda *1* para reagendar, *2* para cancelar ou *0* para o menu principal." else "Responda *1* para reagendar, *2* para cancelar ou *voltar* para consultar a lista.", unrecognizedInput = true)
         }
         if (menusOnly) return null
-        val parts = stripIgnoredNameProbeCodePoints(text).replace(SPACE_RUN, " ").trim().split(" ", limit = 2)
+        val parts = stripIgnoredNameProbeCodePoints(text)
+            .replace(SEARCH_WHITESPACE, " ")
+            .trimUnicodeSpaces()
+            .split(" ", limit = 2)
         val action = normalize(parts.first())
         if (action !in setOf("cancelar", "reagendar")) return null
         val id = parts.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
@@ -3007,10 +3021,7 @@ class PersistentConversationCoordinator(
             if (offsets.size != 1) null else local.toInstant(offsets.single()).toEpochMilli()
         } catch (_: java.time.DateTimeException) { null }
     }
-    private fun normalize(value: String): String = Normalizer.normalize(
-        stripIgnoredNameProbeCodePoints(value).replace(SPACE_RUN, " ").trim().lowercase(Locale.ROOT),
-        Normalizer.Form.NFD,
-    ).replace(COMBINING_MARKS, "")
+    private fun normalize(value: String): String = normalizeConversationText(value)
     private fun attendantCommand(normalized: String): String? =
         trimCommandFormatting(normalized).takeIf { it in ATTENDANT_COMMANDS }
     private fun Session.completedAppointmentId(bookingKey: String): String? = if (step != Step.COMPLETE) null else if (mode == ConversationMode.BOOK) bookingKey else targetAppointmentId
