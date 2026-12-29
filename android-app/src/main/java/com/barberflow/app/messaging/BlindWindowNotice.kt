@@ -45,6 +45,12 @@ internal class BlindWindowNotice internal constructor(
     private val context: Context = context.applicationContext ?: context
     private val preferences = this.context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
 
+    private sealed interface ReadEntriesResult {
+        data class Loaded(val entries: List<Pair<String, String>>) : ReadEntriesResult
+        data object TransientUnavailable : ReadEntriesResult
+        data object UnreadableOrCorrupt : ReadEntriesResult
+    }
+
     /**
      * Registra um cliente que ficou sem resposta nesta janela ([windowFrom], o INÍCIO dela: uma 2ª queda que junta as
      * janelas avança o fim mas não o início, e a lista já feita não pode ser zerada) nas preferências e agenda UM único
@@ -56,7 +62,15 @@ internal class BlindWindowNotice internal constructor(
             if (windowFrom <= 0L || conversationId.isBlank()) return@synchronized false
             val cleanName = displayName.trim().ifBlank { "Contato" }
             val storedWindow = preferences.getLong(KEY_WINDOW_FROM, 0L)
-            val entries = if (storedWindow == windowFrom) readEntries().toMutableList() else mutableListOf()
+            val entries = if (storedWindow == windowFrom) {
+                when (val readResult = readEntriesState()) {
+                    is ReadEntriesResult.Loaded -> readResult.entries.toMutableList()
+                    ReadEntriesResult.TransientUnavailable -> return@synchronized false
+                    ReadEntriesResult.UnreadableOrCorrupt -> mutableListOf()
+                }
+            } else {
+                mutableListOf()
+            }
             val existingIndex = entries.indexOfFirst { it.first == conversationId }
             if (storedWindow == windowFrom && existingIndex >= 0 && entries[existingIndex].second == cleanName) {
                 return@synchronized retryPendingIfUnscheduledLocked()
@@ -125,9 +139,16 @@ internal class BlindWindowNotice internal constructor(
     private fun retryPendingIfUnscheduledLocked(): Boolean {
         if (scheduledPost != null) return false
         if (!preferences.getBoolean(KEY_POST_PENDING, false)) return false
-        if (readEntries().isEmpty()) {
-            persistExpiredClear()
-            return false
+        when (val readResult = readEntriesState()) {
+            ReadEntriesResult.TransientUnavailable -> return false
+            ReadEntriesResult.UnreadableOrCorrupt -> {
+                persistExpiredClear()
+                return false
+            }
+            is ReadEntriesResult.Loaded -> if (readResult.entries.isEmpty()) {
+                persistExpiredClear()
+                return false
+            }
         }
         if (!RobotAlerts.canPost(context)) return false
         ensureChannel()
@@ -212,7 +233,14 @@ internal class BlindWindowNotice internal constructor(
         scheduledHandler = null
         try {
             if (!preferences.getBoolean(KEY_POST_PENDING, false)) return@synchronized
-            val entries = readEntries()
+            val entries = when (val readResult = readEntriesState()) {
+                ReadEntriesResult.TransientUnavailable -> return@synchronized
+                ReadEntriesResult.UnreadableOrCorrupt -> {
+                    persistExpiredClear()
+                    return@synchronized
+                }
+                is ReadEntriesResult.Loaded -> readResult.entries
+            }
             if (entries.isEmpty()) {
                 persistExpiredClear()
                 return@synchronized
@@ -312,15 +340,26 @@ internal class BlindWindowNotice internal constructor(
         )
     }
 
-    internal fun readEntries(): List<Pair<String, String>> {
-        val raw = preferences.getString(KEY_ENTRIES, null) ?: return emptyList()
-        if (raw.isBlank()) return emptyList()
+    internal fun readEntries(): List<Pair<String, String>> =
+        when (val result = readEntriesState()) {
+            is ReadEntriesResult.Loaded -> result.entries
+            ReadEntriesResult.TransientUnavailable,
+            ReadEntriesResult.UnreadableOrCorrupt -> emptyList()
+        }
+
+    private fun readEntriesState(): ReadEntriesResult {
+        val raw = preferences.getString(KEY_ENTRIES, null) ?: return ReadEntriesResult.Loaded(emptyList())
+        if (raw.isBlank()) return ReadEntriesResult.Loaded(emptyList())
         val jsonText = if (raw.startsWith(ENCRYPTED_PREFIX)) {
             try {
                 secretBox.decrypt(raw)
             } catch (error: Exception) {
                 Log.w(TAG, "não consegui decifrar aviso de clientes sem resposta: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
-                return emptyList()
+                return if (AndroidKeyStoreSecretBox.isTransientOrUserAuthFailure(error)) {
+                    ReadEntriesResult.TransientUnavailable
+                } else {
+                    ReadEntriesResult.UnreadableOrCorrupt
+                }
             }
         } else {
             // Legado em texto claro: leitura transparente para migração; a próxima escrita regrava cifrado.
@@ -328,7 +367,7 @@ internal class BlindWindowNotice internal constructor(
         }
         return try {
             val array = JSONArray(jsonText)
-            buildList(array.length()) {
+            val entries = buildList(array.length()) {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: continue
                     val id = obj.optString("id", "").trim()
@@ -336,9 +375,10 @@ internal class BlindWindowNotice internal constructor(
                     if (id.isNotEmpty()) add(id to name)
                 }
             }
+            ReadEntriesResult.Loaded(entries)
         } catch (error: Exception) {
             Log.w(TAG, "não consegui ler aviso de clientes sem resposta: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
-            emptyList()
+            ReadEntriesResult.UnreadableOrCorrupt
         }
     }
 
