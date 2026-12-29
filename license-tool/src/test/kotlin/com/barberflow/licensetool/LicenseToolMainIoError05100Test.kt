@@ -7,8 +7,10 @@ import java.io.PrintStream
 import java.io.RandomAccessFile
 import java.time.Instant
 import java.util.UUID
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume
 import org.junit.Rule
@@ -182,5 +184,47 @@ class LicenseToolMainIoError05100Test {
             assertFalse("não deve usar mensagem enganosa de manifesto: $err", err.contains("Opções de manifesto"))
             assertFalse(File(vaultDir, KeyVault.REGISTER_FILE).exists())
         }
+    }
+
+    @Test
+    fun cli_gerar_backupDirectoryFailureReportsBackupErrorWithoutLockedMessageOrPathLeak() {
+        val vaultDir = File(tempFolder.root, "cofre-bak-pasta-05114")
+        KeyVault(vaultDir).create("sed-05114")
+        val register = File(vaultDir, KeyVault.REGISTER_FILE)
+        val initialBytes = "\uFEFF${KeyVault.CSV_HEADER}\n2026-12-27T12:00:00Z,Cliente Ok,COD-OK,lic-ok,tok.ok.sig,permanente,\n"
+            .toByteArray(Charsets.UTF_8)
+        register.writeBytes(initialBytes)
+        assertTrue(File(vaultDir, KeyVault.REGISTER_BACKUP_FILE).mkdirs())
+
+        val directError = assertThrows(RegisterBackupException::class.java) {
+            KeyVault(vaultDir).record(deviceCode, "lic-direto", "tok.direto.sig", emitidoEm = fixedNow)
+        }
+        assertTrue("mensagem deve citar registro.csv.bak: ${directError.message}", directError.message!!.contains("registro.csv.bak"))
+        assertFalse("exceção não pode vazar nome da pasta: ${directError.message}", directError.message!!.contains("cofre-bak-pasta-05114"))
+        assertArrayEquals(initialBytes, register.readBytes())
+
+        val (code, out, err) = runCliCapture(
+            "gerar",
+            deviceCode,
+            "--pasta",
+            vaultDir.absolutePath,
+        )
+
+        assertEquals(1, code)
+        assertEquals("", out)
+        assertEquals(
+            "Não foi possível criar ou atualizar a cópia de segurança registro.csv.bak. Nenhum código foi gerado.",
+            err.trim(),
+        )
+        assertFalse("não pode culpar Excel/registro.csv travado: $err", err.contains("Excel"))
+        assertFalse("não pode culpar registro.csv aberto: $err", err.contains("está aberto em outro programa"))
+        assertFalse("não pode vazar caminho do cofre: $err", err.contains("cofre-bak-pasta-05114"))
+        assertFalse("não pode vazar caminho absoluto: $err", err.contains(vaultDir.absolutePath))
+        assertNoLeakOrStacktrace(err)
+        assertArrayEquals(initialBytes, register.readBytes())
+        assertTrue(
+            "não pode sobrar arquivo .tmp após falha no backup",
+            vaultDir.listFiles().orEmpty().none { it.name.endsWith(".tmp") },
+        )
     }
 }

@@ -16,6 +16,7 @@ import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.Signature
+import java.security.interfaces.ECPrivateKey
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.X509EncodedKeySpec
@@ -1297,14 +1298,16 @@ class UpdateManifestToolTest {
     fun cli_atualizacaoManifesto_rejectsDifferentPackageAndInvalidIssuedAtWithoutTouchingOutput() {
         val dir = File(tempFolder.root, "cofre-invalidos")
         UpdateKeyVault(dir).create()
+        val privateKey = UpdateKeyVault(dir).loadPrivateKey()
         val apk = writeFakeApk(File(tempFolder.root, "android-app-release.apk"))
         val meta7 = writeAgpMetadata(File(tempFolder.root, "meta-7.json"), versionCode = 7, versionName = "0.6.0")
         val validOldIssuedAt = fixedNow.minusSeconds(3600).toEpochMilli() - UpdateManifestValidator.DAY_MS
 
-        // Pacote diferente em --canal e em --anterior: recusa e mantém arquivo igual byte a byte.
+        // Pacote diferente em --canal e em --anterior (assinados com a chave do cofre): recusa e mantém arquivo igual byte a byte.
         val otherPkgManifest = writeRawManifest(
             File(tempFolder.root, "outro-pacote.json"),
             """{"packageName":"com.outro.app","versionCode":6,"issuedAt":$validOldIssuedAt}""",
+            privateKey,
         )
         val otherPkgBytes = otherPkgManifest.readBytes()
         for (flag in listOf("--canal", "--anterior")) {
@@ -1339,7 +1342,7 @@ class UpdateManifestToolTest {
             "negativo" to """{"packageName":"${UpdateManifestPublisher.SALAO_PACKAGE_NAME}","versionCode":6,"issuedAt":-1}""",
         )
         for ((caseName, payloadJson) in badPayloads) {
-            val badFile = writeRawManifest(File(tempFolder.root, "bad-issuedAt-$caseName.json"), payloadJson)
+            val badFile = writeRawManifest(File(tempFolder.root, "bad-issuedAt-$caseName.json"), payloadJson, privateKey)
             val badBytes = badFile.readBytes()
             for (flag in listOf("--canal", "--anterior")) {
                 val err = ByteArrayOutputStream()
@@ -1938,9 +1941,79 @@ class UpdateManifestToolTest {
         assertTrue(outFile.isFile)
     }
 
-    private fun writeRawManifest(file: File, payloadJson: String): File {
-        val payloadB64 = Base64.getEncoder().encodeToString(payloadJson.toByteArray(Charsets.UTF_8))
-        val sigB64 = Base64.getEncoder().encodeToString(ByteArray(64) { 1 })
+    @Test
+    fun cli_atualizacaoManifesto_verifiesReferenceSignatureBeforeVersionIssuedAtAndApkHash() {
+        val dir = File(tempFolder.root, "cofre-sig-antes")
+        UpdateKeyVault(dir).create()
+        val missingApk = File(tempFolder.root, "android-app-release.apk")
+        assertFalse(missingApk.exists())
+        val meta7 = writeAgpMetadata(File(tempFolder.root, "meta-sig-antes.json"), versionCode = 7, versionName = "0.6.0")
+        val futureIssuedAt = fixedNow.plusSeconds(86_400).toEpochMilli()
+        val forgedPrevious = File(tempFolder.root, "anterior-v999-invalido.json").apply {
+            val payloadB64 = Base64.getEncoder().encodeToString(
+                """{"packageName":"${UpdateManifestPublisher.SALAO_PACKAGE_NAME}","versionCode":999,"issuedAt":$futureIssuedAt}"""
+                    .toByteArray(Charsets.UTF_8),
+            )
+            val sigB64 = Base64.getEncoder().encodeToString(ByteArray(70) { 1 })
+            writeText("""{"payload":"$payloadB64","signature":"$sigB64"}""", Charsets.UTF_8)
+        }
+        val outFile = File(tempFolder.root, "saida-sig-antes.json")
+
+        val errPrev = ByteArrayOutputStream()
+        val codePrev = runCli(
+            args = arrayOf(
+                "atualizacao-manifesto",
+                "--apk", missingApk.absolutePath,
+                "--metadata", meta7.absolutePath,
+                "--url", releaseUrl,
+                "--anterior", forgedPrevious.absolutePath,
+                "--saida", outFile.absolutePath,
+                "--pasta", dir.absolutePath,
+            ),
+            out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+            err = PrintStream(errPrev, true, Charsets.UTF_8),
+            clock = { fixedNow },
+        )
+        val prevMsg = errPrev.toString(Charsets.UTF_8)
+        assertEquals(1, codePrev)
+        assertTrue("erro deve citar Assinatura ECDSA do manifesto anterior: $prevMsg", prevMsg.contains("Assinatura ECDSA do manifesto anterior"))
+        assertFalse("não deve comparar versionCode antes da assinatura: $prevMsg", prevMsg.contains("999"))
+        assertFalse("não deve comparar versionCode antes da assinatura: $prevMsg", prevMsg.contains("precisa ser maior"))
+        assertFalse("não deve calcular hash do APK antes da assinatura: $prevMsg", prevMsg.contains("não encontrado"))
+        assertFalse(outFile.exists())
+
+        val errCanal = ByteArrayOutputStream()
+        val codeCanal = runCli(
+            args = arrayOf(
+                "atualizacao-manifesto",
+                "--apk", missingApk.absolutePath,
+                "--metadata", meta7.absolutePath,
+                "--url", releaseUrl,
+                "--canal", forgedPrevious.absolutePath,
+                "--saida", outFile.absolutePath,
+                "--pasta", dir.absolutePath,
+            ),
+            out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+            err = PrintStream(errCanal, true, Charsets.UTF_8),
+            clock = { fixedNow },
+        )
+        val canalMsg = errCanal.toString(Charsets.UTF_8)
+        assertEquals(1, codeCanal)
+        assertTrue("erro deve citar Assinatura ECDSA do manifesto do canal: $canalMsg", canalMsg.contains("Assinatura ECDSA do manifesto do canal"))
+        assertFalse("não deve comparar issuedAt antes da assinatura: $canalMsg", canalMsg.contains("issuedAt"))
+        assertFalse("não deve calcular hash do APK antes da assinatura: $canalMsg", canalMsg.contains("não encontrado"))
+        assertFalse(outFile.exists())
+    }
+
+    private fun writeRawManifest(file: File, payloadJson: String, privateKey: ECPrivateKey): File {
+        val payloadBytes = payloadJson.toByteArray(Charsets.UTF_8)
+        val payloadB64 = Base64.getEncoder().encodeToString(payloadBytes)
+        val sigBytes = Signature.getInstance("SHA256withECDSA").run {
+            initSign(privateKey)
+            update(payloadBytes)
+            sign()
+        }
+        val sigB64 = Base64.getEncoder().encodeToString(sigBytes)
         file.writeText("""{"payload":"$payloadB64","signature":"$sigB64"}""", Charsets.UTF_8)
         return file
     }

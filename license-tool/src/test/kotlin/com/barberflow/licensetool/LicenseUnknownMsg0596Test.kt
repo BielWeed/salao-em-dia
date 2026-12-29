@@ -192,9 +192,8 @@ class LicenseUnknownMsg0596Test {
 
     @Test
     fun cli_gerarTeste_unknownHistoryWhenBackupBlockedDoesNotClaimGenerated() {
-        // Diretório no lugar de registro.csv.bak faz Files.move(..., REPLACE_EXISTING, ATOMIC_MOVE)
-        // lançar FileSystemException (AccessDeniedException/EISDIR), caindo em REGISTER_LOCKED_MESSAGE
-        // em Main.kt (igual a KeyVaultTest.cli_gerar_registerNotWritableEmitsNoCode).
+        // Diretório no lugar de registro.csv.bak gera RegisterBackupException em KeyVault.record(),
+        // exibindo erro específico de cópia de segurança (sem culpar Excel/registro.csv travado).
         val dir = newVault("cofre-unknown-bak-dir-0596")
         val register = File(dir, KeyVault.REGISTER_FILE)
         val initialBytes = (
@@ -212,8 +211,10 @@ class LicenseUnknownMsg0596Test {
         assertTrue(errText, errText.contains("Não consegui conferir no registro.csv se este aparelho já fez teste antes."))
         assertTrue(
             errText,
-            errText.contains("O arquivo registro.csv está aberto em outro programa (ex.: Excel). Feche-o e tente de novo."),
+            errText.contains("Não foi possível criar ou atualizar a cópia de segurança registro.csv.bak. Nenhum código foi gerado."),
         )
+        assertFalse(errText, errText.contains("está aberto em outro programa"))
+        assertFalse(errText, errText.contains("Excel"))
         assertDoesNotClaimGenerated(errText)
         assertArrayEquals(initialBytes, register.readBytes())
         assertTrue(

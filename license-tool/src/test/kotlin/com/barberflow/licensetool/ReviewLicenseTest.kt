@@ -176,6 +176,52 @@ class ReviewLicenseTest {
         assertFalse(emptyDir.exists())
     }
 
+    @Test
+    fun cli_gerarWithoutRevisorFlag_rejectsReviewDeviceIdBeforeLoadingVaultOrRecording() {
+        val dir = newVault("cofre-revisor-codigo-direto")
+        val reviewCode = DeviceCode.format(DeviceCode.REVIEW_DEVICE_ID)
+        val registerFile = File(dir, KeyVault.REGISTER_FILE)
+
+        val invocations = listOf(
+            arrayOf("gerar", reviewCode),
+            arrayOf("gerar", "--teste", reviewCode),
+            arrayOf("gerar", "--meses", "1", reviewCode),
+            arrayOf("gerar", "--meses", "1", "--consultar", reviewCode),
+        )
+        for (args in invocations) {
+            val run = cli(dir, *args)
+            assertEquals("esperava exit 1 para ${args.joinToString(" ")}", 1, run.code)
+            assertEquals("stdout deve ficar vazio para ${args.joinToString(" ")}", "", run.out)
+            assertTrue(
+                "stderr deve orientar uso de --revisor para ${args.joinToString(" ")}: ${run.err}",
+                run.err.contains("--revisor"),
+            )
+            assertFalse("não deve criar registro.csv para ${args.joinToString(" ")}", registerFile.exists())
+        }
+
+        // Com registro.csv de vendas já existente, também recusa e mantém o arquivo intacto byte a byte.
+        val sale = cli(dir, "gerar", "--meses", "1", DeviceCode.format(deviceA))
+        assertEquals(sale.err, 0, sale.code)
+        assertTrue(registerFile.isFile)
+        val registerBefore = registerFile.readBytes()
+
+        for (args in invocations) {
+            val run = cli(dir, *args)
+            assertEquals("esperava exit 1 com registro existente para ${args.joinToString(" ")}", 1, run.code)
+            assertEquals("stdout deve ficar vazio com registro existente para ${args.joinToString(" ")}", "", run.out)
+            assertTrue("stderr deve orientar uso de --revisor: ${run.err}", run.err.contains("--revisor"))
+            assertArrayEquals("registro.csv deve permanecer intacto", registerBefore, registerFile.readBytes())
+        }
+
+        // Mesmo sem chave de venda no cofre, recusa antes de chamar vault.load().
+        val emptyDir = File(tempFolder.root, "cofre-revisor-codigo-sem-chave")
+        val noKey = cli(emptyDir, "gerar", reviewCode)
+        assertEquals(1, noKey.code)
+        assertEquals("", noKey.out)
+        assertTrue("stderr deve orientar uso de --revisor: ${noKey.err}", noKey.err.contains("--revisor"))
+        assertFalse(emptyDir.exists())
+    }
+
     private class Run(val code: Int, val out: String, val err: String)
 
     private fun newVault(name: String): File = File(tempFolder.root, name).also {

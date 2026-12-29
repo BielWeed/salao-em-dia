@@ -10,10 +10,12 @@ import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.AclEntryPermission
+import java.nio.file.attribute.AclEntryType
 import java.nio.file.attribute.AclFileAttributeView
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.attribute.UserPrincipalNotFoundException
+import java.util.EnumSet
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Signature
@@ -640,6 +642,114 @@ class KeyVaultTest {
             assertTrue("ACL da pasta só pode listar owner/usuário corrente: ${dirView.acl}", dirView.acl.all { it.principal() in allowedDir })
             assertTrue("ACL do .pk8 só pode listar owner/usuário corrente: ${fileView.acl}", fileView.acl.all { it.principal() in allowedFile })
             assertTrue("ACL do .pk8 precisa manter DELETE", fileView.acl.all { AclEntryPermission.DELETE in it.permissions() })
+        }
+    }
+
+    @Test
+    fun vault_recordCreatesRestrictedRegisterAndBackupAndPreservesExistingRegister() {
+        val dir = File(tempFolder.root, "cofre-reg-permissoes").apply { mkdirs() }
+        val views = dir.toPath().fileSystem.supportedFileAttributeViews()
+        val isWindows = System.getProperty("os.name").startsWith("Windows")
+
+        // Prepara a pasta existente com permissão aberta para provar que registro.csv não herda ACE ampla.
+        if ("posix" in views) {
+            Files.setPosixFilePermissions(dir.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"))
+        } else if (isWindows && "acl" in views) {
+            val process = ProcessBuilder("icacls", dir.absolutePath, "/grant", "*S-1-1-0:(OI)(CI)(R)")
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.readBytes().toString(Charsets.UTF_8)
+            assertEquals("icacls falhou em $dir: $output", 0, process.waitFor())
+        }
+
+        val vault = KeyVault(dir)
+        val register = File(dir, KeyVault.REGISTER_FILE)
+        val backup = File(dir, KeyVault.REGISTER_BACKUP_FILE)
+
+        // 1ª gravação: cria registro.csv com 0600 (POSIX) ou ACL owner-only com DELETE (Windows).
+        vault.record("COD-1", "lic-1", "tok.1.sig", cliente = "Um", emitidoEm = Instant.parse("2026-12-28T12:00:00Z"))
+        assertTrue(register.isFile)
+        val afterFirst = register.readBytes()
+        assertRestrictedRegisterFile(register)
+
+        // 2ª gravação: cria registro.csv.bak também restrito contendo o estado anterior.
+        vault.record("COD-2", "lic-2", "tok.2.sig", cliente = "Dois", emitidoEm = Instant.parse("2026-12-28T12:01:00Z"))
+        assertTrue(backup.isFile)
+        assertArrayEquals(afterFirst, backup.readBytes())
+        assertRestrictedRegisterFile(register)
+        assertRestrictedRegisterFile(backup)
+
+        // registro.csv preexistente: preserva conteúdo e permissões existentes sem recriar.
+        val existingDir = File(tempFolder.root, "cofre-reg-preexistente").apply { mkdirs() }
+        val existingRegister = File(existingDir, KeyVault.REGISTER_FILE)
+        val existingBytes = "\uFEFF${KeyVault.CSV_HEADER}\n2026-12-27T10:00:00Z,Antigo,COD-0,lic-0,tok.0.sig,permanente,\n"
+            .toByteArray(Charsets.UTF_8)
+        existingRegister.writeBytes(existingBytes)
+        val posixBefore = if ("posix" in views) {
+            Files.setPosixFilePermissions(existingRegister.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+            PosixFilePermissions.toString(
+                Files.getFileAttributeView(existingRegister.toPath(), PosixFileAttributeView::class.java)
+                    .readAttributes().permissions(),
+            )
+        } else {
+            null
+        }
+        val aclBefore = if ("posix" !in views && isWindows && "acl" in views) {
+            val process = ProcessBuilder("icacls", existingRegister.absolutePath, "/grant", "*S-1-1-0:(R)")
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.readBytes().toString(Charsets.UTF_8)
+            assertEquals("icacls falhou em $existingRegister: $output", 0, process.waitFor())
+            Files.getFileAttributeView(existingRegister.toPath(), AclFileAttributeView::class.java).acl.toList()
+        } else {
+            null
+        }
+
+        KeyVault(existingDir).record("COD-N", "lic-n", "tok.n.sig", cliente = "Novo", emitidoEm = Instant.parse("2026-12-28T12:02:00Z"))
+        val updatedBytes = existingRegister.readBytes()
+        assertTrue(updatedBytes.size > existingBytes.size)
+        assertArrayEquals(existingBytes, updatedBytes.copyOfRange(0, existingBytes.size))
+        assertArrayEquals(existingBytes, File(existingDir, KeyVault.REGISTER_BACKUP_FILE).readBytes())
+        assertRestrictedRegisterFile(File(existingDir, KeyVault.REGISTER_BACKUP_FILE))
+        if (posixBefore != null) {
+            val posixAfter = PosixFilePermissions.toString(
+                Files.getFileAttributeView(existingRegister.toPath(), PosixFileAttributeView::class.java)
+                    .readAttributes().permissions(),
+            )
+            assertEquals("registro.csv preexistente não deve ter permissão alterada", posixBefore, posixAfter)
+        }
+        if (aclBefore != null) {
+            val aclAfter = Files.getFileAttributeView(existingRegister.toPath(), AclFileAttributeView::class.java).acl
+            assertEquals("registro.csv preexistente não deve ter ACL alterada", aclBefore, aclAfter)
+        }
+    }
+
+    private fun assertRestrictedRegisterFile(file: File) {
+        val views = file.toPath().fileSystem.supportedFileAttributeViews()
+        if ("posix" in views) {
+            val perms = Files.getFileAttributeView(file.toPath(), PosixFileAttributeView::class.java)
+                ?.readAttributes()?.permissions()
+            assertEquals("rw-------", PosixFilePermissions.toString(perms))
+        } else if (System.getProperty("os.name").startsWith("Windows") && "acl" in views) {
+            val allPerms = EnumSet.allOf(AclEntryPermission::class.java)
+            val view = Files.getFileAttributeView(file.toPath(), AclFileAttributeView::class.java)
+            val currentUser = System.getProperty("user.name")?.takeIf { it.isNotBlank() }?.let {
+                try {
+                    file.toPath().fileSystem.userPrincipalLookupService.lookupPrincipalByName(it)
+                } catch (_: UserPrincipalNotFoundException) {
+                    null
+                }
+            }
+            val allowed = setOfNotNull(view.owner, currentUser)
+            assertTrue("ACL de ${file.name} não pode ficar vazia", view.acl.isNotEmpty())
+            assertTrue(
+                "ACL de ${file.name} só pode permitir owner/usuário corrente com controle total: ${view.acl}",
+                view.acl.all {
+                    it.type() == AclEntryType.ALLOW &&
+                        it.principal() in allowed &&
+                        it.permissions().containsAll(allPerms)
+                },
+            )
         }
     }
 

@@ -38,8 +38,28 @@ DIR="$_ROOT/.adb/painel"; mkdir -p "$DIR"; rm -f "$DIR/decisao.json"
 TOKEN_FILE="$DIR/session.token"
 PORT_FILE="$DIR/session.port"
 ABRIR_HTML="$DIR/abrir.html"
-rm -f "$TOKEN_FILE" "${TOKEN_FILE}.tmp" "$PORT_FILE" "${PORT_FILE}.tmp" "$ABRIR_HTML" "${ABRIR_HTML}.tmp"
-cleanup() { rm -f "$TOKEN_FILE" "${TOKEN_FILE}.tmp" "$PORT_FILE" "${PORT_FILE}.tmp" "$ABRIR_HTML" "${ABRIR_HTML}.tmp"; }
+SERVER_ERR_FILE="$DIR/server.stderr"
+LAUNCHER_ERR_FILE="$DIR/launcher.stderr"
+SERVER_PID=""
+rm -f "$TOKEN_FILE" "${TOKEN_FILE}.tmp" "$PORT_FILE" "${PORT_FILE}.tmp" "$ABRIR_HTML" "${ABRIR_HTML}.tmp" "$SERVER_ERR_FILE" "$LAUNCHER_ERR_FILE"
+cleanup() {
+  if [[ -n "$SERVER_PID" && ! -f "$DIR/decisao.json" ]]; then
+    PAINEL_SERVER_PID="$SERVER_PID" "$PS" -NoProfile -Command '
+      $ErrorActionPreference = "SilentlyContinue"
+      [int]$targetPid = 0
+      if ([int]::TryParse($env:PAINEL_SERVER_PID, [ref]$targetPid) -and $targetPid -gt 0) {
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $targetPid"
+        if ($null -ne $proc -and -not [string]::IsNullOrEmpty($proc.CommandLine) -and
+            $proc.CommandLine.IndexOf("servir-painel-tcp.ps1", [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+          Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
+          Wait-Process -Id $targetPid -Timeout 2 -ErrorAction SilentlyContinue
+        }
+      }
+    ' >/dev/null 2>&1 || true
+  fi
+  SERVER_PID=""
+  rm -f "$TOKEN_FILE" "${TOKEN_FILE}.tmp" "$PORT_FILE" "${PORT_FILE}.tmp" "$ABRIR_HTML" "${ABRIR_HTML}.tmp" "$SERVER_ERR_FILE" "$LAUNCHER_ERR_FILE" 2>/dev/null || true
+}
 trap cleanup EXIT
 trap 'cleanup; trap - INT; kill -INT $$' INT
 trap 'cleanup; trap - TERM; kill -TERM $$' TERM
@@ -62,7 +82,9 @@ HTMLW="$(cygpath -w "$DIR/painel.html")"
 JSONW="$(cygpath -w "$DIR/decisao.json")"
 TOKENW="$(cygpath -w "$TOKEN_FILE")"
 PORTW="$(cygpath -w "$PORT_FILE")"
+SERVER_ERRW="$(cygpath -w "$SERVER_ERR_FILE")"
 PS_CMD="$(cat <<'PSEOF'
+$ErrorActionPreference = 'Stop'
 function q([string]$s) {
   $e = [regex]::Replace($s, '(\\*)"', '$1$1\"')
   $e = [regex]::Replace($e, '(\\+)$', '$1$1')
@@ -79,23 +101,39 @@ $argString = @(
   '-Port', (q $env:PAINEL_PORT),
   '-TimeoutMin', (q $env:PAINEL_TIMEOUT_MIN)
 ) -join ' '
-Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -ArgumentList $argString
+$p = Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -ArgumentList $argString -RedirectStandardError $env:PAINEL_ERRW -PassThru
+$p.Id
 PSEOF
 )"
-PAINEL_PS1W="$PS1W" \
-PAINEL_HTMLW="$HTMLW" \
-PAINEL_JSONW="$JSONW" \
-PAINEL_TOKENW="$TOKENW" \
-PAINEL_PORTW="$PORTW" \
-PAINEL_PORT="$PORT" \
-PAINEL_TIMEOUT_MIN="$TIMEOUT_MIN" \
-"$PS" -NoProfile -Command "$PS_CMD" >/dev/null 2>&1
+start_rc=0
+SERVER_PID="$(
+  PAINEL_PS1W="$PS1W" \
+  PAINEL_HTMLW="$HTMLW" \
+  PAINEL_JSONW="$JSONW" \
+  PAINEL_TOKENW="$TOKENW" \
+  PAINEL_PORTW="$PORTW" \
+  PAINEL_PORT="$PORT" \
+  PAINEL_TIMEOUT_MIN="$TIMEOUT_MIN" \
+  PAINEL_ERRW="$SERVER_ERRW" \
+  "$PS" -NoProfile -Command "$PS_CMD" 2>"$LAUNCHER_ERR_FILE"
+)" || start_rc=$?
+SERVER_PID="${SERVER_PID//$'\r'/}"
+SERVER_PID="${SERVER_PID//$'\n'/}"
+if (( start_rc != 0 )) || [[ ! "$SERVER_PID" =~ ^[1-9][0-9]*$ ]]; then
+  echo "ERRO: falha ao iniciar servidor do painel." >&2
+  [[ -s "$LAUNCHER_ERR_FILE" ]] && cat "$LAUNCHER_ERR_FILE" >&2
+  [[ -s "$SERVER_ERR_FILE" ]] && cat "$SERVER_ERR_FILE" >&2
+  SERVER_PID=""
+  exit 1
+fi
 for _ in $(seq 1 50); do
   [[ -s "$TOKEN_FILE" && -s "$PORT_FILE" ]] && break
   sleep 0.2
 done
 if [[ ! -s "$TOKEN_FILE" || ! -s "$PORT_FILE" ]]; then
   echo "ERRO: servidor do painel não gravou token/porta de sessão." >&2
+  [[ -s "$LAUNCHER_ERR_FILE" ]] && cat "$LAUNCHER_ERR_FILE" >&2
+  [[ -s "$SERVER_ERR_FILE" ]] && cat "$SERVER_ERR_FILE" >&2
   exit 1
 fi
 TOKEN="$(tr -d '\r\n' < "$TOKEN_FILE")"
@@ -110,13 +148,25 @@ if [[ ! "$BOUND_PORT" =~ ^[1-9][0-9]*$ ]] || (( ${#BOUND_PORT} > 5 )) || (( BOUN
   exit 1
 fi
 PAINEL_LAUNCH="$(cygpath -w "$ABRIR_HTML")"
-: > "$ABRIR_HTML"
-PAINEL_ACL_PATH="$PAINEL_LAUNCH" "$PS" -NoProfile -Command '
+PAINEL_ACL_PATH="$PAINEL_LAUNCH" \
+PAINEL_PORT="$BOUND_PORT" \
+PAINEL_TOKEN="$TOKEN" \
+"$PS" -NoProfile -Command '
   $ErrorActionPreference = "Stop"
   $p = [System.IO.Path]::GetFullPath($env:PAINEL_ACL_PATH)
-  $attrs = [System.IO.File]::GetAttributes($p)
-  if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) {
-    throw "abrir.html nao pode ser reparse point."
+  $parent = [System.IO.Path]::GetDirectoryName($p)
+  if (-not [string]::IsNullOrEmpty($parent) -and [System.IO.Directory]::Exists($parent)) {
+    $parentAttrs = [System.IO.File]::GetAttributes($parent)
+    if ($parentAttrs -band [System.IO.FileAttributes]::ReparsePoint) {
+      throw "Pasta do painel nao pode ser reparse point."
+    }
+  }
+  if ([System.IO.File]::Exists($p) -or [System.IO.Directory]::Exists($p)) {
+    $attrs = [System.IO.File]::GetAttributes($p)
+    if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) {
+      throw "abrir.html nao pode ser reparse point."
+    }
+    throw "abrir.html ja existe."
   }
   $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
   if ($null -eq $sid) {
@@ -130,9 +180,29 @@ PAINEL_ACL_PATH="$PAINEL_LAUNCH" "$PS" -NoProfile -Command '
     [System.Security.AccessControl.AccessControlType]::Allow
   )
   $acl.AddAccessRule($rule)
-  [System.IO.File]::SetAccessControl($p, $acl)
+  $html = "<!doctype html><html lang=`"pt-BR`"><head><meta charset=`"utf-8`"><title>Abrindo painel...</title></head><body><form id=`"f`" method=`"POST`" action=`"http://127.0.0.1:$($env:PAINEL_PORT)/auth`"><input type=`"hidden`" name=`"token`" value=`"$($env:PAINEL_TOKEN)`"></form><p>Abrindo painel seguro...</p><script>document.getElementById(`"f`").submit();</script></body></html>`n"
+  $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($html)
+  $fs = New-Object System.IO.FileStream(
+    $p,
+    [System.IO.FileMode]::CreateNew,
+    [System.Security.AccessControl.FileSystemRights]::WriteData,
+    [System.IO.FileShare]::None,
+    4096,
+    [System.IO.FileOptions]::None,
+    $acl
+  )
+  $written = $false
+  try {
+    $fs.Write($bytes, 0, $bytes.Length)
+    $fs.Flush()
+    $written = $true
+  } finally {
+    $fs.Dispose()
+    if (-not $written) {
+      Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+    }
+  }
 '
-printf '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Abrindo painel...</title></head><body><form id="f" method="POST" action="http://127.0.0.1:%s/auth"><input type="hidden" name="token" value="%s"></form><p>Abrindo painel seguro...</p><script>document.getElementById("f").submit();</script></body></html>\n' "$BOUND_PORT" "$TOKEN" > "$ABRIR_HTML"
 PAINEL_LAUNCH="$PAINEL_LAUNCH" "$PS" -NoProfile -Command 'Start-Process -FilePath $env:PAINEL_LAUNCH' >/dev/null 2>&1
 for _ in $(seq 1 $((TIMEOUT_MIN*120))); do
   [[ -f "$DIR/decisao.json" ]] && break

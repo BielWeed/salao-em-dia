@@ -22,6 +22,16 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
+ * Erro ao criar ou substituir `registro.csv.bak` antes de gravar no registro principal.
+ * Herda de [IOException] (não de [java.nio.file.FileSystemException]) para distinguir falhas na
+ * cópia de segurança de travas no próprio `registro.csv`, sem expor caminhos crus do sistema.
+ */
+internal class RegisterBackupException(cause: Throwable) : IOException(
+    "Não foi possível criar ou atualizar a cópia de segurança ${KeyVault.REGISTER_BACKUP_FILE}.",
+    cause,
+)
+
+/**
  * Cofre local da chave de venda e do registro de códigos de ativação emitidos.
  *
  * A chave privada fica somente no arquivo `chave-venda.pk8` dentro da pasta informada e nunca é
@@ -217,9 +227,15 @@ class KeyVault internal constructor(
         val mutex = REGISTER_LOCKS.computeIfAbsent(registerPath) { Any() }
 
         synchronized(mutex) {
+            if (!Files.exists(registerPath, LinkOption.NOFOLLOW_LINKS)) {
+                try {
+                    VaultFileSecurity.writeRestrictedNewFile(registerPath, ByteArray(0))
+                } catch (_: FileAlreadyExistsException) {
+                    // Outro processo criou registro.csv entre a checagem e a abertura: segue para abri-lo.
+                }
+            }
             FileChannel.open(
                 registerPath,
-                StandardOpenOption.CREATE,
                 StandardOpenOption.READ,
                 StandardOpenOption.WRITE,
             ).use { channel ->
@@ -352,6 +368,10 @@ class KeyVault internal constructor(
                         try {
                             VaultFileSecurity.writeRestrictedNewFile(tempBackup, channel, size)
                             moveManifestAtomically(tempBackup, backupPath)
+                        } catch (e: IOException) {
+                            val backupError = RegisterBackupException(e)
+                            primaryError = backupError
+                            throw backupError
                         } catch (e: Throwable) {
                             primaryError = e
                             throw e

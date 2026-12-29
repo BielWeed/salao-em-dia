@@ -663,20 +663,11 @@ class UpdateManifestPublisher(
             require(Files.size(previousFile.toPath()) <= UpdateManifestValidator.MAX_ENVELOPE_BYTES.toLong()) {
                 "Manifesto anterior excede o tamanho máximo permitido."
             }
-            val loadedPrevious = decodeStrictUtf8(
+            previousText = decodeStrictUtf8(
                 Files.readAllBytes(previousFile.toPath()),
                 "manifesto anterior",
                 subject = "Arquivo",
             )
-            val (previousVersionCode, previousIssuedAt) = UpdateManifestValidator.readPreviousManifest(
-                envelope = loadedPrevious,
-                expectedPackageName = metadata.applicationId,
-            )
-            require(metadata.versionCode > previousVersionCode) {
-                "A versão nova (${metadata.versionCode}) precisa ser maior que a do manifesto anterior ($previousVersionCode)."
-            }
-            requireNewerIssuedAt(issuedAt, previousIssuedAt, "manifesto anterior")
-            previousText = loadedPrevious
         }
 
         var channelText: String? = null
@@ -687,30 +678,12 @@ class UpdateManifestPublisher(
             require(Files.size(channelFile.toPath()) <= UpdateManifestValidator.MAX_ENVELOPE_BYTES.toLong()) {
                 "Manifesto do canal excede o tamanho máximo permitido."
             }
-            val loadedChannel = decodeStrictUtf8(
+            channelText = decodeStrictUtf8(
                 Files.readAllBytes(channelFile.toPath()),
                 "manifesto do canal",
                 subject = "Arquivo",
             )
-            val channelIssuedAt = UpdateManifestValidator.readIssuedAtFromManifest(
-                envelope = loadedChannel,
-                expectedPackageName = metadata.applicationId,
-            )
-            requireNewerIssuedAt(issuedAt, channelIssuedAt, "manifesto do canal")
-            channelText = loadedChannel
         }
-
-        val sha256 = computeFileSha256(request.apkFile)
-
-        val expectedPayload = UpdateManifestPayload(
-            packageName = metadata.applicationId,
-            versionCode = metadata.versionCode,
-            versionName = metadata.versionName,
-            issuedAt = issuedAt,
-            expiresAt = expiresAt,
-            downloadUrl = request.downloadUrl,
-            sha256 = sha256,
-        )
 
         val privateKey = vault.loadPrivateKey()
         val publicKey = vault.loadPublicKey(privateKey)
@@ -737,6 +710,37 @@ class UpdateManifestPublisher(
                 titleLabel = "manifesto do canal",
             )
         }
+
+        if (previousText != null) {
+            val (previousVersionCode, previousIssuedAt) = UpdateManifestValidator.readPreviousManifest(
+                envelope = previousText,
+                expectedPackageName = metadata.applicationId,
+            )
+            require(metadata.versionCode > previousVersionCode) {
+                "A versão nova (${metadata.versionCode}) precisa ser maior que a do manifesto anterior ($previousVersionCode)."
+            }
+            requireNewerIssuedAt(issuedAt, previousIssuedAt, "manifesto anterior")
+        }
+
+        if (channelText != null) {
+            val channelIssuedAt = UpdateManifestValidator.readIssuedAtFromManifest(
+                envelope = channelText,
+                expectedPackageName = metadata.applicationId,
+            )
+            requireNewerIssuedAt(issuedAt, channelIssuedAt, "manifesto do canal")
+        }
+
+        val sha256 = computeFileSha256(request.apkFile)
+
+        val expectedPayload = UpdateManifestPayload(
+            packageName = metadata.applicationId,
+            versionCode = metadata.versionCode,
+            versionName = metadata.versionName,
+            issuedAt = issuedAt,
+            expiresAt = expiresAt,
+            downloadUrl = request.downloadUrl,
+            sha256 = sha256,
+        )
 
         val payloadJson = serializePayload(expectedPayload)
         val payloadBytes = payloadJson.toByteArray(Charsets.UTF_8)
