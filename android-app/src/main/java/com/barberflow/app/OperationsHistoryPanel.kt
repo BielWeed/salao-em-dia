@@ -1407,70 +1407,79 @@ private fun CollapsibleHistoryCard(
                     thickness = 1.dp,
                     color = MaterialTheme.colorScheme.surfaceVariant,
                 )
-                Column(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        text = "Registra marcações, remarcações e cancelamentos feitos neste aparelho. Não comprova envio de mensagem.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (!loading && events.isEmpty()) {
+                    val density = LocalDensity.current
+                    val measurer = rememberTextMeasurer()
+                    val dateBaseStyle = MaterialTheme.typography.bodySmall
+                    val availableDatePx = constraints.maxWidth
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Text(
-                            text = "Nenhum registro ainda.",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "Registra marcações, remarcações e cancelamentos feitos neste aparelho. Não comprova envio de mensagem.",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    } else {
-                        events.forEachIndexed { index, event ->
-                            if (index > 0) {
-                                HorizontalDivider(
-                                    thickness = 1.dp,
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                )
-                            }
-                            AoLadoOuEmbaixo(
-                                principal = {
-                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            text = event.title,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                        event.clientName?.let { name ->
-                                            Text(
-                                                text = name,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                },
-                                lateral = {
-                                    Text(
-                                        text = event.dateTimeLabel,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                vao = 12.dp,
-                                vaoEmbaixo = 2.dp,
-                            )
-                        }
-                        if (hasMoreEvents) {
+                        if (!loading && events.isEmpty()) {
                             Text(
-                                text = "Mostrando os 100 registros mais recentes.",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "Nenhum registro ainda.",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        } else {
+                            events.forEachIndexed { index, event ->
+                                if (index > 0) {
+                                    HorizontalDivider(
+                                        thickness = 1.dp,
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                    )
+                                }
+                                AoLadoOuEmbaixo(
+                                    principal = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = event.title,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            event.clientName?.let { name ->
+                                                Text(
+                                                    text = name,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    },
+                                    lateral = {
+                                        val dateStyle = remember(event.dateTimeLabel, dateBaseStyle, availableDatePx, density, measurer) {
+                                            estiloSemPartirPalavra(event.dateTimeLabel, dateBaseStyle, availableDatePx, measurer)
+                                        }
+                                        Text(
+                                            text = event.dateTimeLabel,
+                                            style = dateStyle,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    vao = 12.dp,
+                                    vaoEmbaixo = 2.dp,
+                                )
+                            }
+                            if (hasMoreEvents) {
+                                Text(
+                                    text = "Mostrando os 100 registros mais recentes.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }

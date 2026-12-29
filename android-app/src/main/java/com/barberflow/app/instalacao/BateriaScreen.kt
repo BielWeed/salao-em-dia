@@ -39,7 +39,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,7 +50,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -57,6 +61,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.barberflow.app.BuildConfig
 import com.barberflow.app.messaging.BatteryReminder
+import com.barberflow.app.ui.LocalFeedbackBottomReserve
 import com.barberflow.app.ui.safeBottomBarPadding
 import com.barberflow.app.ui.tryAcquireTapWindow
 import java.util.concurrent.atomic.AtomicLong
@@ -154,6 +159,18 @@ fun BateriaScreen(
     )
     val atual = passoAtual(estado)
     val tudoFeito = atual == null
+    val mostrarBotaoFinal = tudoFeito && etapasPendentes != null
+    val density = LocalDensity.current
+    val reservaDoPe = LocalFeedbackBottomReserve.current
+    var footerHeightPx by remember { mutableIntStateOf(0) }
+    // Com rodapé fixo, desconta 8.dp porque o host já soma 16.dp em bottom: o banner fica 8.dp acima do topo.
+    val reservaAgora = if (mostrarBotaoFinal && footerHeightPx > 0) {
+        (with(density) { footerHeightPx.toDp() } - 8.dp).coerceAtLeast(0.dp)
+    } else {
+        0.dp
+    }
+    SideEffect { reservaDoPe?.value = reservaAgora }
+    DisposableEffect(reservaDoPe) { onDispose { reservaDoPe?.value = 0.dp } }
     val estadoPasso1 = visualStateOf(step = 1, done = estado.bateriaLivre == true, current = atual)
     val estadoPasso2 = visualStateOf(step = 2, done = estado.passo2, current = atual)
     val estadoPasso3 = visualStateOf(step = 3, done = estado.passo3, current = atual)
@@ -294,7 +311,6 @@ fun BateriaScreen(
                     )
                 }
 
-                val mostrarBotaoFinal = tudoFeito && etapasPendentes != null
                 if (!mostrarBotaoFinal) {
                     Spacer(Modifier.height(24.dp))
                     if (!tudoFeito) {
@@ -313,6 +329,7 @@ fun BateriaScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onSizeChanged { footerHeightPx = it.height }
                     .safeBottomBarPadding()
                     .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 24.dp),
             ) {

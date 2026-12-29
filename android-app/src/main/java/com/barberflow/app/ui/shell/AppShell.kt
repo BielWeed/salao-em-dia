@@ -1,6 +1,7 @@
 package com.barberflow.app.ui.shell
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.union
@@ -32,8 +34,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -97,29 +99,39 @@ fun AppShell(
         contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(WindowInsets.displayCutout),
         bottomBar = {
             if (destination is Destination.Tab) {
-                // Teto pela largura da tela: com a letra do celular grande, "Clientes" não pode partir dentro da célula.
-                val tetoRotulo = (LocalConfiguration.current.screenWidthDp / 20f).dp
-                val tamanhoRotulo = with(LocalDensity.current) { minOf(12.sp.toDp(), tetoRotulo).toSp() }
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    windowInsets = NavigationBarDefaults.windowInsets.union(
-                        WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
-                    ),
-                ) {
-                    MainTab.entries.forEach { tab ->
-                        val selected = destination.tab == tab
-                        NavigationBarItem(
-                            selected = selected,
-                            enabled = !effectiveBottomBarBlocked,
-                            onClick = { if (!effectiveBottomBarBlocked) onStateChange(state.navigate(Destination.Tab(tab))) },
-                            icon = { Icon(tab.icon(), contentDescription = null) },
-                            label = {
-                                Text(tab.label, style = MaterialTheme.typography.labelMedium.copy(
-                                    letterSpacing = 0.sp, fontSize = tamanhoRotulo, lineHeight = tamanhoRotulo * 4 / 3,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
-                                    maxLines = 1, softWrap = false)
-                            },
-                        )
+                val barWindowInsets = NavigationBarDefaults.windowInsets.union(
+                    WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
+                )
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val density = LocalDensity.current
+                    val layoutDirection = LocalLayoutDirection.current
+                    val horizontalInsetsDp = with(density) {
+                        (barWindowInsets.getLeft(density, layoutDirection) +
+                            barWindowInsets.getRight(density, layoutDirection)).toDp()
+                    }
+                    val usefulWidthDp = (maxWidth - horizontalInsetsDp).coerceAtLeast(0.dp)
+                    // Teto pela largura útil interna (descontando recorte e barra lateral): com letra grande, "Clientes" não pode partir.
+                    val tetoRotulo = (usefulWidthDp / 20f).coerceAtLeast(1.dp)
+                    val tamanhoRotulo = with(density) { minOf(12.sp.toDp(), tetoRotulo).toSp() }
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        windowInsets = barWindowInsets,
+                    ) {
+                        MainTab.entries.forEach { tab ->
+                            val selected = destination.tab == tab
+                            NavigationBarItem(
+                                selected = selected,
+                                enabled = !effectiveBottomBarBlocked,
+                                onClick = { if (!effectiveBottomBarBlocked) onStateChange(state.navigate(Destination.Tab(tab))) },
+                                icon = { Icon(tab.icon(), contentDescription = null) },
+                                label = {
+                                    Text(tab.label, style = MaterialTheme.typography.labelMedium.copy(
+                                        letterSpacing = 0.sp, fontSize = tamanhoRotulo, lineHeight = tamanhoRotulo * 4 / 3,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
+                                        maxLines = 1, softWrap = false)
+                                },
+                            )
+                        }
                     }
                 }
             }

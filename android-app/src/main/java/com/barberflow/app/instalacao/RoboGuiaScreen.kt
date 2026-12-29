@@ -44,7 +44,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,6 +55,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -83,6 +86,7 @@ import com.barberflow.app.messaging.ligarRoboDetalhado
 import com.barberflow.app.messaging.rememberAskAlertsPermission
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.messaging.isAndroidSupportedForRobot
+import com.barberflow.app.ui.LocalFeedbackBottomReserve
 import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.tryAcquireTapWindow
@@ -271,6 +275,18 @@ fun RoboGuiaScreen(
             androidSuportado = androidSuportado,
         ),
     )
+    val mostrarBotaoFinal = androidSuportado && progresso.tudoPronto && etapasPendentes != null
+    val densidade = LocalDensity.current
+    val reservaDoPe = LocalFeedbackBottomReserve.current
+    var footerHeightPx by remember { mutableIntStateOf(0) }
+    // Com rodapé fixo, desconta 8.dp porque o host já soma 16.dp em bottom: o banner fica 8.dp acima do topo.
+    val reservaAgora = if (mostrarBotaoFinal && footerHeightPx > 0) {
+        (with(densidade) { footerHeightPx.toDp() } - 8.dp).coerceAtLeast(0.dp)
+    } else {
+        0.dp
+    }
+    SideEffect { reservaDoPe?.value = reservaAgora }
+    DisposableEffect(reservaDoPe) { onDispose { reservaDoPe?.value = 0.dp } }
 
     LaunchedEffect(whatsappBusinessInstalado) {
         if (whatsappBusinessInstalado) erroLoja = null
@@ -815,7 +831,6 @@ fun RoboGuiaScreen(
                     CuidadosWhatsAppCard()
                 }
 
-                val mostrarBotaoFinal = progresso.tudoPronto && etapasPendentes != null
                 if (!mostrarBotaoFinal) {
                     Spacer(Modifier.height(24.dp))
                     Spacer(Modifier.navigationBarsPadding())
@@ -826,11 +841,12 @@ fun RoboGuiaScreen(
             }
         }
 
-        if (progresso.tudoPronto && etapasPendentes != null) {
+        if (androidSuportado && progresso.tudoPronto && etapasPendentes != null) {
             val proxima = if (onProximo != null) proximaEtapa(etapasPendentes, atual = EtapaInstalacao.ROBO) else null
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onSizeChanged { footerHeightPx = it.height }
                     .safeBottomBarPadding()
                     .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 24.dp),
             ) {
