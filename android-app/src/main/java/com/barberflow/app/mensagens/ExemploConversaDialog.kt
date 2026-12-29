@@ -43,16 +43,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -75,7 +76,6 @@ import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.ZoneId
@@ -153,48 +153,57 @@ internal fun ExemploConversaDialog(
 
     var revealedCount by rememberSaveable { mutableIntStateOf(1) }
     var skippedAnimation by rememberSaveable { mutableStateOf(false) }
-    var lastScrolledMax by rememberSaveable { mutableIntStateOf(0) }
+    var lastScrolledRevealedCount by rememberSaveable { mutableIntStateOf(0) }
+    var laidOutCount by remember { mutableIntStateOf(0) }
+    var laidOutPreset by remember { mutableStateOf("") }
     val scrollState = rememberScrollState()
-
-    LaunchedEffect(storeZoneLoaded, skippedAnimation, baloes.size) {
-        if (!storeZoneLoaded) return@LaunchedEffect
-        if (skippedAnimation) {
-            revealedCount = baloes.size
-            return@LaunchedEffect
-        }
-        while (revealedCount < baloes.size) {
-            // AndroidUiDispatcher não implementa Delay; sem Main.immediate o delay cai no
-            // DefaultExecutor e o ShadowLooper.idleFor do Robolectric não avança a animação.
-            withContext(Dispatchers.Main.immediate) { delay(BUBBLE_REVEAL_DELAY_MS) }
-            revealedCount += 1
-        }
-    }
-
-    LaunchedEffect(storeZoneLoaded, revealedCount) {
-        if (!storeZoneLoaded || skippedAnimation) return@LaunchedEffect
-        // No Robolectric, withFrameNanos dispara antes de measureAndLayoutForTest(); aguardar
-        // maxValue sair do Int.MAX_VALUE inicial e crescer via snapshotFlow garante ler o tamanho
-        // real do novo balão (e inicializa no balão 1 quando ele já excede a tela).
-        val currentMax = snapshotFlow { scrollState.maxValue }.first { it != Int.MAX_VALUE }
-        if (revealedCount == 1) {
-            lastScrolledMax = currentMax
-            return@LaunchedEffect
-        }
-        val targetMax = if (currentMax > lastScrolledMax) {
-            currentMax
-        } else {
-            snapshotFlow { scrollState.maxValue }.first { it > currentMax && it < Int.MAX_VALUE }
-        }
-        lastScrolledMax = targetMax
-        scrollState.animateScrollTo(targetMax)
-    }
-
-    val stillAnimating = storeZoneLoaded && !skippedAnimation && revealedCount < baloes.size
     val visibleBubbles = if (baloes.isEmpty()) {
         emptyList()
     } else {
         baloes.take(revealedCount.coerceIn(1, baloes.size))
     }
+    val visibleCount = visibleBubbles.size
+
+    LaunchedEffect(storeZoneLoaded, skippedAnimation, baloes.size) {
+        if (!storeZoneLoaded) return@LaunchedEffect
+        withContext(Dispatchers.Main.immediate) {
+            if (skippedAnimation) {
+                revealedCount = baloes.size
+                return@withContext
+            }
+            if (baloes.isEmpty()) return@withContext
+            if (revealedCount > baloes.size) {
+                revealedCount = baloes.size
+            }
+            if (lastScrolledRevealedCount > baloes.size) {
+                lastScrolledRevealedCount = baloes.size
+            }
+            while (revealedCount < baloes.size) {
+                delay(BUBBLE_REVEAL_DELAY_MS)
+                revealedCount += 1
+            }
+        }
+    }
+
+    // Só rola após o Column interno posicionar o novo total e estilo (ScrollNode já atualizou maxValue).
+    // Chaves extras cancelam rolagens antigas em troca de estilo/"Mostrar tudo" e reavaliam após onPlaced.
+    LaunchedEffect(
+        storeZoneLoaded,
+        revealedCount,
+        skippedAnimation,
+        selectedPresetId,
+        visibleCount,
+        laidOutCount,
+        laidOutPreset,
+    ) {
+        if (!storeZoneLoaded || skippedAnimation || visibleCount <= 1) return@LaunchedEffect
+        if (visibleCount <= lastScrolledRevealedCount) return@LaunchedEffect
+        if (laidOutCount != visibleCount || laidOutPreset != selectedPresetId) return@LaunchedEffect
+        scrollState.animateScrollTo(scrollState.maxValue)
+        lastScrolledRevealedCount = visibleCount
+    }
+
+    val stillAnimating = storeZoneLoaded && !skippedAnimation && revealedCount < baloes.size
     val telaBaixa = LocalConfiguration.current.screenHeightDp < 480
     val painelInferior: @Composable () -> Unit = {
         // Painel inferior: troca de estilo ao vivo + ações
@@ -461,55 +470,61 @@ internal fun ExemploConversaDialog(
                         .background(WhatsAppChatWallpaper)
                         .verticalScroll(scrollState),
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .ladosLivres()
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
+                    key(selectedPresetId) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 4.dp),
-                            contentAlignment = Alignment.Center,
+                                .ladosLivres()
+                                .padding(horizontal = 12.dp, vertical = 12.dp)
+                                .onPlaced {
+                                    laidOutCount = visibleCount
+                                    laidOutPreset = selectedPresetId
+                                },
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = WhatsAppNoticePillBackground,
-                                shadowElevation = 0.5.dp,
-                            ) {
-                                Text(
-                                    text = "Exemplo de conversa",
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = WhatsAppNoticePillText,
-                                    modifier = Modifier
-                                        .semantics { heading() }
-                                        .padding(horizontal = 12.dp, vertical = 5.dp),
-                                )
-                            }
-                        }
-
-                        if (!storeZoneLoaded) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 24.dp),
+                                    .padding(bottom = 4.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    text = "Carregando…",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = WhatsAppNoticePillText,
-                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = WhatsAppNoticePillBackground,
+                                    shadowElevation = 0.5.dp,
+                                ) {
+                                    Text(
+                                        text = "Exemplo de conversa",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = WhatsAppNoticePillText,
+                                        modifier = Modifier
+                                            .semantics { heading() }
+                                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                                    )
+                                }
                             }
-                        } else {
-                            visibleBubbles.forEach { balao ->
-                                WhatsAppConversationBubble(balao = balao)
+
+                            if (!storeZoneLoaded) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 24.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Carregando…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = WhatsAppNoticePillText,
+                                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                    )
+                                }
+                            } else {
+                                visibleBubbles.forEach { balao ->
+                                    WhatsAppConversationBubble(balao = balao)
+                                }
                             }
                         }
                     }
@@ -588,8 +603,11 @@ private fun WhatsAppConversationBubble(balao: BalaoExemplo) {
                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
+                // Todo o conteúdo já está no contentDescription do Surface (com datas verbalizadas);
+                // ocultar o texto aqui evita leitura duplicada no TalkBack.
                 Text(
                     text = formatted,
+                    modifier = Modifier.clearAndSetSemantics {},
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 14.5.sp,
                         lineHeight = 20.sp,
@@ -601,7 +619,6 @@ private fun WhatsAppConversationBubble(balao: BalaoExemplo) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    // Mantém SemanticsProperties.Text no conteúdo para 4 testes UI; no TalkBack o contentDescription do Surface prevalece.
                     Text(
                         text = balao.hora,
                         modifier = Modifier.clearAndSetSemantics {},

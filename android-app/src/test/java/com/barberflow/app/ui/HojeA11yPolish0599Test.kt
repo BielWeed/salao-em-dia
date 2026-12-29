@@ -26,6 +26,7 @@ import com.barberflow.app.clientesconversas.RoboGeralCard
 import com.barberflow.app.clientesconversas.RoboGeralEstado
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.mensagens.ExemploConversaDialog
+import com.barberflow.app.mensagens.exemploConversa
 import com.barberflow.app.mensagens.textoParaTalkBackExemploConversa
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.screens.AppData
@@ -321,15 +322,19 @@ class HojeA11yPolish0599Test : ClientesHarness() {
             clicar("Mostrar tudo")
         }
 
-        val visualTexts = texts()
         val abbrDateRegex = Regex("""\b(seg|ter|qua|qui|sex|sáb|dom)\.\s+\d{2}/\d{2}\b""")
+        val sampleBubbles = exemploConversa(estilo = "", hoje = LocalDate.of(2026, 9, 16))
         assertTrue(
-            "texto visual do balão deve manter abreviação com ponto e dd/MM; textos=$visualTexts",
-            visualTexts.any { abbrDateRegex.containsMatchIn(it) },
+            "texto visual do balão deve manter abreviação com ponto e dd/MM; balões=$sampleBubbles",
+            sampleBubbles.any { abbrDateRegex.containsMatchIn(it.texto) },
         )
 
         val descricoes = descriptions()
         assertTrue(descricoes.any { it == "Cliente: Oi, 10:00" })
+        assertTrue(
+            "balão do cliente não deve duplicar Text na árvore mesclada",
+            nodeWithDescription("Cliente: Oi, 10:00").config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
+        )
         val dateBubbleDesc = descricoes.firstOrNull { it.startsWith("Robô: ") && it.contains("Amanhã 17 de setembro") }
         assertTrue(
             "balão de escolha do dia deve verbalizar 'Amanhã 17 de setembro' e dia por extenso; descrições=$descricoes",
@@ -573,13 +578,13 @@ class HojeA11yPolish0599Test : ClientesHarness() {
         assertTrue("revelação deveria iniciar do começo após carregar o fuso", texts().any { it == "Mostrar tudo" })
         clicar("Mostrar tudo")
 
-        val loadedTexts = texts().joinToString("\n")
-        assertTrue("esperava Amanhã 04/02 em Rio Branco; textos=$loadedTexts", loadedTexts.contains("Amanhã 04/02"))
-        assertTrue("esperava 04/02/2031 em Rio Branco; textos=$loadedTexts", loadedTexts.contains("04/02/2031"))
-        assertTrue("esperava 05/02 em Rio Branco; textos=$loadedTexts", loadedTexts.contains("05/02"))
-        assertTrue("esperava 06/02 em Rio Branco; textos=$loadedTexts", loadedTexts.contains("06/02"))
-        assertFalse("não deve exibir Amanhã 05/02 do fallback São Paulo; textos=$loadedTexts", loadedTexts.contains("Amanhã 05/02"))
-        assertFalse("não deve exibir 05/02/2031 do fallback São Paulo; textos=$loadedTexts", loadedTexts.contains("05/02/2031"))
-        assertFalse("não deve exibir 07/02 do fallback São Paulo; textos=$loadedTexts", loadedTexts.contains("07/02"))
+        val loadedDescriptions = descriptions().joinToString("\n")
+        assertTrue("esperava Amanhã 4 de fevereiro em Rio Branco; descrições=$loadedDescriptions", loadedDescriptions.contains("Amanhã 4 de fevereiro"))
+        assertTrue("esperava 04/02/2031 em Rio Branco; descrições=$loadedDescriptions", loadedDescriptions.contains("04/02/2031"))
+        assertTrue("esperava 5 de fevereiro em Rio Branco; descrições=$loadedDescriptions", loadedDescriptions.contains("5 de fevereiro"))
+        assertTrue("esperava 6 de fevereiro em Rio Branco; descrições=$loadedDescriptions", loadedDescriptions.contains("6 de fevereiro"))
+        assertFalse("não deve exibir Amanhã 5 de fevereiro do fallback São Paulo; descrições=$loadedDescriptions", loadedDescriptions.contains("Amanhã 5 de fevereiro"))
+        assertFalse("não deve exibir 05/02/2031 do fallback São Paulo; descrições=$loadedDescriptions", loadedDescriptions.contains("05/02/2031"))
+        assertFalse("não deve exibir 7 de fevereiro do fallback São Paulo; descrições=$loadedDescriptions", loadedDescriptions.contains("7 de fevereiro"))
     }
 }

@@ -106,7 +106,7 @@ class BusinessNameScreenTest : ShellHarness() {
             reopened.click("Mostrar tudo")
         }
         val dialogTexts = roots(reopened).last().walk()
-            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }
+            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
             .joinToString("\n")
         assertTrue(
             "Exemplo deve mostrar o nome do salão no começo das boas-vindas:\n$dialogTexts",

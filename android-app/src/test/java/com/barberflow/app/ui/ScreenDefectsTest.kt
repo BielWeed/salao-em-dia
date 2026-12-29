@@ -364,10 +364,24 @@ class ScreenDefectsTest : ShellHarness() {
         if (texts(revokeRotated).any { it == "Mostrar tudo" }) {
             revokeRotated.click("Mostrar tudo")
         }
+        fun ShellTestActivity.awaitBubbleText(snippet: String) {
+            fun descriptions() = roots(this).last().walk()
+                .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+                .toList()
+            var on = descriptions()
+            var tries = 0
+            while (on.none { it.contains(snippet) } && tries++ < 200) {
+                Thread.sleep(25)
+                settle()
+                on = descriptions()
+            }
+            assertTrue("esperava '$snippet' nas descrições dos balões; tem: $on", on.any { it.contains(snippet) })
+        }
         revokeRotated.click("Descontraído")
-        revokeRotated.shows("Fechou, Carla! Horário reservado, te esperamos!")
+        revokeRotated.awaitBubbleText("Fechou, Carla! Horário reservado, te esperamos!")
         val exampleRotated = recreateActivity()
-        exampleRotated.shows("Exemplo de conversa", "Fechou, Carla! Horário reservado, te esperamos!")
+        exampleRotated.shows("Exemplo de conversa")
+        exampleRotated.awaitBubbleText("Fechou, Carla! Horário reservado, te esperamos!")
 
         // 4) Corrigir › É outro cliente em Clientes (era o diálogo "Trocar cliente" da Conversas): sobrevive à rotação
         val conversas = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))

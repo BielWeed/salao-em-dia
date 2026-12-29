@@ -18,7 +18,7 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * Regressões do lote 0.5.96-marcas-e-a11y:
  * - Alinhamento de `CATALOG_INVISIBLE_MARKS` ao conjunto canônico do repositório (`\u00AD`, `\u061C`, `\u2060`, `\u2063`).
- * - Remoção da hora (`balao.hora`) de `SemanticsProperties.Text` no balão de `ExemploConversaDialog`, mantendo `contentDescription` mesclado e o texto da mensagem intacto para a suíte existente.
+ * - Remoção do texto, hora (`balao.hora`) e checkmark de `SemanticsProperties.Text` no balão de `ExemploConversaDialog`, mantendo `contentDescription` mesclado sem leitura duplicada no TalkBack.
  */
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @RunWith(FreshSandboxRunner::class)
@@ -103,8 +103,12 @@ class MarcasEA11y0596Test : ClientesHarness() {
 
         val textosMesclados = texts()
         assertTrue(
-            "conteúdo da mensagem deve seguir em SemanticsProperties.Text para compatibilidade com a suíte existente",
-            textosMesclados.any { it == "Oi" },
+            "conteúdo da mensagem não deve duplicar SemanticsProperties.Text na árvore mesclada; textos=$textosMesclados",
+            textosMesclados.none { it == "Oi" },
+        )
+        assertTrue(
+            "nó do balão do cliente deve ter SemanticsProperties.Text vazio na árvore mesclada",
+            nodeWithDescription("Cliente: Oi, 10:00").config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
         )
         val horasDosBaloes = setOf("10:00", "10:01", "10:02", "10:03")
         assertTrue(
@@ -114,11 +118,11 @@ class MarcasEA11y0596Test : ClientesHarness() {
 
         val nosSemMesclar = allUnmergedNodes()
         assertTrue(
-            "hora e checkmark não podem expor SemanticsProperties.Text nem ContentDescription na árvore sem mesclar",
+            "texto, hora e checkmark não podem expor SemanticsProperties.Text nem ContentDescription indevidos na árvore sem mesclar",
             nosSemMesclar.none { no ->
                 val txt = no.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
                 val desc = no.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
-                txt.any { it in horasDosBaloes || it.contains("✓✓") } ||
+                txt.any { it == "Oi" || it in horasDosBaloes || it.contains("✓✓") } ||
                     desc.any { it in horasDosBaloes || it.contains("✓✓") }
             },
         )

@@ -38,6 +38,22 @@ class MensagensScreenTest : ShellHarness() {
         return value
     }
 
+    private fun bubbleDescriptions(activity: ShellTestActivity): List<String> =
+        roots(activity).last().walk()
+            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+            .toList()
+
+    private fun ShellTestActivity.showsInBubbles(vararg expected: String) {
+        var on = bubbleDescriptions(this)
+        var tries = 0
+        while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 200) {
+            Thread.sleep(25)
+            settle()
+            on = bubbleDescriptions(this)
+        }
+        for (text in expected) assertTrue("esperava '$text' nos balões; tem: $on", on.any { it.contains(text) })
+    }
+
     private fun ShellTestActivity.isSelected(label: String): Boolean =
         roots(this).flatMap { it.walk().toList() }.any { node ->
             node.config.getOrNull(SemanticsProperties.Selected) == true &&
@@ -146,9 +162,7 @@ class MensagensScreenTest : ShellHarness() {
             activity.click("Mostrar tudo")
         }
         activity.doesNotShow("Personalizado")
-        val dialogTexts = roots(activity).last().walk()
-            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }
-            .joinToString("\n")
+        val dialogTexts = bubbleDescriptions(activity).joinToString("\n")
         assertTrue("Exemplo deve usar saudação do Padrão", dialogTexts.contains("Que bom ter você por aqui"))
         assertTrue("Exemplo deve usar confirmação do Padrão", dialogTexts.contains("✅ Horário confirmado"))
         assertFalse("Exemplo não deve usar texto do Formal", dialogTexts.contains("Que bom ter você no nosso salão"))
@@ -185,17 +199,18 @@ class MensagensScreenTest : ShellHarness() {
         activity.shows("Jeito de falar", "Ver exemplo")
 
         activity.click("Ver exemplo")
-        activity.shows("Seu cliente", "online", "Exemplo de conversa", "Oi", "Usar este estilo", "Fechar")
+        activity.shows("Seu cliente", "online", "Exemplo de conversa", "Usar este estilo", "Fechar")
+        activity.showsInBubbles("Oi")
         if (texts(activity).any { it == "Mostrar tudo" }) {
             activity.click("Mostrar tudo")
         }
-        activity.shows("Carla", "Agendar horário", "Escova", "Manicure", "Coloração", "Manhã", "Tarde", "Horário confirmado", "Juliana", "0️⃣ Menu principal")
+        activity.showsInBubbles("Carla", "Agendar horário", "Escova", "Manicure", "Coloração", "Manhã", "Tarde", "Horário confirmado", "Juliana", "0️⃣ Menu principal")
 
         activity.click("Descontraído")
-        activity.shows("Fechou, Carla! Horário reservado, te esperamos!")
+        activity.showsInBubbles("Fechou, Carla! Horário reservado, te esperamos!")
 
         activity.click("Formal")
-        activity.shows("Agradecemos a preferência e aguardamos sua visita.")
+        activity.showsInBubbles("Agradecemos a preferência e aguardamos sua visita.")
 
         activity.click("Usar este estilo")
         activity.shows("Jeito de falar salvo. Já vale para as próximas mensagens.")
@@ -216,9 +231,9 @@ class MensagensScreenTest : ShellHarness() {
         if (texts(activity).any { it == "Mostrar tudo" }) {
             activity.click("Mostrar tudo")
         }
-        activity.shows("Agradecemos a preferência e aguardamos sua visita.")
+        activity.showsInBubbles("Agradecemos a preferência e aguardamos sua visita.")
         activity.click("Descontraído")
-        activity.shows("Fechou, Carla! Horário reservado, te esperamos!")
+        activity.showsInBubbles("Fechou, Carla! Horário reservado, te esperamos!")
         activity.click("Fechar")
         activity.doesNotShow("Exemplo de conversa", "Usar este estilo")
 
@@ -292,9 +307,7 @@ class MensagensScreenTest : ShellHarness() {
             if (texts(this).any { it == "Mostrar tudo" }) {
                 click("Mostrar tudo")
             }
-            return roots(this).last().walk()
-                .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }
-                .joinToString("\n")
+            return bubbleDescriptions(this).joinToString("\n")
         }
 
         val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
@@ -314,9 +327,7 @@ class MensagensScreenTest : ShellHarness() {
             Regex("Pagamento por Pix:").findAll(withNormalizedPix).count(),
         )
         activity.click("Formal")
-        val formalWithPix = roots(activity).last().walk()
-            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }
-            .joinToString("\n")
+        val formalWithPix = bubbleDescriptions(activity).joinToString("\n")
         assertTrue(
             "Estilo Formal na prévia deve mostrar a chave Pix sem emoji:\n$formalWithPix",
             formalWithPix.contains("Pagamento por Pix: +5511987654321"),

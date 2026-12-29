@@ -791,10 +791,18 @@ class SettingsPanelDefectsTest : ShellHarness() {
         if (texts(activity).any { it == "Mostrar tudo" }) {
             activity.click("Mostrar tudo")
         }
-        activity.shows("Amanhã $expectedTomorrow")
+        val expectedTomorrowSpoken = textoParaTalkBackExemploConversa("Amanhã $expectedTomorrow")
+        val systemTomorrowSpoken = textoParaTalkBackExemploConversa("Amanhã $systemTomorrow")
+        val initialDescriptions = roots(activity).last().walk()
+            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+            .toList()
         assertTrue(
-            "não deveria usar o dia do fuso do aparelho ($systemTomorrow): ${texts(activity)}",
-            texts(activity).none { it.contains("Amanhã $systemTomorrow") },
+            "esperava '$expectedTomorrowSpoken' nas descrições dos balões: $initialDescriptions",
+            initialDescriptions.any { it.contains(expectedTomorrowSpoken) },
+        )
+        assertTrue(
+            "não deveria usar o dia do fuso do aparelho ($systemTomorrowSpoken): $initialDescriptions",
+            initialDescriptions.none { it.contains(systemTomorrowSpoken) },
         )
 
         val rotated = recreateActivity()
@@ -802,10 +810,16 @@ class SettingsPanelDefectsTest : ShellHarness() {
         if (texts(rotated).any { it == "Mostrar tudo" }) {
             rotated.click("Mostrar tudo")
         }
-        rotated.shows("Amanhã $expectedTomorrow")
+        val rotatedDescriptions = roots(rotated).last().walk()
+            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+            .toList()
         assertTrue(
-            "após rotação deve continuar no fuso do salão e não em $systemTomorrow: ${texts(rotated)}",
-            texts(rotated).none { it.contains("Amanhã $systemTomorrow") },
+            "após rotação esperava '$expectedTomorrowSpoken' nas descrições dos balões: $rotatedDescriptions",
+            rotatedDescriptions.any { it.contains(expectedTomorrowSpoken) },
+        )
+        assertTrue(
+            "após rotação deve continuar no fuso do salão e não em $systemTomorrowSpoken: $rotatedDescriptions",
+            rotatedDescriptions.none { it.contains(systemTomorrowSpoken) },
         )
     }
 
