@@ -281,7 +281,7 @@ internal fun ClientesTela(
     host: ScreenHost,
     robot: RobotStatus?,
     // O relógio da faixa Desfazer (só o teste troca; o padrão é o delay de verdade).
-    esperarAviso: suspend (Long) -> Unit = { delay(it) },
+    esperarAviso: suspend (Long) -> Unit = { withContext(Dispatchers.Main.immediate) { delay(it) } },
     // [abrirComVoce]: pedido de quem navegou para cá (Hoje). Vence o filtro e a busca que a aba guardava de antes e é atendido UMA vez:
     // [onComVoceAtendido] manda o app apagá-lo, senão girar a tela devolveria o filtro que a pessoa já tinha trocado.
     abrirComVoce: Boolean = false,

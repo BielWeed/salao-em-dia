@@ -548,6 +548,80 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
     }
 
     @Test(timeout = 30_000)
+    fun `ClientesTela default esperarAviso dismisses undo banner with ShadowLooper idleFor`() {
+        val day = LocalDate.of(2031, 2, 3)
+        val fakeNow = epochAt(day, 9, 10, zone = saoPaulo)
+        clientesNowEpochMs = { fakeNow }
+        val database = openInMemoryDb()
+        val bruno = ClientEntity("c2", "Bruno Lima", "34991234568")
+        val binding = MessagingBindingEntity(
+            conversationId = "wa:" + "b".repeat(64),
+            displayLabel = "Bruno Lima",
+            clientId = bruno.id,
+            paused = false,
+            lastSeenAt = fakeNow,
+            blocked = false,
+        )
+        runBlocking {
+            database.dao().saveClient(bruno)
+            database.dao().saveMessagingBinding(binding)
+        }
+        val executionState = OperationalExecutionState()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main).also { testScope = it }
+        val data = baseData(
+            zone = saoPaulo,
+            clients = listOf(bruno),
+            messagingBindings = listOf(binding),
+        )
+
+        mostrar {
+            val runExecute = remember(scope, executionState) {
+                operationalExecute(
+                    scope = scope,
+                    onBusyChange = executionState::onBusyChange,
+                    onFeedback = { message, kind -> executionState.deliverFeedback(Any(), message, kind) },
+                    inFlight = executionState.inFlight,
+                )
+            }
+            CompositionLocalProvider(
+                LocalStoreZoneLoaded provides true,
+                LocalOperationalExecutionState provides executionState,
+            ) {
+                ClientesTela(
+                    db = database,
+                    data = data,
+                    host = ScreenHost(
+                        busy = executionState.busy,
+                        execute = runExecute,
+                        navigate = {},
+                        onOpenAppointment = {},
+                    ),
+                    robot = robotLigado(),
+                )
+            }
+        }
+
+        clicar("Bruno Lima")
+        clicar("Bloquear")
+        clicar("Bloquear")
+        awaitCondition("esperava faixa Bruno Lima bloqueado. com Desfazer") {
+            !executionState.busy &&
+                !executionState.inFlight.get() &&
+                texts().any { it == "Bruno Lima bloqueado." } &&
+                texts().any { it == "Desfazer" }
+        }
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        settle()
+        mostra("Bruno Lima bloqueado.", "Desfazer")
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        settle()
+        naoMostra("Bruno Lima bloqueado.", "Desfazer")
+        mostra("Novo cliente")
+    }
+
+    @Test(timeout = 30_000)
     fun `BarbeariaScreen deactivate dialogs guard Cancelar and onDismissRequest while busy or inFlight`() {
         val day = LocalDate.of(2031, 2, 12)
         val fakeNow = epochAt(day, 8, 0, zone = saoPaulo)
