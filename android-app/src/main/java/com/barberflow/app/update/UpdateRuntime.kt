@@ -381,10 +381,10 @@ object UpdateRuntime {
     )
 
     private fun readNotifiedSnapshotLocked(store: SharedPrefsUpdateCheckStore?): NotifiedNoticeSnapshot? =
-        store?.let {
+        store?.readLastNotifiedState()?.let {
             NotifiedNoticeSnapshot(
-                versionCode = it.readLastNotifiedVersionCode(),
-                issuedAt = it.readLastNotifiedManifestIssuedAt(),
+                versionCode = it.versionCode,
+                issuedAt = it.manifestIssuedAt,
             )
         }
 
@@ -820,10 +820,11 @@ object UpdateRuntime {
         watermark: Long,
     ): Boolean {
         if (watermark <= ManifestReading.UNKNOWN_ISSUED_AT) return false
-        val notifiedVersion = store.readLastNotifiedVersionCode()
+        val noticeState = store.readLastNotifiedState()
+        val notifiedVersion = noticeState.versionCode
         if (notifiedVersion <= 0 || notifiedVersion <= installedVersion) return false
-        if (store.isNotificationCleared()) return false
-        val noticeIssuedAt = store.readLastNotifiedManifestIssuedAt()
+        if (noticeState.cleared) return false
+        val noticeIssuedAt = noticeState.manifestIssuedAt
         if (noticeIssuedAt <= ManifestReading.UNKNOWN_ISSUED_AT || noticeIssuedAt >= watermark) {
             return false
         }

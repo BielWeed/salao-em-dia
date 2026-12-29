@@ -65,9 +65,10 @@ internal class UpdateNotification(
                     return@synchronized false
                 }
                 if (!canPost()) return@synchronized false
-                val lastNotified = store.readLastNotifiedVersionCode()
-                val lastNotifiedIssuedAt = store.readLastNotifiedManifestIssuedAt()
-                val lastWithdrawnIssuedAt = store.readLastNotifiedWithdrawnIssuedAt()
+                val noticeState = store.readLastNotifiedState()
+                val lastNotified = noticeState.versionCode
+                val lastNotifiedIssuedAt = noticeState.manifestIssuedAt
+                val lastWithdrawnIssuedAt = noticeState.withdrawnIssuedAt
                 val isNewerThanWithdrawn = lastWithdrawnIssuedAt <= ManifestReading.UNKNOWN_ISSUED_AT ||
                     manifestIssuedAt > lastWithdrawnIssuedAt
                 val isChannelRollback = update.versionCode < lastNotified &&
@@ -103,11 +104,12 @@ internal class UpdateNotification(
         installedVersionCode: Int = UpdateRuntime.installedVersionCodeProvider(),
     ): Boolean = synchronized(LOCK) {
         try {
-            val lastNotified = store.readLastNotifiedVersionCode()
+            val noticeState = store.readLastNotifiedState()
+            val lastNotified = noticeState.versionCode
             if (lastNotified <= 0 || installedVersionCode < lastNotified) {
                 return@synchronized false
             }
-            if (store.isNotificationCleared()) {
+            if (noticeState.cleared) {
                 return@synchronized false
             }
             context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
@@ -164,17 +166,18 @@ internal class UpdateNotification(
         expectedNotifiedIssuedAt: Long? = null,
     ): Boolean = synchronized(LOCK) {
         try {
-            val lastNotified = store.readLastNotifiedVersionCode()
+            val noticeState = store.readLastNotifiedState()
+            val lastNotified = noticeState.versionCode
             if (expectedNotifiedVersionCode != null && lastNotified != expectedNotifiedVersionCode) {
                 return@synchronized false
             }
             if (lastNotified <= installedVersionCode) {
                 return@synchronized false
             }
-            if (store.isNotificationCleared()) {
+            if (noticeState.cleared) {
                 return@synchronized false
             }
-            val noticeIssuedAt = store.readLastNotifiedManifestIssuedAt()
+            val noticeIssuedAt = noticeState.manifestIssuedAt
             if (expectedNotifiedIssuedAt != null && noticeIssuedAt != expectedNotifiedIssuedAt) {
                 return@synchronized false
             }

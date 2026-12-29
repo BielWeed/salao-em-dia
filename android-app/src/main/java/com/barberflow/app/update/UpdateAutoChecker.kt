@@ -20,6 +20,14 @@ internal data class PendingPermissionReturn(
     val requestedAtMs: Long,
 )
 
+/** Retrato consistente das quatro chaves do último aviso de atualização, lido sob [STORE_LOCK]. */
+internal data class LastNotifiedState(
+    val versionCode: Int,
+    val manifestIssuedAt: Long,
+    val withdrawnIssuedAt: Long,
+    val cleared: Boolean,
+)
+
 class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore {
     private val prefs = (context.applicationContext ?: context)
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -202,21 +210,36 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         }
     }
 
+    /** Lê as quatro chaves do último aviso em uma única aquisição de [STORE_LOCK], evitando estado rasgado. */
+    internal fun readLastNotifiedState(): LastNotifiedState = synchronized(STORE_LOCK) {
+        LastNotifiedState(
+            versionCode = prefs.getInt(KEY_LAST_NOTIFIED_VERSION_CODE, 0),
+            manifestIssuedAt = prefs.getLong(KEY_LAST_NOTIFIED_MANIFEST_ISSUED_AT, ManifestReading.UNKNOWN_ISSUED_AT),
+            withdrawnIssuedAt = prefs.getLong(KEY_LAST_NOTIFIED_WITHDRAWN_ISSUED_AT, ManifestReading.UNKNOWN_ISSUED_AT),
+            cleared = prefs.getBoolean(KEY_NOTIFICATION_CLEARED, false),
+        )
+    }
+
     /** Último `versionCode` para o qual uma notificação de nova versão foi entregue ao sistema. */
-    fun readLastNotifiedVersionCode(): Int = prefs.getInt(KEY_LAST_NOTIFIED_VERSION_CODE, 0)
+    fun readLastNotifiedVersionCode(): Int = synchronized(STORE_LOCK) {
+        prefs.getInt(KEY_LAST_NOTIFIED_VERSION_CODE, 0)
+    }
 
     /**
      * `issuedAt` do manifesto que gerou o último aviso: o único jeito de saber se uma leitura posterior do canal é mais nova ou mais
      * velha que ele. 0 = desconhecido (aviso gravado por versão anterior a este carimbo): nunca se prova que saiu.
      */
-    fun readLastNotifiedManifestIssuedAt(): Long = prefs.getLong(KEY_LAST_NOTIFIED_MANIFEST_ISSUED_AT, ManifestReading.UNKNOWN_ISSUED_AT)
+    fun readLastNotifiedManifestIssuedAt(): Long = synchronized(STORE_LOCK) {
+        prefs.getLong(KEY_LAST_NOTIFIED_MANIFEST_ISSUED_AT, ManifestReading.UNKNOWN_ISSUED_AT)
+    }
 
     /**
      * `issuedAt` do manifesto que retirou o último aviso (`clearIfWithdrawn`), ou 0 quando o aviso ainda não foi retirado.
      * Permite renotificar a mesma versão caso ela seja republicada depois com `issuedAt` estritamente maior.
      */
-    fun readLastNotifiedWithdrawnIssuedAt(): Long =
+    fun readLastNotifiedWithdrawnIssuedAt(): Long = synchronized(STORE_LOCK) {
         prefs.getLong(KEY_LAST_NOTIFIED_WITHDRAWN_ISSUED_AT, ManifestReading.UNKNOWN_ISSUED_AT)
+    }
 
     /** Versão avisada e carimbo do manifesto dela vão na MESMA gravação: nunca um sem o outro. */
     fun writeLastNotifiedVersionCode(versionCode: Int, manifestIssuedAt: Long = ManifestReading.UNKNOWN_ISSUED_AT) {
@@ -230,7 +253,9 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         }
     }
 
-    fun isNotificationCleared(): Boolean = prefs.getBoolean(KEY_NOTIFICATION_CLEARED, false)
+    fun isNotificationCleared(): Boolean = synchronized(STORE_LOCK) {
+        prefs.getBoolean(KEY_NOTIFICATION_CLEARED, false)
+    }
 
     fun markNotificationCleared() {
         synchronized(STORE_LOCK) {
