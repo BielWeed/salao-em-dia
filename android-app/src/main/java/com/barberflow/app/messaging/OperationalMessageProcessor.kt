@@ -87,7 +87,7 @@ class OperationalMessageProcessor(
         check(!DataMaintenanceLock.isHoldingProcessingLock(coroutineContext)) {
             "OperationalMessageProcessor.process não pode rodar dentro de withProcessingIfIdle"
         }
-        return processorMutex.withLock outerLock@{
+        return processorMutex.withLock<SendResult?> outerLock@{
             val phaseA = DataMaintenanceLock.withProcessingIfIdle<PhaseAResult> phaseALock@{
                 val capturedEpoch = DataMaintenanceLock.currentMaintenanceEpoch
                 lastCarriedOutboxId = null
@@ -444,9 +444,13 @@ class OperationalMessageProcessor(
                 }
             }
 
+            var result: SendResult? = null
             while (true) {
                 step = when (val current = step) {
-                    is DispatchStep.Finished -> return@outerLock current.result
+                    is DispatchStep.Finished -> {
+                        result = current.result
+                        break
+                    }
                     is DispatchStep.NeedsPacing -> {
                         // Wait outside processingMutex (keeping processorMutex) and before claiming the outbox row
                         // so cancellation, maintenance, or returnToRobot never blocks on pacing sleep.
@@ -511,6 +515,7 @@ class OperationalMessageProcessor(
                     }
                 }
             }
+            result
         }
     }
 
