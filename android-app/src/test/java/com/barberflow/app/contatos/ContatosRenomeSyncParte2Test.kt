@@ -568,4 +568,191 @@ internal class ContatosRenomeSyncParte2Test : ContatosRenomeSyncTestBase() {
         assertEquals("C2", dao.messagingBinding(idDestino)!!.clientId)
         assertEquals("Ana", dao.messagingBinding(idDestino)!!.displayLabel)
     }
+
+    @Test
+    fun `renaming two contacts with same unique phone to Carla updates only the first marker in Catalogo`() = runBlocking {
+        // Sem atualizar conversasPorRotulo no Catalogo, M2 também viraria "Carla" com outro clientId.
+        val (k1, k2) = listOf("k-carla-1", "k-carla-2").sortedBy(::preBlockId)
+        val h1 = preBlockId(k1)
+        val h2 = preBlockId(k2)
+        assertTrue(h1 < h2)
+        dao.saveClient(ClientEntity("cli-1", "Antigo 1", "11999990000", null))
+        dao.saveClient(ClientEntity("cli-2", "Antigo 2", "11999990000", null))
+        dao.saveMessagingBinding(marcador(h1, "Antigo 1", "cli-1"))
+        dao.saveMessagingBinding(marcador(h2, "Antigo 2", "cli-2"))
+        val leitura = lidos(
+            contato(k1, "Carla", "11999990000"),
+            contato(k2, "Carla", "11999990000"),
+        )
+
+        val r = concluido(sincronizar(leitura))
+
+        assertEquals(0, r.clientesAtualizados)
+        assertEquals(1, r.marcadoresAtualizados)
+        val m1 = requireNotNull(dao.messagingBinding(h1))
+        val m2 = requireNotNull(dao.messagingBinding(h2))
+        assertEquals("Carla", m1.displayLabel)
+        assertEquals("cli-1", m1.clientId)
+        assertTrue(m1.blocked)
+        assertEquals("Antigo 2", m2.displayLabel)
+        assertEquals("cli-2", m2.clientId)
+        assertTrue(m2.blocked)
+
+        val segunda = concluido(sincronizar(leitura))
+        assertEquals(0, segunda.clientesAtualizados)
+        assertEquals(0, segunda.marcadoresAtualizados)
+        assertEquals("Carla", dao.messagingBinding(h1)!!.displayLabel)
+        assertEquals("Antigo 2", dao.messagingBinding(h2)!!.displayLabel)
+    }
+
+    @Test
+    fun `swapping Ana to Bia and Clara to Ana updates both markers in a single sync`() = runBlocking {
+        // Sem remover H1 do rótulo "ana" no Catalogo após movê-lo para "bia", M2 ficaria preso em "Clara" até o próximo sync.
+        val (k1, k2) = listOf("k-troca-1", "k-troca-2").sortedBy(::preBlockId)
+        val h1 = preBlockId(k1)
+        val h2 = preBlockId(k2)
+        assertTrue(h1 < h2)
+        dao.saveMessagingBinding(marcador(h1, "Ana"))
+        dao.saveMessagingBinding(marcador(h2, "Clara"))
+        val leitura = lidos(
+            contato(k1, "Bia", "11999990001"),
+            contato(k2, "Ana", "11999990002"),
+        )
+
+        val r = concluido(sincronizar(leitura))
+
+        assertEquals(0, r.clientesAtualizados)
+        assertEquals(2, r.marcadoresAtualizados)
+        val m1 = requireNotNull(dao.messagingBinding(h1))
+        val m2 = requireNotNull(dao.messagingBinding(h2))
+        assertEquals("Bia", m1.displayLabel)
+        assertTrue(m1.blocked)
+        assertEquals("Ana", m2.displayLabel)
+        assertTrue(m2.blocked)
+
+        val segunda = concluido(sincronizar(leitura))
+        assertEquals(0, segunda.clientesAtualizados)
+        assertEquals(0, segunda.marcadoresAtualizados)
+        assertEquals("Bia", dao.messagingBinding(h1)!!.displayLabel)
+        assertEquals("Ana", dao.messagingBinding(h2)!!.displayLabel)
+    }
+
+    @Test
+    fun `merging a marker into an existing marker clears old entries and keeps inherited clientId in Catalogo`() = runBlocking {
+        // Parte 1: fusão de M_old(idAntigo, "Ana", "cli-ana") em M_dest(idDestino, "Ana", null) renomeado para "Ana Paula":
+        // remove idAntigo e o rótulo antigo de idDestino (liberando "Ana" para M_clara) e registra idDestino com "cli-ana"
+        // em "ana paula" (impedindo M_dup de outro cliente de tomar "Ana Paula").
+        val idAntigo = preBlockId("k-fusao-velho")
+        val idDestino = preBlockId("k-fusao-ana")
+        val idClara = preBlockId("k-fusao-clara")
+        val idDup = preBlockId("k-fusao-dup")
+        assertTrue(idAntigo < idDestino)
+        assertTrue(idDestino < idClara)
+        assertTrue(idClara < idDup)
+
+        dao.saveClient(ClientEntity("cli-ana", "Cliente 1", "11999990001", encodeOrigem(OrigemCliente.Contatos(chaveHash = idDestino))))
+        dao.saveClient(ClientEntity("cli-clara", "Cliente 2", "11999990002", null))
+        dao.saveClient(ClientEntity("cli-dup", "Cliente 3", "11999990001", null))
+        dao.saveMessagingBinding(marcador(idAntigo, "Ana", "cli-ana"))
+        dao.saveMessagingBinding(marcador(idDestino, "Ana", null))
+        dao.saveMessagingBinding(marcador(idClara, "Clara", "cli-clara"))
+        dao.saveMessagingBinding(marcador(idDup, "Antigo Dup", "cli-dup"))
+        val leitura = lidos(
+            contato("k-fusao-ana", "Ana Paula", "11999990001"),
+            contato("k-fusao-clara", "Ana", "11999990002"),
+            contato("k-fusao-dup", "Ana Paula", "11999990001"),
+        )
+
+        val r = concluido(sincronizar(leitura))
+
+        assertEquals(0, r.clientesAtualizados)
+        assertEquals(2, r.marcadoresAtualizados)
+        assertNull(dao.messagingBinding(idAntigo))
+        val sobrevivente = requireNotNull(dao.messagingBinding(idDestino))
+        assertEquals("Ana Paula", sobrevivente.displayLabel)
+        assertEquals("cli-ana", sobrevivente.clientId)
+        assertTrue(sobrevivente.blocked)
+        assertEquals("Ana", dao.messagingBinding(idClara)!!.displayLabel)
+        assertEquals("cli-clara", dao.messagingBinding(idClara)!!.clientId)
+        assertEquals("Antigo Dup", dao.messagingBinding(idDup)!!.displayLabel)
+        assertEquals("cli-dup", dao.messagingBinding(idDup)!!.clientId)
+
+        val segunda = concluido(sincronizar(leitura))
+        assertEquals(0, segunda.clientesAtualizados)
+        assertEquals(0, segunda.marcadoresAtualizados)
+
+        // Parte 2: após fusão que herda "cli-bia", outro marcador do MESMO cliente pode adotar "Bia Silva"
+        // (se Catalogo gravasse existente.clientId = null, bloquearia o próprio cliente).
+        val idAntigo2 = preBlockId("k-fusao2-velho")
+        val idDestino2 = preBlockId("k-fusao2-bia")
+        val idMesmo = preBlockId("k-fusao2-mesmo")
+        assertTrue(idAntigo2 < idDestino2)
+        assertTrue(idDestino2 < idMesmo)
+
+        dao.saveClient(ClientEntity("cli-bia", "Cliente Bia", "11999990003", encodeOrigem(OrigemCliente.Contatos(chaveHash = idDestino2))))
+        dao.saveMessagingBinding(marcador(idAntigo2, "Bia", "cli-bia"))
+        dao.saveMessagingBinding(marcador(idDestino2, "Bia", null))
+        dao.saveMessagingBinding(marcador(idMesmo, "Antigo Bia", "cli-bia"))
+
+        val r2 = concluido(
+            sincronizar(
+                lidos(
+                    contato("k-fusao2-bia", "Bia Silva", "11999990003"),
+                    contato("k-fusao2-mesmo", "Bia Silva", "11999990003"),
+                ),
+            ),
+        )
+
+        assertEquals(0, r2.clientesAtualizados)
+        assertEquals(2, r2.marcadoresAtualizados)
+        assertNull(dao.messagingBinding(idAntigo2))
+        assertEquals("Bia Silva", dao.messagingBinding(idDestino2)!!.displayLabel)
+        assertEquals("cli-bia", dao.messagingBinding(idDestino2)!!.clientId)
+        assertEquals("Bia Silva", dao.messagingBinding(idMesmo)!!.displayLabel)
+        assertEquals("cli-bia", dao.messagingBinding(idMesmo)!!.clientId)
+    }
+
+    @Test
+    fun `updating only displayLabel when target id belongs to another marker updates Catalogo without moving id`() = runBlocking {
+        // Branch de colisão sem fusão: gravarMarcador atualiza só displayLabel de M_old e não mexe em M_dest.
+        // Catalogo deve mover idAntigo para "paula" (bloqueando M_dup e M_dest) sem apagar idDest de "outro" (bloqueando M_outro).
+        val idAntigo = preBlockId("k-col-velho")
+        val idDup = preBlockId("k-col-dup")
+        val idOutro = preBlockId("k-col-outro")
+        val idDest = preBlockId("k-col-dest")
+        assertTrue(idAntigo < idDup)
+        assertTrue(idDup < idOutro)
+        assertTrue(idOutro < idDest)
+
+        dao.saveClient(ClientEntity("cli-1", "Cliente 1", "11999990001", encodeOrigem(OrigemCliente.Contatos(chaveHash = idDest))))
+        dao.saveClient(ClientEntity("cli-2", "Cliente 2", "11999990002", null))
+        dao.saveClient(ClientEntity("cli-3", "Cliente 3", "11999990001", null))
+        dao.saveClient(ClientEntity("cli-4", "Cliente 4", "11999990003", null))
+        dao.saveMessagingBinding(marcador(idAntigo, "Antigo 1", "cli-1"))
+        dao.saveMessagingBinding(marcador(idDest, "Outro", "cli-2"))
+        dao.saveMessagingBinding(marcador(idDup, "Antigo 2", "cli-3"))
+        dao.saveMessagingBinding(marcador(idOutro, "Antigo 3", "cli-4"))
+        val leitura = lidos(
+            contato("k-col-dest", "Paula", "11999990001"),
+            contato("k-col-dup", "Paula", "11999990001"),
+            contato("k-col-outro", "Outro", "11999990003"),
+        )
+
+        val r = concluido(sincronizar(leitura))
+
+        assertEquals(0, r.clientesAtualizados)
+        assertEquals(1, r.marcadoresAtualizados)
+        assertEquals("Paula", dao.messagingBinding(idAntigo)!!.displayLabel)
+        assertEquals("cli-1", dao.messagingBinding(idAntigo)!!.clientId)
+        assertEquals("Outro", dao.messagingBinding(idDest)!!.displayLabel)
+        assertEquals("cli-2", dao.messagingBinding(idDest)!!.clientId)
+        assertEquals("Antigo 2", dao.messagingBinding(idDup)!!.displayLabel)
+        assertEquals("cli-3", dao.messagingBinding(idDup)!!.clientId)
+        assertEquals("Antigo 3", dao.messagingBinding(idOutro)!!.displayLabel)
+        assertEquals("cli-4", dao.messagingBinding(idOutro)!!.clientId)
+
+        val segunda = concluido(sincronizar(leitura))
+        assertEquals(0, segunda.clientesAtualizados)
+        assertEquals(0, segunda.marcadoresAtualizados)
+    }
 }

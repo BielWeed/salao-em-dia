@@ -106,14 +106,59 @@ private class Catalogo(clientes: List<ClientEntity>, conversas: List<MessagingBi
             }
         }
     }
-    private val conversasPorRotulo: Map<String, List<MessagingBindingEntity>> = conversas.groupBy { chaveDe(it.displayLabel) }
+    private val conversasPorRotulo: MutableMap<String, MutableMap<String, String?>> =
+        HashMap<String, MutableMap<String, String?>>().also { mapa ->
+            for (conversa in conversas) {
+                mapa.getOrPut(chaveDe(conversa.displayLabel)) { HashMap() }[conversa.conversationId] = conversa.clientId
+            }
+        }
+    private val rotuloPorConversa: MutableMap<String, String> =
+        HashMap<String, String>(conversas.size).also { mapa ->
+            for (conversa in conversas) {
+                mapa[conversa.conversationId] = chaveDe(conversa.displayLabel)
+            }
+        }
 
     /** [clientId]: a própria pessoa (nunca conta contra si). [conversationId]: o próprio marcador. */
     fun usadoPorOutro(chaveDoNome: String, clientId: String?, conversationId: String?): Boolean {
         if (donosDoNome[chaveDoNome].orEmpty().any { it != clientId }) return true
-        return conversasPorRotulo[chaveDoNome].orEmpty().any {
-            it.conversationId != conversationId && (clientId == null || it.clientId != clientId)
+        return conversasPorRotulo[chaveDoNome].orEmpty().any { (idConversa, donoConversa) ->
+            idConversa != conversationId && (clientId == null || donoConversa != clientId)
         }
+    }
+
+    /** Atualiza o índice de conversas quando `gravarMarcador` altera, move ou funde um marcador. */
+    fun atualizarMarcador(
+        idAntigo: String,
+        rotuloAntigo: String,
+        novoId: String,
+        rotuloNovo: String,
+        clientIdFinal: String?,
+    ) {
+        removerConversa(idAntigo, chaveDe(rotuloAntigo))
+        if (novoId != idAntigo) {
+            // Na fusão com um marcador existente, remove também o rótulo anterior do destino para não deixar entrada fantasma.
+            rotuloPorConversa.remove(novoId)?.let { chaveExistente -> removerDaChave(novoId, chaveExistente) }
+        }
+        val chaveNova = chaveDe(rotuloNovo)
+        conversasPorRotulo.getOrPut(chaveNova) { HashMap() }[novoId] = clientIdFinal
+        rotuloPorConversa[novoId] = chaveNova
+    }
+
+    private fun removerConversa(conversationId: String, chaveFallback: String) {
+        val chaveIndexada = rotuloPorConversa.remove(conversationId)
+        if (chaveIndexada != null) {
+            removerDaChave(conversationId, chaveIndexada)
+        }
+        if (chaveIndexada != chaveFallback) {
+            removerDaChave(conversationId, chaveFallback)
+        }
+    }
+
+    private fun removerDaChave(conversationId: String, chaveRotulo: String) {
+        val bucket = conversasPorRotulo[chaveRotulo] ?: return
+        bucket.remove(conversationId)
+        if (bucket.isEmpty()) conversasPorRotulo.remove(chaveRotulo)
     }
 
     /** Atualiza os nomes indexados de [clientId] quando [aprenderClientes] grava uma nova origem em `clients.source`. */
@@ -332,7 +377,15 @@ internal class ContatosRenomeSync(
                 if (mesmoNome && novoId == marcadorAtual.conversationId) continue
             }
             val rotulo = if (chaveDe(contato.nome) == chaveDoRotulo) marcadorAtual.displayLabel else nomeParaOrigem(contactDisplayName(contato.nome)) ?: continue
-            if (gravarMarcador(marcadorAtual, novoId, rotulo)) atualizados++
+            val gravacao = gravarMarcador(marcadorAtual, novoId, rotulo) ?: continue
+            catalogo.atualizarMarcador(
+                idAntigo = marcadorAtual.conversationId,
+                rotuloAntigo = marcadorAtual.displayLabel,
+                novoId = gravacao.idFinal,
+                rotuloNovo = rotulo,
+                clientIdFinal = gravacao.clientIdFinal,
+            )
+            atualizados++
         }
         return atualizados
     }
@@ -354,30 +407,37 @@ internal class ContatosRenomeSync(
         return conhecidos.isEmpty() || chaveDoRotulo in conhecidos
     }
 
-    /** Grava o rótulo novo, e a identidade nova se mudou (apaga a linha velha na mesma transação). Falso: nada mudou. */
-    private suspend fun gravarMarcador(marcador: MessagingBindingEntity, novoId: String, rotulo: String): Boolean {
+    private data class GravacaoMarcador(val idFinal: String, val clientIdFinal: String?)
+
+    /** Grava o rótulo novo, e a identidade nova se mudou (apaga a linha velha na mesma transação). Nulo: nada mudou. */
+    private suspend fun gravarMarcador(marcador: MessagingBindingEntity, novoId: String, rotulo: String): GravacaoMarcador? {
         if (novoId == marcador.conversationId) {
             dao.saveMessagingBinding(marcador.copy(displayLabel = rotulo))
-            return true
+            return GravacaoMarcador(idFinal = marcador.conversationId, clientIdFinal = marcador.clientId)
         }
         val existente = dao.messagingBinding(novoId)
-        when {
+        return when {
             existente == null -> {
                 clientes.deleteMessagingBinding(marcador.conversationId)
                 dao.saveMessagingBinding(marcador.copy(conversationId = novoId, displayLabel = rotulo))
                 levarMarcas(marcador.conversationId, novoId)
+                GravacaoMarcador(idFinal = novoId, clientIdFinal = marcador.clientId)
             }
             // Só funde marcadores da mesma pessoa e com o mesmo rótulo (antes ou depois do renome).
             isContactPreBlock(existente) && podeFundirMarcador(marcador, existente, rotulo) -> {
+                val clientIdFinal = existente.clientId ?: marcador.clientId
                 clientes.deleteMessagingBinding(marcador.conversationId)
-                dao.saveMessagingBinding(existente.copy(displayLabel = rotulo, clientId = existente.clientId ?: marcador.clientId))
+                dao.saveMessagingBinding(existente.copy(displayLabel = rotulo, clientId = clientIdFinal))
                 levarMarcas(marcador.conversationId, novoId)
+                GravacaoMarcador(idFinal = novoId, clientIdFinal = clientIdFinal)
             }
             // A identidade nova é de uma conversa de verdade ou de outro marcador: nunca se mexe nela. O marcador só acompanha o nome.
-            chaveDe(marcador.displayLabel) == chaveDe(rotulo) -> return false
-            else -> dao.saveMessagingBinding(marcador.copy(displayLabel = rotulo))
+            chaveDe(marcador.displayLabel) == chaveDe(rotulo) -> null
+            else -> {
+                dao.saveMessagingBinding(marcador.copy(displayLabel = rotulo))
+                GravacaoMarcador(idFinal = marcador.conversationId, clientIdFinal = marcador.clientId)
+            }
         }
-        return true
     }
 
     private fun podeFundirMarcador(
