@@ -56,15 +56,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.barberflow.app.LocalStoreZoneLoaded
 import com.barberflow.app.instalacao.GuiaButtonShape
 import com.barberflow.app.screens.textoParaTalkBackComDatas
 import com.barberflow.app.ui.TelaCheiaDialog
@@ -127,20 +130,25 @@ internal fun ExemploConversaDialog(
     zone: ZoneId = ZoneId.systemDefault(),
     hoje: LocalDate = LocalDate.now(zone),
 ) {
+    val storeZoneLoaded = LocalStoreZoneLoaded.current
     val styleOptions = remember { stylePresetOptions() }
     val normalizedInitial = remember(initialStylePresetId) {
         presetSelectionFor(initialStylePresetId).stylePresetId
     }
     var selectedPresetId by rememberSaveable { mutableStateOf(normalizedInitial) }
 
-    val baloes = remember(selectedPresetId, hoje, businessName, pixKey, zone) {
-        exemploConversa(
-            estilo = selectedPresetId,
-            hoje = hoje,
-            nomeBarbearia = businessName,
-            chavePix = pixKey,
-            zone = zone,
-        )
+    val baloes = remember(storeZoneLoaded, selectedPresetId, hoje, businessName, pixKey, zone) {
+        if (!storeZoneLoaded) {
+            emptyList()
+        } else {
+            exemploConversa(
+                estilo = selectedPresetId,
+                hoje = hoje,
+                nomeBarbearia = businessName,
+                chavePix = pixKey,
+                zone = zone,
+            )
+        }
     }
 
     var revealedCount by rememberSaveable { mutableIntStateOf(1) }
@@ -148,7 +156,8 @@ internal fun ExemploConversaDialog(
     var lastScrolledMax by rememberSaveable { mutableIntStateOf(0) }
     val scrollState = rememberScrollState()
 
-    LaunchedEffect(skippedAnimation, baloes.size) {
+    LaunchedEffect(storeZoneLoaded, skippedAnimation, baloes.size) {
+        if (!storeZoneLoaded) return@LaunchedEffect
         if (skippedAnimation) {
             revealedCount = baloes.size
             return@LaunchedEffect
@@ -161,8 +170,8 @@ internal fun ExemploConversaDialog(
         }
     }
 
-    LaunchedEffect(revealedCount) {
-        if (skippedAnimation) return@LaunchedEffect
+    LaunchedEffect(storeZoneLoaded, revealedCount) {
+        if (!storeZoneLoaded || skippedAnimation) return@LaunchedEffect
         // No Robolectric, withFrameNanos dispara antes de measureAndLayoutForTest(); aguardar
         // maxValue sair do Int.MAX_VALUE inicial e crescer via snapshotFlow garante ler o tamanho
         // real do novo balão (e inicializa no balão 1 quando ele já excede a tela).
@@ -180,8 +189,12 @@ internal fun ExemploConversaDialog(
         scrollState.animateScrollTo(targetMax)
     }
 
-    val stillAnimating = !skippedAnimation && revealedCount < baloes.size
-    val visibleBubbles = baloes.take(revealedCount.coerceIn(1, baloes.size))
+    val stillAnimating = storeZoneLoaded && !skippedAnimation && revealedCount < baloes.size
+    val visibleBubbles = if (baloes.isEmpty()) {
+        emptyList()
+    } else {
+        baloes.take(revealedCount.coerceIn(1, baloes.size))
+    }
     val telaBaixa = LocalConfiguration.current.screenHeightDp < 480
     val painelInferior: @Composable () -> Unit = {
         // Painel inferior: troca de estilo ao vivo + ações
@@ -480,8 +493,24 @@ internal fun ExemploConversaDialog(
                             }
                         }
 
-                        visibleBubbles.forEach { balao ->
-                            WhatsAppConversationBubble(balao = balao)
+                        if (!storeZoneLoaded) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Carregando…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = WhatsAppNoticePillText,
+                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                )
+                            }
+                        } else {
+                            visibleBubbles.forEach { balao ->
+                                WhatsAppConversationBubble(balao = balao)
+                            }
                         }
                     }
                     if (telaBaixa) {

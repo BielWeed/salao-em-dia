@@ -3,16 +3,19 @@ package com.barberflow.app.ui
 import android.content.Context
 import android.provider.Settings
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.LocalStoreZoneLoaded
 import com.barberflow.app.activation.ActivationController
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
@@ -523,5 +526,60 @@ class HojeA11yPolish0599Test : ClientesHarness() {
         assertFalse(chave.isEnabled())
         naoMostra("Desligar o robô para todos?")
         assertEquals(0, desligou)
+    }
+
+    @Test
+    fun `ExemploConversaDialog aguarda LocalStoreZoneLoaded exibindo Carregando antes de renderizar datas`() {
+        val instant = Instant.parse("2031-02-04T03:30:00Z")
+        val saoPaulo = ZoneId.of("America/Sao_Paulo")
+        val rioBranco = ZoneId.of("America/Rio_Branco")
+        var storeZoneLoaded by mutableStateOf(false)
+        var currentZone by mutableStateOf(saoPaulo)
+
+        mostrar {
+            CompositionLocalProvider(LocalStoreZoneLoaded provides storeZoneLoaded) {
+                ExemploConversaDialog(
+                    initialStylePresetId = "",
+                    busy = false,
+                    onUseStyle = {},
+                    onDismiss = {},
+                    zone = currentZone,
+                    hoje = instant.atZone(currentZone).toLocalDate(),
+                )
+            }
+        }
+
+        // Avança além de 2x o delay de revelação (400 ms) enquanto o fuso salvo ainda não chegou.
+        repeat(3) { settle() }
+        mostra("Exemplo de conversa", "Carregando…")
+        naoMostra("Mostrar tudo")
+        val loadingNode = nodeWithText("Carregando…")
+        assertEquals(LiveRegionMode.Polite, loadingNode.config.getOrNull(SemanticsProperties.LiveRegion))
+        val loadingTexts = texts().joinToString("\n")
+        assertTrue(
+            "não deve renderizar balões enquanto fuso não carregou; descrições=${descriptions()}",
+            descriptions().none { it.startsWith("Cliente: ") || it.startsWith("Robô: ") },
+        )
+        assertFalse("não deve exibir datas de fallback 05/02; textos=$loadingTexts", loadingTexts.contains("05/02"))
+        assertFalse("não deve exibir datas de fallback 06/02; textos=$loadingTexts", loadingTexts.contains("06/02"))
+        assertFalse("não deve exibir datas 04/02 antes de carregar; textos=$loadingTexts", loadingTexts.contains("04/02"))
+
+        storeZoneLoaded = true
+        currentZone = rioBranco
+        Snapshot.sendApplyNotifications()
+        settle()
+
+        naoMostra("Carregando…")
+        assertTrue("revelação deveria iniciar do começo após carregar o fuso", texts().any { it == "Mostrar tudo" })
+        clicar("Mostrar tudo")
+
+        val loadedTexts = texts().joinToString("\n")
+        assertTrue("esperava Amanhã 04/02 em Rio Branco; textos=$loadedTexts", loadedTexts.contains("Amanhã 04/02"))
+        assertTrue("esperava 04/02/2031 em Rio Branco; textos=$loadedTexts", loadedTexts.contains("04/02/2031"))
+        assertTrue("esperava 05/02 em Rio Branco; textos=$loadedTexts", loadedTexts.contains("05/02"))
+        assertTrue("esperava 06/02 em Rio Branco; textos=$loadedTexts", loadedTexts.contains("06/02"))
+        assertFalse("não deve exibir Amanhã 05/02 do fallback São Paulo; textos=$loadedTexts", loadedTexts.contains("Amanhã 05/02"))
+        assertFalse("não deve exibir 05/02/2031 do fallback São Paulo; textos=$loadedTexts", loadedTexts.contains("05/02/2031"))
+        assertFalse("não deve exibir 07/02 do fallback São Paulo; textos=$loadedTexts", loadedTexts.contains("07/02"))
     }
 }
