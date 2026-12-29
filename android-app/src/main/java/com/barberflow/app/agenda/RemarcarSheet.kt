@@ -535,7 +535,7 @@ internal fun RemarcarSheet(
     val busyNow by rememberUpdatedState(host.busy)
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
-        confirmValueChange = { target -> target != SheetValue.Hidden || canDismissRemarcarSheet(busyNow) },
+        confirmValueChange = { target -> target != SheetValue.Hidden || canDismissRemarcarSheet(busyNow || currentExecutionState?.busy == true) },
     )
     val fechamento = rememberFechamentoDaFolha(
         sheetState = sheetState,

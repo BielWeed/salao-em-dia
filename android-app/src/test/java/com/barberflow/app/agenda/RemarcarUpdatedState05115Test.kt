@@ -1,5 +1,8 @@
 package com.barberflow.app.agenda
 
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
 import androidx.activity.ComponentDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -10,6 +13,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -34,8 +40,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDialog
+import java.time.Duration
 import java.time.LocalDate
 
 /**
@@ -43,13 +52,20 @@ import java.time.LocalDate
  *
  * - O primeiro teste exercita a própria `RemarcarSheet`: após trocar `stateA` por `stateB` com `host.busy = false`,
  *   o fechamento segue `stateB.busy` e ignora `stateA.busy`.
- * - O segundo teste retém a lambda inicial `podeFecharAoVivo` antes do `SideEffect` e prova de forma discriminativa
- *   que `rememberUpdatedState` atualiza a instância lida imediatamente (sem ficar presa em `stateA`).
+ * - O segundo teste exercita `confirmValueChange` em `RemarcarSheet` real (criado uma vez em `rememberSaveable`),
+ *   provando quadro a quadro que `SemanticsActions.Dismiss` e toque fora não iniciam `hide()` quando `stateB.busy` liga
+ *   e passam a fechar quando `stateB` libera mesmo com `stateA.busy = true`.
+ * - O terceiro teste captura dentro de um `SideEffect` da 1ª composição a lambda inicial `podeFecharAoVivo` (que
+ *   permanece referenciada mesmo depois que o `SideEffect` de `rememberFechamentoDaFolha` troca
+ *   `fechamento.podeFecharAoVivo`) e prova de forma discriminativa que `rememberUpdatedState` atualiza a instância
+ *   lida sem ficar presa em `stateA`.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi")
 class RemarcarUpdatedState05115Test : ClientesTelaHarness() {
+    override val desabilitarAnimacoes: Boolean = false
+
     private val testDate = LocalDate.of(2026, 12, 20)
     private val clienteAndre = ClientEntity("c-andre", "André Souza", "34991112222")
     private val profAna = ProfessionalEntity("p1", "Ana", active = true)
@@ -63,6 +79,7 @@ class RemarcarUpdatedState05115Test : ClientesTelaHarness() {
 
     @After
     fun restauraRelogio() {
+        ShadowChoreographer.setPaused(false)
         agendaNowEpochMs = System::currentTimeMillis
     }
 
@@ -98,15 +115,56 @@ class RemarcarUpdatedState05115Test : ClientesTelaHarness() {
         return data to appointment
     }
 
+    private fun umQuadroPorVez() {
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+    }
+
+    @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
+    private fun avancar(millis: Long) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis))
+        val janelas = (
+            listOf(activity.window.decorView) +
+                ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+            ).filter { it.isAttachedToWindow }
+        janelas.mapNotNull { encontrarRaiz(it) }.forEach { it.measureAndLayoutForTest() }
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun encontrarRaiz(view: View): RootForTest? {
+        if (view is RootForTest) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                encontrarRaiz(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
     private fun topOf(label: String): Float =
         roots().asReversed().flatMap { it.walk().toList() }
             .first { it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { text -> text.text == label } }
             .boundsInWindow.top
 
+    private fun invokeDismissSemantics() {
+        roots().last().walk()
+            .filter { it.config.contains(SemanticsActions.Dismiss) }
+            .forEach { it.config[SemanticsActions.Dismiss].action?.invoke() }
+    }
+
+    private fun invokeTapOutsideSheet() {
+        val scrim = roots().last().walk().firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.Text).isNullOrEmpty() &&
+                !node.config.getOrNull(SemanticsProperties.ContentDescription).isNullOrEmpty()
+        } ?: error("nenhum scrim encontrado na janela da folha")
+        val ret = scrim.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o toque fora da folha foi recusado" }
+    }
+
     private fun awaitCondition(message: String, condition: () -> Boolean) {
         var tries = 0
         while (!condition() && tries++ < 40) {
-            Thread.sleep(25)
             settle()
         }
         assertTrue(message, condition())
@@ -169,9 +227,7 @@ class RemarcarUpdatedState05115Test : ClientesTelaHarness() {
         assertTrue(sheetDialog.isShowing)
         mostra("Confirmado", "Remarcar horário")
 
-        roots().last().walk()
-            .filter { it.config.contains(SemanticsActions.Dismiss) }
-            .forEach { it.config[SemanticsActions.Dismiss].action?.invoke() }
+        invokeDismissSemantics()
         repeat(5) { settle() }
         assertEquals("dismiss não pode fechar RemarcarSheet com novo executionState ocupado", 0, dismissCount)
         assertTrue(open)
@@ -188,6 +244,94 @@ class RemarcarUpdatedState05115Test : ClientesTelaHarness() {
         assertNotNull("esperava ModalBottomSheet ainda aberto ao liberar stateB", activeDialog)
         activeDialog!!.onBackPressedDispatcher.onBackPressed()
         awaitCondition("voltar deve fechar RemarcarSheet quando stateB fica livre mesmo com stateA ocupado") {
+            dismissCount == 1 && !open
+        }
+        naoMostra("Confirmado", "Remarcar horário")
+    }
+
+    @Test(timeout = 30_000)
+    fun `RemarcarSheet confirmValueChange blocks dismiss and tap outside without starting hide when swapped executionState is busy`() {
+        val (data, appointment) = loadedAppointmentData()
+        val stateA = OperationalExecutionState()
+        val stateB = OperationalExecutionState()
+        var activeExecutionState by mutableStateOf<OperationalExecutionState?>(stateA)
+        var open by mutableStateOf(true)
+        var dismissCount = 0
+
+        mostrar {
+            CompositionLocalProvider(LocalOperationalExecutionState provides activeExecutionState) {
+                if (open) {
+                    RemarcarSheet(
+                        db = db,
+                        data = data,
+                        host = ScreenHost(
+                            busy = false,
+                            execute = {},
+                            navigate = {},
+                            onOpenAppointment = {},
+                        ),
+                        appointmentId = appointment.id,
+                        onDismiss = {
+                            dismissCount += 1
+                            open = false
+                        },
+                        appointmentsLoaded = true,
+                    )
+                }
+            }
+        }
+
+        mostra("Confirmado", "Remarcar horário")
+        repeat(5) { settle() }
+        val sheetDialog = ShadowDialog.getShownDialogs().lastOrNull { it.isShowing } as? ComponentDialog
+        assertNotNull("esperava ModalBottomSheet aberto", sheetDialog)
+        val topBefore = topOf("Confirmado")
+
+        // confirmValueChange é criado uma vez em rememberSaveable; sem rememberUpdatedState ficaria preso em stateA.
+        stateB.onBusyChange(true)
+        activeExecutionState = stateB
+        Snapshot.sendApplyNotifications()
+        repeat(3) { settle() }
+
+        umQuadroPorVez()
+        try {
+            invokeDismissSemantics()
+            repeat(2) { avancar(20) }
+            assertEquals(
+                "confirmValueChange não pode iniciar hide() no SemanticsActions.Dismiss com stateB ocupado",
+                topBefore,
+                topOf("Confirmado"),
+                1f,
+            )
+            assertEquals(0, dismissCount)
+            assertTrue(open)
+            assertTrue(sheetDialog!!.isShowing)
+
+            invokeTapOutsideSheet()
+            repeat(2) { avancar(20) }
+            assertEquals(
+                "confirmValueChange não pode iniciar hide() no toque fora com stateB ocupado",
+                topBefore,
+                topOf("Confirmado"),
+                1f,
+            )
+            assertEquals(0, dismissCount)
+            assertTrue(open)
+            assertTrue(sheetDialog.isShowing)
+        } finally {
+            ShadowChoreographer.setPaused(false)
+        }
+        settle()
+        mostra("Confirmado", "Remarcar horário")
+
+        // Controle discriminativo: com stateB livre e stateA ocupado, toque fora deve fechar a folha.
+        stateB.onBusyChange(false)
+        stateA.onBusyChange(true)
+        Snapshot.sendApplyNotifications()
+        repeat(3) { settle() }
+
+        invokeTapOutsideSheet()
+        awaitCondition("toque fora deve fechar RemarcarSheet quando stateB fica livre mesmo com stateA ocupado") {
             dismissCount == 1 && !open
         }
         naoMostra("Confirmado", "Remarcar horário")
