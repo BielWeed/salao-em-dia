@@ -1108,6 +1108,27 @@ object UpdateRuntime {
         }
     }
 
+    /**
+     * Faxina de APKs antigos e arquivos `.part` após `ACTION_MY_PACKAGE_REPLACED`.
+     * Roda sob [scopeLock] e não faz nada enquanto houver operação em andamento, evitando
+     * apagar `.part` de um download ativo.
+     */
+    internal fun cleanOldUpdatesAfterPackageReplaced(context: Context): Int {
+        val appContext = context.applicationContext ?: context
+        return synchronized(scopeLock) {
+            if (isOperationRunningLocked()) {
+                0
+            } else {
+                runCatching {
+                    UpdateCleanup.cleanOldUpdates(
+                        updatesDir = UpdateCleanup.updatesDir(appContext),
+                        installedVersionCode = installedVersionCodeProvider(),
+                    )
+                }.getOrDefault(0)
+            }
+        }
+    }
+
     fun checkForUpdates(context: Context? = null) {
         if (!selfUpdateEnabled()) return
         val appContext = context?.let { it.applicationContext ?: it }
@@ -1429,6 +1450,7 @@ object UpdateRuntime {
             registerHandoff = false,
         ) ?: return
         if (!isInstallSessionAlive(context, pendingConfirm.sessionId)) {
+            cleanupDeadInstallSession(context, pendingConfirm.sessionId)
             return
         }
         launchStoredConfirmation(context, pendingConfirm.intent, pendingConfirm.sessionId)
@@ -1458,7 +1480,11 @@ object UpdateRuntime {
                     throw error
                 }
                 if (!alive) {
-                    completePendingConfirmationHandoff(pending.handoff)
+                    try {
+                        cleanupDeadInstallSession(context, pending.sessionId)
+                    } finally {
+                        completePendingConfirmationHandoff(pending.handoff)
+                    }
                     return@withContext null
                 }
                 consumed.set(pending)
@@ -1511,6 +1537,83 @@ object UpdateRuntime {
             return true
         }
         return checker(context, sessionId)
+    }
+
+    /**
+     * Reconcilia uma sessão de instalação morta detectada fora de [scopeLock] no `ON_RESUME`.
+     * Só limpa se [expectedSessionId] continuar sendo `activeSessionId`, sem operação em curso e
+     * ainda em [UpdateCheckState.AwaitingConfirmation]. Abandona a sessão sob [scopeLock] e
+     * executa IPC (`sessionAbandoner` e `clearWithdrawnNotice`) fora de [scopeLock].
+     */
+    private fun cleanupDeadInstallSession(context: Context, expectedSessionId: Int) {
+        if (expectedSessionId < 0) return
+        val appContext = context.applicationContext ?: context
+        var withdrawnWatermark = ManifestReading.UNKNOWN_ISSUED_AT
+        val abandoned = synchronized(scopeLock) {
+            if (activeSessionId != expectedSessionId || isOperationRunningLocked()) {
+                return@synchronized null
+            }
+            val current = _state.value as? UpdateCheckState.AwaitingConfirmation
+                ?: return@synchronized null
+            val update = current.update
+            val nowMs = clockMillis()
+            val installedVersion = installedVersionCodeProvider()
+            val store = storeFor(appContext)
+            val watermark = store?.readMaxManifestIssuedAt() ?: ManifestReading.UNKNOWN_ISSUED_AT
+            if (update.versionCode <= installedVersion) {
+                awaitingPermissionSettingsReturn = false
+                val otherCached = nonWithdrawnCachedOfferLocked(
+                    store = store,
+                    excludedVersionCode = update.versionCode,
+                    watermark = watermark,
+                )
+                val session = abandonActiveSessionLocked(appContext)
+                clearCachedUpdateIfAtMost(appContext, update.versionCode)
+                clearPendingPermissionReturnIfVersion(appContext, update.versionCode)
+                deleteCachedApk(appContext, update.versionCode)
+                offerStamps.remove(update.versionCode)
+                transitionAfterWithdrawnOfferLocked(store, update.versionCode, otherCached)
+                return@synchronized session
+            }
+            if (isUpdateExpired(update, nowMs)) {
+                return@synchronized expireUpdateLocked(appContext, update)
+            }
+            val stamp = offerIssuedAtLocked(store, update)
+            if (stamp > ManifestReading.UNKNOWN_ISSUED_AT && stamp < watermark) {
+                val otherCached = nonWithdrawnCachedOfferLocked(
+                    store = store,
+                    excludedVersionCode = update.versionCode,
+                    watermark = watermark,
+                )
+                val session = abandonActiveSessionLocked(appContext)
+                discardWithdrawnOffer(appContext, update)
+                transitionAfterWithdrawnOfferLocked(store, update.versionCode, otherCached)
+                withdrawnWatermark = watermark
+                return@synchronized session
+            }
+            val newerCached = nonWithdrawnCachedOfferLocked(
+                store = store,
+                excludedVersionCode = update.versionCode,
+                watermark = watermark,
+            )?.takeIf { it.versionCode > update.versionCode }
+            if (newerCached != null) {
+                val session = abandonActiveSessionLocked(appContext)
+                discardWithdrawnOffer(appContext, update)
+                rememberOfferStamp(newerCached.versionCode, offerIssuedAtLocked(store, newerCached))
+                _availableBannerUpdate.value = newerCached
+                _state.value = UpdateCheckState.Available(newerCached)
+                return@synchronized session
+            }
+            rememberOfferStamp(update.versionCode, stamp)
+            val session = abandonActiveSessionLocked(appContext)
+            _availableBannerUpdate.value = update
+            _state.value = UpdateCheckState.Available(update)
+            session
+        }
+        abandonSessionsOutsideLock(abandoned)
+        if (withdrawnWatermark > ManifestReading.UNKNOWN_ISSUED_AT) {
+            clearWithdrawnNotice(appContext, withdrawnWatermark)
+        }
     }
 
     private suspend fun awaitPendingConfirmationHandoffs() {

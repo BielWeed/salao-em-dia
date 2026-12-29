@@ -410,12 +410,7 @@ class UpdateCheckReceiver : BroadcastReceiver() {
                     { _ ->
                         UpdateNotification.clearIfInstalled(appContext)
                         UpdateNotification.forgetPendingAfterPackageReplaced(appContext)
-                        runCatching {
-                            UpdateCleanup.cleanOldUpdates(
-                                UpdateCleanup.updatesDir(appContext),
-                                UpdateRuntime.installedVersionCodeProvider(),
-                            )
-                        }
+                        UpdateRuntime.cleanOldUpdatesAfterPackageReplaced(appContext)
                         UpdateBackgroundCheck.armAlarm(appContext)
                     }
                 }

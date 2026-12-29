@@ -677,18 +677,26 @@ class UpdateRuntimeRace0599Test {
     }
 
     @Test(timeout = 30_000)
-    fun `dead install session skips confirmation launch and preserves activeSessionId for late broadcasts`() {
+    fun `dead install session cleans up session abandons outside lock preserves apk and ignores late broadcasts`() {
         val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val activeSessionIdField = UpdateRuntime::class.java
+            .getDeclaredField("activeSessionId")
+            .apply { isAccessible = true }
         try {
-            val v6 = sampleUpdate(versionCode = 6)
-
             // (a) Caminho onResumeInUpdatePanelFromUi com sessão morta + broadcast tardio STATUS_FAILURE_ABORTED.
+            val (apk6a, v6) = writeCachedApk(6)
             val checkedUi = Collections.synchronizedList(mutableListOf<Int>())
+            val abandonedUi = Collections.synchronizedList(mutableListOf<Int>())
             UpdateRuntime.sessionInfoChecker = { _, id ->
                 checkedUi += id
                 assertScopeLockIsFree("sessionInfoChecker")
                 false
             }
+            UpdateRuntime.sessionAbandoner = { _, id ->
+                abandonedUi += id
+                assertScopeLockIsFree("sessionAbandoner")
+            }
+            ActiveInstallSessionStore.save(app, sessionId = 91, update = v6, createdAtMs = nowMs)
             UpdateRuntime.setAwaitingInstallForTest(v6, sessionId = 91)
             UpdateInstaller.dispatchInstallEvent(
                 InstallCallbackEvent.PendingUserAction(91, Intent("test.confirm.91"), launchedFromReceiver = false),
@@ -697,39 +705,56 @@ class UpdateRuntimeRace0599Test {
             val job1 = uiScope.launch { UpdateRuntime.onResumeInUpdatePanelFromUi(app, epoch1) }
             awaitJobsWithMainDrain(job1)
             assertEquals(listOf(91), checkedUi)
+            assertEquals(listOf(91), abandonedUi)
             assertNull(shadowOf(app).nextStartedActivity)
             assertFalse(UpdateRuntime.hasPendingConfirmationForTest())
-            assertEquals(UpdateCheckState.AwaitingConfirmation(v6), UpdateRuntime.state.value)
+            assertEquals(-1, activeSessionIdField.getInt(UpdateRuntime))
+            assertNull(UpdateRuntime.activeInstallUpdateForTest())
+            assertNull(ActiveInstallSessionStore.read(app))
+            assertTrue("APK conferido deve ser preservado", apk6a.exists())
+            assertEquals(UpdateCheckState.Available(v6), UpdateRuntime.state.value)
+            assertEquals(v6, UpdateRuntime.availableBannerUpdate.value)
             UpdateInstaller.dispatchInstallEvent(
                 InstallCallbackEvent.Failed(91, UpdateFailureReason.INSTALL_CANCELLED),
             )
-            assertEquals(
-                UpdateCheckState.InstallFailed(UpdateFailureReason.INSTALL_CANCELLED, v6),
-                UpdateRuntime.state.value,
-            )
+            assertEquals(UpdateCheckState.Available(v6), UpdateRuntime.state.value)
 
             // (b) Caminho síncrono onResumeInUpdatePanel com sessão morta + broadcast tardio STATUS_SUCCESS.
             resetEnvironment()
+            val (apk6b, v6b) = writeCachedApk(6)
             val checkedSync = Collections.synchronizedList(mutableListOf<Int>())
+            val abandonedSync = Collections.synchronizedList(mutableListOf<Int>())
             UpdateRuntime.sessionInfoChecker = { _, id ->
                 checkedSync += id
                 assertScopeLockIsFree("sessionInfoChecker")
                 false
             }
-            UpdateRuntime.setAwaitingInstallForTest(v6, sessionId = 92)
+            UpdateRuntime.sessionAbandoner = { _, id ->
+                abandonedSync += id
+                assertScopeLockIsFree("sessionAbandoner")
+            }
+            ActiveInstallSessionStore.save(app, sessionId = 92, update = v6b, createdAtMs = nowMs)
+            UpdateRuntime.setAwaitingInstallForTest(v6b, sessionId = 92)
             UpdateInstaller.dispatchInstallEvent(
                 InstallCallbackEvent.PendingUserAction(92, Intent("test.confirm.92"), launchedFromReceiver = false),
             )
             UpdateRuntime.onResumeInUpdatePanel(app)
             assertEquals(listOf(92), checkedSync)
+            assertEquals(listOf(92), abandonedSync)
             assertNull(shadowOf(app).nextStartedActivity)
-            assertEquals(UpdateCheckState.AwaitingConfirmation(v6), UpdateRuntime.state.value)
+            assertFalse(UpdateRuntime.hasPendingConfirmationForTest())
+            assertEquals(-1, activeSessionIdField.getInt(UpdateRuntime))
+            assertNull(UpdateRuntime.activeInstallUpdateForTest())
+            assertNull(ActiveInstallSessionStore.read(app))
+            assertTrue("APK conferido deve ser preservado", apk6b.exists())
+            assertEquals(UpdateCheckState.Available(v6b), UpdateRuntime.state.value)
+            assertEquals(v6b, UpdateRuntime.availableBannerUpdate.value)
             UpdateInstaller.dispatchInstallEvent(InstallCallbackEvent.Succeeded(92))
-            assertEquals(UpdateCheckState.Installed(v6), UpdateRuntime.state.value)
+            assertEquals(UpdateCheckState.Available(v6b), UpdateRuntime.state.value)
 
             // (c) Sessão real criada pelo instalador padrão e abandonada no PackageInstaller.
             resetEnvironment()
-            val (_, realV6) = writeCachedApk(6)
+            val (realApk6, realV6) = writeCachedApk(6)
             SharedPrefsUpdateCheckStore(app).writeCachedUpdate(realV6, manifestIssuedAt = 2_000L)
             UpdateRuntime.setAvailableUpdateForTest(realV6)
             UpdateRuntime.apkValidator = { _, _, _ -> ApkValidationResult.Valid }
@@ -743,15 +768,24 @@ class UpdateRuntimeRace0599Test {
             )
             app.packageManager.packageInstaller.abandonSession(id)
             assertNull(app.packageManager.packageInstaller.getSessionInfo(id))
+            val abandonedReal = Collections.synchronizedList(mutableListOf<Int>())
+            UpdateRuntime.sessionAbandoner = { _, sessionId ->
+                abandonedReal += sessionId
+                assertScopeLockIsFree("sessionAbandoner")
+            }
             UpdateRuntime.onResumeInUpdatePanel(app)
             assertNull("defaultSessionInfoChecker deve bloquear sessão abandonada", shadowOf(app).nextStartedActivity)
+            assertEquals(listOf(id), abandonedReal)
+            assertEquals(-1, activeSessionIdField.getInt(UpdateRuntime))
+            assertNull(UpdateRuntime.activeInstallUpdateForTest())
+            assertNull(ActiveInstallSessionStore.read(app))
+            assertTrue("APK conferido deve ser preservado", realApk6.exists())
+            assertEquals(UpdateCheckState.Available(realV6), UpdateRuntime.state.value)
+            assertEquals(realV6, UpdateRuntime.availableBannerUpdate.value)
             UpdateInstaller.dispatchInstallEvent(
                 InstallCallbackEvent.Failed(id, UpdateFailureReason.INSTALL_CANCELLED),
             )
-            assertEquals(
-                UpdateCheckState.InstallFailed(UpdateFailureReason.INSTALL_CANCELLED, realV6),
-                UpdateRuntime.state.value,
-            )
+            assertEquals(UpdateCheckState.Available(realV6), UpdateRuntime.state.value)
         } finally {
             uiScope.cancel()
             UpdateRuntime.resetForTest()
