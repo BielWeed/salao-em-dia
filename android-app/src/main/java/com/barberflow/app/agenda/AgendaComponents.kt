@@ -626,6 +626,7 @@ internal fun AgendaDatePickerDialog(
     minDate: LocalDate? = null,
     zone: ZoneId = ZoneId.systemDefault(),
     today: LocalDate = Instant.ofEpochMilli(agendaNowEpochMs()).atZone(zone).toLocalDate(),
+    confirmEnabled: Boolean = true,
 ) {
     val configuration = Configuration(LocalConfiguration.current).apply { setLocale(AGENDA_LOCALE) }
     val useCompactDialog = configuration.screenWidthDp < 360 ||
@@ -663,9 +664,11 @@ internal fun AgendaDatePickerDialog(
             val next = selectedDate?.toString()
             if (currentDateIso != next) currentDateIso = next
         }
-        val canConfirm = selectedDate != null && (minDate == null || !selectedDate.isBefore(minDate))
+        val canConfirm = confirmEnabled &&
+            selectedDate != null &&
+            (minDate == null || !selectedDate.isBefore(minDate))
         val onConfirm = {
-            if (selectedDate != null && (minDate == null || !selectedDate.isBefore(minDate))) {
+            if (canConfirm && selectedDate != null) {
                 onSelect(selectedDate)
             }
         }
@@ -1150,6 +1153,7 @@ internal fun AgendaTimePickerDialog(
     onSelect: (LocalTime) -> Unit,
     title: String = "Outro horário",
     resultLabel: (LocalTime) -> String = { "%02d:%02d".format(Locale.ROOT, it.hour, it.minute) },
+    confirmEnabled: Boolean = true,
 ) {
     val state = rememberTimePickerState(
         initialHour = initialTime.hour,
@@ -1224,7 +1228,8 @@ internal fun AgendaTimePickerDialog(
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) { AgendaDialogButtonText("Cancelar", maxWidthPx = buttonMaxTextPx) }
                     TextButton(
-                        onClick = { onSelect(typed) },
+                        enabled = confirmEnabled,
+                        onClick = { if (confirmEnabled) onSelect(typed) },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) { AgendaDialogButtonText("Selecionar", maxWidthPx = buttonMaxTextPx) }
                 }
@@ -1313,8 +1318,17 @@ internal fun AgendaTimePickerDialog(
             },
             confirmButton = {
                 TextButton(
+                    enabled = confirmEnabled,
                     modifier = Modifier.heightIn(min = 48.dp),
-                    onClick = { onSelect(LocalTime.of(state.hour.coerceIn(0, 23), state.minute.coerceIn(0, 59))) },
+                    onClick = {
+                        if (confirmEnabled) {
+                            val picked = LocalTime.of(
+                                state.hour.coerceIn(0, 23),
+                                state.minute.coerceIn(0, 59),
+                            )
+                            onSelect(picked)
+                        }
+                    },
                 ) { AgendaDialogButtonText("Selecionar") }
             },
             dismissButton = {

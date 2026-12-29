@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.barberflow.app.LocalOperationalExecutionState
 import com.barberflow.app.LocalStoreZoneLoaded
 import com.barberflow.app.agenda.AGENDA_LOCALE
 import com.barberflow.app.agenda.AGENDA_WEEK_PAGE_COUNT
@@ -140,6 +141,13 @@ private const val CLOCK_REFRESH_MS = 30_000L
 internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     val zone = data.zone
     val storeZoneLoaded = LocalStoreZoneLoaded.current
+    val executionState = LocalOperationalExecutionState.current
+    val currentExecutionState by rememberUpdatedState(executionState)
+    val busyNow by rememberUpdatedState(host.busy)
+    fun isBusyNow(): Boolean =
+        busyNow ||
+            currentExecutionState?.busy == true ||
+            currentExecutionState?.inFlight?.get() == true
     val lifecycleOwner = LocalLifecycleOwner.current
     var nowEpochMs by remember { mutableLongStateOf(agendaNowEpochMs()) }
     LaunchedEffect(lifecycleOwner) {
@@ -324,8 +332,8 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 TabHeader(
                     overline = if (storeZoneLoaded) agendaHeaderOverline(selectedDate) else "—",
                     title = "Agenda",
-                    onOpenInstalacao = host::openInstalacao,
-                    instalacaoEnabled = !host.busy,
+                    onOpenInstalacao = { if (!isBusyNow()) host.openInstalacao() },
+                    instalacaoEnabled = !host.busy && currentExecutionState?.busy != true,
                 )
             }
 
@@ -576,15 +584,15 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                         when (row) {
                             is AgendaTimelineRow.Booked -> AppointmentCard(
                                 item = row.item,
-                                enabled = !host.busy,
-                                onClick = { host.onOpenAppointment(row.item.id) },
+                                enabled = !host.busy && currentExecutionState?.busy != true,
+                                onClick = { if (!isBusyNow()) host.onOpenAppointment(row.item.id) },
                             )
                             is AgendaTimelineRow.FreeSlot -> FreeSlotRow(
                                 startTime = row.time,
                                 endTime = row.endTime,
                                 endsAtNextDayMidnight = row.endsAtNextDayMidnight,
                                 onClick = {
-                                    if (!host.busy) {
+                                    if (!isBusyNow()) {
                                         host.navigate(
                                             Destination.NovoAgendamento(
                                                 date = row.date.toString(),
@@ -594,7 +602,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                                         )
                                     }
                                 },
-                                enabled = !host.busy,
+                                enabled = !host.busy && currentExecutionState?.busy != true,
                             )
                         }
                     }
@@ -623,8 +631,8 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                         ) { item ->
                             AppointmentCard(
                                 item = item,
-                                enabled = !host.busy,
-                                onClick = { host.onOpenAppointment(item.id) },
+                                enabled = !host.busy && currentExecutionState?.busy != true,
+                                onClick = { if (!isBusyNow()) host.onOpenAppointment(item.id) },
                             )
                         }
                     }
@@ -634,7 +642,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
 
         NovoAgendamentoFab(
             onClick = {
-                if (!host.busy && storeZoneLoaded) {
+                if (!isBusyNow() && storeZoneLoaded) {
                     host.navigate(
                         Destination.NovoAgendamento(
                             date = maxOf(today, selectedDate).toString(),
@@ -646,7 +654,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .onSizeChanged { fabHeightPx = it.height },
-            enabled = !host.busy && storeZoneLoaded,
+            enabled = !host.busy && currentExecutionState?.busy != true && storeZoneLoaded,
         )
     }
 
