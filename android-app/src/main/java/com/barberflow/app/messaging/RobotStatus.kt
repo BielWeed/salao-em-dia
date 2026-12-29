@@ -22,11 +22,11 @@ import com.barberflow.app.activation.isPaidEndingSoon
 import com.barberflow.app.activation.isTrialEndingSoon
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ConversationSessionEntity
+import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.RobotStatusAttentionRow
 import com.barberflow.app.data.resolveStoreTimeZone
 import java.time.Instant
-import java.time.ZoneId
 import java.util.WeakHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -437,10 +437,10 @@ suspend fun readRobotStatus(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
-                        ZoneId.systemDefault()
+                        DEFAULT_STORE_ZONE
                     }
                 } else {
-                    ZoneId.systemDefault()
+                    DEFAULT_STORE_ZONE
                 }
                 RobotAlerts(context, zone = { alertZone }).deliverSignal(settings, signal)
             }

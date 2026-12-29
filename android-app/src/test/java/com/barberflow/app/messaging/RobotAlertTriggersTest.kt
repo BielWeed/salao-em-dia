@@ -10,9 +10,11 @@ import android.provider.Settings
 import android.service.notification.StatusBarNotification
 import com.barberflow.app.MainActivity
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -26,6 +28,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.ZoneId
+import java.util.TimeZone
 
 /**
  * Quando o aviso sai e quando NÃO sai: cada gatilho da spec A, pelo caminho real (MessagingSettings -> sinal gravado
@@ -674,18 +677,25 @@ class RobotAlertTriggersTest {
         )
         assertEquals(RobotAlerts.pauseText(resumeAt, manaus), manausNotif.bigText())
 
-        // Erro ao ler fuso: não lança e cai no fuso do aparelho.
-        RobotAlerts(context).clear()
-        settings.setPausedByOwner(context, false)
-        settings.pauseForGlobalHourlyLimit()
-        val resumeAtFallback = prefs.getLong("op_hourly_limit_resume_at", -1L)
-        RobotAlerts(context, now = { clock }, zone = { throw IllegalStateException("banco falhou") }).drain(settings)
-        val fallbackNotif = requireNotNull(posted())
-        assertEquals(
-            RobotAlerts.pauseTitle(resumeAtFallback, ZoneId.systemDefault()),
-            fallbackNotif.extras.getCharSequence(Notification.EXTRA_TITLE).toString(),
-        )
-        assertEquals(RobotAlerts.pauseText(resumeAtFallback, ZoneId.systemDefault()), fallbackNotif.bigText())
+        // Erro ao ler fuso: não lança e cai em DEFAULT_STORE_ZONE (não no fuso do aparelho).
+        val prevTz = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+        try {
+            RobotAlerts(context).clear()
+            settings.setPausedByOwner(context, false)
+            settings.pauseForGlobalHourlyLimit()
+            val resumeAtFallback = prefs.getLong("op_hourly_limit_resume_at", -1L)
+            RobotAlerts(context, now = { clock }, zone = { throw IllegalStateException("banco falhou") }).drain(settings)
+            val fallbackNotif = requireNotNull(posted())
+            val actualTitle = fallbackNotif.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+            val actualText = fallbackNotif.bigText()
+            assertEquals(RobotAlerts.pauseTitle(resumeAtFallback, DEFAULT_STORE_ZONE), actualTitle)
+            assertNotEquals(RobotAlerts.pauseTitle(resumeAtFallback, ZoneId.systemDefault()), actualTitle)
+            assertEquals(RobotAlerts.pauseText(resumeAtFallback, DEFAULT_STORE_ZONE), actualText)
+            assertNotEquals(RobotAlerts.pauseText(resumeAtFallback, ZoneId.systemDefault()), actualText)
+        } finally {
+            TimeZone.setDefault(prevTz)
+        }
     }
 
     @Test(timeout = 30_000) fun `queue unavailable during hourly pause upgrades to safety stop and replaces silent alert`() {

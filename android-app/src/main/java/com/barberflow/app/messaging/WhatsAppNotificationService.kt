@@ -20,6 +20,7 @@ import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.OutboxSend
 import com.barberflow.app.conversation.PersistentConversationCoordinator
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.resolveStoreTimeZone
 import kotlinx.coroutines.CancellationException
@@ -1613,14 +1614,14 @@ class WhatsAppNotificationService : NotificationListenerService() {
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
-        ZoneId.systemDefault()
+        DEFAULT_STORE_ZONE
     }
 
     private suspend fun deliverSignalWithZone(signal: AlertSignal) {
         try {
             // Já consumido: resolve o fuso e entrega em NonCancellable para não perder o sinal em corrida com onDestroy.
             withContext(NonCancellable) {
-                val alertZone = if (signal is AlertSignal.HourlyPause) resolveAlertZone() else ZoneId.systemDefault()
+                val alertZone = if (signal is AlertSignal.HourlyPause) resolveAlertZone() else DEFAULT_STORE_ZONE
                 RobotAlerts(applicationContext, zone = { alertZone }).deliverSignal(settings, signal)
             }
         } catch (cancelled: CancellationException) {
@@ -2574,7 +2575,15 @@ class WhatsAppNotificationService : NotificationListenerService() {
         val out = writer ?: return
         try {
             out.println("Diário do robô (versão ${BuildConfig.VERSION_NAME}, distribuição ${if (BuildConfig.PLAY_DISTRIBUTION) "play" else "apk"})")
-            RobotDiary(applicationContext).report(watchState()).forEach(out::println)
+            val zone = try {
+                runBlocking { resolveStoreTimeZone(db) }
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                DEFAULT_STORE_ZONE
+            } catch (_: Exception) {
+                DEFAULT_STORE_ZONE
+            }
+            RobotDiary(applicationContext).report(watchState(), zone = zone).forEach(out::println)
         } catch (_: RuntimeException) {
             out.println("Diário indisponível")
         }

@@ -494,12 +494,12 @@ internal object RobotWatchdog {
         DEFAULT_STORE_ZONE
     }
 
-    /** Fuso do negócio para o aviso de pausa da hora; falha ao ler o banco cai no fuso do aparelho. */
+    /** Fuso do negócio para o aviso de pausa da hora; falha ao ler o banco cai no padrão de São Paulo. */
     internal fun alertZone(app: Context): ZoneId = try {
         runBlocking { resolveStoreTimeZone(AppDatabase.open(app)) }
     } catch (error: Exception) {
         Log.w(TAG, "não consegui ler fuso da loja para aviso: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
-        ZoneId.systemDefault()
+        DEFAULT_STORE_ZONE
     }
 
     private fun runRobotChecks(app: Context, licensed: Boolean, countsAsRound: Boolean) {

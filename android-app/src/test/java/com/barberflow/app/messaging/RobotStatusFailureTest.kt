@@ -16,12 +16,15 @@ import com.barberflow.app.activation.MemoryClockStore
 import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BotSettingsEntity
+import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import com.barberflow.licensing.DeviceCode
 import java.time.ZoneId
+import java.util.TimeZone
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -183,21 +186,26 @@ class RobotStatusFailureTest {
     }
 
     @Test
-    fun `readRobotStatus falls back to system default zone when bot_settings lookup fails during hourly pause drain`() = runBlocking {
+    fun `readRobotStatus falls back to DEFAULT_STORE_ZONE when bot_settings lookup fails during hourly pause drain`() = runBlocking {
         shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        db.openHelper.writableDatabase.execSQL("DROP TABLE bot_settings")
-        MessagingSettings(context).pauseForGlobalHourlyLimit()
-        val resumeAt = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
-            .getLong("op_hourly_limit_resume_at", -1L)
+        val prevTz = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+        try {
+            db.openHelper.writableDatabase.execSQL("DROP TABLE bot_settings")
+            MessagingSettings(context).pauseForGlobalHourlyLimit()
+            val resumeAt = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+                .getLong("op_hourly_limit_resume_at", -1L)
 
-        val status = readRobotStatus(context, db)
-        assertTrue(status.paused)
-        assertTrue(status.contagemConferida)
-        val manager = context.getSystemService(NotificationManager::class.java)
-        val notification = requireNotNull(shadowOf(manager).getNotification(RobotAlerts.NOTIFICATION_ID))
-        assertEquals(
-            RobotAlerts.pauseTitle(resumeAt, ZoneId.systemDefault()),
-            notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString(),
-        )
+            val status = readRobotStatus(context, db)
+            assertTrue(status.paused)
+            assertTrue(status.contagemConferida)
+            val manager = context.getSystemService(NotificationManager::class.java)
+            val notification = requireNotNull(shadowOf(manager).getNotification(RobotAlerts.NOTIFICATION_ID))
+            val actualTitle = notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+            assertEquals(RobotAlerts.pauseTitle(resumeAt, DEFAULT_STORE_ZONE), actualTitle)
+            assertNotEquals(RobotAlerts.pauseTitle(resumeAt, ZoneId.systemDefault()), actualTitle)
+        } finally {
+            TimeZone.setDefault(prevTz)
+        }
     }
 }

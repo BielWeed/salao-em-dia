@@ -21,6 +21,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Base64
+import java.util.TimeZone
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -460,13 +461,21 @@ class LgpdLogsHardening0595Test {
     }
 
     @Test
-    fun `robot watchdog alertZone logs simpleName without PII and falls back to systemDefault`() {
+    fun `robot watchdog alertZone logs simpleName without PII and falls back to DEFAULT_STORE_ZONE`() {
         val throwingContext = object : ContextWrapper(context) {
             override fun getApplicationContext(): Context =
                 throw IllegalStateException("segredo-alert-zone")
         }
 
-        assertEquals(ZoneId.systemDefault(), RobotWatchdog.alertZone(throwingContext))
+        val prevTz = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+        try {
+            val actual = RobotWatchdog.alertZone(throwingContext)
+            assertEquals(DEFAULT_STORE_ZONE, actual)
+            assertNotEquals(ZoneId.systemDefault(), actual)
+        } finally {
+            TimeZone.setDefault(prevTz)
+        }
 
         val logs = ShadowLog.getLogsForTag("RobotWatchdog")
         assertEquals(1, logs.size)

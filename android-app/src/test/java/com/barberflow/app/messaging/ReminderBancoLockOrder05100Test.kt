@@ -12,9 +12,11 @@ import com.barberflow.app.AppStartup
 import com.barberflow.app.activation.ActivationPlan
 import com.barberflow.app.activation.ActivationView
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -24,6 +26,7 @@ import java.util.concurrent.atomic.AtomicReference
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -533,15 +536,23 @@ class ReminderBancoLockOrder05100Test {
         assertEquals(0, zoneCalls.get())
         MessagingSettings(context, now = { baseClockMs }).operationalEnabled = true
 
-        // Erro em zone(): não lança e usa ZoneId.systemDefault().
-        assertTrue(
-            RobotAlerts(
-                context,
-                now = { baseClockMs },
-                zone = { throw IllegalStateException("banco falhou") },
-            ).raise(RobotAlertKind.PAUSA_HORA, resumeAt),
-        )
-        assertEquals(RobotAlerts.pauseTitle(resumeAt, ZoneId.systemDefault()), requireNotNull(robotPosted()).title())
+        // Erro em zone(): não lança e usa DEFAULT_STORE_ZONE (não o fuso do aparelho).
+        val prevTz = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+        try {
+            assertTrue(
+                RobotAlerts(
+                    context,
+                    now = { baseClockMs },
+                    zone = { throw IllegalStateException("banco falhou") },
+                ).raise(RobotAlertKind.PAUSA_HORA, resumeAt),
+            )
+            val actualTitle = requireNotNull(robotPosted()).title()
+            assertEquals(RobotAlerts.pauseTitle(resumeAt, DEFAULT_STORE_ZONE), actualTitle)
+            assertNotEquals(RobotAlerts.pauseTitle(resumeAt, ZoneId.systemDefault()), actualTitle)
+        } finally {
+            TimeZone.setDefault(prevTz)
+        }
     }
 
     @Test(timeout = 30_000)

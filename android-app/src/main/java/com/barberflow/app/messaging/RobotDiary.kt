@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.os.PowerManager
 import android.util.Log
+import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -91,7 +92,7 @@ internal class RobotDiary(context: Context, private val now: () -> Long = System
     }
 
     /** O diário em linhas legíveis (português), para a tela e para o `dumpsys`. */
-    fun report(watch: RobotWatchState?, zone: ZoneId = ZoneId.systemDefault()): List<String> = try {
+    fun report(watch: RobotWatchState?, zone: ZoneId = DEFAULT_STORE_ZONE): List<String> = try {
         val time = DateTimeFormatter.ofPattern("dd/MM HH:mm:ss", DIARY_LOCALE).withZone(zone)
         val lines = mutableListOf<String>()
         if (watch != null) {

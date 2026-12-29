@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.barberflow.app.MainActivity
 import com.barberflow.app.R
+import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -48,7 +49,7 @@ sealed interface RobotAlertsState {
 internal class RobotAlerts(
     context: Context,
     private val now: () -> Long = System::currentTimeMillis,
-    private val zone: () -> ZoneId = { ZoneId.systemDefault() },
+    private val zone: () -> ZoneId = { DEFAULT_STORE_ZONE },
     /** Costura de teste: troca a entrega ao sistema (para simular `SecurityException`). */
     private val notifier: ((Int, Notification) -> Unit)? = null,
 ) {
@@ -281,7 +282,7 @@ internal class RobotAlerts(
     private fun safeZone(provider: () -> ZoneId): ZoneId = try {
         provider()
     } catch (_: Exception) {
-        ZoneId.systemDefault()
+        DEFAULT_STORE_ZONE
     }
 
     private fun deliver(notification: Notification) {
@@ -310,7 +311,7 @@ internal class RobotAlerts(
             RobotAlertKind.TESTE_VENCIDO -> { title = TITLE_STOPPED; text = TEXT_TESTE_VENCIDO }
             RobotAlertKind.PLANO_VENCIDO -> { title = TITLE_STOPPED; text = TEXT_PLANO_VENCIDO }
             RobotAlertKind.PAUSA_HORA -> {
-                val alertZone = zoneOverride ?: ZoneId.systemDefault()
+                val alertZone = zoneOverride ?: DEFAULT_STORE_ZONE
                 title = pauseTitle(resumeAt!!, alertZone)
                 text = pauseText(resumeAt, alertZone)
             }
