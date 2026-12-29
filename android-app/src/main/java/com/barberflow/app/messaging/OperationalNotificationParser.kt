@@ -91,6 +91,14 @@ object OperationalNotificationParser {
     private const val MAX_IDENTITY = 1024
     private const val HEX_DIGITS = "0123456789abcdef"
 
+    private data class SelfProfile(
+        val keys: Set<String>,
+        val uris: Set<String>,
+        val displayName: String?,
+    ) {
+        val hasIdentity: Boolean get() = keys.isNotEmpty() || uris.isNotEmpty()
+    }
+
     private data class ParsedMessage(
         val body: String,
         val timestamp: Long,
@@ -168,8 +176,8 @@ object OperationalNotificationParser {
             return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
         }
         // Core 1.15's compat extractor restores only the display name for platform-built styles.
-        val identityUser = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val platformUser = try {
+        val platformUser = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
                 val extras = notification.extras
                 if (extras != null && extras.containsKey(Notification.EXTRA_MESSAGING_PERSON)) {
                     @Suppress("DEPRECATION")
@@ -178,18 +186,23 @@ object OperationalNotificationParser {
                         return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
                     }
                     BundleCompat.getParcelable(extras, Notification.EXTRA_MESSAGING_PERSON, android.app.Person::class.java)
+                        ?.let {
+                            Person.Builder().setName(it.name).setKey(it.key).setUri(it.uri).build()
+                        }
                 } else {
                     null
                 }
             } catch (_: RuntimeException) {
                 return OperationalParseOutcome.Rejected(unsafeIndividualStyle = false)
             }
-            if (platformUser == null) style.user else Person.Builder().setName(platformUser.name)
-                .setKey(platformUser.key).setUri(platformUser.uri).build()
-        } else style.user
-        if (hasNonPersonalJid(identityUser)) return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
-        val self = personIdentity(identityUser)
-        val selfName = identityUser.name?.toString()?.let(::contactDisplayName)?.takeIf(::hasVisibleBody)
+        } else {
+            null
+        }
+        if (hasNonPersonalJid(style.user) || (platformUser != null && hasNonPersonalJid(platformUser))) {
+            return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
+        }
+        val self = selfProfile(style, platformUser)
+        val selfName = self.displayName
         val peers = mutableSetOf<Pair<OperationalIdentitySource, String>>()
         var label = "Conversa"
         val parsed = mutableListOf<ParsedMessage>()
@@ -221,17 +234,15 @@ object OperationalNotificationParser {
             val person = message.person
             if (person != null && hasNonPersonalJid(person)) return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
             val identity = person?.let { personIdentity(it) }
-            val senderName = person?.name?.toString()?.let(::contactDisplayName)?.takeIf(::hasVisibleBody)
-            val own = person == null ||
-                (self != null && identity == self) ||
-                (identity == null && !selfName.isNullOrEmpty() && senderName == selfName)
+            val senderName = person?.let { normalizedVisibleName(it.name) }
+            val own = person == null || isOwnPerson(person, self)
             if (!own) {
                 if (identity == null) {
                     // WhatsApp omits key/uri for a sender it has not linked to a phonebook contact (new chats),
                     // and may also omit key/uri on the self Person (leaving only its display name, e.g. "Você").
                     // The conversation shortcut still identifies the 1:1 chat while our own messages stay
                     // distinguishable through either a self identity or a non-empty self display name.
-                    if (shortcut == null || (self == null && selfName.isNullOrEmpty())) {
+                    if (shortcut == null || (!self.hasIdentity && selfName.isNullOrEmpty())) {
                         return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
                     }
                     // One anonymous sender per batch, always named and never with our own name: anything else is ambiguous.
@@ -284,7 +295,18 @@ object OperationalNotificationParser {
                 media,
                 mediaFromBodyOnly,
             )
-        }.distinctBy { it.eventKey }
+        }.groupBy { it.eventKey }.values.map { group ->
+            val first = group.first()
+            if (group.size == 1) {
+                first
+            } else {
+                val mergedMedia = group.any { it.media }
+                first.copy(
+                    media = mergedMedia,
+                    mediaFromBodyOnly = mergedMedia && group.all { it.mediaFromBodyOnly },
+                )
+            }
+        }
         return OperationalParseOutcome.Parsed(OperationalBatch(conversation, source, label, events))
     }
 
@@ -352,6 +374,51 @@ object OperationalNotificationParser {
         val normalized = trimmed.trimEnd('.').lowercase(Locale.ROOT)
         return normalized in WHATSAPP_NON_TEXT_EXACT_BODIES || REACTION_PREFIX.containsMatchIn(normalized) ||
             MEDIA_REACTION_PREFIX.containsMatchIn(normalized)
+    }
+
+    private fun validIdentityKey(key: String?): String? =
+        key?.takeIf { it.isNotBlank() && it.length <= MAX_IDENTITY && !isNonPersonalJid(it) }
+
+    private fun validIdentityUri(uri: String?): String? =
+        uri?.takeIf {
+            it.isNotBlank() &&
+                it.length <= MAX_IDENTITY &&
+                !it.startsWith("name:", ignoreCase = true) &&
+                !isNonPersonalJid(it)
+        }
+
+    private fun normalizedVisibleName(raw: CharSequence?): String? =
+        raw?.toString()?.let(::contactDisplayName)?.takeIf(::hasVisibleBody)
+
+    private fun selfProfile(style: NotificationCompat.MessagingStyle, platformUser: Person?): SelfProfile {
+        val compatUser = style.user
+        val keys = setOfNotNull(
+            validIdentityKey(platformUser?.key),
+            validIdentityKey(compatUser.key),
+        )
+        val uris = setOfNotNull(
+            validIdentityUri(platformUser?.uri),
+            validIdentityUri(compatUser.uri),
+        )
+        val displayName = normalizedVisibleName(platformUser?.name) ?: normalizedVisibleName(compatUser.name)
+        return SelfProfile(keys, uris, displayName)
+    }
+
+    private fun isOwnPerson(person: Person, self: SelfProfile): Boolean {
+        val key = person.key
+        val uri = person.uri
+        val validKey = validIdentityKey(key)
+        val validUri = validIdentityUri(uri)
+        if ((key != null && validKey == null) ||
+            (uri != null && validUri == null && !uri.startsWith("name:", ignoreCase = true))
+        ) {
+            return false
+        }
+        if (validKey != null && validKey in self.keys) return true
+        if (validUri != null && validUri in self.uris) return true
+        if (validKey != null || validUri != null) return false
+        val name = normalizedVisibleName(person.name)
+        return self.displayName != null && name == self.displayName
     }
 
     internal fun personIdentity(person: Person): Pair<OperationalIdentitySource, String>? {

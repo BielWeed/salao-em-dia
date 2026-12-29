@@ -23,6 +23,7 @@ import com.barberflow.app.data.BarberDao
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.data.resolveStoreTimeZone
 import com.barberflow.app.ui.shell.MainTab
 import kotlinx.coroutines.CancellationException
 import java.time.Instant
@@ -205,11 +206,8 @@ internal object OwnerNoticeDelivery {
         )
     }
 
-    private suspend fun businessZone(dao: BarberDao): ZoneId = try {
-        ZoneId.of(dao.settingsValue()?.timezone ?: "America/Sao_Paulo")
-    } catch (_: java.time.DateTimeException) {
-        ZoneId.of("America/Sao_Paulo")
-    }
+    private suspend fun businessZone(dao: BarberDao): ZoneId =
+        resolveStoreTimeZone(dao.settingsValue()?.timezone)
 
     private suspend fun deliverBooking(context: Context, db: AppDatabase, change: BookingChange, at: Long) {
         if (DataMaintenanceLock.isMaintenanceActive) return
