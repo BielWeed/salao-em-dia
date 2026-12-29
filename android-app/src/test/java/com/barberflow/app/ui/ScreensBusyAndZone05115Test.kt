@@ -339,9 +339,10 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
     }
 
     @Test(timeout = 30_000)
-    fun `ClientesTela clock loop exits cleanly when clock is frozen on short pause delay`() {
+    fun `ClientesTela clock loop backs off to 30s on clock step back and self-recovers when clock advances`() {
         val monday = LocalDate.of(2031, 2, 3)
-        val fakeNow = epochAt(monday, 23, 59, 50, saoPaulo)
+        val tuesday = monday.plusDays(1)
+        var fakeNow = epochAt(monday, 23, 59, 50, saoPaulo)
         val reads = AtomicInteger(0)
         clientesNowEpochMs = {
             reads.incrementAndGet()
@@ -377,17 +378,34 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
         }
 
         mostra("Bruno", "Com você · volta 00:00")
+
+        // Simula recuo de relógio (NTP/NITZ) durante a espera curta de 10 s até 00:00:00.
+        fakeNow = epochAt(monday, 23, 59, 45, saoPaulo)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
         settle()
-        val readsAposCongelar = reads.get()
+        val readsAposBackoff = reads.get()
 
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(90))
+        // Sem backoff para 30 s, a próxima tentativa curta de 15 s dispararia dentro desta janela de 20 s.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(20))
         settle()
         assertEquals(
-            "com relógio congelado em delay curto, o laço deve encerrar sem novos ticks",
-            readsAposCongelar,
+            "durante backoff para CLOCK_REFRESH_MS (30 s) não deve haver tick extra em 20 s",
+            readsAposBackoff,
             reads.get(),
         )
+        mostra("Bruno", "Com você · volta 00:00")
+
+        // Relógio volta a avançar além do fim da pausa: apenas 1 tick (depois + antes) retoma e expira o selo.
+        fakeNow = epochAt(tuesday, 0, 0, 1, saoPaulo)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(15))
+        settle()
+        assertEquals(
+            "ao voltar a avançar deve executar exatamente 1 tick de recuperação (depois + antes)",
+            readsAposBackoff + 2,
+            reads.get(),
+        )
+        mostra("Bruno")
+        naoMostra("Com você · volta 00:00")
     }
 
     @Test(timeout = 30_000)

@@ -342,10 +342,10 @@ internal fun ClientesTela(
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             withContext(Dispatchers.Main.immediate) {
                 var relogioCongelado = false
-                while (!relogioCongelado) {
+                while (true) {
                     val antes = clientesNowEpochMs()
                     nowEpochMs = antes
-                    val proximoFim = indiceClientesRef[0]?.proximoFimDePausaMs(antes)
+                    val proximoFim = if (relogioCongelado) null else indiceClientesRef[0]?.proximoFimDePausaMs(antes)
                     val delayMs = calcularDelayProximoTick(antes, proximoFim, CLOCK_REFRESH_MS)
                     delay(delayMs)
                     val depois = clientesNowEpochMs()
