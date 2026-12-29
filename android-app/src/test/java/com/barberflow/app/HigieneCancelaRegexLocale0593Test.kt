@@ -38,7 +38,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -350,6 +349,9 @@ class HigieneCancelaRegexLocale0593Test {
                     enteredMutex.await(5, TimeUnit.SECONDS),
                 )
 
+                val beforeLockReached = CountDownLatch(1)
+                TestReplyProcessor.onBeforeLockForTest = { beforeLockReached.countDown() }
+
                 service.onNotificationPosted(testNotification("teste salão em dia"))
 
                 val observationDeadline = System.currentTimeMillis() + 5_000L
@@ -365,18 +367,12 @@ class HigieneCancelaRegexLocale0593Test {
                     Thread.sleep(10)
                 }
 
-                // TestReplyProcessor.processing é Mutex privado sem contador de waiters e não adicionamos costura em produção:
-                // aguarda o canal ser drenado e dá folga curta para a corrotina suspender em processing.withLock.
-                val eventsField = WhatsAppNotificationService::class.java.getDeclaredField("events").apply {
-                    isAccessible = true
-                }
-                val events = eventsField.get(service) as Channel<*>
-                val drainDeadline = System.currentTimeMillis() + 5_000L
-                while (!events.isEmpty) {
-                    check(System.currentTimeMillis() < drainDeadline) { "evento não foi consumido do canal" }
-                    Thread.sleep(10)
-                }
-                Thread.sleep(150)
+                // Aguarda a corrotina do serviço entrar em TestReplyProcessor.process antes de
+                // disputar processing.withLock (já retido pelo blocker).
+                assertTrue(
+                    "corrotina não chegou em TestReplyProcessor.process",
+                    beforeLockReached.await(5, TimeUnit.SECONDS),
+                )
 
                 val scopeField = WhatsAppNotificationService::class.java.getDeclaredField("scope").apply {
                     isAccessible = true
@@ -403,6 +399,7 @@ class HigieneCancelaRegexLocale0593Test {
             }
             worker
         } finally {
+            TestReplyProcessor.onBeforeLockForTest = null
             releaseMutex.countDown()
             WhatsAppNotificationService.activeInstance = null
             WhatsAppNotificationService.background = originalBackground

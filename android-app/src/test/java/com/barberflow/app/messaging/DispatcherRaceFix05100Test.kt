@@ -917,7 +917,6 @@ class DispatcherRaceFix05100Test {
             service.onListenerConnected()
 
             val pending1Reads = AtomicInteger(0)
-            val scheduledPoster = AtomicBoolean(false)
             val postedNewer = AtomicBoolean(false)
             val stateAtFirstFinish = AtomicReference("")
             val warningsAtFirstFinish = AtomicBoolean(false)
@@ -925,16 +924,16 @@ class DispatcherRaceFix05100Test {
             service.activeNotificationsProvider = {
                 val (state, attempts) = outboxStateAndAttempts(outboxId)
                 if (state == "PENDING" && attempts == 1) {
+                    // Reads 1..3 seguem o mesmo fluxo do teste vizinho (skip wait, no retry,
+                    // initiallyGone); read 4 roda dentro de stillGoneFromTray() antes de
+                    // hasNewerBatchWaiting(), enfileirando sbn2 deterministicamente.
                     when (pending1Reads.incrementAndGet()) {
                         1 -> arrayOf(sbn1)
                         2 -> emptyArray()
-                        3 -> {
-                            if (scheduledPoster.compareAndSet(false, true)) {
-                                Thread {
-                                    Thread.sleep(150L)
-                                    postedNewer.set(true)
-                                    service.onNotificationPosted(sbn2)
-                                }.apply { isDaemon = true }.start()
+                        3 -> emptyArray()
+                        4 -> {
+                            if (postedNewer.compareAndSet(false, true)) {
+                                service.onNotificationPosted(sbn2)
                             }
                             emptyArray()
                         }

@@ -1463,29 +1463,34 @@ class TestReplyProcessor(
     private val adapter: MessagingAdapter,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    suspend fun process(message: IncomingMessage) = processing.withLock {
-        if (settings.paused || !settings.testRepliesEnabled) {
-            settings.diagnostic("Evento observado; respostas de teste desativadas.")
-            return@withLock
+    suspend fun process(message: IncomingMessage) {
+        onBeforeLockForTest?.invoke()
+        processing.withLock {
+            if (settings.paused || !settings.testRepliesEnabled) {
+                settings.diagnostic("Evento observado; respostas de teste desativadas.")
+                return@withLock
+            }
+            val currentTime = now()
+            if (currentTime < message.timestamp || currentTime - message.timestamp > 300_000) {
+                settings.diagnostic("Evento antigo ou data inválida; resposta ignorada.")
+                return@withLock
+            }
+            if (!isTestCommand(message.body)) {
+                settings.diagnostic("Evento observado; não é o comando de teste.")
+                return@withLock
+            }
+            if (!settings.claim(message, currentTime)) {
+                settings.diagnostic("Evento duplicado ou limitado; nenhuma resposta enviada.")
+                return@withLock
+            }
+            if (settings.paused || !settings.testRepliesEnabled) return@withLock
+            settings.recordResult(adapter.send(message.conversationId, REPLY))
         }
-        val currentTime = now()
-        if (currentTime < message.timestamp || currentTime - message.timestamp > 300_000) {
-            settings.diagnostic("Evento antigo ou data inválida; resposta ignorada.")
-            return@withLock
-        }
-        if (!isTestCommand(message.body)) {
-            settings.diagnostic("Evento observado; não é o comando de teste.")
-            return@withLock
-        }
-        if (!settings.claim(message, currentTime)) {
-            settings.diagnostic("Evento duplicado ou limitado; nenhuma resposta enviada.")
-            return@withLock
-        }
-        if (settings.paused || !settings.testRepliesEnabled) return@withLock
-        settings.recordResult(adapter.send(message.conversationId, REPLY))
     }
     companion object {
         private val processing = Mutex()
+        /** Costura de teste: executada imediatamente antes de adquirir [processing]. */
+        @Volatile internal var onBeforeLockForTest: (() -> Unit)? = null
         private val TEST_COMMANDS = setOf("teste salão em dia", "teste salao em dia")
         private val TEST_COMMAND_SPACES = Regex("[\\s\\u00A0\\u2007\\u202F]+")
         private const val TEST_COMMAND_EDGE_TRIM = "*_~`!?., "
