@@ -1227,6 +1227,7 @@ object UpdateRuntime {
         awaitingPermissionSettingsReturn = false
         clearPendingPermissionReturn(appContext)
         val abandoned = abandonActiveSessionLocked(appContext)
+        val preCheckSnapshot = readOfferCacheSnapshot(storeFor(appContext))
         _state.value = UpdateCheckState.Checking
         val job = workScope.launch(start = CoroutineStart.LAZY) {
                 val self = coroutineContext[Job]
@@ -1318,8 +1319,19 @@ object UpdateRuntime {
                             activeJob = null
                             val kind = classifyUpdateError(error)
                             if (kind == UpdateErrorKind.SECURITY_REJECTED || kind == UpdateErrorKind.OUT_OF_VALIDITY) {
-                                _availableBannerUpdate.value = null
-                                clearCachedUpdate(appContext ?: lastAppContext)
+                                val targetContext = appContext ?: lastAppContext
+                                val store = storeFor(targetContext)
+                                val currentSnapshot = readOfferCacheSnapshot(store)
+                                if (currentSnapshot.hasNewerOfferThan(preCheckSnapshot)) {
+                                    _availableBannerUpdate.value = nonWithdrawnCachedOfferLocked(
+                                        store = store,
+                                        excludedVersionCode = -1,
+                                        watermark = currentSnapshot.watermark,
+                                    )
+                                } else {
+                                    _availableBannerUpdate.value = null
+                                    clearCachedUpdate(targetContext)
+                                }
                             }
                             _state.value = UpdateCheckState.Failed(kind)
                         }
@@ -2164,6 +2176,88 @@ object UpdateRuntime {
         _state.value = UpdateCheckState.InstallFailed(reason, update)
     }
 
+    private data class OfferCacheSnapshot(
+        val watermark: Long,
+        val cached: VerifiedUpdate?,
+        val cachedStamp: Long,
+    ) {
+        fun hasNewerOfferThan(before: OfferCacheSnapshot): Boolean =
+            cached != null && (
+                watermark > before.watermark ||
+                    cached != before.cached ||
+                    cachedStamp > before.cachedStamp
+                )
+    }
+
+    private fun readOfferCacheSnapshot(store: SharedPrefsUpdateCheckStore?): OfferCacheSnapshot {
+        if (store == null) {
+            return OfferCacheSnapshot(
+                watermark = ManifestReading.UNKNOWN_ISSUED_AT,
+                cached = null,
+                cachedStamp = ManifestReading.UNKNOWN_ISSUED_AT,
+            )
+        }
+        val cached = runCatching { store.readCachedUpdate() }.getOrNull()
+        val cachedStamp = cached?.let {
+            runCatching { store.readCachedOfferIssuedAt(it.versionCode) }.getOrNull()
+        } ?: ManifestReading.UNKNOWN_ISSUED_AT
+        val watermark = runCatching { store.readMaxManifestIssuedAt() }
+            .getOrDefault(ManifestReading.UNKNOWN_ISSUED_AT)
+        return OfferCacheSnapshot(watermark = watermark, cached = cached, cachedStamp = cachedStamp)
+    }
+
+    private data class ObsoleteInstallGuardResult(
+        val handled: Boolean,
+        val abandonedSession: AbandonedSession? = null,
+    )
+
+    private fun guardObsoleteInstallEventLocked(
+        target: Context?,
+        store: SharedPrefsUpdateCheckStore?,
+        update: VerifiedUpdate,
+        restoredFromDisk: Boolean,
+        preserveLiveNewerOffer: Boolean,
+    ): ObsoleteInstallGuardResult {
+        val cached = validCachedOfferLocked(store)
+        val watermark = store?.readMaxManifestIssuedAt() ?: ManifestReading.UNKNOWN_ISSUED_AT
+        if (restoredFromDisk && update.versionCode <= installedVersionCodeProvider()) {
+            val otherCached = nonWithdrawnCachedOfferLocked(store, update.versionCode, watermark)
+            val abandoned = abandonActiveSessionLocked(target)
+            clearCachedUpdateIfAtMost(target, update.versionCode)
+            clearPendingPermissionReturnIfVersion(target, update.versionCode)
+            deleteCachedApk(target, update.versionCode)
+            offerStamps.remove(update.versionCode)
+            transitionAfterWithdrawnOfferLocked(store, update.versionCode, otherCached)
+            return ObsoleteInstallGuardResult(handled = true, abandonedSession = abandoned)
+        }
+        if (target != null && isUpdateExpired(update, clockMillis())) {
+            return ObsoleteInstallGuardResult(
+                handled = true,
+                abandonedSession = expireUpdateLocked(target, update),
+            )
+        }
+        val stamp = offerIssuedAtLocked(store, update)
+        val newerOfferInCache = cached != null && cached.versionCode > update.versionCode
+        // K4e: só preserva sessão viva já em confirmação quando uma versão maior chegou ao cache;
+        // se a oferta saiu/foi substituída antes de entrar em AwaitingConfirmation, aborta.
+        val liveAwaitingConfirmation = preserveLiveNewerOffer &&
+            !restoredFromDisk &&
+            _state.value is UpdateCheckState.AwaitingConfirmation &&
+            !isOperationRunningLocked()
+        if (target != null &&
+            stamp > ManifestReading.UNKNOWN_ISSUED_AT &&
+            stamp < watermark &&
+            !(liveAwaitingConfirmation && newerOfferInCache)
+        ) {
+            val otherCached = nonWithdrawnCachedOfferLocked(store, update.versionCode, watermark)
+            val abandoned = abandonActiveSessionLocked(target)
+            discardWithdrawnOffer(target, update)
+            transitionAfterWithdrawnOfferLocked(store, update.versionCode, otherCached)
+            return ObsoleteInstallGuardResult(handled = true, abandonedSession = abandoned)
+        }
+        return ObsoleteInstallGuardResult(handled = false)
+    }
+
     private data class AbandonedSession(
         val target: Context?,
         val previousId: Int,
@@ -2647,47 +2741,15 @@ object UpdateRuntime {
             is InstallCallbackEvent.PendingUserAction -> {
                 val target = lastAppContext
                 val store = storeFor(target)
-                val cached = validCachedOfferLocked(store)
-                if (restoredFromDisk && update.versionCode <= installedVersionCodeProvider()) {
-                    val otherCached = cached?.takeIf { it.versionCode != update.versionCode }
-                    val abandoned = abandonActiveSessionLocked(target)
-                    clearCachedUpdateIfAtMost(target, update.versionCode)
-                    clearPendingPermissionReturnIfVersion(target, update.versionCode)
-                    deleteCachedApk(target, update.versionCode)
-                    offerStamps.remove(update.versionCode)
-                    if (otherCached != null) {
-                        rememberOfferStamp(otherCached.versionCode, offerIssuedAtLocked(store, otherCached))
-                        _availableBannerUpdate.value = otherCached
-                        _state.value = UpdateCheckState.Available(otherCached)
-                    } else {
-                        if (_availableBannerUpdate.value?.versionCode == update.versionCode) {
-                            _availableBannerUpdate.value = null
-                        }
-                        _state.value = UpdateCheckState.UpToDate
-                    }
-                    return abandoned
-                }
-                if (target != null && isUpdateExpired(update, clockMillis())) {
-                    return expireUpdateLocked(target, update)
-                }
-                val stamp = offerIssuedAtLocked(store, update)
-                val watermark = store?.readMaxManifestIssuedAt() ?: ManifestReading.UNKNOWN_ISSUED_AT
-                val newerOfferInCache = cached != null && cached.versionCode > update.versionCode
-                // K4e: só preserva sessão viva já em confirmação quando uma versão maior chegou ao cache;
-                // se a oferta saiu/foi substituída antes de entrar em AwaitingConfirmation, aborta.
-                val liveAwaitingConfirmation = !restoredFromDisk &&
-                    _state.value is UpdateCheckState.AwaitingConfirmation &&
-                    !isOperationRunningLocked()
-                if (target != null &&
-                    stamp > ManifestReading.UNKNOWN_ISSUED_AT &&
-                    stamp < watermark &&
-                    !(liveAwaitingConfirmation && newerOfferInCache)
-                ) {
-                    val otherCached = nonWithdrawnCachedOfferLocked(store, update.versionCode, watermark)
-                    val abandoned = abandonActiveSessionLocked(target)
-                    discardWithdrawnOffer(target, update)
-                    transitionAfterWithdrawnOfferLocked(store, update.versionCode, otherCached)
-                    return abandoned
+                val guard = guardObsoleteInstallEventLocked(
+                    target = target,
+                    store = store,
+                    update = update,
+                    restoredFromDisk = restoredFromDisk,
+                    preserveLiveNewerOffer = true,
+                )
+                if (guard.handled) {
+                    return guard.abandonedSession
                 }
                 synchronized(confirmLock) {
                     pendingConfirmIntent = event.confirmIntent?.let { Intent(it) }
@@ -2723,11 +2785,22 @@ object UpdateRuntime {
                 null
             }
             is InstallCallbackEvent.Failed -> {
+                val target = lastAppContext
+                val store = storeFor(target)
+                val guard = guardObsoleteInstallEventLocked(
+                    target = target,
+                    store = store,
+                    update = update,
+                    restoredFromDisk = restoredFromDisk,
+                    preserveLiveNewerOffer = false,
+                )
+                if (guard.handled) {
+                    return guard.abandonedSession
+                }
                 clearPendingConfirmation()
                 activeSessionId = -1
                 syntheticTestSessionId = -1
                 activeInstallUpdate = null
-                val target = lastAppContext
                 target?.let { runCatching { ActiveInstallSessionStore.clear(it) } }
                 clearPendingPermissionReturn(target)
                 enterInstallFailedLocked(target, event.reason, update)
