@@ -70,6 +70,7 @@ internal data class RetryDirective(
     val futureSkew: Boolean = false,
     val preserveAttempt: Boolean = false,
     val trayRetry: Boolean = false,
+    val delayMs: Long? = null,
 )
 
 /**
@@ -1058,19 +1059,27 @@ internal class OperationalEventDispatcher(
         } else {
             MAX_RETRY_DELAY_MS
         }
-        val waitMs = (retryAt - now()).coerceIn(1L, maxDelayMs)
+        val fixedDelayMs = retry.delayMs
+        val waitMs = if (fixedDelayMs != null) {
+            fixedDelayMs.coerceIn(1L, maxDelayMs)
+        } else {
+            (retryAt - now()).coerceIn(1L, maxDelayMs)
+        }
         val maxExtraWaitMs = minOf(maxDelayMs, RETRY_WAKE_LOCK_BUFFER_MS)
         val retryJob = scope.launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext[Job]
             try {
                 keepAwake(waitMs + RETRY_WAKE_LOCK_BUFFER_MS) {
                     delay(waitMs)
-                    // Guard against nanoTime vs wall-clock skew or a single NTP step-back so claimOutbox sees now() >= nextAttemptAt.
-                    // Uma única espera limitada evita prender relógios congelados de teste por 5 s em laço; um 2º recuo raro
-                    // ainda é reagendado por pendingBackoffRetryAt + preserveAttempt.
-                    val remaining = retryAt - now()
-                    if (!closed.get() && remaining > 0L) {
-                        delay(remaining.coerceAtMost(maxExtraWaitMs))
+                    if (fixedDelayMs == null) {
+                        // Guard against nanoTime vs wall-clock skew or a single NTP step-back so
+                        // claimOutbox sees now() >= nextAttemptAt. Uma única espera limitada evita
+                        // prender relógios congelados de teste por 5 s em laço; um 2º recuo raro
+                        // ainda é reagendado por pendingBackoffRetryAt + preserveAttempt.
+                        val remaining = retryAt - now()
+                        if (!closed.get() && remaining > 0L) {
+                            delay(remaining.coerceAtMost(maxExtraWaitMs))
+                        }
                     }
                 }
                 if (!closed.get() && self != null) requeueRetry(nextWork, self)
@@ -1421,7 +1430,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val events = Channel<Pair<IncomingMessage, Notification>>(32)
     private val observationUpdates = Channel<String>(Channel.CONFLATED)
-    private val settings by lazy { MessagingSettings(this) }
+    private val settings by lazy { MessagingSettings(this, now = { clock() }) }
     private val dispatcherLock = Any()
     @Volatile private var operationalDispatcher: OperationalEventDispatcher? = null
     private val maintenanceResetHook: () -> Unit = {
@@ -2071,7 +2080,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
             // Na última tentativa o despachante descarta o pedido de nova leitura: segue o caminho normal, senão a fala do dono
             // nunca chega ao banco e confirmações já gravadas ficariam PENDING para sempre.
             if (trayUnreadableSeen.get() && work.trayAttempt < OperationalEventDispatcher.MAX_TRAY_RETRIES) {
-                return RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS, trayRetry = true)
+                return RetryDirective(
+                    clock() + TRAY_UNREADABLE_RETRY_MS,
+                    trayRetry = true,
+                    delayMs = TRAY_UNREADABLE_RETRY_MS,
+                )
             }
             // Notificação dispensada ou trocada antes do robô chegar: não responde, mas a fala do dono nela precisa pausar a
             // conversa NO BANCO (a memória da fila some se o serviço for recriado).
@@ -2087,7 +2100,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
             if (missingFromTray && work.trayAttempt == 0 && work.attempt == 0 && settings.listenerConnected &&
                 hasPendingConfirmationForConversation(batch.identityHash)
             ) {
-                return RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS, trayRetry = true)
+                return RetryDirective(
+                    clock() + TRAY_UNREADABLE_RETRY_MS,
+                    trayRetry = true,
+                    delayMs = TRAY_UNREADABLE_RETRY_MS,
+                )
             }
             // Nas novas tentativas espera aqui mesmo: elas são contadas, e a última não ganha outra passada.
             val waitsReturn = missingFromTray && (work.trayAttempt > 0 || work.attempt > 0) && settings.listenerConnected &&
@@ -2097,7 +2114,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
             val newerWaiting = waitsReturn && hasNewerBatchWaiting()
             val notificationMissing = stillUnavailable && !newerWaiting
             if (trayUnreadableSeen.get() && work.trayAttempt < OperationalEventDispatcher.MAX_TRAY_RETRIES) {
-                return RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS, trayRetry = true)
+                return RetryDirective(
+                    clock() + TRAY_UNREADABLE_RETRY_MS,
+                    trayRetry = true,
+                    delayMs = TRAY_UNREADABLE_RETRY_MS,
+                )
             }
             // Voltou a mesma notificação durante a espera: segue atendendo. Desistir aqui deixaria a confirmação parada.
             val cameBack = waitsReturn && !stillUnavailable && !newerWaiting && currentMatches()
@@ -2218,7 +2239,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
             blindWindow = { at -> state.activeBlindWindow(at) },
             blindResumeAt = { at -> state.activeBlindResumeAt(at) },
             onBlindOverdue = { conversationId, displayName, windowFrom ->
-                BlindWindowNotice(applicationContext).record(windowFrom, conversationId, displayName)
+                BlindWindowNotice(applicationContext, now = { clock() })
+                    .record(windowFrom, conversationId, displayName)
             },
         )
         // Inicializa licença e libera eventual pausa horária vencida FORA de qualquer transação SQLite.
@@ -2232,7 +2254,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
             work.trayAttempt < OperationalEventDispatcher.MAX_TRAY_RETRIES &&
             authorized(markListenerDisconnected)
         ) {
-            return RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS, trayRetry = true)
+            return RetryDirective(
+                clock() + TRAY_UNREADABLE_RETRY_MS,
+                trayRetry = true,
+                delayMs = TRAY_UNREADABLE_RETRY_MS,
+            )
         }
         val directive = finalizeOperationalAttempt(
             result = result,
@@ -2272,7 +2298,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
             val needsRetry = result == null || (result == SendResult.Sent && hasPendingConfirmationForBatch(batch)) || unreadableInSend
             if (maintenanceChanged()) return null
             if (needsRetry && canScheduleRetry) {
-                return RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS, trayRetry = true)
+                return RetryDirective(
+                    clock() + TRAY_UNREADABLE_RETRY_MS,
+                    trayRetry = true,
+                    delayMs = TRAY_UNREADABLE_RETRY_MS,
+                )
             }
             if (!canScheduleRetry && settings.listenerConnected && !listenerDisconnectedSeen.get()) {
                 if (redeliverableOutcome) {
@@ -2412,7 +2442,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 val wasRunning = settings.pauseForSafety()
                 settings.diagnostic("Automação pausada após falha. Confira a conversa antes de retomar.")
                 if (wasRunning) {
-                    RobotAlerts(applicationContext).raise(RobotAlertKind.FALHAS) { settings.alertStillApplies(RobotAlertKind.FALHAS) }
+                    RobotAlerts(applicationContext, now = { clock() })
+                        .raise(RobotAlertKind.FALHAS) {
+                            settings.alertStillApplies(RobotAlertKind.FALHAS)
+                        }
                 }
             } catch (_: RuntimeException) {
                 fatalPauseFailed = true

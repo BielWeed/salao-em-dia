@@ -630,4 +630,153 @@ class UpdateAndLaunchDefectsTest : CacaK4UpdateBase() {
         awaitManualCheck()
         assertNull("nova consulta manual apaga a marca pendente", store.readPendingPermissionReturn())
     }
+
+    @Test(timeout = 30_000)
+    fun `defect 5 - monotonic window survives step-back, boot invalidates, legacy uses wall`() {
+        val (v52, cachedApk) = cachedOffer(52, issuedAt = 2_000L)
+        val apkBytes = cachedApk.readBytes()
+        cachedApk.delete()
+        val rawPrefs = app.getSharedPreferences(
+            SharedPrefsUpdateCheckStore.PREFS_NAME,
+            Context.MODE_PRIVATE,
+        )
+        val keyElapsed = SharedPrefsUpdateCheckStore.KEY_PENDING_PERMISSION_ELAPSED_MS
+        val keyBoot = SharedPrefsUpdateCheckStore.KEY_PENDING_PERMISSION_BOOT_COUNT
+        var elapsed = 500_000L
+        StoppedWithoutWarning.bootCountProvider = { 5 }
+        UpdateRuntime.elapsedClock = { elapsed }
+
+        // 1) Mesmo boot (5) e recuo de parede (-1 h): janela monotonica segue valida.
+        UpdateRuntime.setAvailableUpdateForTest(v52)
+        UpdateRuntime.canInstallChecker = { false }
+        UpdateRuntime.permissionSettingsOpener = { true }
+        UpdateRuntime.startUpdate(app, v52)
+        assertEquals(UpdateCheckState.NeedsPermission(v52), UpdateRuntime.state.value)
+        UpdateRuntime.openPermissionSettings(app)
+        assertEquals(PendingPermissionReturn(52, clock), store.readPendingPermissionReturn())
+        val savedWindow = requireNotNull(store.readPendingPermissionReturnWindow())
+        assertEquals(500_000L, savedWindow.requestedAtElapsedMs)
+        assertEquals(5, savedWindow.bootCount)
+
+        val dl1 = AtomicInteger(0)
+        val in1 = AtomicInteger(0)
+        elapsed += 2 * 60_000L
+        simulateProcessDeath(
+            newClockMs = clock - 60 * 60_000L,
+            canInstall = true,
+            installCalls = in1,
+            downloadCalls = dl1,
+            downloadPayload = apkBytes,
+            sessionId = 93,
+        )
+        UpdateRuntime.elapsedClock = { elapsed }
+        StoppedWithoutWarning.bootCountProvider = { 5 }
+
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        assertEquals(
+            UpdateCheckState.AwaitingConfirmation(v52),
+            awaitState { it is UpdateCheckState.AwaitingConfirmation },
+        )
+        assertEquals(1, dl1.get())
+        assertEquals(1, in1.get())
+        assertNull(store.readPendingPermissionReturn())
+        assertFalse(rawPrefs.contains(keyElapsed))
+        assertFalse(rawPrefs.contains(keyBoot))
+
+        // 2) Mudanca de boot (5 -> 6) invalida a janela mesmo dentro de 10 min.
+        val baseClock = nowMs
+        elapsed = 500_000L
+        val dl2 = AtomicInteger(0)
+        val in2 = AtomicInteger(0)
+        simulateProcessDeath(
+            newClockMs = baseClock,
+            canInstall = false,
+            installCalls = in2,
+            downloadCalls = dl2,
+        )
+        UpdateRuntime.permissionSettingsOpener = { true }
+        UpdateRuntime.elapsedClock = { elapsed }
+        StoppedWithoutWarning.bootCountProvider = { 5 }
+        store.writeCachedUpdate(v52, 3_000L)
+        UpdateRuntime.setAvailableUpdateForTest(v52)
+        UpdateRuntime.startUpdate(app, v52)
+        UpdateRuntime.openPermissionSettings(app)
+        assertEquals(5, store.readPendingPermissionReturnWindow()?.bootCount)
+
+        elapsed += 60_000L
+        simulateProcessDeath(
+            newClockMs = baseClock + 60_000L,
+            canInstall = true,
+            installCalls = in2,
+            downloadCalls = dl2,
+            downloadPayload = apkBytes,
+            sessionId = 94,
+        )
+        UpdateRuntime.elapsedClock = { elapsed }
+        StoppedWithoutWarning.bootCountProvider = { 6 }
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        Thread.sleep(200)
+        assertEquals(UpdateCheckState.Available(v52), UpdateRuntime.state.value)
+        assertNull(store.readPendingPermissionReturn())
+        assertFalse(rawPrefs.contains(keyElapsed))
+        assertFalse(rawPrefs.contains(keyBoot))
+        assertEquals(0, in2.get())
+        assertEquals(0, dl2.get())
+
+        // 3) Registro legado sem chaves extras faz fallback de parede e limpa extras antigos.
+        store.writeCachedUpdate(v52, 4_000L)
+        cachedApk.delete()
+        store.writePendingPermissionReturn(
+            versionCode = 52,
+            requestedAtMs = baseClock,
+            requestedAtElapsedMs = 1L,
+            bootCount = 5,
+        )
+        store.writePendingPermissionReturn(52, baseClock)
+        assertFalse(rawPrefs.contains(keyElapsed))
+        assertFalse(rawPrefs.contains(keyBoot))
+        val legacyWindow = requireNotNull(store.readPendingPermissionReturnWindow())
+        assertNull(legacyWindow.requestedAtElapsedMs)
+        assertNull(legacyWindow.bootCount)
+
+        val dl3 = AtomicInteger(0)
+        val in3 = AtomicInteger(0)
+        simulateProcessDeath(
+            newClockMs = baseClock + 2 * 60_000L,
+            canInstall = true,
+            installCalls = in3,
+            downloadCalls = dl3,
+            downloadPayload = apkBytes,
+            sessionId = 95,
+        )
+        UpdateRuntime.elapsedClock = { 999_999_999L }
+        StoppedWithoutWarning.bootCountProvider = { 6 }
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        assertEquals(
+            UpdateCheckState.AwaitingConfirmation(v52),
+            awaitState { it is UpdateCheckState.AwaitingConfirmation },
+        )
+        assertEquals(1, dl3.get())
+        assertEquals(1, in3.get())
+        assertNull(store.readPendingPermissionReturn())
+
+        // Controle do legado: recuo de parede invalida sem janela monotonica gravada.
+        store.writeCachedUpdate(v52, 5_000L)
+        store.writePendingPermissionReturn(52, baseClock)
+        val dl4 = AtomicInteger(0)
+        val in4 = AtomicInteger(0)
+        simulateProcessDeath(
+            newClockMs = baseClock - 60_000L,
+            canInstall = true,
+            installCalls = in4,
+            downloadCalls = dl4,
+        )
+        UpdateRuntime.elapsedClock = { 100L }
+        StoppedWithoutWarning.bootCountProvider = { 6 }
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        Thread.sleep(200)
+        assertEquals(UpdateCheckState.Available(v52), UpdateRuntime.state.value)
+        assertNull(store.readPendingPermissionReturn())
+        assertEquals(0, in4.get())
+    }
 }

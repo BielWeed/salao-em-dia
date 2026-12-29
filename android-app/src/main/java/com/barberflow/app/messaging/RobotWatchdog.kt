@@ -221,13 +221,13 @@ internal object RobotWatchdog {
             )
             // Sem horário: o relógio é lido dentro da trava (como recordAlive), sem regredir a liberação de uma pausa.
             watchState.clearBlindWindowIfExpired()
-            val settings = MessagingSettings(app)
+            val settings = MessagingSettings(app, now = { clock() })
             if (!settings.operationalEnabled) {
                 cancel(app)
                 KeepAlive.stop(app)
                 watchState.clearKeepAliveFlags(clearPermanentFailure = false)
                 // Robô desligado de vez (ou dados apagados): um aviso de parada que sobrou na bandeja perdeu o sentido.
-                RobotAlerts(app).clear()
+                RobotAlerts(app, now = { clock() }).clear()
                 BatteryReminder.cancel(app)
                 return
             }
@@ -503,7 +503,7 @@ internal object RobotWatchdog {
     }
 
     private fun runRobotChecks(app: Context, licensed: Boolean, countsAsRound: Boolean) {
-        val settings = MessagingSettings(app)
+        val settings = MessagingSettings(app, now = { clock() })
         // Lê `paused` antes do drain: na variante Play `shouldStartKeepAlive()` faz curto-circuito em
         // `KeepAlive.enabled()`, então uma pausa da hora vencida só é liberada (gravando `SIGNAL_CLEAR`) aqui.
         settings.paused
@@ -512,7 +512,7 @@ internal object RobotWatchdog {
         // Bateria liberada: o lembrete sai da bandeja mesmo com o robô pausado ou o ouvinte desconectado.
         if (batteryFree == true) BatteryReminder.cancel(app)
         // Algum aviso que ficou gravado sem ninguém entregar (o processo morreu entre a pausa e o aviso).
-        RobotAlerts(app, zone = { alertZone(app) }).drain(settings)
+        RobotAlerts(app, now = { clock() }, zone = { alertZone(app) }).drain(settings)
         // Aviso de clientes sem resposta que ficou pendente no disco (processo morto no atraso de 1 s ou falha na entrega).
         BlindWindowNotice(app, now = clock).retryPending()
         // Parado por segurança: o sinal do aviso é consumido uma vez só e a bandeja some no reinício do celular, então um
@@ -520,13 +520,15 @@ internal object RobotWatchdog {
         // `raise` não reposta o aviso que já está ativo, então isto só age quando ele de fato falta.
         val stoppedForSafety = settings.stoppedForSafety()
         if (stoppedForSafety) {
-            RobotAlerts(app).raise(RobotAlertKind.FALHAS) { settings.alertStillApplies(RobotAlertKind.FALHAS) }
+            RobotAlerts(app, now = { clock() }).raise(RobotAlertKind.FALHAS) {
+                settings.alertStillApplies(RobotAlertKind.FALHAS)
+            }
         }
         if (settings.listenerConnected) {
             state.disconnectedStrikes = 0
             // O robô responde: um aviso de queda ou de permissão que ficou na bandeja (postado numa corrida com a
             // reconexão) perdeu o sentido. Pausado: o aviso continua valendo, `clearIfRunning` confere.
-            RobotAlerts(app).clearIfRunning(settings, licensed = licensed)
+            RobotAlerts(app, now = { clock() }).clearIfRunning(settings, licensed = licensed)
         }
         if (!stoppedForSafety) {
             // Mesmo princípio de FALHAS: PAUSA_HORA sobrevive a reinício e a falha de entrega enquanto a pausa valer.
@@ -534,9 +536,10 @@ internal object RobotWatchdog {
             val hourlyResumeAt = settings.hourlyLimitResumeAt()
             if (hourlyResumeAt != null) {
                 // RobotAlerts.raise pré-verifica e resolve o fuso fora de LOCK; nunca acessa o banco segurando a trava do aviso.
-                RobotAlerts(app, zone = { alertZone(app) }).raise(RobotAlertKind.PAUSA_HORA, hourlyResumeAt) {
-                    settings.alertStillApplies(RobotAlertKind.PAUSA_HORA, hourlyResumeAt)
-                }
+                RobotAlerts(app, now = { clock() }, zone = { alertZone(app) })
+                    .raise(RobotAlertKind.PAUSA_HORA, hourlyResumeAt) {
+                        settings.alertStillApplies(RobotAlertKind.PAUSA_HORA, hourlyResumeAt)
+                    }
             }
         }
         if (settings.listenerConnected) {

@@ -4282,4 +4282,77 @@ class RealPhoneServiceR6Test {
             settings.clearLocalData()
         }
     }
+
+    @Test(timeout = 30_000)
+    fun `scheduleRetry with fixed delayMs resists +60s wall jump and -60s wall step-back`() =
+        runBlocking {
+            val cases = listOf("salto +60s" to 60_000L, "recuo -60s" to -60_000L)
+            for ((label, deltaMs) in cases) {
+                val start = 200_000L
+                val clockMs = AtomicLong(start)
+                val observedTimeoutMs = AtomicLong(-1L)
+                val done = CompletableDeferred<QueuedOperationalWork>()
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                val dispatcher = OperationalEventDispatcher(
+                    scope = scope,
+                    now = { clockMs.get() },
+                    keepAwake = { timeoutMs, block ->
+                        observedTimeoutMs.set(timeoutMs)
+                        block()
+                    },
+                    processAttempt = { work ->
+                        if (work.trayAttempt == 0) {
+                            clockMs.set(start + deltaMs)
+                            RetryDirective(
+                                nextAttemptAt = start + 1_000L,
+                                trayRetry = true,
+                                delayMs = 1_000L,
+                            )
+                        } else {
+                            done.complete(work)
+                            null
+                        }
+                    },
+                )
+                try {
+                    val startedNs = System.nanoTime()
+                    val chat = "wa:" + (if (deltaMs > 0L) "a" else "b").repeat(64)
+                    val key = "k-fixed-${if (deltaMs > 0L) "plus" else "minus"}"
+                    assertTrue(
+                        "$label: enqueue deve aceitar",
+                        dispatcher.enqueue(
+                            OperationalBatch(
+                                identityHash = chat,
+                                identitySource = OperationalIdentitySource.SHORTCUT,
+                                displayLabel = "Cliente",
+                                events = listOf(
+                                    OperationalEvent("ev-$key", "oi", start, own = false),
+                                ),
+                            ),
+                            key,
+                        ),
+                    )
+                    delay(250L)
+                    assertFalse(
+                        "$label: delayMs=1000L nao pode colapsar antes de 250ms",
+                        done.isCompleted,
+                    )
+                    val retried = withTimeout(4_000L) { done.await() }
+                    val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                    assertEquals("$label: trayAttempt deve avancar", 1, retried.trayAttempt)
+                    assertEquals(
+                        "$label: waitMs fixo deve ser 1000ms (+5000ms buffer)",
+                        6_000L,
+                        observedTimeoutMs.get(),
+                    )
+                    assertTrue(
+                        "$label: espera real deve ficar >= 850ms (foi ${elapsedMs}ms)",
+                        elapsedMs >= 850L,
+                    )
+                } finally {
+                    dispatcher.stopAndJoin()
+                    scope.cancel()
+                }
+            }
+        }
 }

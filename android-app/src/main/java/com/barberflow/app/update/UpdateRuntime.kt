@@ -13,6 +13,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.barberflow.app.BuildConfig
+import com.barberflow.app.messaging.StoppedWithoutWarning
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -1013,9 +1014,22 @@ object UpdateRuntime {
         }
     }
 
-    private fun savePendingPermissionReturn(context: Context?, versionCode: Int, requestedAtMs: Long) {
+    private fun savePendingPermissionReturn(
+        context: Context?,
+        versionCode: Int,
+        requestedAtMs: Long,
+        requestedAtElapsedMs: Long? = null,
+        bootCount: Int? = null,
+    ) {
         val target = context?.let { it.applicationContext ?: it } ?: lastAppContext ?: return
-        runCatching { SharedPrefsUpdateCheckStore(target).writePendingPermissionReturn(versionCode, requestedAtMs) }
+        runCatching {
+            SharedPrefsUpdateCheckStore(target).writePendingPermissionReturn(
+                versionCode = versionCode,
+                requestedAtMs = requestedAtMs,
+                requestedAtElapsedMs = requestedAtElapsedMs,
+                bootCount = bootCount,
+            )
+        }
     }
 
     private fun clearPendingPermissionReturn(context: Context?) {
@@ -1490,7 +1504,17 @@ object UpdateRuntime {
         synchronized(scopeLock) {
             val state = _state.value as? UpdateCheckState.NeedsPermission ?: return@synchronized null
             awaitingPermissionSettingsReturn = true
-            savePendingPermissionReturn(appContext, state.update.versionCode, clockMillis())
+            val boot = runCatching {
+                StoppedWithoutWarning.bootCountProvider(appContext)
+            }.getOrDefault(-1)
+            val elapsed = if (boot >= 0) elapsedClock() else null
+            savePendingPermissionReturn(
+                context = appContext,
+                versionCode = state.update.versionCode,
+                requestedAtMs = clockMillis(),
+                requestedAtElapsedMs = elapsed,
+                bootCount = boot.takeIf { it >= 0 },
+            )
             state
         }
 
@@ -1841,11 +1865,31 @@ object UpdateRuntime {
                 return@synchronized null
             }
             val store = storeFor(appContext) ?: return@synchronized null
-            val pending = runCatching { store.readPendingPermissionReturn() }.getOrNull() ?: return@synchronized null
+            val window = runCatching { store.readPendingPermissionReturnWindow() }.getOrNull()
+                ?: return@synchronized null
+            val pending = window.pending
             val nowMs = clockMillis()
             val available = (_state.value as? UpdateCheckState.Available)?.update
-            val withinWindow = nowMs >= pending.requestedAtMs &&
-                (nowMs - pending.requestedAtMs) < PERMISSION_RETURN_TIMEOUT_MS
+            val currentBoot = if (window.bootCount != null) {
+                runCatching { StoppedWithoutWarning.bootCountProvider(appContext) }.getOrDefault(-1)
+            } else {
+                -1
+            }
+            val withinWindow = if (window.bootCount != null &&
+                window.requestedAtElapsedMs != null &&
+                currentBoot >= 0
+            ) {
+                if (currentBoot != window.bootCount) {
+                    false
+                } else {
+                    val nowElapsed = elapsedClock()
+                    nowElapsed >= window.requestedAtElapsedMs &&
+                        (nowElapsed - window.requestedAtElapsedMs) < PERMISSION_RETURN_TIMEOUT_MS
+                }
+            } else {
+                nowMs >= pending.requestedAtMs &&
+                    (nowMs - pending.requestedAtMs) < PERMISSION_RETURN_TIMEOUT_MS
+            }
             // Consome a marca uma única vez: usada, velha, permissão negada ou oferta trocada, nunca fica pendente.
             runCatching { store.clearPendingPermissionReturn() }
             if (!withinWindow || available == null || available.versionCode != pending.versionCode) {

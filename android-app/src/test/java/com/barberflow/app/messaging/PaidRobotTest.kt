@@ -389,17 +389,18 @@ class PaidRobotTest {
         RoboLigadoService.setRunningForTest(true)
 
         // 2) Pausa por limite da hora: aviso PLANO_VENCIDO sai ao corrigir a data e KeepAlive religa uma só vez.
-        val settings = MessagingSettings(context)
+        now = expires.minus(Duration.ofMinutes(30))
+        val settings = MessagingSettings(context, now = { now.toEpochMilli() })
         settings.setListenerConnected(true)
         settings.pauseForGlobalHourlyLimit()
-        RobotAlerts(context).drain(settings)
+        RobotAlerts(context, now = { now.toEpochMilli() }).drain(settings)
         assertTrue(settings.pausedOnlyForHourlyLimit())
 
-        now = expires.plus(Duration.ofDays(3))
+        now = expires.plus(Duration.ofMinutes(5))
         RobotWatchdog.run(context)
         assertEquals(RobotAlerts.TEXT_PLANO_VENCIDO, requireNotNull(alert()).text())
 
-        now = t0.plus(Duration.ofHours(2))
+        now = expires.minus(Duration.ofMinutes(15))
         horaMudou()
         assertEquals(
             "licença voltou a valer: aviso PLANO_VENCIDO sai e PAUSA_HORA silenciosa volta na pausa por limite da hora",

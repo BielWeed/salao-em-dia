@@ -20,6 +20,13 @@ internal data class PendingPermissionReturn(
     val requestedAtMs: Long,
 )
 
+/** Retrato de [PendingPermissionReturn] com janela monotônica opcional (se há `BOOT_COUNT`). */
+internal data class PendingPermissionReturnWindow(
+    val pending: PendingPermissionReturn,
+    val requestedAtElapsedMs: Long?,
+    val bootCount: Int?,
+)
+
 /** Retrato consistente das quatro chaves do último aviso de atualização, lido sob [STORE_LOCK]. */
 internal data class LastNotifiedState(
     val versionCode: Int,
@@ -295,36 +302,83 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         }
     }
 
-    internal fun readPendingPermissionReturn(): PendingPermissionReturn? = synchronized(STORE_LOCK) {
+    private fun readPendingPermissionReturnLocked(): PendingPermissionReturn? {
         val versionCode = prefs.getInt(KEY_PENDING_PERMISSION_VERSION_CODE, -1)
         val requestedAtMs = prefs.getLong(KEY_PENDING_PERMISSION_AT_MS, 0L)
-        if (versionCode <= 0 || requestedAtMs <= 0L) return@synchronized null
-        PendingPermissionReturn(versionCode = versionCode, requestedAtMs = requestedAtMs)
+        if (versionCode <= 0 || requestedAtMs <= 0L) return null
+        return PendingPermissionReturn(versionCode = versionCode, requestedAtMs = requestedAtMs)
     }
 
-    fun writePendingPermissionReturn(versionCode: Int, requestedAtMs: Long) {
+    internal fun readPendingPermissionReturn(): PendingPermissionReturn? =
+        synchronized(STORE_LOCK) {
+            readPendingPermissionReturnLocked()
+        }
+
+    internal fun readPendingPermissionReturnWindow(): PendingPermissionReturnWindow? =
+        synchronized(STORE_LOCK) {
+            val pending = readPendingPermissionReturnLocked() ?: return@synchronized null
+            val hasElapsed = prefs.contains(KEY_PENDING_PERMISSION_ELAPSED_MS)
+            val hasBoot = prefs.contains(KEY_PENDING_PERMISSION_BOOT_COUNT)
+            val elapsed = if (hasElapsed) {
+                prefs.getLong(KEY_PENDING_PERMISSION_ELAPSED_MS, -1L)
+            } else {
+                -1L
+            }
+            val boot = if (hasBoot) prefs.getInt(KEY_PENDING_PERMISSION_BOOT_COUNT, -1) else -1
+            val validWindow = hasElapsed && hasBoot && elapsed >= 0L && boot >= 0
+            PendingPermissionReturnWindow(
+                pending = pending,
+                requestedAtElapsedMs = if (validWindow) elapsed else null,
+                bootCount = if (validWindow) boot else null,
+            )
+        }
+
+    fun writePendingPermissionReturn(
+        versionCode: Int,
+        requestedAtMs: Long,
+        requestedAtElapsedMs: Long? = null,
+        bootCount: Int? = null,
+    ) {
         synchronized(STORE_LOCK) {
             if (versionCode <= 0 || requestedAtMs <= 0L) {
                 clearPendingPermissionReturn()
                 return
             }
             // commit() síncrono: Android 11+ pode matar o processo ao conceder REQUEST_INSTALL_PACKAGES.
-            prefs.edit()
+            val editor = prefs.edit()
                 .putInt(KEY_PENDING_PERMISSION_VERSION_CODE, versionCode)
                 .putLong(KEY_PENDING_PERMISSION_AT_MS, requestedAtMs)
-                .commit()
+            if (requestedAtElapsedMs != null && requestedAtElapsedMs >= 0L &&
+                bootCount != null && bootCount >= 0
+            ) {
+                editor
+                    .putLong(KEY_PENDING_PERMISSION_ELAPSED_MS, requestedAtElapsedMs)
+                    .putInt(KEY_PENDING_PERMISSION_BOOT_COUNT, bootCount)
+            } else {
+                if (prefs.contains(KEY_PENDING_PERMISSION_ELAPSED_MS)) {
+                    editor.remove(KEY_PENDING_PERMISSION_ELAPSED_MS)
+                }
+                if (prefs.contains(KEY_PENDING_PERMISSION_BOOT_COUNT)) {
+                    editor.remove(KEY_PENDING_PERMISSION_BOOT_COUNT)
+                }
+            }
+            editor.commit()
         }
     }
 
     fun clearPendingPermissionReturn() {
         synchronized(STORE_LOCK) {
-            if (!prefs.contains(KEY_PENDING_PERMISSION_VERSION_CODE) && !prefs.contains(KEY_PENDING_PERMISSION_AT_MS)) {
-                return
-            }
-            prefs.edit()
+            val hasVersion = prefs.contains(KEY_PENDING_PERMISSION_VERSION_CODE)
+            val hasAtMs = prefs.contains(KEY_PENDING_PERMISSION_AT_MS)
+            val hasElapsed = prefs.contains(KEY_PENDING_PERMISSION_ELAPSED_MS)
+            val hasBoot = prefs.contains(KEY_PENDING_PERMISSION_BOOT_COUNT)
+            if (!hasVersion && !hasAtMs && !hasElapsed && !hasBoot) return
+            val editor = prefs.edit()
                 .remove(KEY_PENDING_PERMISSION_VERSION_CODE)
                 .remove(KEY_PENDING_PERMISSION_AT_MS)
-                .commit()
+            if (hasElapsed) editor.remove(KEY_PENDING_PERMISSION_ELAPSED_MS)
+            if (hasBoot) editor.remove(KEY_PENDING_PERMISSION_BOOT_COUNT)
+            editor.commit()
         }
     }
 
@@ -366,6 +420,10 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         internal const val KEY_MAX_MANIFEST_ISSUED_AT: String = "max_manifest_issued_at"
         internal const val KEY_PENDING_PERMISSION_VERSION_CODE: String = "pending_permission_version_code"
         internal const val KEY_PENDING_PERMISSION_AT_MS: String = "pending_permission_at_ms"
+        internal const val KEY_PENDING_PERMISSION_ELAPSED_MS: String =
+            "pending_permission_elapsed_ms"
+        internal const val KEY_PENDING_PERMISSION_BOOT_COUNT: String =
+            "pending_permission_boot_count"
         private const val MAX_DIAGNOSTIC_LENGTH: Int = 120
         private val VERSION_NAME_REGEX = Regex("[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}")
         private val SHA256_REGEX = Regex("[a-f0-9]{64}")
