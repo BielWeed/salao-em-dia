@@ -240,10 +240,21 @@ fun HealthPanel(
         }
         finally { loading = false }
     }
+    val executionState = LocalOperationalExecutionState.current
+    val currentExecutionState by rememberUpdatedState(executionState)
+    val loadingNow by rememberUpdatedState(loading)
+    val hostBusyNow by rememberUpdatedState(hostBusy)
+    val busyEffective = loading || hostBusy || executionState?.busy == true
+    fun isBusyNow(): Boolean =
+        loadingNow ||
+            hostBusyNow ||
+            acknowledgeInFlight.get() ||
+            currentExecutionState?.busy == true ||
+            currentExecutionState?.inFlight?.get() == true
     val filePickerGuard = rememberFilePickerGuard()
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         try {
-            if (uri != null && !hostBusy && !acknowledgeInFlight.get()) {
+            if (uri != null && !isBusyNow()) {
                 clearFeedback()
                 acknowledgeRunner {
                     runInsideOverlay(
@@ -393,10 +404,10 @@ fun HealthPanel(
                             }
                         }
                         OutlinedButton(
-                            enabled = !loading && !hostBusy,
+                            enabled = !busyEffective,
                             modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
-                                if (loading || hostBusy) return@OutlinedButton
+                                if (isBusyNow()) return@OutlinedButton
                                 clearFeedback()
                                 acknowledgeRunner {
                                     runInsideOverlay(
@@ -462,14 +473,14 @@ fun HealthPanel(
             Text("O Android aceitar o envio não garante entrega ao cliente. Após reiniciar o aparelho, pode ser preciso receber uma nova mensagem para responder.")
         }
         OutlinedButton(
-            enabled = !loading && !hostBusy,
-            onClick = { if (!loading && !hostBusy) refresh++ },
+            enabled = !busyEffective,
+            onClick = { if (!isBusyNow()) refresh++ },
             modifier = Modifier.heightIn(min = 48.dp),
         ) { Text("Atualizar diagnóstico") }
         OutlinedButton(
-            enabled = !loading && !hostBusy,
+            enabled = !busyEffective,
             onClick = {
-                if (!loading && !hostBusy && tryAcquireTapWindow(batteryTapGuard, SystemClock.elapsedRealtime())) {
+                if (!isBusyNow() && tryAcquireTapWindow(batteryTapGuard, SystemClock.elapsedRealtime())) {
                     if (openBatterySettingsFromHealth(context)) {
                         clearFeedback()
                     } else {
@@ -482,9 +493,9 @@ fun HealthPanel(
         ) { Text("Conferir configurações de bateria") }
         Text("O arquivo de suporte contém versões, permissões e contagens. Não contém nomes, telefones, mensagens, identificadores ou chaves de acesso. Ele é diferente da exportação completa de dados, em Instalação › Cópia de segurança.")
         Button(
-            enabled = !loading && !hostBusy,
+            enabled = !busyEffective,
             onClick = {
-                if (!loading && !hostBusy) {
+                if (!isBusyNow()) {
                     filePickerGuard.launch(
                         onFailure = {
                             feedback = "Não foi possível abrir os arquivos deste celular. Tente novamente."

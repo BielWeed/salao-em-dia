@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -279,7 +280,11 @@ internal fun OperationsHistoryPanel(
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
     var localBusy by remember { mutableStateOf(false) }
-    val busy = hostBusy || localBusy
+    val executionState = LocalOperationalExecutionState.current
+    val currentExecutionState by rememberUpdatedState(executionState)
+    val hostBusyNow by rememberUpdatedState(hostBusy)
+    val localBusyNow by rememberUpdatedState(localBusy)
+    val busyEffective = hostBusy || localBusy || executionState?.busy == true
     var retryTrigger by remember { mutableIntStateOf(0) }
     val clockSeq = remember { AtomicLong(0L) }
     var nowTick by remember { mutableStateOf(historyNowEpochMs() to clockSeq.incrementAndGet()) }
@@ -405,6 +410,12 @@ internal fun OperationsHistoryPanel(
         onDispose { panelMounted.set(false) }
     }
     val executeInFlight = remember { AtomicBoolean(false) }
+    fun isBusyNow(): Boolean =
+        hostBusyNow ||
+            localBusyNow ||
+            executeInFlight.get() ||
+            currentExecutionState?.busy == true ||
+            currentExecutionState?.inFlight?.get() == true
     val runner = hostExecute ?: remember(scope) {
         operationalExecute(
             scope = scope,
@@ -420,7 +431,7 @@ internal fun OperationsHistoryPanel(
         },
         action: suspend () -> Pair<String, Boolean>,
     ) {
-        if (busy) return
+        if (isBusyNow()) return
         feedback = ""
         createFeedback = ""
         runner {
@@ -463,7 +474,7 @@ internal fun OperationsHistoryPanel(
     }
 
     val currentModel = model ?: EmptyHistoryScreenModel
-    val editable = !loading && !busy && !failed
+    val editable = !loading && !busyEffective && !failed
     // A janela some no primeiro toque; o segundo não pode dar por feito o lembrete de outro cliente, que ficou embaixo.
     val janela = rememberLugarDaLinha(if (cancelId != null || chooseBooking) 1 else 0)
     val selectedBooking = remember(currentModel.futureBookings, selectedBookingId) {
@@ -494,9 +505,9 @@ internal fun OperationsHistoryPanel(
             )
         }
 
-        if (loading || busy) {
+        if (loading || busyEffective) {
             LinearProgressIndicator(
-                modifier = if (busy && !loading) {
+                modifier = if (busyEffective && !loading) {
                     Modifier
                         .fillMaxWidth()
                         .semantics {
@@ -520,8 +531,8 @@ internal fun OperationsHistoryPanel(
         if (failed) {
             HistoryErrorCard(
                 message = "Não deu para ler os lembretes agora. Nada foi alterado.",
-                onRetry = { retryTrigger++ },
-                enabled = !busy,
+                onRetry = { if (!isBusyNow()) retryTrigger++ },
+                enabled = !busyEffective,
             )
         }
 
@@ -569,7 +580,7 @@ internal fun OperationsHistoryPanel(
                                         }
                                     },
                                     onRequestCancel = {
-                                        if (janela.podeTocar() && lugar.podeTocar() && !busy) {
+                                        if (janela.podeTocar() && lugar.podeTocar() && !isBusyNow()) {
                                             cancelId = reminder.id
                                         }
                                     },
@@ -607,7 +618,7 @@ internal fun OperationsHistoryPanel(
                 BookingPickerButton(
                     selected = selectedBooking,
                     enabled = editable && currentModel.visibleBookings.isNotEmpty(),
-                    onClick = { chooseBooking = true },
+                    onClick = { if (!isBusyNow()) chooseBooking = true },
                 )
 
                 if (currentModel.hasMoreBookings) {
@@ -746,19 +757,22 @@ internal fun OperationsHistoryPanel(
             bookings = currentModel.visibleBookings,
             selectedId = selectedBookingId,
             hasMore = currentModel.hasMoreBookings,
+            enabled = !busyEffective,
             onSelect = { id ->
-                selectedBookingId = id
-                createFeedback = ""
-                chooseBooking = false
+                if (!isBusyNow()) {
+                    selectedBookingId = id
+                    createFeedback = ""
+                    chooseBooking = false
+                }
             },
-            onDismiss = { chooseBooking = false },
+            onDismiss = { if (!isBusyNow()) chooseBooking = false },
         )
     }
 
     if (!loading && !failed) {
         cancelId?.let { id ->
             AlertDialog(
-                onDismissRequest = { cancelId = null },
+                onDismissRequest = { if (!isBusyNow()) cancelId = null },
                 title = { DialogTitleSemPartirPalavra("Cancelar este lembrete?") },
                 text = {
                     Text(
@@ -768,10 +782,11 @@ internal fun OperationsHistoryPanel(
                 },
                 confirmButton = {
                     TextButton(
-                        enabled = !busy && !loading,
+                        enabled = !busyEffective && !loading,
                         modifier = Modifier.heightIn(min = 48.dp),
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         onClick = {
+                            if (isBusyNow()) return@TextButton
                             cancelId = null
                             execute {
                                 if (store.cancel(id)) {
@@ -785,7 +800,8 @@ internal fun OperationsHistoryPanel(
                 },
                 dismissButton = {
                     TextButton(
-                        onClick = { cancelId = null },
+                        enabled = !busyEffective && !loading,
+                        onClick = { if (!isBusyNow()) cancelId = null },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) { Text("Manter") }
                 },
@@ -1502,6 +1518,7 @@ private fun BookingPickerDialog(
     bookings: List<BookingChoiceModel>,
     selectedId: String,
     hasMore: Boolean,
+    enabled: Boolean,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1529,6 +1546,7 @@ private fun BookingPickerDialog(
                             val isSelected = choice.appointmentId == selectedId
                             Surface(
                                 selected = isSelected,
+                                enabled = enabled,
                                 onClick = { onSelect(choice.appointmentId) },
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1589,6 +1607,7 @@ private fun BookingPickerDialog(
         },
         confirmButton = {
             TextButton(
+                enabled = enabled,
                 onClick = onDismiss,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) { Text("Fechar") }
