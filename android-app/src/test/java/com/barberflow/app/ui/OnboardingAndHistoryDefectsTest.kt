@@ -219,7 +219,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
             runBlocking {
                 db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
             }
-            first.shows("Maria")
+            first.showsUnmerged("Maria")
             Thread.sleep(100)
             settle()
             assertFalse("com o robô ainda pausado (4 de 5), não pode gravar completed = true", onboardingCompleted())
@@ -495,7 +495,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
             val activity = launch(null)
             activity.shows("Vamos preparar seu salão", "4 de 5 prontos", "Ligar o robô")
             activity.click("Ligar o robô")
-            activity.shows("Bruno")
+            activity.showsUnmerged("Bruno")
             activity.doesNotShow("Vamos preparar seu salão")
             assertFalse("abrir o passo não conclui o guia", onboardingCompleted())
 

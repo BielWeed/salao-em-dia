@@ -44,6 +44,7 @@ import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.diagnostics.DiagnosticReport
 import com.barberflow.app.instalacao.settingsActivityLauncher
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotAlerts
@@ -65,6 +66,7 @@ import com.barberflow.app.update.UPDATE_BANNER_TITLE
 import com.barberflow.app.update.UpdateRuntime
 import com.barberflow.app.update.VerifiedUpdate
 import com.barberflow.licensing.DeviceCode
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -148,6 +150,7 @@ class UiBusyGuards05107Test : ClientesHarness() {
     @After
     fun limpaAmbiente() {
         panelMounted = false
+        DiagnosticReport.beforeSnapshotQueryForTest = null
         if (extraDb != null) {
             runCatching { settle() }
         }
@@ -1008,26 +1011,9 @@ class UiBusyGuards05107Test : ClientesHarness() {
 
     @Test(timeout = 30_000)
     fun `HealthPanel disables battery settings button during loading without clearing feedback or opening settings`() {
-        val backingExecutor = Executors.newSingleThreadExecutor().also { extraExecutor = it }
-        val pausableExecutor = Executor { command ->
-            val queued = synchronized(queueLock) {
-                if (pauseQueries) {
-                    pendingQueries.add(command)
-                    true
-                } else {
-                    false
-                }
-            }
-            if (!queued) {
-                backingExecutor.execute(command)
-            }
-        }
-        val openedDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
-            .setQueryExecutor(pausableExecutor)
-            .setTransactionExecutor(pausableExecutor)
-            .build()
-        extraDb = openedDb
-        openedDb.openHelper.writableDatabase
+        val openedDb = openInMemoryDb()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
 
         val launcherCalls = AtomicInteger(0)
         settingsActivityLauncher = { _, _ -> launcherCalls.incrementAndGet() }
@@ -1043,8 +1029,15 @@ class UiBusyGuards05107Test : ClientesHarness() {
             awaitHealthLoaded()
             mostra("Estado atualizado localmente.")
 
-            synchronized(queueLock) { pauseQueries = true }
+            DiagnosticReport.beforeSnapshotQueryForTest = {
+                if (entered.complete(Unit)) {
+                    release.await()
+                }
+            }
             clicar("Atualizar diagnóstico")
+            awaitCondition("esperava entrada em DiagnosticReport.capture antes da query") {
+                entered.isCompleted
+            }
             awaitCondition("esperava LinearProgressIndicator visível durante recarga (loading=true)") {
                 allNodes().any { it.config.contains(SemanticsProperties.ProgressBarRangeInfo) }
             }
@@ -1057,7 +1050,7 @@ class UiBusyGuards05107Test : ClientesHarness() {
             assertEquals("clique com loading=true não pode abrir ajustes de bateria", 0, launcherCalls.get())
             mostra("Estado atualizado localmente.")
 
-            drainPendingQueries(backingExecutor)
+            release.complete(Unit)
             awaitHealthLoaded()
 
             val buttonIdle = clickableWithText("Conferir configurações de bateria")
@@ -1067,7 +1060,8 @@ class UiBusyGuards05107Test : ClientesHarness() {
             assertEquals("clique após loading=false deve abrir ajustes de bateria", 1, launcherCalls.get())
             naoMostra("Estado atualizado localmente.")
         } finally {
-            drainPendingQueries(backingExecutor)
+            DiagnosticReport.beforeSnapshotQueryForTest = null
+            release.complete(Unit)
         }
     }
 }

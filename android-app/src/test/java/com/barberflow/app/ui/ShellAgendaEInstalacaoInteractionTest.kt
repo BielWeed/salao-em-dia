@@ -551,7 +551,7 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
             val comCliente = relaunch(AppNavigationState())
             comCliente.shows("Robô desligado no WhatsApp", "Ligar")
             comCliente.click("Ligar")
-            comCliente.shows("André Souza")
+            comCliente.showsUnmerged("André Souza")
             assertEquals("Clientes", comCliente.selectedBarTab())
             assertEquals("o banner abre Todos, não Com você", true, comCliente.filtroEscolhido("Todos"))
             comCliente.doesNotShow("Ninguém esperando você", "O robô está cuidando de todas as conversas.")
