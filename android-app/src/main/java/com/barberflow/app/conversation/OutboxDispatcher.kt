@@ -83,25 +83,30 @@ class OutboxDispatcher(
                     return@withTransaction null
                 }
                 val claimedAt = now()
-                if (dao.claimOutbox(id, claimedAt) != 1) return@withTransaction null
-                // Aviso/lembrete adiado: a janela de 10 min conta de quando a linha SAI, não de quando foi criada.
-                HumanWaiting.rekeyedAt(item.conversationId, item.deduplicationKey, claimedAt)?.let { dao.rekeyClaimedOutbox(id, it) }
-                val wanted = if (HumanWaiting.isNotice(item.deduplicationKey)) remainingConfirmations.distinct().filter { it != id } else emptyList()
-                val candidates = wanted.mapNotNull { partnerId ->
+                val wanted = if (HumanWaiting.isNotice(item.deduplicationKey)) {
+                    remainingConfirmations.distinct().filter { it != id }
+                } else {
+                    emptyList()
+                }
+                val partnerRows = wanted.mapNotNull { partnerId ->
                     dao.outboxMessage(partnerId)?.takeIf {
                         it.conversationId == item.conversationId &&
                             HumanWaiting.isBookingConfirmation(it.deduplicationKey) &&
                             it.state == "PENDING" &&
-                            it.nextAttemptAt <= claimedAt &&
                             it.attempts < 3
                     }
                 }
+                // Não separa o aviso de uma confirmação parceira que ainda aguarda backoff.
+                if (partnerRows.any { it.nextAttemptAt > claimedAt }) return@withTransaction null
+                if (dao.claimOutbox(id, claimedAt) != 1) return@withTransaction null
+                // Aviso/lembrete adiado: a janela de 10 min conta de quando a linha SAI, não de quando foi criada.
+                HumanWaiting.rekeyedAt(item.conversationId, item.deduplicationKey, claimedAt)?.let { dao.rekeyClaimedOutbox(id, it) }
                 // Se o texto combinado passar do limite seguro (4000), envia SÓ o aviso e mantém a confirmação como linha própria.
                 val partners = if (
-                    candidates.isNotEmpty() &&
-                    combinedFitsLimit(candidates.map { it.body }, item.body)
+                    partnerRows.isNotEmpty() &&
+                    combinedFitsLimit(partnerRows.map { it.body }, item.body)
                 ) {
-                    candidates.filter { partner -> dao.claimOutbox(partner.id, claimedAt) == 1 }
+                    partnerRows.filter { partner -> dao.claimOutbox(partner.id, claimedAt) == 1 }
                 } else {
                     emptyList()
                 }
@@ -199,8 +204,10 @@ class OutboxDispatcher(
                 }
                 delivered ?: throw cancelled
             } catch (error: Exception) {
-                if (!enteredAdapter) {
-                    // Antes de chamar o adaptador, nada saiu: desfaz o claim (salvo cancelamento/unclaim já iniciado) sem mascarar o erro.
+                val sendStarted = activeSend?.sendStarted?.get() == true
+                val tracksSendStart = activeSend?.tracksSendStart?.get() == true
+                if (!enteredAdapter || (tracksSendStart && !sendStarted && delivered == null)) {
+                    // Antes de iniciar o efeito externo, nada saiu: desfaz o claim (salvo cancelamento/unclaim já iniciado) sem mascarar o erro.
                     if (!finishDecisionStarted && !unclaimStarted) {
                         try {
                             unclaimGroup(partners) { cleanupError ->

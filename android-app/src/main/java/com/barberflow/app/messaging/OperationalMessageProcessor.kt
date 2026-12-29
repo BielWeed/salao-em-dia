@@ -471,7 +471,7 @@ class OperationalMessageProcessor(
                                 startIndex = current.index,
                                 checkingPostPacing = true,
                             )
-                        } ?: return@outerLock current.state.finalResult
+                        } ?: return@outerLock null
                     }
                     is DispatchStep.NeedsDismissedCheck -> {
                         // notificationDismissed() pode esperar 1 s (stillGoneFromTray): roda fora de processingMutex.
@@ -505,13 +505,13 @@ class OperationalMessageProcessor(
                                     current.state.bookedSlots,
                                 )
                             }
-                            if (current.state.finalResult == null && current.retryAt != null) {
+                            if (current.retryAt != null) {
                                 pendingBackoffRetryAt = current.retryAt
                             }
                             DispatchStep.Finished(
                                 if (current.useReturnResult) current.returnResult else current.state.finalResult,
                             )
-                        } ?: return@outerLock current.state.finalResult
+                        } ?: return@outerLock null
                     }
                 }
             }
@@ -1023,7 +1023,7 @@ class OperationalMessageProcessor(
                             }
                         }
                         for ((row, _) in pendingRows) {
-                            if (row.id in idsToDispatch && shouldResetBackoff && row.nextAttemptAt > currentTime) {
+                            if (row.id in idsToDispatch && shouldResetBackoff && row.nextAttemptAt != 0L) {
                                 dao.resetPendingOutboxBackoff(row.id)
                             }
                         }
@@ -1276,9 +1276,9 @@ class OperationalMessageProcessor(
                         }
                     }
                     for (confirmation in combinedConfirmations) {
-                        if (confirmation.nextAttemptAt > currentTime) dao.resetPendingOutboxBackoff(confirmation.id)
+                        if (confirmation.nextAttemptAt != 0L) dao.resetPendingOutboxBackoff(confirmation.id)
                     }
-                    if (notice.nextAttemptAt > currentTime) dao.resetPendingOutboxBackoff(notice.id)
+                    if (notice.nextAttemptAt != 0L) dao.resetPendingOutboxBackoff(notice.id)
                     val noticeItems = listOf(
                         DispatchItem(
                             notice.id,
@@ -1318,7 +1318,7 @@ class OperationalMessageProcessor(
             val dispatchItems = buildList {
                 for (confirmation in eligibleConfirmations) {
                     // A fresh inbound notification replaces any sleeping retry timer; make the still-valid confirmation ready now.
-                    if (confirmation.nextAttemptAt > currentTime) {
+                    if (confirmation.nextAttemptAt != 0L) {
                         dao.resetPendingOutboxBackoff(confirmation.id)
                     }
                     add(DispatchItem(confirmation.id, isConfirmation = true))
@@ -1326,7 +1326,7 @@ class OperationalMessageProcessor(
                 if (lastReply != null && none { it.outboxId == lastReply }) {
                     val pending = dao.outboxMessage(lastReply)
                     if (pending != null && pending.conversationId == batch.identityHash && pending.state == "PENDING" && pending.attempts < 3) {
-                        if (pending.nextAttemptAt > currentTime) {
+                        if (pending.nextAttemptAt != 0L) {
                             dao.resetPendingOutboxBackoff(pending.id)
                         }
                         add(DispatchItem(lastReply, isConfirmation = false, isNotice = HumanWaiting.isNotice(pending.deduplicationKey)))
@@ -1436,6 +1436,14 @@ class OperationalMessageProcessor(
         state.cancelledPromptIndices += promptIndices
     }
 
+    private suspend fun hasPendingConfirmationFrom(items: List<DispatchItem>, fromIndex: Int): Boolean {
+        val dao = db.dao()
+        return items.drop(fromIndex)
+            .filter { it.isConfirmation }
+            .flatMap { it.confirmationIds.ifEmpty { listOf(it.outboxId) } }
+            .any { id -> dao.outboxMessage(id)?.let { it.state == "PENDING" && it.attempts < 3 } == true }
+    }
+
     private suspend fun runDispatchLoop(
         state: DispatchState,
         conversationId: String,
@@ -1453,9 +1461,9 @@ class OperationalMessageProcessor(
             val item = state.items[index]
             val isSecondaryAfterSent = state.anySent && index > 0 && !item.isConfirmation
             val postPacingNow = checkingPostPacing && index == startIndex
-            val hasConfirmationAhead = state.items.drop(index).any { it.isConfirmation }
+            val hasConfirmationAhead = hasPendingConfirmationFrom(state.items, index)
             if (!postPacingNow) {
-                when (val gate = evaluateDispatchGateLocked(item.outboxId, state.expectedClient, state.generation, hasConfirmationAhead)) {
+                when (val gate = evaluateDispatchGateLocked(item.outboxId, state.expectedClient, state.generation, hasConfirmationAhead, item.confirmationIds)) {
                     DispatchGate.Ready -> Unit
                     is DispatchGate.Cancel -> {
                         cancelRemainingItems(state.items, index, state.expectedClient)
@@ -1484,7 +1492,7 @@ class OperationalMessageProcessor(
                             )
                         }
                         warnConfirmationsCancelledElsewhere(state.items, index, state.expectedClient, state.bookedSlots)
-                        if (state.finalResult == null && gate.retryAt != null) {
+                        if (gate.retryAt != null) {
                             pendingBackoffRetryAt = gate.retryAt
                         }
                         return DispatchStep.Finished(state.finalResult)
@@ -1493,7 +1501,7 @@ class OperationalMessageProcessor(
             }
             try {
                 if (postPacingNow) {
-                    when (val gate = evaluateDispatchGateLocked(item.outboxId, state.expectedClient, state.generation, hasConfirmationAhead)) {
+                    when (val gate = evaluateDispatchGateLocked(item.outboxId, state.expectedClient, state.generation, hasConfirmationAhead, item.confirmationIds)) {
                         DispatchGate.Ready -> Unit
                         is DispatchGate.Cancel -> {
                             cancelRemainingItems(state.items, index, state.expectedClient)
@@ -1518,7 +1526,7 @@ class OperationalMessageProcessor(
                                 )
                             }
                             warnConfirmationsCancelledElsewhere(state.items, index, state.expectedClient, state.bookedSlots)
-                            if (state.finalResult == null && gate.retryAt != null) {
+                            if (gate.retryAt != null) {
                                 pendingBackoffRetryAt = gate.retryAt
                             }
                             return DispatchStep.Finished(state.finalResult)
@@ -1658,8 +1666,18 @@ class OperationalMessageProcessor(
                                     useReturnResult = false,
                                 )
                             }
-                        } else if (state.finalResult == null && currentRow.attempts < 3 && currentRow.nextAttemptAt > now()) {
-                            pendingBackoffRetryAt = currentRow.nextAttemptAt
+                        } else {
+                            val backoffNow = now()
+                            val dao = db.dao()
+                            val maxRetryAt = (listOf(item.outboxId) + item.confirmationIds).distinct()
+                                .mapNotNull { id ->
+                                    dao.outboxMessage(id)?.takeIf {
+                                        it.state == "PENDING" && it.attempts < 3 && it.nextAttemptAt > backoffNow
+                                    }?.nextAttemptAt
+                                }.maxOrNull()
+                            if (maxRetryAt != null) {
+                                pendingBackoffRetryAt = maxRetryAt
+                            }
                         }
                     }
                     warnConfirmationsCancelledElsewhere(state.items, index, state.expectedClient, state.bookedSlots)
@@ -2465,6 +2483,7 @@ class OperationalMessageProcessor(
         expectedClient: String,
         generation: Long,
         hasConfirmationAhead: Boolean,
+        confirmationIds: List<String> = emptyList(),
     ): DispatchGate {
         if (DataMaintenanceLock.isMaintenanceActive) return DispatchGate.Defer()
         val dao = db.dao()
@@ -2512,6 +2531,15 @@ class OperationalMessageProcessor(
             } else {
                 DispatchGate.Cancel("Robô desligado; não respondeu")
             }
+        }
+        if (confirmationIds.isNotEmpty()) {
+            val gateNow = now()
+            val maxPartnerRetryAt = confirmationIds.mapNotNull { partnerId ->
+                dao.outboxMessage(partnerId)?.takeIf {
+                    it.state == "PENDING" && it.attempts < 3 && it.nextAttemptAt > gateNow
+                }?.nextAttemptAt
+            }.maxOrNull()
+            if (maxPartnerRetryAt != null) return DispatchGate.Defer(retryAt = maxPartnerRetryAt)
         }
         if (!snapshotCurrent()) {
             return DispatchGate.Defer(needsDismissedCheck = hasConfirmationAhead)
