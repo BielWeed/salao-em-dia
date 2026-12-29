@@ -13,6 +13,7 @@ import android.os.Build
 import android.provider.Settings
 import android.system.ErrnoException
 import android.system.OsConstants
+import android.util.Log
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -148,24 +149,42 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         if (!UpdateRuntime.selfUpdateEnabled()) return
         if (intent == null || intent.action != UpdateInstaller.ACTION_INSTALL_RESULT) return
         val appContext = context.applicationContext ?: context
-        val pending = goAsync()
         val finished = AtomicBoolean(false)
-        fun finishPending() {
-            if (finished.compareAndSet(false, true)) {
-                pending?.finish()
-            }
-        }
+        var pending: PendingResult? = null
+        var dispatched = false
         try {
+            pending = try {
+                goAsync()
+            } catch (error: RuntimeException) {
+                Log.w("BarberFlow", "update install receiver: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
+                null
+            }
+            val pendingResult = pending
+            fun finishPending() {
+                if (finished.compareAndSet(false, true)) {
+                    pendingResult?.finish()
+                }
+            }
             UpdateInstaller.receiverBackground {
                 try {
                     handleReceive(appContext, intent)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Log.w("BarberFlow", "update install receiver: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
                 } finally {
                     finishPending()
                 }
             }
-        } catch (error: Throwable) {
-            finishPending()
-            throw error
+            dispatched = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w("BarberFlow", "update install receiver: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
+        } finally {
+            if (!dispatched && finished.compareAndSet(false, true)) {
+                pending?.finish()
+            }
         }
     }
 
