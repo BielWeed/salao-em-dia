@@ -1455,8 +1455,8 @@ class ScreenDefectsTest : ShellHarness() {
 
             // Sem o fix, a composição inicial leria dismissedConfirmationWarnings na Main Thread e travaria até a trava vencer.
             val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
-            activity.shows("Como está o robô", "Último aviso do robô", "Nenhum aviso até agora.")
-            activity.doesNotShow(warning)
+            activity.shows("Como está o robô", "Último aviso do robô", "Conferindo avisos…")
+            activity.doesNotShow(warning, "Nenhum aviso até agora.")
             confereTrava()
 
             holdLock.countDown()
