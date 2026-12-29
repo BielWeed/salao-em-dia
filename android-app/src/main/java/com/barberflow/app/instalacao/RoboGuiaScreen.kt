@@ -571,9 +571,12 @@ fun RoboGuiaScreen(
                                             try {
                                                 val (atualizado, pausadoAgora) = finishDespiteRotation {
                                                     withContext(Dispatchers.IO) {
-                                                        settings.operationalEnabled = true
-                                                        CopiaLimpezaPendente.dispensarPendenciaRobo(db ?: AppDatabase.openInstanceOrNull())
-                                                        settings.operationalEnabled to settings.paused
+                                                        CopiaLimpezaPendente.dispensarPendenciaRoboApos(
+                                                            db = db ?: AppDatabase.openInstanceOrNull(),
+                                                        ) {
+                                                            settings.operationalEnabled = true
+                                                            settings.operationalEnabled to settings.paused
+                                                        }
                                                     }
                                                 }
                                                 actionState.resultadoTermo = RoboGuiaVisitDelivery(visitId, atualizado to pausadoAgora)

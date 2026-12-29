@@ -14,6 +14,7 @@ import com.barberflow.app.messaging.RobotWatchState
 import com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -54,11 +55,21 @@ internal object CopiaLimpezaPendente {
     )
     private val CHAVES_CONHECIDAS_SET: Set<String> = CHAVES_CONHECIDAS.toSet()
 
+    /** Ganchos mínimos para testes determinísticos de corrida; em produção ficam `null`. */
+    @Volatile
+    internal var afterFastPathReadForTest: (suspend (List<String>) -> Unit)? = null
+
+    @Volatile
+    internal var afterReadChaveReconciliacaoForTest: (suspend (String) -> Unit)? = null
+
     fun isCodigoValido(codigo: Long): Boolean =
         codigo == SENTINELA_ERASE ||
             codigo == SENTINELA_RESTORE_ENCAIXE_TRUE ||
             codigo == SENTINELA_RESTORE_ENCAIXE_FALSE ||
             codigo == SENTINELA_RESTORE_ENCAIXE_NULL
+
+    internal fun isSaborValido(codigo: Long): Boolean =
+        codigo == SENTINELA_ERASE || codigo == SENTINELA_RESTORE_ENCAIXE_TRUE
 
     fun codigoSentinelaRestore(permitirEncaixe: Boolean?): Long = when (permitirEncaixe) {
         true -> SENTINELA_RESTORE_ENCAIXE_TRUE
@@ -146,68 +157,129 @@ internal object CopiaLimpezaPendente {
     /**
      * A dona religou o robô ou aceitou o termo explicitamente: remove `copia_limpeza:robo` e `copia_limpeza:cutoff`
      * (expandindo antes `copia_limpeza:pendente` para preservar `danificados` e `encaixe` ainda pendentes).
+     * Serializado com [reconciliarLimpezaPendenteCopiaInterno] por [reconcileMutex].
      */
     suspend fun dispensarPendenciaRobo(db: AppDatabase?) {
         if (db == null) return
         withContext(Dispatchers.IO) {
-            try {
-                val writable = db.openHelper.writableDatabase
-                writable.beginTransaction()
-                try {
-                    expandirPendenteDentroDeTransacao(
-                        writable = writable,
-                        incluirDanificados = true,
-                        incluirEncaixe = true,
-                        incluirCutoff = false,
-                        incluirRobo = false,
-                    )
-                    writable.execSQL(
-                        "DELETE FROM inbound_events WHERE eventKey IN (?, ?)",
-                        arrayOf<Any>(CHAVE_ROBO, CHAVE_CUTOFF),
-                    )
-                    writable.setTransactionSuccessful()
-                } finally {
-                    writable.endTransaction()
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                Log.w(TAG, "dispensarPendenciaRobo falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
+            reconcileMutex.withLock {
+                dispensarPendenciaRoboLocked(db)
             }
+        }
+    }
+
+    /**
+     * Executa [acao] e, se [deveDispensar] devolver `true`, remove `copia_limpeza:robo` e `copia_limpeza:cutoff`
+     * sob a mesma aquisição de [reconcileMutex] (e [NonCancellable] após entrar na trava), fechando a janela TOCTOU
+     * entre gravar a escolha da dona e dispensar a pendência. Se [acao] lançar exceção ou [deveDispensar] devolver
+     * `false`, as sentinelas permanecem intactas.
+     *
+     * Hierarquia estrita: [reconcileMutex] fica abaixo de `robotToggleMutex`/`toggleWriteMutex` e acima de
+     * `DataMaintenanceLock.processingMutex` (que esta função nunca adquire).
+     */
+    suspend fun <T> dispensarPendenciaRoboApos(
+        db: AppDatabase?,
+        deveDispensar: (T) -> Boolean = { true },
+        acao: () -> T,
+    ): T = withContext(Dispatchers.IO) {
+        reconcileMutex.withLock {
+            withContext(NonCancellable) {
+                val resultado = acao()
+                if (deveDispensar(resultado)) {
+                    dispensarPendenciaRoboLocked(db)
+                }
+                resultado
+            }
+        }
+    }
+
+    private fun dispensarPendenciaRoboLocked(db: AppDatabase?) {
+        if (db == null) return
+        try {
+            val writable = db.openHelper.writableDatabase
+            writable.beginTransaction()
+            try {
+                expandirPendenteDentroDeTransacao(
+                    writable = writable,
+                    incluirDanificados = true,
+                    incluirEncaixe = true,
+                    incluirCutoff = false,
+                    incluirRobo = false,
+                )
+                writable.execSQL(
+                    "DELETE FROM inbound_events WHERE eventKey IN (?, ?)",
+                    arrayOf<Any>(CHAVE_ROBO, CHAVE_CUTOFF),
+                )
+                writable.setTransactionSuccessful()
+            } finally {
+                writable.endTransaction()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            Log.w(TAG, "dispensarPendenciaRobo falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
         }
     }
 
     /**
      * A dona alterou `permitir_encaixe` explicitamente: remove `copia_limpeza:encaixe`
      * (expandindo antes `copia_limpeza:pendente` para preservar `danificados`, `cutoff` e `robo` ainda pendentes).
+     * Serializado com [reconciliarLimpezaPendenteCopiaInterno] por [reconcileMutex].
      */
     suspend fun dispensarPendenciaEncaixe(db: AppDatabase?) {
         if (db == null) return
         withContext(Dispatchers.IO) {
-            try {
-                val writable = db.openHelper.writableDatabase
-                writable.beginTransaction()
-                try {
-                    expandirPendenteDentroDeTransacao(
-                        writable = writable,
-                        incluirDanificados = true,
-                        incluirEncaixe = false,
-                        incluirCutoff = true,
-                        incluirRobo = true,
-                    )
-                    writable.execSQL(
-                        "DELETE FROM inbound_events WHERE eventKey = ?",
-                        arrayOf<Any>(CHAVE_ENCAIXE),
-                    )
-                    writable.setTransactionSuccessful()
-                } finally {
-                    writable.endTransaction()
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                Log.w(TAG, "dispensarPendenciaEncaixe falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
+            reconcileMutex.withLock {
+                dispensarPendenciaEncaixeLocked(db)
             }
+        }
+    }
+
+    /**
+     * Executa [acao] e, somente se ela devolver `true` sem lançar exceção, remove `copia_limpeza:encaixe` sob a
+     * mesma aquisição de [reconcileMutex] (e [NonCancellable] após entrar na trava), fechando a janela TOCTOU entre
+     * salvar `permitir_encaixe` e dispensar a pendência.
+     */
+    suspend fun dispensarPendenciaEncaixeSe(
+        db: AppDatabase?,
+        acao: () -> Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
+        reconcileMutex.withLock {
+            withContext(NonCancellable) {
+                val salvo = acao()
+                if (salvo) {
+                    dispensarPendenciaEncaixeLocked(db)
+                }
+                salvo
+            }
+        }
+    }
+
+    private fun dispensarPendenciaEncaixeLocked(db: AppDatabase?) {
+        if (db == null) return
+        try {
+            val writable = db.openHelper.writableDatabase
+            writable.beginTransaction()
+            try {
+                expandirPendenteDentroDeTransacao(
+                    writable = writable,
+                    incluirDanificados = true,
+                    incluirEncaixe = false,
+                    incluirCutoff = true,
+                    incluirRobo = true,
+                )
+                writable.execSQL(
+                    "DELETE FROM inbound_events WHERE eventKey = ?",
+                    arrayOf<Any>(CHAVE_ENCAIXE),
+                )
+                writable.setTransactionSuccessful()
+            } finally {
+                writable.endTransaction()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            Log.w(TAG, "dispensarPendenciaEncaixe falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
         }
     }
 
@@ -318,6 +390,40 @@ internal suspend fun reconciliarLimpezaPendenteCopiaBloqueandoRobo(
     now: () -> Long = System::currentTimeMillis,
 ): Boolean = reconciliarLimpezaPendenteCopiaInterno(context, db, now).pendenciaRoboRestante
 
+private suspend fun lerCodigoPendenteAtual(
+    db: AppDatabase,
+    chave: String,
+    fallbackPendente: Long?,
+    ehSabor: Boolean,
+): Long? {
+    val direto = db.dao().inboundEventAt(chave)
+    if (direto != null) {
+        val valido = if (ehSabor) {
+            CopiaLimpezaPendente.isSaborValido(direto)
+        } else {
+            CopiaLimpezaPendente.isCodigoValido(direto)
+        }
+        if (!valido) {
+            CopiaLimpezaPendente.apagarChaveBestEffort(db, chave)
+            return null
+        }
+        return direto
+    }
+    if (fallbackPendente == null) return null
+    val pendente = db.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA) ?: return null
+    if (!CopiaLimpezaPendente.isCodigoValido(pendente)) {
+        CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_SENTINELA)
+        return null
+    }
+    return if (!ehSabor) {
+        pendente
+    } else if (pendente == CopiaLimpezaPendente.SENTINELA_ERASE) {
+        CopiaLimpezaPendente.SENTINELA_ERASE
+    } else {
+        CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE
+    }
+}
+
 private suspend fun reconciliarLimpezaPendenteCopiaInterno(
     context: Context,
     db: AppDatabase,
@@ -339,6 +445,7 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
         return@withContext ResultadoReconciliacaoCopia(reconciliou = false, pendenciaRoboRestante = false)
     }
     val bloqueiaSeInterrompido = CopiaLimpezaPendente.hasRoboOrPendenteSentinel(chavesFastPath)
+    CopiaLimpezaPendente.afterFastPathReadForTest?.invoke(chavesFastPath)
     reconcileMutex.withLock {
         if (BancoDanificado.observar(appContext).value != null) {
             return@withLock ResultadoReconciliacaoCopia(reconciliou = false, pendenciaRoboRestante = bloqueiaSeInterrompido)
@@ -417,18 +524,12 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
                 codigoEncaixe = null
             }
             var codigoCutoff = mapa[CopiaLimpezaPendente.CHAVE_CUTOFF]
-            if (codigoCutoff != null &&
-                codigoCutoff != CopiaLimpezaPendente.SENTINELA_ERASE &&
-                codigoCutoff != CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE
-            ) {
+            if (codigoCutoff != null && !CopiaLimpezaPendente.isSaborValido(codigoCutoff)) {
                 CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_CUTOFF)
                 codigoCutoff = null
             }
             var codigoRobo = mapa[CopiaLimpezaPendente.CHAVE_ROBO]
-            if (codigoRobo != null &&
-                codigoRobo != CopiaLimpezaPendente.SENTINELA_ERASE &&
-                codigoRobo != CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE
-            ) {
+            if (codigoRobo != null && !CopiaLimpezaPendente.isSaborValido(codigoRobo)) {
                 CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_ROBO)
                 codigoRobo = null
             }
@@ -438,7 +539,7 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
                 return@withMaintenance null
             }
 
-            val ehErase = codigoDanificados != null ||
+            var ehErase = codigoDanificados != null ||
                 codigoEncaixe == CopiaLimpezaPendente.SENTINELA_ERASE ||
                 codigoCutoff == CopiaLimpezaPendente.SENTINELA_ERASE ||
                 codigoRobo == CopiaLimpezaPendente.SENTINELA_ERASE
@@ -470,12 +571,15 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
             }
 
             if (codigoEncaixe != null) {
-                val encaixeAtual = if (fallbackPendente != null) {
-                    codigoEncaixe
-                } else {
-                    db.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ENCAIXE)
-                }
-                if (encaixeAtual != null && CopiaLimpezaPendente.isCodigoValido(encaixeAtual)) {
+                val encaixeAtual = lerCodigoPendenteAtual(
+                    db = db,
+                    chave = CopiaLimpezaPendente.CHAVE_ENCAIXE,
+                    fallbackPendente = fallbackPendente,
+                    ehSabor = false,
+                )
+                if (encaixeAtual != null) {
+                    if (encaixeAtual == CopiaLimpezaPendente.SENTINELA_ERASE) ehErase = true
+                    CopiaLimpezaPendente.afterReadChaveReconciliacaoForTest?.invoke(CopiaLimpezaPendente.CHAVE_ENCAIXE)
                     executouAlgo = true
                     val encaixeOk = try {
                         when (encaixeAtual) {
@@ -497,12 +601,15 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
             }
 
             if (codigoCutoff != null) {
-                val cutoffAtual = if (fallbackPendente != null) {
-                    codigoCutoff
-                } else {
-                    db.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_CUTOFF)
-                }
+                val cutoffAtual = lerCodigoPendenteAtual(
+                    db = db,
+                    chave = CopiaLimpezaPendente.CHAVE_CUTOFF,
+                    fallbackPendente = fallbackPendente,
+                    ehSabor = true,
+                )
                 if (cutoffAtual != null) {
+                    if (cutoffAtual == CopiaLimpezaPendente.SENTINELA_ERASE) ehErase = true
+                    CopiaLimpezaPendente.afterReadChaveReconciliacaoForTest?.invoke(CopiaLimpezaPendente.CHAVE_CUTOFF)
                     executouAlgo = true
                     val cutoffOk = try {
                         RobotWatchState(appContext).recordOwnSpeechCutoff(now().coerceAtLeast(0L))
@@ -520,12 +627,15 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
             }
 
             if (codigoRobo != null) {
-                val roboAtual = if (fallbackPendente != null) {
-                    codigoRobo
-                } else {
-                    db.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ROBO)
-                }
+                val roboAtual = lerCodigoPendenteAtual(
+                    db = db,
+                    chave = CopiaLimpezaPendente.CHAVE_ROBO,
+                    fallbackPendente = fallbackPendente,
+                    ehSabor = true,
+                )
                 if (roboAtual != null) {
+                    if (roboAtual == CopiaLimpezaPendente.SENTINELA_ERASE) ehErase = true
+                    CopiaLimpezaPendente.afterReadChaveReconciliacaoForTest?.invoke(CopiaLimpezaPendente.CHAVE_ROBO)
                     executouAlgo = true
                     val robotPrefsOk = try {
                         clearLocalDataAndStopRobotExtras(appContext) {

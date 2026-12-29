@@ -119,9 +119,10 @@ internal fun rememberPermitirEncaixeControl(db: AppDatabase? = null): Pair<Boole
                 try {
                     toggleWriteMutex.withLock {
                         if (seq == sync.latestSeq.get()) {
-                            val saved = salvarPermitirEncaixe(appContext, novoValor)
-                            if (saved) {
-                                CopiaLimpezaPendente.dispensarPendenciaEncaixe(db ?: AppDatabase.openInstanceOrNull())
+                            CopiaLimpezaPendente.dispensarPendenciaEncaixeSe(
+                                db = db ?: AppDatabase.openInstanceOrNull(),
+                            ) {
+                                salvarPermitirEncaixe(appContext, novoValor)
                             }
                         }
                     }

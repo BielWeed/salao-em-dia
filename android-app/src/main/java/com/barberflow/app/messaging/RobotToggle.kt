@@ -113,26 +113,46 @@ internal suspend fun ligarRoboDetalhado(
     }
     // Lido ANTES de religar, como a Instalação sempre fez: a decisão do texto não depende do que o religar grava.
     val servicoConectado = settings.listenerConnected
-    withContext(NonCancellable) {
-        beforeEnable()
-        settings.setPausedByOwner(app, false)
-        val keepAliveEnabled = KeepAlive.enabled()
-        val watchState = RobotWatchState(app)
-        if (!keepAliveEnabled) {
-            watchState.clearKeepAliveRetryFlags()
+    val habilitou = withContext(NonCancellable) {
+        val shouldStartKeepAlive: Boolean? = CopiaLimpezaPendente.dispensarPendenciaRoboApos<Boolean?>(
+            db = db,
+            deveDispensar = { it != null },
+        ) {
+            if (!settings.operationalEnabled) return@dispensarPendenciaRoboApos null
+            beforeEnable()
+            settings.setPausedByOwner(app, false)
+            val keepAliveEnabled = KeepAlive.enabled()
+            val watchState = RobotWatchState(app)
+            if (!keepAliveEnabled) {
+                watchState.clearKeepAliveRetryFlags()
+            }
+            val permanentFailure = if (keepAliveEnabled) watchState.keepAliveSnapshot().permanentFailure else false
+            val willStart = keepAliveEnabled && !permanentFailure
+            watchState.setKeepAliveLicenseState(
+                stoppedForLicense = false,
+                stoppedForUnconfirmedClock = false,
+                startRefused = if (!willStart) false else null,
+            )
+            willStart
         }
-        val permanentFailure = if (keepAliveEnabled) watchState.keepAliveSnapshot().permanentFailure else false
-        val willStartKeepAlive = keepAliveEnabled && !permanentFailure
-        watchState.setKeepAliveLicenseState(
-            stoppedForLicense = false,
-            stoppedForUnconfirmedClock = false,
-            startRefused = if (!willStartKeepAlive) false else null,
-        )
-        CopiaLimpezaPendente.dispensarPendenciaRobo(db)
+        if (shouldStartKeepAlive == null) return@withContext false
         RobotWatchdog.ensureArmed(app)
-        if (willStartKeepAlive) {
+        if (shouldStartKeepAlive) {
             KeepAlive.start(app)
         }
+        true
+    }
+    if (!habilitou) {
+        return@withLock LigarRoboExecucao(
+            resultado = ResultadoRobo("Termine o passo a passo “Ligar o robô”.", aviso = true),
+            ligou = false,
+            termo = false,
+            notificacoes = permission,
+            servico = servicoConectado,
+            pausado = settings.paused,
+            licencaAtiva = licencaAtiva,
+            whatsappBusinessInstalado = whatsappBusinessInstalado,
+        )
     }
     val pausadoAgora = settings.paused
     val resultado = if (servicoConectado) {
