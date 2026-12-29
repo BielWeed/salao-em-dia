@@ -2780,6 +2780,13 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
     }
 
+    /** Costura de teste: expõe [dump] protegido para os testes unitários. */
+    internal fun dumpForTest(
+        fd: java.io.FileDescriptor?,
+        writer: java.io.PrintWriter?,
+        args: Array<out String>?,
+    ) = dump(fd, writer, args)
+
     override fun onDestroy() {
         // Stop the worker first: it must never see "listener disconnected" while it still drains the queue.
         DataMaintenanceLock.removeMaintenanceHook(maintenanceResetHook)

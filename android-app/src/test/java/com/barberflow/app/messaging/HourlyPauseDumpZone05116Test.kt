@@ -74,7 +74,7 @@ class HourlyPauseDumpZone05116Test {
     private fun captureDump(service: WhatsAppNotificationService): String {
         val sw = StringWriter()
         val pw = PrintWriter(sw)
-        service.dump(null, pw, null)
+        service.dumpForTest(null, pw, null)
         pw.flush()
         return sw.toString()
     }
