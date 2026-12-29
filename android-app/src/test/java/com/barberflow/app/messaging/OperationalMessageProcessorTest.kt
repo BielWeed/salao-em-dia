@@ -11,6 +11,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -146,11 +147,14 @@ class OperationalMessageProcessorTest {
         assertEquals("SERVICE", db.dao().conversation(chat)?.step)
     }
 
-    @Test fun `duplicate delivery across concurrent instances never duplicates reply`() = runBlocking {
-        coroutineScope {
-            val one = async { processor().process(batch(event("once"))) }
-            val two = async { processor().process(batch(event("once"))) }
-            one.await(); two.await()
+    @Test(timeout = 30_000)
+    fun `duplicate delivery across concurrent instances never duplicates reply`() = runBlocking {
+        withTimeout(10_000L) {
+            coroutineScope {
+                val one = async { processor().process(batch(event("once"))) }
+                val two = async { processor().process(batch(event("once"))) }
+                one.await(); two.await()
+            }
         }
         assertEquals(1, fake.sent.size)
         assertEquals(1, db.dao().outboxMessages().size)

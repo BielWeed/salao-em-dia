@@ -86,14 +86,16 @@ class EncaixeScreenTest : ShellHarness() {
         db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
     }
 
-    @Test fun `on a new device encaixe is allowed and Novo agendamento offers Outro horario`() {
+    @Test(timeout = 30_000)
+    fun `on a new device encaixe is allowed and Novo agendamento offers Outro horario`() {
         assertTrue("aparelho novo: o encaixe vem permitido", permitirEncaixe(context))
         seedOneProfessionalAndService()
         val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = "2031-02-03")))
         activity.shows("Horários livres de Rafael", "Outro horário")
     }
 
-    @Test fun `with encaixe switched off Novo agendamento does not offer Outro horario`() {
+    @Test(timeout = 30_000)
+    fun `with encaixe switched off Novo agendamento does not offer Outro horario`() {
         salvarPermitirEncaixe(context, false)
         assertFalse(permitirEncaixe(context))
         seedOneProfessionalAndService()
@@ -105,7 +107,8 @@ class EncaixeScreenTest : ShellHarness() {
     }
 
     @Config(sdk = [34], qualifiers = "w360dp-h900dp")
-    @Test fun `Novo agendamento rejects confirming a slot that became past and shows error`() {
+    @Test(timeout = 30_000)
+    fun `Novo agendamento rejects confirming a slot that became past and shows error`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val monday = LocalDate.of(2031, 2, 3)
         var fakeNow = LocalDateTime.of(monday, LocalTime.of(13, 59, 20)).atZone(zone).toInstant().toEpochMilli()
@@ -136,7 +139,8 @@ class EncaixeScreenTest : ShellHarness() {
     }
 
     @Config(sdk = [34], qualifiers = "w360dp-h900dp")
-    @Test fun `Novo agendamento refreshes clock on resume and removes elapsed slots`() {
+    @Test(timeout = 30_000)
+    fun `Novo agendamento refreshes clock on resume and removes elapsed slots`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val monday = LocalDate.of(2031, 2, 3)
         var fakeNow = LocalDateTime.of(monday, LocalTime.of(9, 0, 0)).atZone(zone).toInstant().toEpochMilli()
@@ -158,7 +162,8 @@ class EncaixeScreenTest : ShellHarness() {
     }
 
     @Config(sdk = [34], qualifiers = "w360dp-h900dp")
-    @Test fun `Novo agendamento syncs initial date to saved non-Brasilia timezone near midnight`() {
+    @Test(timeout = 30_000)
+    fun `Novo agendamento syncs initial date to saved non-Brasilia timezone near midnight`() {
         // 2031-02-03T02:30:00Z é segunda 00:30 em America/Noronha (UTC-2), mas ainda domingo 23:30 em Brasília (UTC-3).
         val noronhaInstant = Instant.parse("2031-02-03T02:30:00Z").toEpochMilli()
         agendaNowEpochMs = { noronhaInstant }
@@ -182,7 +187,8 @@ class EncaixeScreenTest : ShellHarness() {
     }
 
     @Config(sdk = [34], qualifiers = "w360dp-h900dp")
-    @Test fun `with encaixe switched off Agenda shows gap fitting longer active service and tapping opens valid booking time`() {
+    @Test(timeout = 30_000)
+    fun `with encaixe switched off Agenda shows gap fitting longer active service and tapping opens valid booking time`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val wednesday = LocalDate.of(2031, 2, 5)
         fun epoch(hour: Int, minute: Int): Long =
@@ -244,7 +250,8 @@ class EncaixeScreenTest : ShellHarness() {
     }
 
     @Config(sdk = [34], qualifiers = "w360dp-h900dp")
-    @Test fun `with encaixe switched off Agenda ignores a longer service that this professional does not do`() {
+    @Test(timeout = 30_000)
+    fun `with encaixe switched off Agenda ignores a longer service that this professional does not do`() {
         // Só do Salão: 40 min caberiam no intervalo das 09:40, mas é um serviço que ela não faz.
         val zone = ZoneId.of("America/Sao_Paulo")
         val wednesday = LocalDate.of(2031, 2, 5)

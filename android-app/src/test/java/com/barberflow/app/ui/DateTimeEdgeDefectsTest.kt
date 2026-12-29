@@ -828,7 +828,7 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while erasing all data still adopts device timezone and keeps erase success notice`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         preparaTrava(context, semAnimacao = true)

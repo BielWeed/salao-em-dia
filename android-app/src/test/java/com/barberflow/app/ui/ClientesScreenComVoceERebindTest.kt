@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
-    @Test
+    @Test(timeout = 30_000)
     fun `while another save is running the undo strip stays, is off, and works when the save ends`() {
         semearElenco()
         abrirTela()
@@ -47,7 +47,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         esperar("a faixa saiu") { !texts().contains("Desfazer") }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `an undo tap the host drops keeps the strip so the person is never left blocked without a way back`() {
         semearElenco()
         abrirTela()
@@ -67,7 +67,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         esperar("a faixa saiu depois de rodar") { !texts().contains("Desfazer") }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `searching in todos shows every stranger that matches and the counter agrees with the list`() {
         val rafaelA = conversa("e1", "Rafael Dias", null, lastSeenAt = at("09:05"))
         val rafaelB = conversa("e2", "Rafael Souza", null, lastSeenAt = at("09:01"))
@@ -86,7 +86,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         naoMostraUnmerged("Rafael Souza")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `a draft typed in one edit sheet never leaks into the sheet for another client or a new one`() {
         semear(listOf(andre), listOf(conversaAndre))
         abrirTela()
@@ -149,7 +149,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
 
     // ---- T15: a Hoje pede "abrir em Com você" -------------------------------------------------------------------------------
 
-    @Test
+    @Test(timeout = 30_000)
     fun `the com voce request opens that filter and is reported as used exactly once`() {
         semearElenco()
         pedidoComVoce = true
@@ -167,7 +167,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         assertEquals(1, pedidosAtendidos.get())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `the com voce request beats the filter and the search the person had left behind`() {
         semearElenco()
         abrirTela()
@@ -182,7 +182,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         assertEquals(1, pedidosAtendidos.get())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `without the request nothing is reported and Todos stays`() {
         semearElenco()
         abrirTela()
@@ -191,7 +191,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         assertEquals(0, pedidosAtendidos.get())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `the com voce request on a catalog with no clients and no blocked people falls back to todos instead of an empty filter without chips`() {
         // Sem cadastrado nem bloqueado os filtros somem: ficar em Com você deixaria uma lista vazia sem chip para sair dela.
         abrirTela()
@@ -202,7 +202,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         naoMostra(ClientesTextos.VAZIO_COM_VOCE_TITULO)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `the com voce request that arrives while the data is still loading keeps the filter for when the data comes`() {
         semearElenco()
         pedidoComVoce = true
@@ -216,7 +216,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
 
     // ---- O que o painel Conversas apagado garantia e continua valendo na tela Clientes -------------------------------------
 
-    @Test
+    @Test(timeout = 30_000)
     fun `no internal conversation code is ever shown in the list or in the sheet`() {
         // Era parte do teste "a tela Conversas é simples e não mostra texto técnico".
         semearElenco()
@@ -229,7 +229,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         assertTrue("a folha não mostra código de conversa; tem: ${texts()}", texts().none { codigo.containsMatchIn(it) })
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `an action from the sheet always lands on the person it was opened for even when another person reorders the list underneath`() {
         // Era o teste "reordenar conversas ativas e bloqueadas preserva a identidade do cartão e age na conversa certa".
         semearElenco()
@@ -252,7 +252,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
 
     // ---- T15, revisão: o pedido "Com você" não ressuscita folha aberta, não esconde quem espera e não mente sobre o robô ------------
 
-    @Test
+    @Test(timeout = 30_000)
     fun `the com voce request closes a detail sheet left open on the tab instead of reopening it on top of the list`() {
         semearElenco()
         abrirTela()
@@ -264,7 +264,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         mostraUnmerged("Bruno Lima", "Renato Dias")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `the com voce request closes the edit form left open on the tab`() {
         semearElenco()
         abrirTela()
@@ -275,7 +275,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         naoMostra("Adicionar cliente", "Salvar cliente")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `the request that falls to todos for lack of clients opens who wrote so the one waiting is not behind ver todos`() {
         // Sem cadastrados nem bloqueados os filtros somem e o pedido cai em Todos. Três pessoas escreveram e nenhuma é cliente:
         // a que espera (Thiago) é a segunda mais recente e ficaria atrás do "Ver todos que escreveram (3)".
@@ -292,7 +292,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         assertEquals(1, pedidosAtendidos.get())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `com voce empty does not say the robot is taking care when the robot is off`() {
         semear(listOf(andre), emptyList())
         robo = robotLigado().copy(paused = true)
@@ -307,7 +307,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         naoMostra(ClientesTextos.VAZIO_COM_VOCE_TEXTO_ROBO_PARADO)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `com voce empty also stays honest while a step is missing, not only when the robot was paused`() {
         semear(listOf(andre), emptyList())
         robo = robotLigado().copy(licensed = false)
@@ -317,7 +317,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         naoMostra(ClientesTextos.VAZIO_COM_VOCE_TEXTO)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `com voce empty while the robot was not read yet says only what the data shows`() {
         semear(listOf(andre), emptyList())
         robo = null
@@ -327,7 +327,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         naoMostra(ClientesTextos.VAZIO_COM_VOCE_TEXTO, ClientesTextos.VAZIO_COM_VOCE_TEXTO_ROBO_PARADO)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `the sheet never says respondendo while the card on top says a step is missing`() {
         semear(listOf(andre), listOf(conversa("a1", "André Souza", andre)))
         robo = robotLigado().copy(licensed = false)
@@ -365,7 +365,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `opening clientes with the permission given and the listener down rebinds it once and never on the main thread`() {
         val escuta = EscutaReligada()
         try {
@@ -384,7 +384,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `the rebind waits for the first read of the robot and does not happen when the listener is up`() {
         val escuta = EscutaReligada()
         try {
@@ -405,7 +405,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `the rebind does not happen when the permission is missing even with the listener down`() {
         val escuta = EscutaReligada()
         try {

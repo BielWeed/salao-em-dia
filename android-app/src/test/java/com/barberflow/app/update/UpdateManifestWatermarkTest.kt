@@ -267,7 +267,7 @@ class UpdateManifestWatermarkTest : CacaK4UpdateBase() {
 
     // 4. Retirada com operação em curso grava a marca em disco (com cache preenchido e também com cache vazio).
     // Sem o conserto: a retirada em curso limpa o cache sem guardar 2000/2500; após reiniciar, (7, 1000) volta a ser aceita.
-    @Test
+    @Test(timeout = 30_000)
     fun `4 - withdrawal during an in-flight operation records the watermark on disk`() {
         val (v7, apk7) = cachedOffer(7, issuedAt = 1_000L)
         UpdateRuntime.setAvailableUpdateForTest(v7)
@@ -419,7 +419,7 @@ class UpdateManifestWatermarkTest : CacaK4UpdateBase() {
 
     // 7. O canal volta da 7 para a 6 com a consulta manual em voo (o vigia só escreve no cache) e a consulta traz um manifesto velho.
     // Sem o conserto: a tela volta para a 7 retirada, e "Atualizar agora" a instalaria.
-    @Test
+    @Test(timeout = 30_000)
     fun `7 - channel goes back while a manual check is in flight - a stale answer puts the newest known offer on screen, not the withdrawn one`() {
         UpdateRuntime.installedVersionCodeProvider = { 5 }
         for (withOffer in listOf(false, true)) {
@@ -473,7 +473,7 @@ class UpdateManifestWatermarkTest : CacaK4UpdateBase() {
 
     // 9. A retirada mais comum: o canal volta para a versão JÁ instalada (6) com a consulta manual em voo. O cache fica vazio e só a tela
     // ainda lembra da 7. Sem o conserto: a resposta velha devolve a 7 à tela, e o APK dela, conferido no disco, instala sem rede.
-    @Test
+    @Test(timeout = 30_000)
     fun `9 - channel goes back to the installed version while a manual check is in flight - the withdrawn one leaves the screen and the disk`() {
         for (withOffer in listOf(false, true)) {
             resetScenario()

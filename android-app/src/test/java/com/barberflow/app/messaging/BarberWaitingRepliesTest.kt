@@ -23,6 +23,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import com.barberflow.app.conversation.OutboxSend
 import android.app.Notification
 import androidx.core.app.NotificationCompat
@@ -542,13 +543,16 @@ class BarberWaitingRepliesTest {
         assertTrue(db.dao().outboxMessages().isEmpty())
     }
 
-    @Test fun `two instances racing on the same request send the confirmation once`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `two instances racing on the same request send the confirmation once`() = runBlocking {
         t = clock
         val same = batch(event("race", "atendente", clock))
-        coroutineScope {
-            val one = async { proc().process(same) }
-            val two = async { proc().process(same) }
-            one.await(); two.await()
+        withTimeout(10_000L) {
+            coroutineScope {
+                val one = async { proc().process(same) }
+                val two = async { proc().process(same) }
+                one.await(); two.await()
+            }
         }
         assertEquals(listOf(confirmation), sent())
     }

@@ -15,6 +15,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -78,6 +79,11 @@ class ContatosLeitorTest {
     fun preparar() {
         ContatosProviderFalso.zerar()
         Robolectric.setupContentProvider(ContatosProviderFalso::class.java, ContactsContract.AUTHORITY)
+    }
+
+    @After
+    fun limpar() {
+        ContatosProviderFalso.zerar()
     }
 
     private fun linha(

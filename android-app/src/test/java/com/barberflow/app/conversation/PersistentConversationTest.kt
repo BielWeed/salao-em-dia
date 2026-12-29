@@ -545,7 +545,8 @@ class PersistentConversationTest {
         }
     }
 
-    @Test fun `cancellation after Sent still records SENT`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `cancellation after Sent still records SENT`() = runBlocking {
         db.dao().enqueue(OutboxEntity("cancel-sent", "chat", "Olá", "cancel-sent"))
         lateinit var dispatchJob: Job
         val cancellingAdapter = object : MessagingAdapter {
@@ -559,7 +560,7 @@ class PersistentConversationTest {
             OutboxDispatcher(db, cancellingAdapter, pauseGate = { false }).dispatch("cancel-sent")
         }
         dispatchJob.start()
-        dispatchJob.join()
+        withTimeout(10_000L) { dispatchJob.join() }
         assertEquals("SENT", db.dao().outboxMessage("cancel-sent")?.state)
     }
 }

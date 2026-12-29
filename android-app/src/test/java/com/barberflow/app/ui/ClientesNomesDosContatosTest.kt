@@ -57,7 +57,7 @@ class ClientesNomesDosContatosTest : ClientesTelaHarness() {
 
     private fun darPermissao() = shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.READ_CONTACTS)
 
-    @Test
+    @Test(timeout = 30_000)
     fun `with the permission opening the screen teaches the new name, in the background`() {
         darPermissao()
         val agenda = agendaComCarlosRenomeado()
@@ -72,7 +72,7 @@ class ClientesNomesDosContatosTest : ClientesTelaHarness() {
         assertFalse("a agenda é lida fora da thread principal", agenda.lidaNaThreadPrincipal)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `without the permission the screen neither reads the contacts nor asks for the permission`() {
         val agenda = agendaComCarlosRenomeado()
         semearCarlosDosContatos()
@@ -86,7 +86,7 @@ class ClientesNomesDosContatosTest : ClientesTelaHarness() {
         assertNull("nunca pede a permissão sozinha", shadowOf(activity).lastRequestedPermission)
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `it runs once per visit to the screen, a rotation does not count and coming back does`() {
         darPermissao()
         val agenda = agendaComCarlosRenomeado()
@@ -110,7 +110,7 @@ class ClientesNomesDosContatosTest : ClientesTelaHarness() {
         assertEquals(2, agenda.leituras.get())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `a client that already wrote is never touched by the screen`() {
         darPermissao()
         val agenda = agendaComCarlosRenomeado()
