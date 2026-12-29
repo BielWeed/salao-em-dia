@@ -22,6 +22,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.OperationalApp
 import com.barberflow.app.OperationalDataFlows
 import com.barberflow.app.agenda.APPOINTMENT_TIME_CHANGED_MESSAGE
+import com.barberflow.app.agenda.CANCEL_NOT_FOUND_MESSAGE
+import com.barberflow.app.agenda.RESCHEDULE_CANCELLED_OR_MISSING_MESSAGE
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.agenda.formatRescheduleSuccessMessage
 import com.barberflow.app.data.AppDatabase
@@ -651,5 +653,99 @@ class RemarcarSheetTx05114Test {
         )
         awaitCondition("folha deve fechar após gravar 10:00") { roots(rotated).size == 1 }
         rotated.doesNotShow(APPOINTMENT_TIME_CHANGED_MESSAGE)
+    }
+
+    @Test(timeout = 30_000)
+    fun `rotated terminal reschedule and cancel notices survive stale CONFIRMED flow transitioning to CANCELLED or missing`() {
+        val appt14 = AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED")
+        val baseFlows = seedBase(listOf(appt14))
+        val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
+
+        // 1) Remarcar gira enquanto o Flow segue em CONFIRMED e o banco já está CANCELLED.
+        val appointmentsFlow1 = MutableStateFlow(listOf(appt14))
+        val flows1 = OperationalDataFlows(
+            services = baseFlows.services,
+            professionals = baseFlows.professionals,
+            clients = baseFlows.clients,
+            appointments = { appointmentsFlow1 },
+            workingHours = baseFlows.workingHours,
+            timeBlocks = baseFlows.timeBlocks,
+            messagingBindings = baseFlows.messagingBindings,
+            settings = baseFlows.settings,
+        )
+        val activity1 = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows1) }
+        activity1.shows("Davi Moura")
+        activity1.click("Davi Moura")
+        activity1.click("Remarcar horário")
+        activity1.click("10:00")
+        runBlocking { assertTrue(BookingStore(db).cancel("a1")) }
+
+        val rotated1: RemarcarSheetBusyTestActivity
+        val hold1 = CountDownLatch(1)
+        val holding1 = CountDownLatch(1)
+        val blocker1 = thread { db.runInTransaction { holding1.countDown(); hold1.segura() } }
+        try {
+            assertTrue(holding1.await(10, TimeUnit.SECONDS))
+            activity1.click("Confirmar novo horário")
+            Thread.sleep(100)
+            rotated1 = recreateActivity()
+        } finally {
+            hold1.countDown()
+            blocker1.join(10_000)
+        }
+
+        awaitCondition("folha deve fechar após aviso terminal de remarcação no giro") {
+            roots(rotated1).size == 1
+        }
+        rotated1.shows(RESCHEDULE_CANCELLED_OR_MISSING_MESSAGE)
+        rotated1.doesNotShow("Horário indisponível; agendamento original preservado.", "Agendamento atualizado.")
+
+        appointmentsFlow1.value = listOf(appt14.copy(status = "CANCELLED"))
+        settle()
+        rotated1.shows(RESCHEDULE_CANCELLED_OR_MISSING_MESSAGE)
+
+        // 2) Cancelar gira enquanto o Flow segue em CONFIRMED e o banco já apagou o agendamento.
+        runBlocking { db.dao().updateAppointment(appt14) }
+        val appointmentsFlow2 = MutableStateFlow(listOf(appt14))
+        val flows2 = OperationalDataFlows(
+            services = baseFlows.services,
+            professionals = baseFlows.professionals,
+            clients = baseFlows.clients,
+            appointments = { appointmentsFlow2 },
+            workingHours = baseFlows.workingHours,
+            timeBlocks = baseFlows.timeBlocks,
+            messagingBindings = baseFlows.messagingBindings,
+            settings = baseFlows.settings,
+        )
+        val activity2 = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows2) }
+        activity2.shows("Davi Moura")
+        activity2.click("Davi Moura")
+        activity2.click("Cancelar agendamento")
+        activity2.shows("Confirmar cancelamento")
+        db.openHelper.writableDatabase.execSQL("DELETE FROM appointments WHERE id = 'a1'")
+
+        val rotated2: RemarcarSheetBusyTestActivity
+        val hold2 = CountDownLatch(1)
+        val holding2 = CountDownLatch(1)
+        val blocker2 = thread { db.runInTransaction { holding2.countDown(); hold2.segura() } }
+        try {
+            assertTrue(holding2.await(10, TimeUnit.SECONDS))
+            activity2.click("Confirmar cancelamento")
+            Thread.sleep(100)
+            rotated2 = recreateActivity()
+        } finally {
+            hold2.countDown()
+            blocker2.join(10_000)
+        }
+
+        awaitCondition("folha deve fechar após aviso terminal de cancelamento no giro") {
+            roots(rotated2).size == 1
+        }
+        rotated2.shows(CANCEL_NOT_FOUND_MESSAGE)
+        rotated2.doesNotShow("Agendamento cancelado.")
+
+        appointmentsFlow2.value = emptyList()
+        settle()
+        rotated2.shows(CANCEL_NOT_FOUND_MESSAGE)
     }
 }

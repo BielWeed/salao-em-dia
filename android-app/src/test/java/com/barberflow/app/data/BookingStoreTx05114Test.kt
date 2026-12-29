@@ -4,8 +4,10 @@ import android.content.Context
 import android.database.sqlite.SQLiteException
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.OperationalExecutionState
 import com.barberflow.app.agenda.PendingDbAcknowledgeRead
 import com.barberflow.app.agenda.readConfirmedStartForTimeChangeAcknowledge
+import com.barberflow.app.ui.FeedbackKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -83,12 +85,15 @@ class BookingStoreTx05114Test {
         assertEquals("DONE", db.dao().reminder(doneReminder.id)?.status)
         assertEquals("PENDING", db.dao().reminder(otherPending.id)?.status)
 
-        // Retry idempotente não reporta cancelamento falso mesmo se existir novo lembrete PENDING.
+        // Retry idempotente não reporta cancelamento falso mesmo se existir novo lembrete PENDING
+        // e devolve snapshot nulo de propósito (outra operação pode ter alterado depois).
         val newSlotPending = reminders.create("a", slot1 - 1_500_000L, "req-new-slot", now)!!
         val retryRes = store.rescheduleWithResult("a", slot1, slot1 + duration, operationId = "op-1")
         assertTrue(retryRes.success)
         assertFalse(retryRes.cancelledPendingReminder)
         assertEquals(0, retryRes.cancelledPendingReminders)
+        assertNull(retryRes.currentStatus)
+        assertNull(retryRes.currentStartsAtEpochMs)
         assertEquals("PENDING", db.dao().reminder(newSlotPending.id)?.status)
 
         // B) Leitura prévia viu 1 pendente, mas ele foi concluído (DONE) antes da transação.
@@ -287,5 +292,23 @@ class BookingStoreTx05114Test {
             cancelledRethrown = true
         }
         assertTrue("CancellationException deve ser relançada", cancelledRethrown)
+    }
+
+    @Test
+    fun `claimFailure preserves pendingFeedback and clears lastUndeliveredFailure when shouldClaim returns false`() {
+        val state = OperationalExecutionState()
+        val oldToken = Any()
+        val terminalMessage = "Este agendamento foi cancelado ou não existe mais. Confira a agenda."
+
+        state.onBusyChange(true)
+        state.deliverFeedback(oldToken, terminalMessage, FeedbackKind.WARNING)
+        state.onBusyChange(false)
+
+        val claimed = state.claimFailure { false }
+        assertNull(claimed)
+        assertNull(state.claimedFailure)
+        assertEquals(terminalMessage to FeedbackKind.WARNING, state.pendingFeedback)
+        assertNull("segunda chamada não pode consumir falha já recusada", state.claimFailure())
+        assertEquals(terminalMessage to FeedbackKind.WARNING, state.pendingFeedback)
     }
 }

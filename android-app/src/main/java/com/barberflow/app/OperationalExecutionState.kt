@@ -109,10 +109,14 @@ internal class OperationalExecutionState {
     /**
      * A folha ou o diálogo que pediu a gravação foi recriado pelo giro e ela falhou: devolve a mensagem para aparecer dentro
      * dele e a tira do aviso geral, que ficaria escondido atrás. Uma vez só; nulo quando não há falha a mostrar.
+     *
+     * Quando [shouldClaim] devolve `false` (ex.: aviso terminal de agendamento cancelado ou apagado que deve sobreviver no
+     * host quando a folha fecha), limpa [lastUndeliveredFailure] sem mexer em [pendingFeedback] nem [claimedFailure].
      */
-    fun claimFailure(): String? = synchronized(lock) {
+    fun claimFailure(shouldClaim: (String) -> Boolean = { true }): String? = synchronized(lock) {
         val message = lastUndeliveredFailure ?: return null
         lastUndeliveredFailure = null
+        if (!shouldClaim(message)) return null
         pendingFeedback = null
         claimedFailure = message
         message

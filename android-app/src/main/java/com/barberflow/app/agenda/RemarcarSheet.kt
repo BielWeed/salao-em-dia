@@ -96,6 +96,14 @@ private enum class RemarcarSheetStep { SUMMARY, RESCHEDULE, CHANGE_CLIENT }
 private const val CLOCK_REFRESH_MS = 30_000L
 internal const val APPOINTMENT_TIME_CHANGED_MESSAGE =
     "O cliente mudou este horário agora há pouco. Confira antes de alterar."
+internal const val RESCHEDULE_CANCELLED_OR_MISSING_MESSAGE =
+    "Este agendamento foi cancelado ou não existe mais. Confira a agenda."
+internal const val CANCEL_NOT_FOUND_MESSAGE =
+    "Agendamento não encontrado. Confira a agenda."
+
+private fun isTerminalAppointmentNotice(message: String): Boolean =
+    message == RESCHEDULE_CANCELLED_OR_MISSING_MESSAGE ||
+        message == CANCEL_NOT_FOUND_MESSAGE
 
 internal fun canDismissRemarcarSheet(busy: Boolean): Boolean = !busy
 
@@ -431,11 +439,23 @@ internal fun RemarcarSheet(
         }
     }
 
-    // Falhou depois do giro: o erro aparece nesta folha, e não no aviso geral atrás dela. Já cancelado ou
-    // com navegação de aviso pendente (que fecha a folha em seguida), a folha não assume o erro.
+    // Falhou depois do giro: o erro aparece nesta folha, e não no aviso geral atrás dela. Já cancelado, com aviso
+    // terminal (agendamento cancelado ou apagado) ou com navegação de aviso pendente, a folha não consome o aviso do host.
     fun claimFailureForSheet(): String? {
         if (!isConfirmed || pendingNotificationNavigationNow) return null
-        val message = executionState?.claimFailure()
+        var dismissedForTerminal = false
+        val message = executionState?.claimFailure { candidate ->
+            if (isTerminalAppointmentNotice(candidate)) {
+                dismissedForTerminal = true
+                false
+            } else {
+                true
+            }
+        }
+        if (dismissedForTerminal) {
+            onDismiss()
+            return null
+        }
         if (message == APPOINTMENT_TIME_CHANGED_MESSAGE) {
             pendingAcknowledgedStartEpochMs = null
             pendingDbAcknowledge = true
@@ -1089,7 +1109,7 @@ internal fun RemarcarSheet(
                                         } catch (_: CancellationException) {
                                             // Tela descartada pelo giro: ainda entrega o aviso ao host e solta savingRescheduleStartEpochMs.
                                         }
-                                        throw FeedbackNotice("Este agendamento foi cancelado ou não existe mais. Confira a agenda.")
+                                        throw FeedbackNotice(RESCHEDULE_CANCELLED_OR_MISSING_MESSAGE)
                                     } else {
                                         val unavailableMessage = "Horário indisponível; agendamento original preservado."
                                         val showInHost = try {
@@ -1333,7 +1353,7 @@ internal fun RemarcarSheet(
                                         } catch (_: CancellationException) {
                                             // Tela descartada pelo giro: ainda entrega o aviso ao host e solta savingCancel.
                                         }
-                                        throw FeedbackNotice("Agendamento não encontrado. Confira a agenda.")
+                                        throw FeedbackNotice(CANCEL_NOT_FOUND_MESSAGE)
                                     }
                                 }
                             }

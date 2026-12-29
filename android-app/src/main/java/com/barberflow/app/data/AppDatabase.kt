@@ -885,6 +885,13 @@ class ReminderStore(private val db: AppDatabase) {
     }
 }
 
+/**
+ * Resultado transacional de [BookingStore.rescheduleWithResult].
+ *
+ * No retry idempotente (`existing == operation`), [cancelledPendingReminders] é `0` e
+ * [currentStatus]/[currentStartsAtEpochMs] retornam `null` de propósito porque outra
+ * operação pode ter movido ou cancelado o agendamento depois da execução original.
+ */
 data class RescheduleResult(
     val success: Boolean,
     val cancelledPendingReminders: Int = 0,
