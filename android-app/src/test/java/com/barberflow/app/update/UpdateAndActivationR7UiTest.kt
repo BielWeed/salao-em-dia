@@ -480,8 +480,15 @@ class UpdateAndActivationR7UiTest {
         return windows.mapNotNull { findRoot(it)?.semanticsOwner?.rootSemanticsNode }
     }
 
+    @OptIn(InternalComposeUiApi::class)
+    private fun unmergedRoots(activity: MainActivity): List<SemanticsNode> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+    }
+
     private fun texts(activity: MainActivity): List<String> =
-        roots(activity).flatMap { it.walk().toList() }
+        unmergedRoots(activity).flatMap { it.walk().toList() }
             .flatMap { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } }
 
     private fun shows(activity: MainActivity, vararg expected: String) {

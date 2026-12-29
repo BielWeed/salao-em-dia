@@ -531,17 +531,20 @@ class TraySweepLoopAndPauseReasonPrune05108Test {
             assertEquals(0, outboxA1.attempts)
 
             // Fase 3: snapshot novo sbnA2 na mesma conversa A zera o orçamento e recupera via sweep.
+            // Como reply:$eventKeyA1 ainda está PENDING (preservePendingPrompt = true), "quero marcar" preserva
+            // reply:$eventKeyA1 sem criar reply:$eventKeyA2 e o sweep entrega reply:$eventKeyA1 via actionA2.
             phase.set(3)
             service.onNotificationPosted(sbnA2)
             waitUntil("snapshot novo de A deve recuperar via sweep e entregar SENT") {
-                db.dao().outboxMessage("reply:$eventKeyA2")?.state == "SENT" &&
+                db.dao().outboxMessage("reply:$eventKeyA1")?.state == "SENT" &&
                     shadowOf(app).broadcastIntents.any { it.action == actionA2 }
             }
             delay(300L)
 
             assertEquals("snapshot novo de A deve disparar um novo sweep e recuperar", 3, lateSweeps.get())
             assertEquals(1, shadowOf(app).broadcastIntents.count { it.action == actionA2 })
-            assertEquals("SENT", db.dao().outboxMessage("reply:$eventKeyA2")?.state)
+            assertEquals("SENT", db.dao().outboxMessage("reply:$eventKeyA1")?.state)
+            assertNull(db.dao().outboxMessage("reply:$eventKeyA2"))
             assertFalse(settings.paused)
             assertEquals(0, safetyPrefs.getInt("op_failures", 0))
         } finally {
