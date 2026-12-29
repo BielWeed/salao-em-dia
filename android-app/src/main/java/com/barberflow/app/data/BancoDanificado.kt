@@ -36,6 +36,7 @@ internal object BancoDanificado {
     private const val SUFIXO = ".danificado-"
     private val LADOS = listOf("-wal", "-shm", "-journal")
     private const val CONJUNTOS_GUARDADOS = 2
+    private const val MAX_FECHAMENTOS_PREPARO = 3
     private val trava = Any()
     private val estado = MutableStateFlow<DanoNoBanco?>(null)
     @Volatile private var inicializado = false
@@ -206,62 +207,90 @@ internal object BancoDanificado {
      * antes de restaurar/zerar. Não mexe em banco saudável cuja marca já foi guardada com sucesso.
      * Devolve a marca corrente (atualizada se precisou escolher um nome livre).
      */
-    internal fun prepararRecuperacao(context: Context, db: AppDatabase, vista: DanoNoBanco): DanoNoBanco = synchronized(trava) {
-        if (ler(context) != vista) return vista
-        val nome = db.openHelper.databaseName?.takeUnless { it == ":memory:" } ?: return vista
-        val principal = context.getDatabasePath(nome)
-        val destinoOriginal = File(principal.parentFile, vista.arquivo)
-        val moverFalhou = lerMoverFalhou(context)
-        val ladosExistentes = LADOS.filter { File(principal.path + it).exists() }
-        val ladosOrfaos = !principal.exists() && ladosExistentes.isNotEmpty()
-        val pendentePrincipal = (moverFalhou || !destinoOriginal.isFile) && (principal.exists() || ladosExistentes.isNotEmpty())
-        val estavaAberta = db.isOpen
-        if (!ladosOrfaos && !pendentePrincipal) {
-            if (trocadoEmUso || (estavaAberta && !principal.exists())) {
-                runCatching { db.openHelper.close() }
-                // Fechar o openHelper quebra o InvalidationTracker do Room 2.6.1; força reabrir o processo ao sair.
-                trocadoEmUso = true
+    internal fun prepararRecuperacao(context: Context, db: AppDatabase, vista: DanoNoBanco): DanoNoBanco {
+        var fechamentos = 0
+        var fechadaAposUltimoClose = false
+        var marcarTrocadoEmUso = false
+        while (true) {
+            var estavaAberta = false
+            val resultado: DanoNoBanco? = synchronized(trava) {
+                if (marcarTrocadoEmUso) {
+                    // Fechar o openHelper quebra o InvalidationTracker do Room 2.6.1; força reabrir o processo ao sair.
+                    trocadoEmUso = true
+                    marcarTrocadoEmUso = false
+                }
+                if (ler(context) != vista) return@synchronized vista
+                val nome = db.openHelper.databaseName?.takeUnless { it == ":memory:" } ?: return@synchronized vista
+                val principal = context.getDatabasePath(nome)
+                val destinoOriginal = File(principal.parentFile, vista.arquivo)
+                val moverFalhou = lerMoverFalhou(context)
+                val ladosExistentes = LADOS.filter { File(principal.path + it).exists() }
+                val ladosOrfaos = !principal.exists() && ladosExistentes.isNotEmpty()
+                val pendentePrincipal = (moverFalhou || !destinoOriginal.isFile) && (principal.exists() || ladosExistentes.isNotEmpty())
+                val abertaAgora = db.isOpen
+                val podeFechar = fechamentos == 0 || (abertaAgora && fechadaAposUltimoClose && fechamentos < MAX_FECHAMENTOS_PREPARO)
+                if (!ladosOrfaos && !pendentePrincipal) {
+                    if (podeFechar && (trocadoEmUso || (abertaAgora && !principal.exists()))) {
+                        estavaAberta = abertaAgora
+                        // Fechar o openHelper quebra o InvalidationTracker do Room 2.6.1; força reabrir o processo ao sair.
+                        trocadoEmUso = true
+                        return@synchronized null
+                    }
+                    if (moverFalhou && !gravar(context, vista, moverFalhou = false)) {
+                        throw SQLiteException("Não deu para atualizar o registro do arquivo danificado")
+                    }
+                    return@synchronized vista
+                }
+                if (podeFechar) {
+                    estavaAberta = abertaAgora
+                    if (abertaAgora) {
+                        // Fechar o openHelper quebra o InvalidationTracker do Room 2.6.1; força reabrir o processo ao sair.
+                        trocadoEmUso = true
+                    }
+                    return@synchronized null
+                }
+                val destinoLivre = if (ladosOrfaos) {
+                    ladosExistentes.none { File(destinoOriginal.path + it).exists() }
+                } else {
+                    !destinoOriginal.exists() && LADOS.none { File(destinoOriginal.path + it).exists() }
+                }
+                val danoAtual: DanoNoBanco
+                val destino: File
+                if (destinoLivre) {
+                    danoAtual = vista
+                    destino = destinoOriginal
+                } else {
+                    val hora = proximaHoraLivre(principal)
+                    destino = File(principal.path + SUFIXO + hora)
+                    danoAtual = DanoNoBanco(hora, destino.name)
+                    if (!gravar(context, danoAtual, moverFalhou = true)) {
+                        throw SQLiteException("Não deu para registrar o arquivo danificado")
+                    }
+                    estado.value = danoAtual
+                }
+                try {
+                    mover(principal, destino) { gravar(context, danoAtual, moverFalhou = true) }
+                } catch (falha: Throwable) {
+                    if (danoAtual != vista && runCatching { gravar(context, vista, moverFalhou = true) }.getOrDefault(false)) {
+                        estado.value = vista
+                    }
+                    throw falha
+                }
+                if (!gravar(context, danoAtual, moverFalhou = false)) {
+                    throw SQLiteException("Não deu para atualizar o registro do arquivo danificado")
+                }
+                estado.value = danoAtual
+                podarGuardados(principal, danoAtual.hora)
+                danoAtual
             }
-            if (moverFalhou && !gravar(context, vista, moverFalhou = false)) {
-                throw SQLiteException("Não deu para atualizar o registro do arquivo danificado")
-            }
-            return vista
+            if (resultado != null) return resultado
+            // Fecha o openHelper fora de trava para não inverter a ordem com OpenHelper.lock -> onCorruption -> guardar().
+            val abertaAntesDeFechar = estavaAberta || runCatching { db.isOpen }.getOrDefault(false)
+            val fechouOk = runCatching { db.openHelper.close() }.isSuccess
+            fechadaAposUltimoClose = fechouOk && !runCatching { db.isOpen }.getOrDefault(true)
+            marcarTrocadoEmUso = abertaAntesDeFechar
+            fechamentos++
         }
-        runCatching { db.openHelper.close() }
-        val destinoLivre = if (ladosOrfaos) {
-            ladosExistentes.none { File(destinoOriginal.path + it).exists() }
-        } else {
-            !destinoOriginal.exists() && LADOS.none { File(destinoOriginal.path + it).exists() }
-        }
-        val danoAtual: DanoNoBanco
-        val destino: File
-        if (destinoLivre) {
-            danoAtual = vista
-            destino = destinoOriginal
-        } else {
-            val hora = proximaHoraLivre(principal)
-            destino = File(principal.path + SUFIXO + hora)
-            danoAtual = DanoNoBanco(hora, destino.name)
-            if (!gravar(context, danoAtual, moverFalhou = true)) {
-                throw SQLiteException("Não deu para registrar o arquivo danificado")
-            }
-            estado.value = danoAtual
-        }
-        try {
-            mover(principal, destino) { gravar(context, danoAtual, moverFalhou = true) }
-        } catch (falha: Throwable) {
-            if (danoAtual != vista && runCatching { gravar(context, vista, moverFalhou = true) }.getOrDefault(false)) {
-                estado.value = vista
-            }
-            throw falha
-        }
-        if (estavaAberta) trocadoEmUso = true
-        if (!gravar(context, danoAtual, moverFalhou = false)) {
-            throw SQLiteException("Não deu para atualizar o registro do arquivo danificado")
-        }
-        estado.value = danoAtual
-        podarGuardados(principal, danoAtual.hora)
-        danoAtual
     }
 
     /** Arquivos já guardados ao lado do banco [nome]. */
