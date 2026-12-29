@@ -1366,7 +1366,7 @@ private fun CollapsibleHistoryCard(
         modifier = Modifier.fillMaxWidth(),
         shape = GuiaCardShape,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         shadowElevation = 0.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {

@@ -770,6 +770,7 @@ private fun RobotStatusBanner(
                                 text = model.actionLabel.orEmpty(),
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = if (talkBackBanner != null) Modifier.clearAndSetSemantics {} else Modifier,
                             )
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -1798,6 +1799,7 @@ private fun TrialBanner(
                 text = model.actionLabel,
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                 color = if (highlighted) BarberColors.WaitingTitle else MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.clearAndSetSemantics {},
             )
         }
     }

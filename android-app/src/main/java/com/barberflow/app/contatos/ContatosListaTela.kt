@@ -1011,7 +1011,7 @@ private fun BuscaContatos(valor: String, onValor: (String) -> Unit, modifier: Mo
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 shape = RoundedCornerShape(24.dp),
                 color = cores.surface,
-                border = BorderStroke(1.dp, if (focado && habilitado) cores.primary else cores.outlineVariant),
+                border = BorderStroke(1.dp, if (!habilitado) cores.outlineVariant else if (focado) cores.primary else cores.outline),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = if (valor.isNotEmpty()) 4.dp else 16.dp),
@@ -1108,7 +1108,7 @@ private fun FiltroDeContatos(
             modifier = Modifier.heightIn(min = 32.dp),
             shape = RoundedCornerShape(50),
             color = if (selecionado) BarberColors.ChipSelected else cores.surface,
-            border = if (selecionado) null else BorderStroke(1.dp, cores.outlineVariant),
+            border = if (selecionado) null else BorderStroke(1.dp, if (habilitado) cores.outline else cores.outlineVariant),
         ) {
             Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val estilo = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -1424,7 +1424,8 @@ private fun SegmentoDoSeletor(
                 .clip(forma)
                 .background(fundo)
                 .border(if (bloquearMarcado) 1.5.dp else 1.dp, traco, forma)
-                .padding(horizontal = 4.dp, vertical = 8.dp),
+                .padding(horizontal = 4.dp, vertical = 8.dp)
+                .clearAndSetSemantics {},
             contentAlignment = Alignment.Center,
         ) {
             Text(

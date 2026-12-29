@@ -3728,8 +3728,9 @@ private fun ServiceSuggestionsStrip(
                             border = FilterChipDefaults.filterChipBorder(
                                 enabled = enabled,
                                 selected = isSelected,
-                                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                borderColor = MaterialTheme.colorScheme.outline,
                                 selectedBorderColor = BarberColors.ChipSelected,
+                                disabledBorderColor = MaterialTheme.colorScheme.outlineVariant,
                                 borderWidth = 1.dp,
                                 selectedBorderWidth = 1.dp,
                             ),

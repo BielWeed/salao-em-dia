@@ -171,8 +171,9 @@ internal fun SelectableChip(
         border = FilterChipDefaults.filterChipBorder(
             enabled = enabled,
             selected = selected,
-            borderColor = MaterialTheme.colorScheme.outlineVariant,
+            borderColor = MaterialTheme.colorScheme.outline,
             selectedBorderColor = BarberColors.ChipSelected,
+            disabledBorderColor = MaterialTheme.colorScheme.outlineVariant,
             borderWidth = 1.dp,
             selectedBorderWidth = 1.dp,
         ),
@@ -224,7 +225,10 @@ internal fun BookingDaySelectorRow(
                     .semantics { role = Role.Button },
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = BorderStroke(
+                    1.dp,
+                    if (enabled) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant,
+                ),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp),
@@ -358,7 +362,10 @@ private fun TimeSlotGridRow(
                     },
                 shape = MaterialTheme.shapes.small,
                 color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                border = if (isSelected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = if (isSelected) null else BorderStroke(
+                    1.dp,
+                    if (enabled) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant,
+                ),
             ) {
                 Box(
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),

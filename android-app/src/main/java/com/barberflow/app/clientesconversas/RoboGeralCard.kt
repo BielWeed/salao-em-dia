@@ -526,7 +526,7 @@ private fun BotaoPilula(
         shape = RoundedCornerShape(24.dp),
         color = if (preenchido) cores.primary else cores.surface,
         contentColor = if (preenchido) cores.onPrimary else cores.onSurface,
-        border = if (preenchido) null else BorderStroke(1.dp, cores.outlineVariant),
+        border = if (preenchido) null else BorderStroke(1.dp, if (habilitado) cores.outline else cores.outlineVariant),
     ) {
         Box(Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
             Text(

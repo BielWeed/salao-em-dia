@@ -1090,7 +1090,7 @@ private fun BotaoEditar(enabled: Boolean, onClick: () -> Unit) {
             modifier = Modifier.heightIn(min = 40.dp),
             shape = RoundedCornerShape(20.dp),
             color = cores.surface,
-            border = BorderStroke(1.dp, cores.outlineVariant),
+            border = BorderStroke(1.dp, if (enabled) cores.outline else cores.outlineVariant),
         ) {
             Row(Modifier.padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Edit, contentDescription = null, tint = cores.onSurface, modifier = Modifier.size(18.dp))

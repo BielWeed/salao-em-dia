@@ -105,7 +105,7 @@ private fun Filtro(
             modifier = Modifier.heightIn(min = 32.dp),
             shape = RoundedCornerShape(50),
             color = if (selecionado) BarberColors.ChipSelected else cores.surface,
-            border = if (selecionado) null else BorderStroke(1.dp, cores.outlineVariant),
+            border = if (selecionado) null else BorderStroke(1.dp, cores.outline),
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),

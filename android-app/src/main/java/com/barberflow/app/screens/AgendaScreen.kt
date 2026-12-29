@@ -412,7 +412,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                                 .semantics { role = Role.Button },
                             shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -683,7 +683,7 @@ private fun AgendaDayChipCard(
         else -> Color.Transparent
     }
     val borderColor = if (!chip.isSelected && chip.isToday) {
-        MaterialTheme.colorScheme.outlineVariant
+        MaterialTheme.colorScheme.outline
     } else {
         null
     }

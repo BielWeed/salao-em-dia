@@ -149,7 +149,7 @@ internal fun mayBeMissing55(key: String): Boolean {
 /** Pode ser certo (dono de fora), mas quase sempre é erro de digitação: a tela precisa dizer isso ANTES de salvar. */
 internal fun isForeignPhoneKey(key: String): Boolean {
     val cleaned = cleanPixKey(key)
-    return cleaned.startsWith("+") && !cleaned.startsWith("+55")
+    return '@' !in cleaned && cleaned.startsWith("+") && !cleaned.startsWith("+55")
 }
 
 private fun looksLikeCellphone(digits: String): Boolean =
