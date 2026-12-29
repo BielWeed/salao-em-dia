@@ -635,6 +635,7 @@ class LocalDataTransfer(
         validated: ValidatedBackup,
         context: Context? = null,
         beforeTransactionCommit: () -> Unit = {},
+        onCleanupOutcome: (encaixeOk: Boolean, cutoffOk: Boolean) -> Unit = { _, _ -> },
     ): RestoreCompletion = withContext(Dispatchers.IO) {
         val targetContext = resolveContext(context)
         DataMaintenanceLock.withMaintenance {
@@ -688,6 +689,7 @@ class LocalDataTransfer(
                 } catch (_: Throwable) {
                     false
                 }
+                onCleanupOutcome(encaixeSaved, cutoffSaved)
                 if (encaixeSaved && cutoffSaved) {
                     RestoreCompletion.COMPLETE
                 } else {
@@ -2168,6 +2170,7 @@ class LocalDataTransfer(
         context: Context? = null,
         manterGuardados: Boolean = false,
         beforeTransactionCommit: () -> Unit = {},
+        onCleanupOutcome: (encaixeOk: Boolean, cutoffOk: Boolean) -> Unit = { _, _ -> },
     ): RestoreCompletion = withContext(Dispatchers.IO) {
         DataMaintenanceLock.withMaintenance {
             // "Apagar tudo" leva também os arquivos danificados já guardados; a foto é de ANTES, para não levar um que nasça agora.
@@ -2209,6 +2212,7 @@ class LocalDataTransfer(
                 } catch (_: Throwable) {
                     false
                 }
+                onCleanupOutcome(encaixeLimpo, cutoffGravado)
                 if (encaixeLimpo && cutoffGravado) {
                     RestoreCompletion.COMPLETE
                 } else {

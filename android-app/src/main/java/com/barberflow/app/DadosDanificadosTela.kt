@@ -49,6 +49,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /** Vale para o processo, não para a tela: girar o celular no meio não pode liberar "Começar do zero" sobre a cópia que está entrando. */
 private object SaidaDoDano {
@@ -86,6 +88,98 @@ private fun apagarSentinela(db: AppDatabase, chave: String) {
         "DELETE FROM inbound_events WHERE eventKey = ?",
         arrayOf<Any>(chave),
     )
+}
+
+private data class ResultadoTrabalhoDano(
+    val completion: RestoreCompletion,
+    val origemReal: Boolean,
+    val codigoEncaixe: Long,
+    val encaixeOk: Boolean,
+    val cutoffOk: Boolean,
+    val robotPrefsOk: Boolean,
+)
+
+private fun codigoCopiaLimpezaDeSentinela(codigo: Long): Long = when (codigo) {
+    BancoDanificado.SENTINELA_ERASE -> CopiaLimpezaPendente.SENTINELA_ERASE
+    BancoDanificado.SENTINELA_RESTORE_ENCAIXE_TRUE -> CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE
+    BancoDanificado.SENTINELA_RESTORE_ENCAIXE_FALSE -> CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_FALSE
+    else -> CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_NULL
+}
+
+private fun mensagemFalhaAoTirar(ehErase: Boolean): String = if (ehErase) {
+    "Os dados foram apagados, mas não deu para tirar este aviso do celular. Tente de novo."
+} else {
+    "Os dados foram restaurados, mas não deu para tirar este aviso do celular. Tente de novo."
+}
+
+/**
+ * Grava de forma atômica apenas as chaves granulares `copia_limpeza:*` que falharam (sem `CHAVE_DANIFICADOS`,
+ * preservando `manterGuardados = true`). Em `reconciliarRecuperacaoConcluida`, também apaga chaves antigas
+ * cujos passos agora tiveram sucesso. Devolve `false` se havia pendência nova e a gravação no banco falhou.
+ */
+private fun sincronizarPendenciasCopia(
+    db: AppDatabase,
+    codigoEncaixe: Long,
+    encaixeOk: Boolean,
+    cutoffOk: Boolean,
+    robotPrefsOk: Boolean,
+    limparSucessos: Boolean,
+): Boolean {
+    val temPendencia = !encaixeOk || !cutoffOk || !robotPrefsOk
+    if (!temPendencia && !limparSucessos) return true
+    val ehErase = codigoEncaixe == CopiaLimpezaPendente.SENTINELA_ERASE
+    val sabor = if (ehErase) CopiaLimpezaPendente.SENTINELA_ERASE else CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE
+    return try {
+        val writable = db.openHelper.writableDatabase
+        writable.beginTransaction()
+        try {
+            if (!encaixeOk) {
+                require(CopiaLimpezaPendente.isCodigoValido(codigoEncaixe)) {
+                    "Código de sentinela de encaixe inválido: $codigoEncaixe"
+                }
+                writable.execSQL(
+                    "INSERT OR REPLACE INTO inbound_events(eventKey, receivedAt) VALUES (?, ?)",
+                    arrayOf<Any>(CopiaLimpezaPendente.CHAVE_ENCAIXE, codigoEncaixe),
+                )
+            } else if (limparSucessos) {
+                writable.execSQL(
+                    "DELETE FROM inbound_events WHERE eventKey = ?",
+                    arrayOf<Any>(CopiaLimpezaPendente.CHAVE_ENCAIXE),
+                )
+            }
+            if (!cutoffOk) {
+                writable.execSQL(
+                    "INSERT OR REPLACE INTO inbound_events(eventKey, receivedAt) VALUES (?, ?)",
+                    arrayOf<Any>(CopiaLimpezaPendente.CHAVE_CUTOFF, sabor),
+                )
+            } else if (limparSucessos) {
+                writable.execSQL(
+                    "DELETE FROM inbound_events WHERE eventKey = ?",
+                    arrayOf<Any>(CopiaLimpezaPendente.CHAVE_CUTOFF),
+                )
+            }
+            if (!robotPrefsOk) {
+                writable.execSQL(
+                    "INSERT OR REPLACE INTO inbound_events(eventKey, receivedAt) VALUES (?, ?)",
+                    arrayOf<Any>(CopiaLimpezaPendente.CHAVE_ROBO, sabor),
+                )
+            } else if (limparSucessos) {
+                writable.execSQL(
+                    "DELETE FROM inbound_events WHERE eventKey = ?",
+                    arrayOf<Any>(CopiaLimpezaPendente.CHAVE_ROBO),
+                )
+            }
+            writable.setTransactionSuccessful()
+        } finally {
+            writable.endTransaction()
+        }
+        true
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        Log.w("DadosDanificadosTela", "sincronizarPendenciasCopia falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
+        !temPendencia
+    }
 }
 
 /**
@@ -168,7 +262,7 @@ internal fun DadosDanificadosTela(
     }
     // A marca só sai se ainda for a da tentativa (atualizada se prepararRecuperacao concluiu uma guarda pendente).
     fun sair(
-        trabalho: suspend (DanoNoBanco) -> RestoreCompletion,
+        trabalho: suspend (DanoNoBanco) -> ResultadoTrabalhoDano,
         avisoLimpezaPendente: String,
         falha: (Throwable?) -> String,
         falhaAoTirarMarca: String,
@@ -191,12 +285,33 @@ internal fun DadosDanificadosTela(
                         return@withContext
                     }
                     try {
-                        val resultado = trabalho(vistaAtual)
+                        val resultadoTrabalho = trabalho(vistaAtual)
+                        val temPendencia = resultadoTrabalho.completion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+                        val aindaEmRecuperacao = BancoDanificado.temRecuperacaoEmCurso(context, vistaAtual)
+                        val pendenciasPersistidas = if (temPendencia && resultadoTrabalho.origemReal && aindaEmRecuperacao) {
+                            sincronizarPendenciasCopia(
+                                db = db,
+                                codigoEncaixe = resultadoTrabalho.codigoEncaixe,
+                                encaixeOk = resultadoTrabalho.encaixeOk,
+                                cutoffOk = resultadoTrabalho.cutoffOk,
+                                robotPrefsOk = resultadoTrabalho.robotPrefsOk,
+                                limparSucessos = false,
+                            )
+                        } else {
+                            true
+                        }
                         // Grava antes de tirar(): se trocadoEmUso == true, tirar() reabre e encerra o processo.
-                        val avisoPersistido = if (resultado == RestoreCompletion.PREFERENCES_CLEANUP_PENDING) {
+                        val avisoPersistido = if (temPendencia) {
                             AvisoLimpezaPosDano.guardar(context, avisoLimpezaPendente)
                         } else {
                             AvisoLimpezaPosDano.limpar(context)
+                        }
+                        val precisaReabrir = BancoDanificado.precisaReabrirAoTirar()
+                        if (!pendenciasPersistidas || (precisaReabrir && temPendencia && !avisoPersistido)) {
+                            if (BancoDanificado.observar(context).value == vistaAtual) {
+                                novaFalha = vistaAtual to falhaAoTirarMarca
+                            }
+                            return@withContext
                         }
                         if (avisoPersistido) {
                             BancoDanificado.marcarPosTrabalhoConcluido(context, vistaAtual)
@@ -242,11 +357,22 @@ internal fun DadosDanificadosTela(
             if (uri != null) {
                 sair(
                     trabalho = { vistaAtual ->
-                        if (restaurar != null) restaurar(context, uri) else restaurarCopia(context, db, uri, vistaAtual)
+                        if (restaurar != null) {
+                            ResultadoTrabalhoDano(
+                                completion = restaurar(context, uri),
+                                origemReal = false,
+                                codigoEncaixe = CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_NULL,
+                                encaixeOk = true,
+                                cutoffOk = true,
+                                robotPrefsOk = true,
+                            )
+                        } else {
+                            restaurarCopia(context, db, uri, vistaAtual)
+                        }
                     },
                     avisoLimpezaPendente = RESTORE_PREFERENCES_CLEANUP_NOTICE,
                     falha = ::falhaAoRestaurar,
-                    falhaAoTirarMarca = "Os dados foram restaurados, mas não deu para tirar este aviso do celular. Tente de novo.",
+                    falhaAoTirarMarca = mensagemFalhaAoTirar(ehErase = false),
                 )
             }
         } finally {
@@ -334,11 +460,22 @@ internal fun DadosDanificadosTela(
                         // Como em restaurar: se zerar voltou sem lançar (inclusive PREFERENCES_CLEANUP_PENDING), as tabelas já sumiram.
                         sair(
                             trabalho = { vistaAtual ->
-                                if (zerar != null) zerar(context) else comecarDoZero(context, db, vistaAtual)
+                                if (zerar != null) {
+                                    ResultadoTrabalhoDano(
+                                        completion = zerar(context),
+                                        origemReal = false,
+                                        codigoEncaixe = CopiaLimpezaPendente.SENTINELA_ERASE,
+                                        encaixeOk = true,
+                                        cutoffOk = true,
+                                        robotPrefsOk = true,
+                                    )
+                                } else {
+                                    comecarDoZero(context, db, vistaAtual)
+                                }
                             },
                             avisoLimpezaPendente = ERASE_PREFERENCES_CLEANUP_NOTICE,
                             falha = { "Não deu para começar do zero. Tente de novo." },
-                            falhaAoTirarMarca = "Os dados foram apagados, mas não deu para tirar este aviso do celular. Tente de novo.",
+                            falhaAoTirarMarca = mensagemFalhaAoTirar(ehErase = true),
                         )
                     },
                 ) { DadosDanificadosDialogButtonText("Sim, começar do zero") }
@@ -459,11 +596,28 @@ internal suspend fun reconciliarRecuperacaoConcluida(
                 }
             }
             if (!BancoDanificado.temRecuperacaoEmCurso(context, dano)) return@withLock null
+            val temPendencia = !(encaixeOk && cutoffOk && robotPrefsOk)
+            val pendenciasPersistidas = sincronizarPendenciasCopia(
+                db = db,
+                codigoEncaixe = codigoCopiaLimpezaDeSentinela(codigo),
+                encaixeOk = encaixeOk,
+                cutoffOk = cutoffOk,
+                robotPrefsOk = robotPrefsOk,
+                limparSucessos = true,
+            )
             val avisoPendente = if (ehErase) ERASE_PREFERENCES_CLEANUP_NOTICE else RESTORE_PREFERENCES_CLEANUP_NOTICE
-            val avisoPersistido = if (encaixeOk && cutoffOk && robotPrefsOk) {
+            val avisoPersistido = if (!temPendencia) {
                 AvisoLimpezaPosDano.limpar(context)
             } else {
                 AvisoLimpezaPosDano.guardar(context, avisoPendente)
+            }
+            val precisaReabrir = BancoDanificado.precisaReabrirAoTirar()
+            if (!pendenciasPersistidas || (precisaReabrir && temPendencia && !avisoPersistido)) {
+                return@withLock if (BancoDanificado.observar(context).value == dano) {
+                    mensagemFalhaAoTirar(ehErase)
+                } else {
+                    null
+                }
             }
             if (avisoPersistido) {
                 BancoDanificado.marcarPosTrabalhoConcluido(context, dano)
@@ -476,11 +630,7 @@ internal suspend fun reconciliarRecuperacaoConcluida(
         if (tirou) {
             null
         } else if (BancoDanificado.observar(context).value == dano) {
-            if (ehErase) {
-                "Os dados foram apagados, mas não deu para tirar este aviso do celular. Tente de novo."
-            } else {
-                "Os dados foram restaurados, mas não deu para tirar este aviso do celular. Tente de novo."
-            }
+            mensagemFalhaAoTirar(ehErase)
         } else {
             null
         }
@@ -494,12 +644,18 @@ private suspend fun restaurarCopia(
     db: AppDatabase,
     uri: Uri,
     vistaAtual: DanoNoBanco,
-): RestoreCompletion =
-    restoreBackupFromUri(
+): ResultadoTrabalhoDano {
+    val codigoEncaixe = AtomicLong(CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_NULL)
+    val encaixeOk = AtomicBoolean(true)
+    val cutoffOk = AtomicBoolean(true)
+    val robotPrefsOk = AtomicBoolean(true)
+    val completion = restoreBackupFromUri(
         context = context,
         db = db,
         uri = uri,
         restoreValidated = { validated ->
+            val codigoBanco = BancoDanificado.codigoSentinelaRestore(validated.permitirEncaixe)
+            codigoEncaixe.set(codigoCopiaLimpezaDeSentinela(codigoBanco))
             LocalDataTransfer(db, context = context.applicationContext ?: context).restoreValidated(
                 validated = validated,
                 beforeTransactionCommit = {
@@ -507,24 +663,47 @@ private suspend fun restaurarCopia(
                         context = context,
                         db = db,
                         vista = vistaAtual,
-                        codigo = BancoDanificado.codigoSentinelaRestore(validated.permitirEncaixe),
+                        codigo = codigoBanco,
                     )
+                },
+                onCleanupOutcome = { encaixe, cutoff ->
+                    encaixeOk.set(encaixe)
+                    cutoffOk.set(cutoff)
                 },
             )
         },
         clearPreferences = {
-            clearLocalDataAndStopRobotExtras(context) { MessagingSettings(context).clearLocalData() }
+            try {
+                clearLocalDataAndStopRobotExtras(context) { MessagingSettings(context).clearLocalData() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                robotPrefsOk.set(false)
+                throw error
+            }
         },
     )
+    return ResultadoTrabalhoDano(
+        completion = completion,
+        origemReal = true,
+        codigoEncaixe = codigoEncaixe.get(),
+        encaixeOk = encaixeOk.get(),
+        cutoffOk = cutoffOk.get(),
+        robotPrefsOk = robotPrefsOk.get(),
+    )
+}
 
 private suspend fun comecarDoZero(
     context: Context,
     db: AppDatabase,
     vistaAtual: DanoNoBanco,
-): RestoreCompletion {
+): ResultadoTrabalhoDano {
     val robo = MessagingSettings(context)
     val pausa = MaintenancePause(robo)
-    return eraseAllLocalData(
+    val encaixeOk = AtomicBoolean(true)
+    val cutoffOk = AtomicBoolean(true)
+    val robotPrefsOk = AtomicBoolean(true)
+    val completion = eraseAllLocalData(
         pauseBeforeWrite = pausa::pause,
         undoPauseOnFailure = pausa::undo,
         erase = {
@@ -539,9 +718,30 @@ private suspend fun comecarDoZero(
                         codigo = BancoDanificado.SENTINELA_ERASE,
                     )
                 },
+                onCleanupOutcome = { encaixe, cutoff ->
+                    encaixeOk.set(encaixe)
+                    cutoffOk.set(cutoff)
+                },
             )
         },
-        clearPreferences = { clearLocalDataAndStopRobotExtras(context) { robo.clearLocalData() } },
+        clearPreferences = {
+            try {
+                clearLocalDataAndStopRobotExtras(context) { robo.clearLocalData() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                robotPrefsOk.set(false)
+                throw error
+            }
+        },
         afterErase = { initializeStoreTimezoneIfEmpty(db) },
+    )
+    return ResultadoTrabalhoDano(
+        completion = completion,
+        origemReal = true,
+        codigoEncaixe = CopiaLimpezaPendente.SENTINELA_ERASE,
+        encaixeOk = encaixeOk.get(),
+        cutoffOk = cutoffOk.get(),
+        robotPrefsOk = robotPrefsOk.get(),
     )
 }

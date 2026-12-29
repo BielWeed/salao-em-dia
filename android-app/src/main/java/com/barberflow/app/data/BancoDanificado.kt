@@ -172,6 +172,9 @@ internal object BancoDanificado {
         }
     }
 
+    /** Indica se a conexão Room foi trocada em uso e [tirar] precisará reabrir e encerrar o processo. */
+    internal fun precisaReabrirAoTirar(): Boolean = synchronized(trava) { trocadoEmUso }
+
     /** Grava a sentinela na mesma transação SQLite já aberta apenas se [vista] ainda estiver em recuperação. */
     internal fun gravarSentinelaSeRecuperando(context: Context, db: AppDatabase, vista: DanoNoBanco, codigo: Long) {
         if (recuperacaoEmCurso(context) != vista) return
