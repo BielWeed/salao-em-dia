@@ -5,6 +5,7 @@ import android.app.Person
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Process
+import android.security.keystore.BackendBusyException
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.UserNotAuthenticatedException
 import android.service.notification.StatusBarNotification
@@ -800,6 +801,92 @@ class KeyStoreRecoveryAndPersistFlush05109Test {
         assertEquals("valor-apos-fallback", fallbackBox.decrypt(encrypted!!))
         assertEquals(1, fallbackBridge.deleteCalls.get())
         assertEquals(1, fallbackBridge.generateCalls.get())
+    }
+
+    // ---------- 1b) API 31+: BackendBusyException ----------
+
+    @Test(timeout = 15_000)
+    @Config(sdk = [31])
+    @RequiresApi(Build.VERSION_CODES.S)
+    fun `api 31 blocks deleteEntry and generateKey for BackendBusyException in getKey and encryptInit`() {
+        fun buildDepthChain(depth: Int, leaf: Throwable, label: String): Throwable {
+            var current: Throwable = leaf
+            repeat(depth - 2) { idx ->
+                current = RuntimeException("$label-$idx", current)
+            }
+            return ProviderException("$label-outer", current)
+        }
+
+        // getKey: direta, embrulhada em ProviderException/InvalidKeyException, profundidade 8 e ciclo com busy.
+        val cycleBusyGetA = ProviderException("get-cycle-busy-a")
+        val cycleBusyGetB = BackendBusyException(50L, "busy", cycleBusyGetA)
+        cycleBusyGetA.initCause(cycleBusyGetB)
+        val blockingGetErrors = listOf(
+            "direta" to BackendBusyException(50L, "busy"),
+            "embrulhada-ProviderException" to ProviderException("get-wrap-busy", BackendBusyException(50L, "busy")),
+            "embrulhada-InvalidKeyException" to InvalidKeyException("get-invalid-busy", BackendBusyException(50L, "busy")),
+            "profundidade-8" to buildDepthChain(8, BackendBusyException(50L, "busy"), "get-busy-d8"),
+            "ciclo-com-busy" to cycleBusyGetA,
+        )
+        for ((label, error) in blockingGetErrors) {
+            val bridge = FakeKeyStoreBridge(initialKey = newAesKey()).apply {
+                onGetKey = { throw error }
+            }
+            assertNull("getKey $label devia retornar null", newSecretBox(bridge).encrypt("texto-$label"))
+            assertEquals("getKey $label devia ter 0 deleteEntry", 0, bridge.deleteCalls.get())
+            assertEquals("getKey $label devia ter 0 generateKey", 0, bridge.generateCalls.get())
+        }
+
+        // getKey: profundidade 9 (para no teto 8) recupera sem StackOverflowError.
+        val depth9GetBridge = FakeKeyStoreBridge(initialKey = newAesKey())
+        val failOnce = AtomicBoolean(true)
+        val depth9GetError = buildDepthChain(9, BackendBusyException(50L, "busy"), "get-busy-d9")
+        depth9GetBridge.onGetKey = {
+            if (failOnce.compareAndSet(true, false)) throw depth9GetError else depth9GetBridge.currentKey
+        }
+        val depth9GetBox = newSecretBox(depth9GetBridge)
+        val depth9GetEncrypted = depth9GetBox.encrypt("recuperado-get-d9")
+        assertNotNull("getKey profundidade-9 devia recuperar", depth9GetEncrypted)
+        assertEquals("recuperado-get-d9", depth9GetBox.decrypt(depth9GetEncrypted!!))
+        assertEquals(1, depth9GetBridge.deleteCalls.get())
+        assertEquals(1, depth9GetBridge.generateCalls.get())
+
+        // encryptInit: direta, embrulhada em ProviderException/InvalidKeyException, profundidade 8 e ciclo com busy.
+        val cycleBusyEncA = ProviderException("enc-cycle-busy-a")
+        val cycleBusyEncB = BackendBusyException(50L, "busy", cycleBusyEncA)
+        cycleBusyEncA.initCause(cycleBusyEncB)
+        val blockingEncErrors = listOf(
+            "direta" to BackendBusyException(50L, "busy"),
+            "embrulhada-ProviderException" to ProviderException("enc-wrap-busy", BackendBusyException(50L, "busy")),
+            "embrulhada-InvalidKeyException" to InvalidKeyException("enc-invalid-busy", BackendBusyException(50L, "busy")),
+            "profundidade-8" to buildDepthChain(8, BackendBusyException(50L, "busy"), "enc-busy-d8"),
+            "ciclo-com-busy" to cycleBusyEncA,
+        )
+        for ((label, error) in blockingEncErrors) {
+            val bridge = FakeKeyStoreBridge(initialKey = newAesKey()).apply {
+                onEncryptInit = { throw error }
+            }
+            assertNull("encryptInit $label devia retornar null", newSecretBox(bridge).encrypt("texto-$label"))
+            assertEquals("encryptInit $label devia ter 0 deleteEntry", 0, bridge.deleteCalls.get())
+            assertEquals("encryptInit $label devia ter 0 generateKey", 0, bridge.generateCalls.get())
+            assertEquals("encryptInit $label devia ter 1 tentativa", 1, bridge.encryptInitCalls.get())
+        }
+
+        // encryptInit: profundidade 9 (para no teto 8) recupera sem StackOverflowError.
+        val staleEncKey = newAesKey()
+        val depth9EncError = buildDepthChain(9, BackendBusyException(50L, "busy"), "enc-busy-d9")
+        val depth9EncBridge = FakeKeyStoreBridge(initialKey = staleEncKey).apply {
+            onEncryptInit = { key ->
+                if (key === staleEncKey) throw depth9EncError
+            }
+        }
+        val depth9EncBox = newSecretBox(depth9EncBridge)
+        val depth9EncEncrypted = depth9EncBox.encrypt("recuperado-enc-d9")
+        assertNotNull("encryptInit profundidade-9 devia recuperar", depth9EncEncrypted)
+        assertEquals("recuperado-enc-d9", depth9EncBox.decrypt(depth9EncEncrypted!!))
+        assertEquals(1, depth9EncBridge.deleteCalls.get())
+        assertEquals(1, depth9EncBridge.generateCalls.get())
+        assertEquals(2, depth9EncBridge.encryptInitCalls.get())
     }
 
     // ---------- 2) API 33+: transitório, requiresUserAuthentication, profundidade e ciclo ----------

@@ -3,6 +3,7 @@ package com.barberflow.app.messaging
 import android.content.Context
 import android.os.Build
 import android.os.Looper
+import android.security.keystore.BackendBusyException
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -76,6 +77,11 @@ internal interface AndroidKeyStoreBridge {
     fun openKeyStore(): KeyStoreHandle
     fun generateKey(alias: String): SecretKey
     fun createCipher(): Cipher
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private object Api31KeyStoreFailureInspector {
+    fun isNodeBackendBusy(error: Throwable): Boolean = error is BackendBusyException
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -313,6 +319,11 @@ internal class AndroidKeyStoreSecretBox(
         val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
         while (current != null && depth < MAX_CAUSE_CHAIN_DEPTH && visited.add(current)) {
             if (current is UserNotAuthenticatedException) return true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                Api31KeyStoreFailureInspector.isNodeBackendBusy(current)
+            ) {
+                return true
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 Api33KeyStoreFailureInspector.isNodeTransientOrUserAuth(current)
             ) {
