@@ -20,13 +20,6 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 class ClientesScreenLetraGrandeTest : ClientesTelaHarness() {
-    private fun clicarFiltro(nome: String) {
-        val no = tocaveis().firstOrNull { node ->
-            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == nome || it.startsWith("$nome, ") }
-        } ?: error("nenhum filtro '$nome' na tela; descrições: ${descriptions()}")
-        tocar(no, nome)
-    }
-
     private fun comFoto() = assumeTrue("sem BF_CAPTURAS não há foto", !System.getenv("BF_CAPTURAS").isNullOrBlank())
 
     /** Tudo que se toca na tela alcança 48dp de altura, com o dedo, e nenhum nome fica sem largura. */

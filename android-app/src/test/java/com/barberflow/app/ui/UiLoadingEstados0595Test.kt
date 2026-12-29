@@ -60,13 +60,6 @@ class UiLoadingEstados0595Test : ClientesTelaHarness() {
         zone = zone,
     )
 
-    private fun clicarFiltro(nome: String) {
-        val no = tocaveis().firstOrNull { node ->
-            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == nome || it.startsWith("$nome, ") }
-        } ?: error("nenhum filtro '$nome' na tela; descrições: ${descriptions()}")
-        tocar(no, nome)
-    }
-
     private fun botoesAdicionar() = roots().asReversed().flatMap { it.walk().toList() }.filter { node ->
         node.config.contains(SemanticsActions.OnClick) &&
             node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any {

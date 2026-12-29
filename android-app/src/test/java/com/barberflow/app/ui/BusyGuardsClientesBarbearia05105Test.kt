@@ -69,13 +69,6 @@ import java.time.ZoneId
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 class BusyGuardsClientesBarbearia05105Test : ClientesHarness() {
-    private fun clicarFiltro(nome: String) {
-        val no = tocaveis().firstOrNull { node ->
-            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == nome || it.startsWith("$nome, ") }
-        } ?: error("nenhum filtro '$nome' na tela; descrições: ${descriptions()}")
-        tocar(no, nome)
-    }
-
     private val zone: ZoneId = ZoneId.of("America/Sao_Paulo")
     private val day: LocalDate = LocalDate.of(2031, 2, 12)
     private val fakeNow: Long = LocalDateTime.of(day, LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()

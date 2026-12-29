@@ -28,13 +28,6 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
-    private fun clicarFiltro(nome: String) {
-        val no = tocaveis().firstOrNull { node ->
-            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == nome || it.startsWith("$nome, ") }
-        } ?: error("nenhum filtro '$nome' na tela; descrições: ${descriptions()}")
-        tocar(no, nome)
-    }
-
     @Test
     fun `while another save is running the undo strip stays, is off, and works when the save ends`() {
         semearElenco()

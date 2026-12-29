@@ -48,13 +48,6 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 class ClientesContatosFluxoTest : ClientesTelaHarness() {
-    private fun clicarFiltro(nome: String) {
-        val no = tocaveis().firstOrNull { node ->
-            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == nome || it.startsWith("$nome, ") }
-        } ?: error("nenhum filtro '$nome' na tela; descrições: ${descriptions()}")
-        tocar(no, nome)
-    }
-
     /** A agenda do celular: conta as leituras e pode segurar a resposta num portão. */
     private class AgendaFalsa(@Volatile var leitura: LeituraContatos) : ContatosFonte {
         val leituras = AtomicInteger()
