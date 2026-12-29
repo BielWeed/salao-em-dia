@@ -324,6 +324,10 @@ class RemarcarSheetTx05114Test {
         roots(activity).flatMap { it.walk().toList() }
             .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
 
+    private fun descriptions(activity: RemarcarSheetBusyTestActivity): List<String> =
+        roots(activity).flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+
     private fun RemarcarSheetBusyTestActivity.shows(vararg expected: String) {
         var on = texts(this)
         var tries = 0
@@ -335,6 +339,29 @@ class RemarcarSheetTx05114Test {
         for (text in expected) {
             assertTrue("esperava '$text' na tela; tem: $on", on.any { it.contains(text) })
         }
+    }
+
+    private fun RemarcarSheetBusyTestActivity.showsInDescription(vararg expected: String) {
+        var on = descriptions(this)
+        var tries = 0
+        while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 80) {
+            Thread.sleep(25)
+            settle()
+            on = descriptions(this)
+        }
+        for (text in expected) {
+            assertTrue("esperava '$text' nas descrições da tela; tem: $on", on.any { it.contains(text) })
+        }
+    }
+
+    private fun RemarcarSheetBusyTestActivity.clickByDescriptionContaining(expected: String) {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { expected in it }
+        } ?: error("nenhum botão com descrição contendo '$expected' na tela; tem: ${descriptions(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão com descrição '$expected' recusou o toque" }
+        settle()
     }
 
     private fun RemarcarSheetBusyTestActivity.mostraSoNaFolha(texto: String) {
@@ -412,8 +439,8 @@ class RemarcarSheetTx05114Test {
         // 1) Com lembrete PENDING cancelado na própria transação: exibe aviso de lembrete cancelado sem query prévia.
         hook.resetCounters()
         val activity1 = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows) }
-        activity1.shows("Davi Moura")
-        activity1.click("Davi Moura")
+        activity1.showsInDescription("Davi Moura")
+        activity1.clickByDescriptionContaining("Davi Moura")
         activity1.click("Remarcar horário")
         activity1.click("10:00")
         activity1.click("Confirmar novo horário")
@@ -430,8 +457,8 @@ class RemarcarSheetTx05114Test {
         // 2) Só lembrete DONE: mensagem comum sem aviso de cancelamento de lembrete.
         hook.resetCounters()
         val activity2 = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows) }
-        activity2.shows("Osvaldo Melo")
-        activity2.click("Osvaldo Melo")
+        activity2.showsInDescription("Osvaldo Melo")
+        activity2.clickByDescriptionContaining("Osvaldo Melo")
         activity2.click("Remarcar horário")
         activity2.click("11:00")
         activity2.click("Confirmar novo horário")
@@ -453,8 +480,8 @@ class RemarcarSheetTx05114Test {
 
         // 1) Conflito enquanto a1 segue CONFIRMED -> mantém folha aberta com "Horário indisponível...".
         val conflictActivity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows) }
-        conflictActivity.shows("Davi Moura")
-        conflictActivity.click("Davi Moura")
+        conflictActivity.showsInDescription("Davi Moura")
+        conflictActivity.clickByDescriptionContaining("Davi Moura")
         conflictActivity.click("Remarcar horário")
         conflictActivity.click("10:00")
         runBlocking {
@@ -470,8 +497,8 @@ class RemarcarSheetTx05114Test {
 
         // 2) Cancelado em paralelo -> fecha folha e avisa fielmente.
         val cancelRaceActivity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows) }
-        cancelRaceActivity.shows("Davi Moura")
-        cancelRaceActivity.click("Davi Moura")
+        cancelRaceActivity.showsInDescription("Davi Moura")
+        cancelRaceActivity.clickByDescriptionContaining("Davi Moura")
         cancelRaceActivity.click("Remarcar horário")
         cancelRaceActivity.click("10:00")
         runBlocking { assertTrue(BookingStore(db).cancel("a1")) }
@@ -486,8 +513,8 @@ class RemarcarSheetTx05114Test {
         // 3) Apagado em paralelo -> fecha folha e avisa fielmente.
         runBlocking { db.dao().updateAppointment(appt) }
         val deleteRaceActivity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows) }
-        deleteRaceActivity.shows("Davi Moura")
-        deleteRaceActivity.click("Davi Moura")
+        deleteRaceActivity.showsInDescription("Davi Moura")
+        deleteRaceActivity.clickByDescriptionContaining("Davi Moura")
         deleteRaceActivity.click("Remarcar horário")
         deleteRaceActivity.click("10:00")
         db.openHelper.writableDatabase.execSQL("DELETE FROM appointments WHERE id = 'a1'")
@@ -509,8 +536,8 @@ class RemarcarSheetTx05114Test {
 
         // 1) Horário mudou antes de cancelar -> apenas 1 SELECT (dentro da TX), folha continua aberta com aviso.
         val timeChangedActivity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows) }
-        timeChangedActivity.shows("Davi Moura")
-        timeChangedActivity.click("Davi Moura")
+        timeChangedActivity.showsInDescription("Davi Moura")
+        timeChangedActivity.clickByDescriptionContaining("Davi Moura")
         timeChangedActivity.click("Cancelar agendamento")
         timeChangedActivity.shows("Confirmar cancelamento")
         runBlocking { db.dao().updateAppointment(appt16) }
@@ -530,8 +557,8 @@ class RemarcarSheetTx05114Test {
         )
         try {
             val errorActivity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows) }
-            errorActivity.shows("Davi Moura")
-            errorActivity.click("Davi Moura")
+            errorActivity.showsInDescription("Davi Moura")
+            errorActivity.clickByDescriptionContaining("Davi Moura")
             errorActivity.click("Cancelar agendamento")
             errorActivity.shows("Confirmar cancelamento")
             errorActivity.click("Confirmar cancelamento")
@@ -563,8 +590,8 @@ class RemarcarSheetTx05114Test {
         val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
 
         val activity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows) }
-        activity.shows("Davi Moura")
-        activity.click("Davi Moura")
+        activity.showsInDescription("Davi Moura")
+        activity.clickByDescriptionContaining("Davi Moura")
         activity.click("Trocar cliente")
         activity.click("Pedro Alves")
         activity.shows("Passar horário")
@@ -604,8 +631,8 @@ class RemarcarSheetTx05114Test {
         val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
 
         val activity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows) }
-        activity.shows("Davi Moura")
-        activity.click("Davi Moura")
+        activity.showsInDescription("Davi Moura")
+        activity.clickByDescriptionContaining("Davi Moura")
         activity.click("Remarcar horário")
         activity.shows("Confirmar novo horário", "às 14:00", "10:00")
         activity.click("10:00")
@@ -674,8 +701,8 @@ class RemarcarSheetTx05114Test {
             settings = baseFlows.settings,
         )
         val activity1 = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows1) }
-        activity1.shows("Davi Moura")
-        activity1.click("Davi Moura")
+        activity1.showsInDescription("Davi Moura")
+        activity1.clickByDescriptionContaining("Davi Moura")
         activity1.click("Remarcar horário")
         activity1.click("10:00")
         runBlocking { assertTrue(BookingStore(db).cancel("a1")) }
@@ -718,8 +745,8 @@ class RemarcarSheetTx05114Test {
             settings = baseFlows.settings,
         )
         val activity2 = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows2) }
-        activity2.shows("Davi Moura")
-        activity2.click("Davi Moura")
+        activity2.showsInDescription("Davi Moura")
+        activity2.clickByDescriptionContaining("Davi Moura")
         activity2.click("Cancelar agendamento")
         activity2.shows("Confirmar cancelamento")
         db.openHelper.writableDatabase.execSQL("DELETE FROM appointments WHERE id = 'a1'")

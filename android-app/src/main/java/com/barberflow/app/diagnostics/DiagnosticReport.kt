@@ -57,6 +57,10 @@ data class DiagnosticSnapshot(
 }
 
 object DiagnosticReport {
+    /** Gancho mínimo para testes determinísticos de recarga; em produção fica `null`. */
+    @Volatile
+    internal var beforeSnapshotQueryForTest: (suspend () -> Unit)? = null
+
     private const val SNAPSHOT_SQL =
         "SELECT 'schema', NULL, user_version FROM pragma_user_version " +
             "UNION ALL " +
@@ -113,6 +117,7 @@ object DiagnosticReport {
             var sawSchema = false
             var sawClients = false
             var sawAppointments = false
+            beforeSnapshotQueryForTest?.invoke()
             db.openHelper.readableDatabase.query(SNAPSHOT_SQL).use { cursor ->
                 while (cursor.moveToNext()) {
                     val section = cursor.getString(0)
