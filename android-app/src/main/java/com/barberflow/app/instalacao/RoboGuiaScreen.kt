@@ -210,7 +210,7 @@ fun RoboGuiaScreen(
     // `atualizarEstados`, fora da thread principal: antes era recalculado a cada recomposição e lia o SharedPreferences toda vez (K4i).
     var acaoAvisos by remember(context) { mutableStateOf(currentAlertsAction(context, avisosLigados)) }
     val actionState = rememberRoboGuiaActionState()
-    val backBlocked = actionState.salvandoTermo || actionState.ligandoRobo
+    val backBlocked = actionState.isBusy
     val currentOnBusyChange by rememberUpdatedState(onBusyChange)
     LaunchedEffect(backBlocked) { currentOnBusyChange(backBlocked) }
     DisposableEffect(Unit) { onDispose { currentOnBusyChange(false) } }
@@ -889,6 +889,7 @@ internal data class RoboGuiaVisitDelivery<T>(
 internal class RoboGuiaActionState {
     var salvandoTermo: Boolean by mutableStateOf(false)
     var ligandoRobo: Boolean by mutableStateOf(false)
+    val isBusy: Boolean get() = salvandoTermo || ligandoRobo
     var resultadoTermo: RoboGuiaVisitDelivery<Pair<Boolean, Boolean>>? by mutableStateOf(null)
     var erroTermo: RoboGuiaVisitDelivery<Pair<String, Int?>>? by mutableStateOf(null)
     var resultadoLigar: RoboGuiaVisitDelivery<LigarRoboResultado>? by mutableStateOf(null)
@@ -952,7 +953,7 @@ private fun Context.findRoboGuiaActivity(): ComponentActivity? {
 }
 
 @Composable
-private fun rememberRoboGuiaActionState(): RoboGuiaActionState {
+internal fun rememberRoboGuiaActionState(): RoboGuiaActionState {
     val context = LocalContext.current
     val activity = remember(context) { context.findRoboGuiaActivity() }
     return remember(activity) {

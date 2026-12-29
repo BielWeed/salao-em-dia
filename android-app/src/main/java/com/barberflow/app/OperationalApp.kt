@@ -33,6 +33,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.barberflow.app.activation.ActivationUiAttemptState
 import com.barberflow.app.data.*
 import com.barberflow.app.agenda.NovoAgendamentoScreen
 import com.barberflow.app.agenda.RemarcarSheet
@@ -41,6 +42,7 @@ import com.barberflow.app.instalacao.EtapaInstalacao
 import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.instalacao.RoboGuiaScreen
 import com.barberflow.app.instalacao.rememberEtapasPendentes
+import com.barberflow.app.instalacao.rememberRoboGuiaActionState
 import com.barberflow.app.messaging.RobotWatchState
 import com.barberflow.app.screens.AgendaScreen
 import com.barberflow.app.screens.BarbeariaScreen
@@ -700,21 +702,18 @@ internal fun OperationalApp(
         }
     }
     val destination = nav.destination
-    var activationBusy by remember { mutableStateOf(false) }
-    var roboGuiaBusy by remember { mutableStateOf(false) }
-    LaunchedEffect(destination, nav.showOnboarding) {
-        if (nav.showOnboarding || destination != Destination.InstalacaoItem(InstallItem.ATIVACAO)) {
-            activationBusy = false
-        }
-        if (nav.showOnboarding || destination != Destination.RoboGuia) {
-            roboGuiaBusy = false
-        }
-    }
+    val roboGuiaActionState = rememberRoboGuiaActionState()
+    val activationBusy = !nav.showOnboarding &&
+        destination == Destination.InstalacaoItem(InstallItem.ATIVACAO) &&
+        ActivationUiAttemptState.isInFlight
+    val roboGuiaBusy = !nav.showOnboarding &&
+        destination == Destination.RoboGuia &&
+        roboGuiaActionState.isBusy
     val waitingForNotification = busy ||
         executionState.pendingFeedback != null ||
-        (!nav.showOnboarding && destination == Destination.InstalacaoItem(InstallItem.ATIVACAO) && activationBusy) ||
+        activationBusy ||
         (isOnCopiaScreen(nav) && filePickerGuard.isInFlight) ||
-        (!nav.showOnboarding && destination == Destination.RoboGuia && roboGuiaBusy)
+        roboGuiaBusy
     LaunchedEffect(
         openUpdatesRequest,
         openActivationRequest,
@@ -936,11 +935,17 @@ internal fun OperationalApp(
     // Exportar, restaurar, apagar ou salvar agendamento em andamento: o voltar não tira o usuário no meio.
     val backBlocked = isBackBlocked(busy, destination, roboGuiaBusy) ||
         (isOnCopiaScreen(nav) && copia.isFilePickerInFlight()) ||
-        (!nav.showOnboarding && destination == Destination.InstalacaoItem(InstallItem.ATIVACAO) && activationBusy)
+        activationBusy
     fun backFrom(expected: Destination) {
-        val currentBlocked = isBackBlocked(busy, nav.destination, roboGuiaBusy) ||
+        val liveActivationBusy = !nav.showOnboarding &&
+            nav.destination == Destination.InstalacaoItem(InstallItem.ATIVACAO) &&
+            ActivationUiAttemptState.isInFlight
+        val liveRoboGuiaBusy = !nav.showOnboarding &&
+            nav.destination == Destination.RoboGuia &&
+            roboGuiaActionState.isBusy
+        val currentBlocked = isBackBlocked(busy, nav.destination, liveRoboGuiaBusy) ||
             (isOnCopiaScreen(nav) && copia.isFilePickerInFlight()) ||
-            (!nav.showOnboarding && nav.destination == Destination.InstalacaoItem(InstallItem.ATIVACAO) && activationBusy)
+            liveActivationBusy
         if (!currentBlocked) {
             backTargetFrom(nav, expected)?.let(go)
         }
@@ -1025,9 +1030,6 @@ internal fun OperationalApp(
                         etapasPendentes = etapasPendentes,
                         onProximo = openEtapaInstalacao,
                         db = db,
-                        onBusyChange = { busyNow ->
-                            roboGuiaBusy = busyNow && !currentNav.showOnboarding && currentNav.destination == Destination.RoboGuia
-                        },
                     )
                 }
                 Destination.Instalacao -> InstalacaoScreen(db, data, host, onBack = { backFrom(Destination.Instalacao) }, onOpen = { navigate(Destination.InstalacaoItem(it)) })
@@ -1039,7 +1041,6 @@ internal fun OperationalApp(
                         onboardingNavigate = navigate, onOpenBarbearia = openBarbeariaSection, onboardingFinish = finishOnboarding,
                         etapasPendentes = etapasPendentes, onProximoEtapa = openEtapaInstalacao,
                         backBlocked = backBlocked,
-                        onActivationBusyChange = { activationBusy = it },
                     )
                 }
             }

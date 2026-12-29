@@ -64,6 +64,7 @@ import com.barberflow.app.OnboardingPanel
 import com.barberflow.app.OperationsHistoryPanel
 import com.barberflow.app.SettingsPanel
 import com.barberflow.app.activation.ActivationPanel
+import com.barberflow.app.activation.ActivationUiAttemptState
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.diagnostics.DiagnosticOutboxCounts
@@ -675,7 +676,7 @@ internal fun InstalacaoItemScreen(
     var activationBusy by remember(item) { mutableStateOf(false) }
     val effectiveBackBlocked = backBlocked ||
         (item == InstallItem.COPIA && copia.isFilePickerInFlight()) ||
-        (item == InstallItem.ATIVACAO && activationBusy) || (
+        (item == InstallItem.ATIVACAO && (activationBusy || ActivationUiAttemptState.isInFlight)) || (
         host.busy && (
             item == InstallItem.COPIA ||
                 item == InstallItem.FUNCIONAMENTO ||
@@ -684,7 +685,9 @@ internal fun InstalacaoItemScreen(
             )
         )
     val isBlockedNow: () -> Boolean = {
-        effectiveBackBlocked || (item == InstallItem.COPIA && copia.isFilePickerInFlight())
+        effectiveBackBlocked ||
+            (item == InstallItem.COPIA && copia.isFilePickerInFlight()) ||
+            (item == InstallItem.ATIVACAO && (activationBusy || ActivationUiAttemptState.isInFlight))
     }
     val safeOnBack: () -> Unit = { if (!isBlockedNow()) onBack() }
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher

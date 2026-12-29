@@ -240,7 +240,7 @@ fun ActivationPanel(
     var view by remember { mutableStateOf<ActivationView?>(null) }
     var input by rememberSaveable { mutableStateOf("") }
     var pendingAttemptId by rememberSaveable { mutableStateOf(0L) }
-    var busy by remember { mutableStateOf(pendingAttemptId > 0L) }
+    var busy by remember { mutableStateOf(pendingAttemptId > 0L && ActivationUiAttemptState.hasAttempt(pendingAttemptId)) }
     val currentOnBusyChange by rememberUpdatedState(onBusyChange)
     BackHandler(enabled = busy) {}
     LaunchedEffect(busy) { currentOnBusyChange(busy) }
@@ -656,22 +656,39 @@ internal object ActivationUiAttemptState {
     @Volatile
     private var current: ActivationAttemptSnapshot? = null
 
+    private var inFlightState by mutableStateOf(false)
+
+    val isInFlight: Boolean get() = inFlightState
+
+    private fun setCurrent(next: ActivationAttemptSnapshot?) {
+        current = next
+        val nextInFlight = next?.inFlight == true
+        if (inFlightState != nextInFlight) {
+            inFlightState = nextInFlight
+        }
+    }
+
+    @Synchronized
+    fun hasAttempt(id: Long): Boolean = current?.id == id
+
     @Synchronized
     fun start(): Long {
         val id = ++nextId
-        current = ActivationAttemptSnapshot(id = id, inFlight = true)
+        setCurrent(ActivationAttemptSnapshot(id = id, inFlight = true))
         return id
     }
 
     @Synchronized
     fun finish(id: Long, result: ActivationResult, view: ActivationView?) {
         if (current?.id == id) {
-            current = ActivationAttemptSnapshot(
-                id = id,
-                inFlight = false,
-                completed = true,
-                result = result,
-                view = view,
+            setCurrent(
+                ActivationAttemptSnapshot(
+                    id = id,
+                    inFlight = false,
+                    completed = true,
+                    result = result,
+                    view = view,
+                ),
             )
         }
     }
@@ -681,7 +698,7 @@ internal object ActivationUiAttemptState {
         val snapshot = current ?: return ActivationAttemptPollResult.Missing
         if (snapshot.id != id) return ActivationAttemptPollResult.Missing
         if (snapshot.completed) {
-            current = null
+            setCurrent(null)
             return ActivationAttemptPollResult.Completed(snapshot)
         }
         return if (snapshot.inFlight) ActivationAttemptPollResult.InFlight else ActivationAttemptPollResult.Missing
@@ -693,12 +710,12 @@ internal object ActivationUiAttemptState {
 
     @Synchronized
     fun clear(id: Long) {
-        if (current?.id == id) current = null
+        if (current?.id == id) setCurrent(null)
     }
 
     @Synchronized
     fun resetForTest() {
-        current = null
+        setCurrent(null)
         nextId = 0L
     }
 }

@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.setContent
 import androidx.activity.result.ActivityResultRegistry
@@ -39,7 +40,10 @@ import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.activation.ActivationAttemptPollResult
 import com.barberflow.app.activation.ActivationController
+import com.barberflow.app.activation.ActivationPanel
+import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.ActivationStore
 import com.barberflow.app.activation.ActivationUiAttemptState
@@ -848,6 +852,339 @@ class OperationalNotificationBusyGuards05114Test {
             doesNotShow(activity, "Ligar o robô do WhatsApp")
         } finally {
             release.countDown()
+        }
+    }
+
+    @Test(timeout = 15_000)
+    fun `ActivationUiAttemptState tracks isInFlight and hasAttempt across transitions and ignores stale ids`() {
+        assertFalse(ActivationUiAttemptState.isInFlight)
+        assertFalse(ActivationUiAttemptState.hasAttempt(1L))
+
+        val id1 = ActivationUiAttemptState.start()
+        assertTrue(ActivationUiAttemptState.isInFlight)
+        assertTrue(ActivationUiAttemptState.hasAttempt(id1))
+        assertFalse(ActivationUiAttemptState.hasAttempt(id1 + 1L))
+
+        ActivationUiAttemptState.finish(id1 + 99L, ActivationResult.INVALID_CODE, null)
+        ActivationUiAttemptState.clear(id1 + 99L)
+        assertTrue(ActivationUiAttemptState.isInFlight)
+        assertTrue(ActivationUiAttemptState.hasAttempt(id1))
+
+        ActivationUiAttemptState.finish(id1, ActivationResult.INVALID_CODE, null)
+        assertFalse("tentativa concluída não está mais em voo", ActivationUiAttemptState.isInFlight)
+        assertTrue("resultado concluído ainda aguarda poll()", ActivationUiAttemptState.hasAttempt(id1))
+
+        val polled = ActivationUiAttemptState.poll(id1) as? ActivationAttemptPollResult.Completed
+        assertEquals(ActivationResult.INVALID_CODE, polled?.snapshot?.result)
+        assertFalse(ActivationUiAttemptState.isInFlight)
+        assertFalse(ActivationUiAttemptState.hasAttempt(id1))
+
+        val id2 = ActivationUiAttemptState.start()
+        assertTrue(ActivationUiAttemptState.isInFlight)
+        assertTrue(ActivationUiAttemptState.hasAttempt(id2))
+        val id3 = ActivationUiAttemptState.start()
+        ActivationUiAttemptState.clear(id2)
+        assertTrue("clear de id antigo não pode derrubar tentativa nova", ActivationUiAttemptState.isInFlight)
+        assertFalse(ActivationUiAttemptState.hasAttempt(id2))
+        assertTrue(ActivationUiAttemptState.hasAttempt(id3))
+
+        ActivationUiAttemptState.clear(id3)
+        assertFalse(ActivationUiAttemptState.isInFlight)
+        assertFalse(ActivationUiAttemptState.hasAttempt(id3))
+
+        val id4 = ActivationUiAttemptState.start()
+        assertTrue(ActivationUiAttemptState.isInFlight)
+        ActivationUiAttemptState.resetForTest()
+        assertFalse(ActivationUiAttemptState.isInFlight)
+        assertFalse(ActivationUiAttemptState.hasAttempt(id4))
+    }
+
+    @Test(timeout = 30_000)
+    fun `OperationalApp retains openTabRequest and blocks back on frame 0 after recreate in RoboGuia`() {
+        val database = openInMemoryDb()
+        var openTabRequest by mutableIntStateOf(0)
+        var openTab by mutableStateOf<MainTab?>(null)
+        val hostController = launchHost {
+            OperationalApp(
+                db = database,
+                initialState = AppNavigationState().navigate(Destination.RoboGuia),
+                openTabRequest = openTabRequest,
+                openTab = openTab,
+            )
+        }
+        val activity = hostController.get()
+        shows(activity, "Ligar o robô do WhatsApp")
+        assertTrue(findBackButton(activity).isEnabled())
+
+        val actionState = ViewModelProvider(activity)[RoboGuiaActionViewModel::class.java].state
+        actionState.salvandoTermo = true
+        Snapshot.sendApplyNotifications()
+        settle(activity)
+        assertFalse(findBackButton(activity).isEnabled())
+
+        openTab = MainTab.HOJE
+        openTabRequest += 1
+        Snapshot.sendApplyNotifications()
+        settle(activity)
+        shows(activity, "Ligar o robô do WhatsApp")
+        doesNotShow(activity, "PREVISTO NO DIA")
+
+        hostController.recreate()
+        val recreated = hostController.get()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ZERO)
+        flushPendingLayout(recreated)
+
+        val firstFrameTexts = texts(recreated)
+        assertTrue(
+            "1º quadro pós-rotação em RoboGuia deve manter a tela; textos: $firstFrameTexts",
+            firstFrameTexts.any { it.contains("Ligar o robô do WhatsApp") },
+        )
+        assertFalse(
+            "1º quadro pós-rotação em RoboGuia não pode navegar para Hoje; textos: $firstFrameTexts",
+            firstFrameTexts.any { it.contains("PREVISTO NO DIA") },
+        )
+        assertFalse(
+            "1º quadro pós-rotação em RoboGuia deve nascer com Voltar desabilitado",
+            findBackButton(recreated).isEnabled(),
+        )
+
+        recreated.onBackPressedDispatcher.onBackPressed()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ZERO)
+        flushPendingLayout(recreated)
+        assertFalse("1º quadro pós-rotação não pode encerrar Activity no Voltar", recreated.isFinishing)
+        val afterBackTexts = texts(recreated)
+        assertTrue(afterBackTexts.any { it.contains("Ligar o robô do WhatsApp") })
+        assertFalse(afterBackTexts.any { it.contains("PREVISTO NO DIA") })
+        assertFalse(afterBackTexts.any { it.contains("Para o robô funcionar") })
+
+        actionState.salvandoTermo = false
+        Snapshot.sendApplyNotifications()
+        settle(recreated)
+        shows(recreated, "PREVISTO NO DIA")
+        doesNotShow(recreated, "Ligar o robô do WhatsApp")
+    }
+
+    @Test(timeout = 30_000)
+    fun `OperationalApp retains openTabRequest and blocks back on frame 0 after recreate in ATIVACAO`() {
+        val database = openInMemoryDb()
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val dir = File(context.cacheDir, "keys-frame0-ativ-05115-${System.nanoTime()}").apply { mkdirs() }
+        keysDir = dir
+        val keys = TestKeys(dir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val validToken = keys.issuer().issue(deviceId)
+
+        val writeEntered = CountDownLatch(1)
+        val releaseWrite = CountDownLatch(1)
+        val blockingStore = object : ActivationStore {
+            @Volatile
+            private var stored: String? = null
+
+            override fun read(): String? = stored
+
+            override fun write(value: String) {
+                writeEntered.countDown()
+                check(releaseWrite.await(15, TimeUnit.SECONDS)) { "releaseWrite expirou" }
+                stored = value
+            }
+
+            override fun clear() {
+                stored = null
+            }
+        }
+        ActivationRuntime.setForTest(
+            ActivationController(blockingStore, keys.verifier, { deviceId }, MemoryClockStore()),
+        )
+
+        var openTabRequest by mutableIntStateOf(0)
+        var openTab by mutableStateOf<MainTab?>(null)
+        try {
+            val hostController = launchHost {
+                OperationalApp(
+                    db = database,
+                    initialState = AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.ATIVACAO)),
+                    openTabRequest = openTabRequest,
+                    openTab = openTab,
+                )
+            }
+            val activity = hostController.get()
+            shows(activity, "Código deste aparelho", "Ativar")
+            assertTrue(findBackButton(activity).isEnabled())
+
+            setText(activity, "Código de ativação", validToken)
+            click(activity, "Ativar")
+            assertTrue("ativação deve entrar em store.write", writeEntered.await(10, TimeUnit.SECONDS))
+            settle(activity)
+            assertTrue(ActivationUiAttemptState.isInFlight)
+            assertFalse(findBackButton(activity).isEnabled())
+
+            openTab = MainTab.HOJE
+            openTabRequest += 1
+            Snapshot.sendApplyNotifications()
+            settle(activity)
+            shows(activity, "Código deste aparelho")
+            doesNotShow(activity, "PREVISTO NO DIA")
+
+            hostController.recreate()
+            val recreated = hostController.get()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ZERO)
+            flushPendingLayout(recreated)
+
+            assertTrue(ActivationUiAttemptState.isInFlight)
+            assertFalse(
+                "1º quadro pós-rotação em ATIVACAO deve nascer com Voltar desabilitado",
+                findBackButton(recreated).isEnabled(),
+            )
+            val firstFrameTexts = texts(recreated)
+            assertFalse(
+                "1º quadro pós-rotação em ATIVACAO não pode navegar para Hoje; textos: $firstFrameTexts",
+                firstFrameTexts.any { it.contains("PREVISTO NO DIA") },
+            )
+            assertFalse(
+                "1º quadro pós-rotação em ATIVACAO não pode voltar para Instalação; textos: $firstFrameTexts",
+                firstFrameTexts.any { it.contains("Para o robô funcionar") },
+            )
+
+            recreated.onBackPressedDispatcher.onBackPressed()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ZERO)
+            flushPendingLayout(recreated)
+            assertFalse("1º quadro pós-rotação não pode encerrar Activity no Voltar", recreated.isFinishing)
+            val afterBackTexts = texts(recreated)
+            assertFalse(afterBackTexts.any { it.contains("PREVISTO NO DIA") })
+            assertFalse(afterBackTexts.any { it.contains("Para o robô funcionar") })
+
+            releaseWrite.countDown()
+            awaitCondition(recreated, "esperava ativação gravada e navegação para Hoje") {
+                blockingStore.read() == validToken && texts(recreated).any { it.contains("PREVISTO NO DIA") }
+            }
+            assertFalse(ActivationUiAttemptState.isInFlight)
+            doesNotShow(recreated, "Código deste aparelho")
+        } finally {
+            releaseWrite.countDown()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `ActivationPanel starts idle on frame 0 after simulated process death with orphan pendingAttemptId`() {
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val dir = File(context.cacheDir, "keys-sigkill-ativ-05115-${System.nanoTime()}").apply { mkdirs() }
+        keysDir = dir
+        val keys = TestKeys(dir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val validToken = keys.issuer().issue(deviceId)
+
+        val writeEntered = CountDownLatch(1)
+        val releaseWrite = CountDownLatch(1)
+        val writeExited = CountDownLatch(1)
+        val initEntered = CountDownLatch(1)
+        val releaseInit = CountDownLatch(1)
+        val blockingStore = object : ActivationStore {
+            @Volatile
+            private var stored: String? = null
+
+            override fun read(): String? = stored
+
+            override fun write(value: String) {
+                writeEntered.countDown()
+                try {
+                    check(releaseWrite.await(15, TimeUnit.SECONDS)) { "releaseWrite expirou" }
+                    stored = value
+                } finally {
+                    writeExited.countDown()
+                }
+            }
+
+            override fun clear() {
+                stored = null
+            }
+        }
+        val delayedInitStore = object : ActivationStore {
+            override fun read(): String? {
+                initEntered.countDown()
+                check(releaseInit.await(15, TimeUnit.SECONDS)) { "releaseInit expirou" }
+                return null
+            }
+
+            override fun write(value: String) = Unit
+
+            override fun clear() = Unit
+        }
+        ActivationRuntime.setForTest(
+            ActivationController(blockingStore, keys.verifier, { deviceId }, MemoryClockStore()),
+        )
+
+        var backCalls = 0
+        val busyEvents = mutableListOf<Boolean>()
+        val content: @Composable () -> Unit = {
+            BackHandler { backCalls++ }
+            ActivationPanel(onBusyChange = { busyEvents += it })
+        }
+        try {
+            val firstController = launchHost(content)
+            val activity = firstController.get()
+            shows(activity, "Código deste aparelho", "Ativar")
+            setText(activity, "Código de ativação", validToken)
+            click(activity, "Ativar")
+            assertTrue("ativação deve entrar em store.write", writeEntered.await(10, TimeUnit.SECONDS))
+            settle(activity)
+            assertTrue(ActivationUiAttemptState.isInFlight)
+            assertTrue("esperava onBusyChange(true) antes de salvar Bundle", busyEvents.contains(true))
+
+            val saved = Bundle()
+            firstController.pause().stop().saveInstanceState(saved).destroy()
+            controller = null
+            assertFalse("saved Bundle deve conter estado salvo", saved.isEmpty)
+
+            releaseWrite.countDown()
+            assertTrue("escrita antiga deve encerrar antes de resetar memória", writeExited.await(10, TimeUnit.SECONDS))
+            val finishDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (ActivationUiAttemptState.isInFlight && System.nanoTime() < finishDeadline) {
+                Thread.sleep(10)
+            }
+            assertFalse("tentativa antiga deve finalizar antes de simular morte de processo", ActivationUiAttemptState.isInFlight)
+
+            // Simula morte de processo: memória estática limpa e novo ActivationController com initialize() bloqueado.
+            ActivationUiAttemptState.resetForTest()
+            ActivationRuntime.resetForTest()
+            ActivationRuntime.setForTest(
+                ActivationController(delayedInitStore, keys.verifier, { deviceId }, MemoryClockStore()),
+            )
+            busyEvents.clear()
+            backCalls = 0
+
+            OperationalNotifBusy05114TestActivity.contentProvider = content
+            val restarted = Robolectric.buildActivity(OperationalNotifBusy05114TestActivity::class.java).setup(saved)
+            controller = restarted
+            val newActivity = restarted.get()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ZERO)
+            flushPendingLayout(newActivity)
+
+            assertTrue("initialize deve estar preso em store.read para provar frame 0", initEntered.await(10, TimeUnit.SECONDS))
+            assertEquals("initialize não deve ter concluído", 1L, releaseInit.count)
+            assertFalse(ActivationUiAttemptState.isInFlight)
+            assertFalse(
+                "onBusyChange não pode emitir true com pendingAttemptId órfão; eventos: $busyEvents",
+                busyEvents.contains(true),
+            )
+
+            newActivity.onBackPressedDispatcher.onBackPressed()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ZERO)
+            flushPendingLayout(newActivity)
+            assertEquals(
+                "Voltar não pode ficar preso por pendingAttemptId órfão no frame 0",
+                1,
+                backCalls,
+            )
+
+            releaseInit.countDown()
+            shows(newActivity, "Código deste aparelho", "Ativar")
+            assertFalse(
+                "onBusyChange nunca deve emitir true após morte de processo; eventos: $busyEvents",
+                busyEvents.contains(true),
+            )
+        } finally {
+            releaseWrite.countDown()
+            releaseInit.countDown()
         }
     }
 }
