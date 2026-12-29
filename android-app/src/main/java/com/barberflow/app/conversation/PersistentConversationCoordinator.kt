@@ -513,7 +513,7 @@ class PersistentConversationCoordinator(
             null -> null
         }
         transition = when (transition.command) {
-            is Command.ConfirmBooking -> confirm(transition, clientId, bookingKey, now, conversationId, menusOnly, preferences)
+            is Command.ConfirmBooking -> confirm(transition, current, clientId, bookingKey, now, conversationId, menusOnly, preferences)
             is Command.CancelBooking, is Command.RescheduleBooking -> confirmExisting(transition, clientId, bookingKey, now, conversationId, menusOnly, preferences)
             null -> transition
         }
@@ -1771,6 +1771,7 @@ class PersistentConversationCoordinator(
 
     private suspend fun confirm(
         transition: Transition,
+        current: Session,
         clientId: String,
         bookingKey: String,
         now: Long,
@@ -1833,7 +1834,7 @@ class PersistentConversationCoordinator(
             val serviceId = targetSession.service ?: expectedService.id
             val resolution = resolveEligibleProfessionals(serviceId, targetSession, now, expected.excludedProfessionalIds)
             if (resolution == EligibleProfessionalsResolution.TimezoneUnavailable) {
-                return unavailableProfessionalsTransition(conversationId, session, resolution, menusOnly)
+                return unavailableProfessionalsTransition(conversationId, current, resolution, menusOnly)
             }
             return professionalsMenu(
                 conversationId,
