@@ -47,6 +47,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.barberflow.app.barbearia.hasSearchTextLetter
 import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import com.barberflow.app.ui.theme.BarberColors
@@ -95,7 +96,7 @@ internal fun ClienteLinha(
     val estiloDaData = estiloDaData(linha)
     val medidor = rememberTextMeasurer()
     // Quem não é cliente é identificado só pelo telefone: ele nunca pode sair cortado.
-    val ehTelefone = linha.nome.none { it.isLetter() }
+    val ehTelefone = !hasSearchTextLetter(linha.nome)
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val coluna = with(densidade) { (maxWidth - FORA_DA_COLUNA).roundToPx() }
         val folgaDataPx = with(densidade) { 12.dp.roundToPx() }

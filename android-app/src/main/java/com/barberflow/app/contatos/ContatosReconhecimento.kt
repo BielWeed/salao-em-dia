@@ -2,6 +2,7 @@ package com.barberflow.app.contatos
 
 import com.barberflow.app.barbearia.digitsOnly
 import com.barberflow.app.barbearia.hasCompletePhoneKey
+import com.barberflow.app.barbearia.hasSearchTextLetter
 import com.barberflow.app.barbearia.normalizeSearchText
 import com.barberflow.app.barbearia.phoneComparisonKey
 import com.barberflow.app.barbearia.phoneMatchesDigitQuery
@@ -565,7 +566,7 @@ internal data class ContatosContagens(val todos: Int, val jaConversaram: Int, va
 internal fun buscarContatos(lista: List<ContatoReconhecido>, busca: String): List<ContatoReconhecido> {
     val termoNormalizado = normalizeSearchText(busca)
     if (termoNormalizado.isEmpty()) return lista
-    val porDigitos = digitsOnly(busca).isNotEmpty() && termoNormalizado.none { it.isLetter() }
+    val porDigitos = digitsOnly(busca).isNotEmpty() && !hasSearchTextLetter(termoNormalizado)
     return lista.filter { item ->
         normalizeSearchText(item.contato.nome).contains(termoNormalizado) ||
             item.contato.numeros.any { numero ->
@@ -607,7 +608,7 @@ internal class IndiceBuscaContatos(private val lista: List<ContatoReconhecido>) 
     fun buscar(busca: String): List<ContatoReconhecido> {
         val termoNormalizado = normalizeSearchText(busca)
         if (termoNormalizado.isEmpty()) return lista
-        val porDigitos = digitsOnly(busca).isNotEmpty() && termoNormalizado.none { it.isLetter() }
+        val porDigitos = digitsOnly(busca).isNotEmpty() && !hasSearchTextLetter(termoNormalizado)
         val resultado = ArrayList<ContatoReconhecido>()
         for (entrada in entradas) {
             if (entrada.casa(termoNormalizado, busca, porDigitos)) resultado += entrada.item

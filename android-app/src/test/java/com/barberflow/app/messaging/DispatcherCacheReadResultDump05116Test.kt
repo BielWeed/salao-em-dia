@@ -577,7 +577,17 @@ class DispatcherCacheReadResultDump05116Test {
     @Test(timeout = 30_000)
     fun `rememberOwn preserves disk restored own event after reload while waiting`() =
         runBlocking {
-            val snapshotInicial = initialSnapshot()
+            val baseSnapshot = initialSnapshot()
+            val snapshotInicial = baseSnapshot.copy(
+                ownConversations = baseSnapshot.ownConversations.map { conv ->
+                    if (conv.id == chat0) {
+                        val stale = "ev-stale-disk" to (baseClock - 16_000L)
+                        conv.copy(receivedAt = conv.receivedAt + stale)
+                    } else {
+                        conv
+                    }
+                },
+            )
             val bridge = FakeKeyStoreBridge(initialKey = newAesKey())
             val store = FileDispatcherCacheStore(cacheFile, dekBox = newDekBox(bridge))
             assertTrue(store.write(snapshotInicial, store.currentClearEpoch()))
@@ -613,7 +623,14 @@ class DispatcherCacheReadResultDump05116Test {
                 assertTrue(blockerEntered.await(5L, TimeUnit.SECONDS))
                 assertTrue(
                     dispatcher.enqueue(
-                        ownBatch(chat0, "ev-novo", "Nova Ana", "Ana Nova", baseClock - 1_000L),
+                        ownBatch(
+                            chat0,
+                            "ev-novo",
+                            "Nova Ana",
+                            "Ana Nova",
+                            baseClock - 1_000L,
+                            extraInboundKey = "ev-in-novo",
+                        ),
                         "k-chat0",
                     ),
                 )
@@ -622,10 +639,24 @@ class DispatcherCacheReadResultDump05116Test {
 
                 // Recarrega enquanto chat0 segue em waiting (ownMemory[chat0].restoredFromDisk).
                 bridge.onGetKey = null
-                assertEquals(7, dispatcher.trackedReceipts)
+                assertEquals(8, dispatcher.trackedReceipts)
 
                 releaseBlocker.countDown()
                 assertTrue(chat0Processed.await(5L, TimeUnit.SECONDS))
+
+                val restored = dispatcher.takeRestoredOwnToFlush(setOf(chat1))
+                assertEquals(listOf(chat0), restored.map { it.batch.identityHash })
+                val restoredChat0 = restored.single()
+                assertEquals(
+                    listOf("ev-own-init", "ev-own-dup", "ev-novo"),
+                    restoredChat0.carriedOwnEvents.map { it.eventKey },
+                )
+                assertEquals(baseClock - 15_000L, restoredChat0.receivedAt["ev-own-init"])
+                assertEquals(baseClock - 14_000L, restoredChat0.receivedAt["ev-own-dup"])
+                assertEquals(baseClock, restoredChat0.receivedAt["ev-in-novo"])
+                assertEquals(baseClock, restoredChat0.receivedAt["ev-novo"])
+                assertFalse(restoredChat0.receivedAt.containsKey("ev-stale-disk"))
+                assertTrue(dispatcher.takeRestoredOwnToFlush(setOf(chat1)).isEmpty())
             } finally {
                 releaseBlocker.countDown()
                 dispatcher.stopAndJoin()

@@ -857,7 +857,7 @@ internal class OperationalEventDispatcher(
             mergeMinTimestamps(
                 diskToMerge.receivedAt,
                 work.receivedAt,
-                mergedEvents.mapTo(HashSet()) { it.eventKey },
+                mergedEvents.mapTo(HashSet()) { it.eventKey } + work.receivedAt.keys,
             )
         } else {
             work.receivedAt
@@ -884,7 +884,7 @@ internal class OperationalEventDispatcher(
             rememberedAt = mergedRememberedAt,
             displayLabel = mergedDisplayLabel,
             identitySource = mergedIdentitySource,
-            restoredFromDisk = false,
+            restoredFromDisk = mergedEvents.any { it.eventKey !in ownKeys },
             precedence = precedence,
         )
         val iterator = ownMemory.entries.iterator()
