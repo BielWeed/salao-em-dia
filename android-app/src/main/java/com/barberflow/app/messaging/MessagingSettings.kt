@@ -725,6 +725,18 @@ class MessagingSettings internal constructor(
         val message = unsentConfirmationWarningMessage(clientName)
         val stored = storeDismissedConfirmationWarningLocked(message, atEpochMs, unwarned)
         // Sem conseguir gravar o aviso (cofre do aparelho ocupado), a dona ainda precisa saber: a confirmação já saiu da fila.
+        // Guarda só os ids, sem nome de cliente: a lista mostra um aviso genérico até ela limpar ou o aviso com nome entrar.
+        val pending = preferences.getStringSet(KEY_UNNAMED_WARNING_IDS, null).orEmpty()
+        if (!stored) {
+            check(
+                preferences.edit()
+                    .putStringSet(KEY_UNNAMED_WARNING_IDS, (unwarned + pending).take(MAX_WARNED_CONFIRMATION_OUTBOX_IDS).toSet())
+                    .putLong(KEY_UNNAMED_WARNING_AT, atEpochMs)
+                    .commit(),
+            )
+        } else if (pending.isNotEmpty()) {
+            check(preferences.edit().putStringSet(KEY_UNNAMED_WARNING_IDS, pending - unwarned.toSet()).commit())
+        }
         diagnostic(UNSENT_CONFIRMATION_DIAGNOSTIC)
         stored
     }
@@ -735,10 +747,12 @@ class MessagingSettings internal constructor(
             DismissedReadResult.Corrupted -> emptyList()
             DismissedReadResult.TemporarilyUnavailable -> return@synchronized 0
         }
-        if (existing.isEmpty() && !preferences.contains(KEY_DISMISSED_CONFIRMATIONS)) {
+        val unnamed = unnamedConfirmationWarning()
+        if (existing.isEmpty() && unnamed == null && !preferences.contains(KEY_DISMISSED_CONFIRMATIONS)) {
             return@synchronized 0
         }
         val editor = preferences.edit().remove(KEY_DISMISSED_CONFIRMATIONS)
+            .remove(KEY_UNNAMED_WARNING_IDS).remove(KEY_UNNAMED_WARNING_AT)
         val currentDiagnostic = preferences.getString("diagnostic", null)?.trim()
         if (
             currentDiagnostic != null && (
@@ -749,7 +763,7 @@ class MessagingSettings internal constructor(
             editor.remove("diagnostic").remove("diagnostic_at")
         }
         check(editor.commit())
-        existing.size
+        existing.size + if (unnamed != null) 1 else 0
     }
 
     /** Claim before dispatch. An uncertain send is never retried: RemoteInput has no delivery receipt. */
@@ -1237,11 +1251,19 @@ class MessagingSettings internal constructor(
         recordedAt <= 0L || (currentTime > recordedAt && currentTime - recordedAt > DISMISSED_WARNING_TTL_MS)
 
     private fun readDismissedConfirmationWarnings(): List<DismissedConfirmationWarning> =
-        when (val result = readDismissedConfirmationWarningsResult()) {
+        listOfNotNull(unnamedConfirmationWarning()) + when (val result = readDismissedConfirmationWarningsResult()) {
             is DismissedReadResult.Loaded -> result.items
             DismissedReadResult.Corrupted,
             DismissedReadResult.TemporarilyUnavailable -> emptyList()
         }
+
+    /** Aviso sem nome das confirmações cujo aviso completo não pôde ser cifrado (ver [recordUnsentConfirmationWarningIfNew]). */
+    private fun unnamedConfirmationWarning(): DismissedConfirmationWarning? {
+        if (preferences.getStringSet(KEY_UNNAMED_WARNING_IDS, null).isNullOrEmpty()) return null
+        val at = preferences.getLong(KEY_UNNAMED_WARNING_AT, 0L)
+        if (isDismissedWarningExpired(at, now())) return null
+        return DismissedConfirmationWarning(unsentConfirmationWarningMessage(null), at)
+    }
 
     /** `true` quando há avisos gravados, mas o cofre do aparelho está ocupado agora (ver [waitWhileSecretStoreBusy]). */
     internal fun dismissedWarningsTemporarilyUnavailable(): Boolean = synchronized(operationalLock) {
@@ -1422,6 +1444,8 @@ class MessagingSettings internal constructor(
             encryptFailureMessage = "não consegui cifrar avisos de confirmação",
             keyStoreUnavailableMessage = "AndroidKeyStore indisponível ao cifrar avisos",
         )
+        private const val KEY_UNNAMED_WARNING_IDS = "op_unnamed_warning_ids"
+        private const val KEY_UNNAMED_WARNING_AT = "op_unnamed_warning_at"
         private const val KEY_WARNED_CONFIRMATION_OUTBOX_IDS = "op_warned_confirmation_outbox_ids"
         internal const val MAX_DISMISSED_CONFIRMATION_WARNINGS = 5
         internal const val DISMISSED_WARNING_TTL_MS = 7L * 86_400_000L
@@ -1559,7 +1583,7 @@ internal fun unsentConfirmationWarningMessage(clientName: String?): String {
 
 private val SECRET_STORE_BUSY_WAITS_MS = longArrayOf(100L, 300L, 800L)
 
-/** Espera curta, fora de qualquer trava, enquanto o cofre do aparelho responde "ocupado". Desiste depois de 3 esperas. */
+/** Espera curta (até 1,2 s), fora das travas das preferências, enquanto o cofre do aparelho responde "ocupado". Desiste depois de 3 esperas. */
 internal suspend fun waitWhileSecretStoreBusy(isBusy: () -> Boolean) {
     for (waitMs in SECRET_STORE_BUSY_WAITS_MS) {
         if (!isBusy()) return

@@ -537,11 +537,10 @@ internal fun reconhecerContatos(
                 ?: (if (!repetido && grupo.size > 1) marcadorDoGrupo(chaveDoNome, grupo, clienteDoContato) else null)
                 ?: clienteDoContato?.let { preBlockId("cliente:$it").takeIf { id -> id in marcadoresPorId } ?: marcadoresPorCliente[it] }
                 // Só pelo nome, o marcador pode ser de um homônimo: com conversa ainda atendida, "Já está bloqueado" seria falso.
-                ?: (if (isMatchableLabel(contato.nome) && (repetido || conversasDoNome.none { !it.blocked })) {
-                    marcadoresPorNome[chaveDoNome]
-                } else {
-                    null
-                })
+                ?: (if (isMatchableLabel(contato.nome)) marcadoresPorNome[chaveDoNome] else null)?.takeIf {
+                    repetido || (conversasDoNome.none { !it.blocked } &&
+                        conversas.none { it.conversationId == casamentoPorRotulo?.conversaId && !it.blocked })
+                }
         }
         ContatoReconhecido(
             contato = contato,

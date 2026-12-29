@@ -316,7 +316,8 @@ class KeyStoreTransientPreservation05116Test {
         assertFalse(settings.isConfirmationWarningRecorded("outbox-c"))
         assertEquals(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC, settings.lastDiagnostic)
         assertEquals("o diagnóstico avisa a dona mesmo sem gravar o aviso", clock, settings.lastDiagnosticAt)
-        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+        val unnamed = DismissedConfirmationWarning(unsentConfirmationWarningMessage(null), clock)
+        assertEquals(listOf(unnamed), settings.dismissedConfirmationWarnings)
 
         val logs = ShadowLog.getLogsForTag("MessagingSettings")
         assertTrue(logs.isNotEmpty())
@@ -337,7 +338,7 @@ class KeyStoreTransientPreservation05116Test {
 
         bridge.onGetKey = null
         assertEquals(
-            listOf(DismissedConfirmationWarning(warningA, baseClock)),
+            listOf(unnamed, DismissedConfirmationWarning(warningA, baseClock)),
             settings.dismissedConfirmationWarnings,
         )
         assertTrue(settings.recordUnsentConfirmationWarningIfNew("Beto Teste", listOf("outbox-b"), clock))

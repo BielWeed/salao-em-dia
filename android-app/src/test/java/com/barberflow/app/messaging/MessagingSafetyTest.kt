@@ -434,8 +434,13 @@ class MessagingSafetyTest {
             assertFalse(settings.recordDismissedConfirmationWarning("   "))
             assertFalse("não pode gravar texto claro quando a cifra falha", prefs.contains("op_dismissed_confirmations"))
             assertFalse("não pode marcar outboxId como avisado sem gravar o aviso", prefs.contains("op_warned_confirmation_outbox_ids"))
-            assertEquals("Nenhum evento", settings.lastDiagnostic)
-            assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+            assertEquals(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC, settings.lastDiagnostic)
+            assertEquals(
+                "sem cifra a dona vê um aviso sem nome",
+                listOf(unsentConfirmationWarningMessage(null)),
+                settings.dismissedConfirmationWarnings.map { it.message },
+            )
+            assertTrue("nome do cliente não pode ir em texto claro", prefs.all.values.none { "$it".contains("Cliente Sigiloso") })
 
             val logs = ShadowLog.getLogsForTag("MessagingSettings")
             assertTrue("deve registrar Log.w na falha ao cifrar", logs.isNotEmpty())

@@ -798,6 +798,11 @@ class ContatosReconhecimentoTest {
         ).single()
         assertEquals(Reconhecimento.JaEClientePeloWhatsApp("c-lucas"), comMarcadorJunto.reconhecimento)
 
+        // Marcador órfão com o nome dele: a conversa achada pelo telefone segue atendida, então não aparece "já bloqueado".
+        val orfaoDoNome = conversa(preBlockId("cliente:c-removido"), "Lucas Vizinho", visto = 0, bloqueada = true)
+        val comOrfao = reconhecer(contatoLucas, clientes = listOf(lucas), conversas = listOf(chatLucas, orfaoDoNome)).single()
+        assertEquals(null, comOrfao.marcadorId)
+
         // Só o marcador (ligado ao cliente, mas sem conversa real) não casa.
         val soMarcador = reconhecer(
             contatoLucas,

@@ -3,6 +3,7 @@ package com.barberflow.app.messaging
 import android.content.Context
 import android.security.keystore.UserNotAuthenticatedException
 import com.barberflow.app.CopiaLimpezaPendente
+import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.InboundEventEntity
@@ -121,9 +122,10 @@ class RobotFixes05119Test : BarberWaitingTestBase() {
         recordUnsentConfirmationWarning(db, boxed, "client", listOf(confirmationRow("reply:a")))
         assertEquals(1, boxed.dismissedConfirmationWarnings.size)
 
+        db.dao().saveClient(ClientEntity("c2", "Bia Souza", ""))
         box.busyCalls.set(2)
         t = clock + 1_000L
-        recordUnsentConfirmationWarning(db, boxed, "client", listOf(confirmationRow("reply:b")))
+        recordUnsentConfirmationWarning(db, boxed, "c2", listOf(confirmationRow("reply:b")))
 
         assertTrue(boxed.isConfirmationWarningRecorded("reply:b"))
         assertEquals(2, boxed.dismissedConfirmationWarnings.size)
@@ -142,7 +144,12 @@ class RobotFixes05119Test : BarberWaitingTestBase() {
         assertEquals(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC, boxed.lastDiagnostic)
         assertFalse(boxed.isConfirmationWarningRecorded("reply:b"))
         box.busyCalls.set(0)
-        assertEquals(1, boxed.dismissedConfirmationWarnings.size)
+        assertEquals(
+            listOf(unsentConfirmationWarningMessage(null), unsentConfirmationWarningMessage("João Silva")),
+            boxed.dismissedConfirmationWarnings.map { it.message },
+        )
+        assertEquals(2, boxed.clearDismissedConfirmationWarnings())
+        assertTrue(boxed.dismissedConfirmationWarnings.isEmpty())
     }
 
     // ---------- App fechado no meio de restaurar/apagar, antes de gravar ----------
