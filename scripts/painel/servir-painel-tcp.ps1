@@ -22,7 +22,17 @@ if ($TimeoutMin -lt 1) {
   throw "TimeoutMin invalido: $TimeoutMin (esperado >= 1)."
 }
 
+function Assert-NotReparsePoint([string]$path) {
+  if ([System.IO.File]::Exists($path) -or [System.IO.Directory]::Exists($path)) {
+    $attrs = [System.IO.File]::GetAttributes($path)
+    if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) {
+      throw "Caminho nao pode ser reparse point: $path"
+    }
+  }
+}
+
 $utf8 = New-Object System.Text.UTF8Encoding($false)
+Assert-NotReparsePoint $HtmlPath
 $html = [System.IO.File]::ReadAllText($HtmlPath)
 $maxHeaderBytes = 16384
 $maxBodyBytes = 16384
@@ -148,7 +158,7 @@ function Parse-PainelCookie([string]$cookieHeader) {
   return @{ Token = $token; Duplicado = $duplicado }
 }
 
-function Set-OwnerOnlyAcl([string]$filePath) {
+function New-OwnerOnlyFileSecurity {
   $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
   if ($null -eq $currentSid) {
     throw "Nao foi possivel obter o SID do usuario atual para restringir ACL."
@@ -161,6 +171,12 @@ function Set-OwnerOnlyAcl([string]$filePath) {
     [System.Security.AccessControl.AccessControlType]::Allow
   )
   $acl.AddAccessRule($rule)
+  return $acl
+}
+
+function Set-OwnerOnlyAcl([string]$filePath) {
+  Assert-NotReparsePoint $filePath
+  $acl = New-OwnerOnlyFileSecurity
   if ($PSVersionTable.PSVersion.Major -ge 6) {
     [System.IO.FileSystemAclExtensions]::SetAccessControl([System.IO.FileInfo]::new($filePath), $acl)
   } else {
@@ -168,40 +184,84 @@ function Set-OwnerOnlyAcl([string]$filePath) {
   }
 }
 
-function Assert-NotReparsePoint([string]$path) {
-  if ([System.IO.File]::Exists($path) -or [System.IO.Directory]::Exists($path)) {
-    $attrs = [System.IO.File]::GetAttributes($path)
-    if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) {
-      throw "Caminho nao pode ser reparse point: $path"
-    }
-  }
-}
-
 function Write-AtomicFile([string]$destPath, [string]$content, [bool]$restrictAcl = $false) {
   $fullDest = [System.IO.Path]::GetFullPath($destPath)
+  $dir = [System.IO.Path]::GetDirectoryName($fullDest)
+  if (-not [string]::IsNullOrEmpty($dir)) {
+    if ([System.IO.File]::Exists($dir) -or [System.IO.Directory]::Exists($dir)) {
+      Assert-NotReparsePoint $dir
+      if (-not [System.IO.Directory]::Exists($dir)) {
+        throw "Diretorio pai nao e uma pasta: $dir"
+      }
+    } else {
+      [System.IO.Directory]::CreateDirectory($dir) | Out-Null
+      Assert-NotReparsePoint $dir
+    }
+  }
   Assert-NotReparsePoint $fullDest
   if ([System.IO.Directory]::Exists($fullDest)) {
     throw "Caminho de destino e um diretorio: $fullDest"
   }
-  $dir = [System.IO.Path]::GetDirectoryName($fullDest)
-  if (-not [string]::IsNullOrEmpty($dir) -and -not [System.IO.Directory]::Exists($dir)) {
-    [System.IO.Directory]::CreateDirectory($dir) | Out-Null
-  }
+  $bytes = $utf8.GetBytes($content)
   $tmpPath = "$fullDest.tmp." + [guid]::NewGuid().ToString('N')
+  $tmpCreated = $false
+  $needsPostCloseAcl = $false
   try {
-    $fsEmpty = [System.IO.File]::Open($tmpPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-    $fsEmpty.Dispose()
+    $fs = $null
     if ($restrictAcl) {
-      Set-OwnerOnlyAcl $tmpPath
+      $acl = New-OwnerOnlyFileSecurity
+      if ($PSVersionTable.PSVersion.Major -lt 6) {
+        $fs = New-Object System.IO.FileStream(
+          $tmpPath,
+          [System.IO.FileMode]::CreateNew,
+          [System.Security.AccessControl.FileSystemRights]::WriteData,
+          [System.IO.FileShare]::None,
+          4096,
+          [System.IO.FileOptions]::None,
+          $acl
+        )
+      } else {
+        $aclExtType = 'System.IO.FileSystemAclExtensions' -as [type]
+        $createMethod = if ($null -ne $aclExtType) {
+          $aclExtType.GetMethod('Create', [type[]]@(
+            [System.IO.FileInfo],
+            [System.IO.FileMode],
+            [System.Security.AccessControl.FileSystemRights],
+            [System.IO.FileShare],
+            [int],
+            [System.IO.FileOptions],
+            [System.Security.AccessControl.FileSecurity]
+          ))
+        } else {
+          $null
+        }
+        if ($null -ne $createMethod) {
+          $fs = [System.IO.FileSystemAclExtensions]::Create(
+            [System.IO.FileInfo]::new($tmpPath),
+            [System.IO.FileMode]::CreateNew,
+            [System.Security.AccessControl.FileSystemRights]::WriteData,
+            [System.IO.FileShare]::None,
+            4096,
+            [System.IO.FileOptions]::None,
+            $acl
+          )
+        } else {
+          $fs = [System.IO.File]::Open($tmpPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+          $needsPostCloseAcl = $true
+        }
+      }
+    } else {
+      $fs = [System.IO.File]::Open($tmpPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
     }
-    Assert-NotReparsePoint $tmpPath
-    $bytes = $utf8.GetBytes($content)
-    $fsWrite = [System.IO.File]::Open($tmpPath, [System.IO.FileMode]::Truncate, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    $tmpCreated = $true
     try {
-      $fsWrite.Write($bytes, 0, $bytes.Length)
-      $fsWrite.Flush()
+      $fs.Write($bytes, 0, $bytes.Length)
+      $fs.Flush($true)
     } finally {
-      $fsWrite.Dispose()
+      $fs.Dispose()
+    }
+    if ($needsPostCloseAcl) {
+      Set-OwnerOnlyAcl $tmpPath
     }
     Assert-NotReparsePoint $fullDest
     if ([System.IO.Directory]::Exists($fullDest)) {
@@ -209,10 +269,11 @@ function Write-AtomicFile([string]$destPath, [string]$content, [bool]$restrictAc
     }
     Move-Item -LiteralPath $tmpPath -Destination $fullDest -Force -ErrorAction Stop
     if ($restrictAcl) {
+      Assert-NotReparsePoint $fullDest
       Set-OwnerOnlyAcl $fullDest
     }
   } finally {
-    if (Test-Path -LiteralPath $tmpPath) {
+    if ($tmpCreated -and (Test-Path -LiteralPath $tmpPath)) {
       Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
     }
   }

@@ -40,7 +40,9 @@ DIRW="$(cygpath -w "$DIR")"
 PAINEL_CHECK_ADB="$ADB_DIRW" PAINEL_CHECK_DIR="$DIRW" "$PS" -NoProfile -Command '
   $ErrorActionPreference = "Stop"
   foreach ($raw in @($env:PAINEL_CHECK_ADB, $env:PAINEL_CHECK_DIR)) {
-    if ([string]::IsNullOrEmpty($raw)) { continue }
+    if ([string]::IsNullOrEmpty($raw)) {
+      throw "Caminho do painel vazio."
+    }
     $p = [System.IO.Path]::GetFullPath($raw)
     if ([System.IO.File]::Exists($p) -or [System.IO.Directory]::Exists($p)) {
       $attrs = [System.IO.File]::GetAttributes($p)
@@ -50,10 +52,46 @@ PAINEL_CHECK_ADB="$ADB_DIRW" PAINEL_CHECK_DIR="$DIRW" "$PS" -NoProfile -Command 
       if (-not ($attrs -band [System.IO.FileAttributes]::Directory)) {
         throw "Caminho do painel nao e uma pasta."
       }
+    } else {
+      [System.IO.Directory]::CreateDirectory($p) | Out-Null
+      $attrs = [System.IO.File]::GetAttributes($p)
+      if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) {
+        throw "Pasta do painel nao pode ser reparse point."
+      }
+      if (-not ($attrs -band [System.IO.FileAttributes]::Directory)) {
+        throw "Caminho do painel nao e uma pasta."
+      }
+    }
+  }
+  $dir = [System.IO.Path]::GetFullPath($env:PAINEL_CHECK_DIR)
+  $limpar = @(
+    "decisao.json",
+    "painel.html",
+    "session.token",
+    "session.token.tmp",
+    "session.port",
+    "session.port.tmp",
+    "abrir.html",
+    "abrir.html.tmp",
+    "server.stdout",
+    "server.stderr",
+    "server.pid",
+    "launcher.stderr"
+  )
+  foreach ($nome in $limpar) {
+    $f = [System.IO.Path]::Combine($dir, $nome)
+    if ([System.IO.File]::Exists($f) -or [System.IO.Directory]::Exists($f)) {
+      $attrs = [System.IO.File]::GetAttributes($f)
+      if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) {
+        throw "Arquivo do painel nao pode ser reparse point: $nome"
+      }
+      if ($attrs -band [System.IO.FileAttributes]::Directory) {
+        throw "Arquivo do painel nao pode ser um diretorio: $nome"
+      }
+      [System.IO.File]::Delete($f)
     }
   }
 '
-mkdir -p "$DIR"; rm -f "$DIR/decisao.json" "$DIR/painel.html"
 PS1W="$(cygpath -w "$_ROOT/scripts/painel/servir-painel-tcp.ps1")"
 TOKEN_FILE="$DIR/session.token"
 PORT_FILE="$DIR/session.port"
@@ -63,7 +101,6 @@ SERVER_ERR_FILE="$DIR/server.stderr"
 SERVER_PID_FILE="$DIR/server.pid"
 LAUNCHER_ERR_FILE="$DIR/launcher.stderr"
 SERVER_PID=""
-rm -f "$TOKEN_FILE" "${TOKEN_FILE}.tmp" "$PORT_FILE" "${PORT_FILE}.tmp" "$ABRIR_HTML" "${ABRIR_HTML}.tmp" "$SERVER_OUT_FILE" "$SERVER_ERR_FILE" "$SERVER_PID_FILE" "$LAUNCHER_ERR_FILE"
 cleanup() {
   if [[ -n "$SERVER_PID" && ! -f "$DIR/decisao.json" ]]; then
     PAINEL_SERVER_PID="$SERVER_PID" PAINEL_PS1W="$PS1W" "$PS" -NoProfile -Command '
@@ -87,6 +124,7 @@ trap cleanup EXIT
 trap 'cleanup; trap - INT; kill -INT $$' INT
 trap 'cleanup; trap - TERM; kill -TERM $$' TERM
 esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
+HTMLW="$(cygpath -w "$DIR/painel.html")"
 {
   # O servidor injeta o token em memória na resposta autenticada de GET / (tanto no header
   # X-Painel-Token quanto na meta tag abaixo, porque JS não lê headers da própria navegação).
@@ -98,9 +136,75 @@ esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/
     printf '<button onclick="decidir(this.textContent)">%s</button>' "$(printf '%s' "$op" | esc)"
   done
   echo '</div><div id="st"></div></div><script>var token=(document.querySelector('\''meta[name="painel-token"]'\'')||{}).content||"";if(token==="__PAINEL_TOKEN__"){token="";}function decidir(t){fetch("/decidir?op="+encodeURIComponent(t),{headers:{"X-Painel-Token":token}}).then(function(r){if(!r.ok){throw new Error("HTTP "+r.status);}document.getElementById("st").textContent="Decisão registrada: "+t+" — pode fechar esta aba."}).catch(function(err){console.error(err);var msg=(err&&err.message)?err.message:String(err);document.getElementById("st").textContent="Falha ao registrar decisão ("+msg+") — tente de novo."})}</script></body></html>'
-} > "$DIR/painel.html"
+} | PAINEL_CHECK_ADB="$ADB_DIRW" PAINEL_CHECK_DIR="$DIRW" PAINEL_HTMLW="$HTMLW" "$PS" -NoProfile -Command '
+  $ErrorActionPreference = "Stop"
+  foreach ($raw in @($env:PAINEL_CHECK_ADB, $env:PAINEL_CHECK_DIR)) {
+    if ([string]::IsNullOrEmpty($raw)) {
+      throw "Pasta do painel vazia."
+    }
+    $d = [System.IO.Path]::GetFullPath($raw)
+    if (-not ([System.IO.File]::Exists($d) -or [System.IO.Directory]::Exists($d))) {
+      throw "Pasta do painel ausente."
+    }
+    $dattrs = [System.IO.File]::GetAttributes($d)
+    if ($dattrs -band [System.IO.FileAttributes]::ReparsePoint) {
+      throw "Pasta do painel nao pode ser reparse point."
+    }
+    if (-not ($dattrs -band [System.IO.FileAttributes]::Directory)) {
+      throw "Caminho do painel nao e uma pasta."
+    }
+  }
+  $p = [System.IO.Path]::GetFullPath($env:PAINEL_HTMLW)
+  if ([System.IO.File]::Exists($p) -or [System.IO.Directory]::Exists($p)) {
+    $attrs = [System.IO.File]::GetAttributes($p)
+    if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) {
+      throw "painel.html nao pode ser reparse point."
+    }
+    throw "painel.html ja existe."
+  }
+  $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+  if ($null -eq $sid) {
+    throw "Nao foi possivel obter SID do usuario atual."
+  }
+  $acl = New-Object System.Security.AccessControl.FileSecurity
+  $acl.SetAccessRuleProtection($true, $false)
+  $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+    $sid,
+    [System.Security.AccessControl.FileSystemRights]::FullControl,
+    [System.Security.AccessControl.AccessControlType]::Allow
+  )
+  $acl.AddAccessRule($rule)
+  $stdin = [System.Console]::OpenStandardInput()
+  $mem = New-Object System.IO.MemoryStream
+  try {
+    $stdin.CopyTo($mem)
+    $bytes = $mem.ToArray()
+  } finally {
+    $mem.Dispose()
+    $stdin.Dispose()
+  }
+  $fs = New-Object System.IO.FileStream(
+    $p,
+    [System.IO.FileMode]::CreateNew,
+    [System.Security.AccessControl.FileSystemRights]::WriteData,
+    [System.IO.FileShare]::None,
+    4096,
+    [System.IO.FileOptions]::None,
+    $acl
+  )
+  $written = $false
+  try {
+    $fs.Write($bytes, 0, $bytes.Length)
+    $fs.Flush($true)
+    $written = $true
+  } finally {
+    $fs.Dispose()
+    if (-not $written) {
+      Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+    }
+  }
+'
 # Servidor DETACHED apenas em loopback (127.0.0.1) com porta dinâmica (-Port 0) e token por sessão.
-HTMLW="$(cygpath -w "$DIR/painel.html")"
 JSONW="$(cygpath -w "$DIR/decisao.json")"
 TOKENW="$(cygpath -w "$TOKEN_FILE")"
 PORTW="$(cygpath -w "$PORT_FILE")"
@@ -114,6 +218,30 @@ function q([string]$s) {
   $e = [regex]::Replace($e, '(\\+)$', '$1$1')
   return '"' + $e + '"'
 }
+function Assert-DirReal([string]$raw) {
+  if ([string]::IsNullOrEmpty($raw)) { throw "Pasta do painel vazia." }
+  $d = [System.IO.Path]::GetFullPath($raw)
+  if (-not ([System.IO.File]::Exists($d) -or [System.IO.Directory]::Exists($d))) {
+    throw "Pasta do painel ausente."
+  }
+  $attrs = [System.IO.File]::GetAttributes($d)
+  if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) {
+    throw "Pasta do painel nao pode ser reparse point."
+  }
+  if (-not ($attrs -band [System.IO.FileAttributes]::Directory)) {
+    throw "Caminho do painel nao e uma pasta."
+  }
+}
+function Assert-FileAbsent([string]$raw, [string]$label) {
+  $p = [System.IO.Path]::GetFullPath($raw)
+  if ([System.IO.File]::Exists($p) -or [System.IO.Directory]::Exists($p)) {
+    $attrs = [System.IO.File]::GetAttributes($p)
+    if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) {
+      throw "$label nao pode ser reparse point."
+    }
+    throw "$label ja existe."
+  }
+}
 $argString = @(
   '-NoProfile',
   '-ExecutionPolicy', 'Bypass',
@@ -125,22 +253,53 @@ $argString = @(
   '-Port', (q $env:PAINEL_PORT),
   '-TimeoutMin', (q $env:PAINEL_TIMEOUT_MIN)
 ) -join ' '
+Assert-DirReal $env:PAINEL_CHECK_ADB
+Assert-DirReal $env:PAINEL_CHECK_DIR
+Assert-FileAbsent $env:PAINEL_OUTW "server.stdout"
+Assert-FileAbsent $env:PAINEL_ERRW "server.stderr"
+Assert-FileAbsent $env:PAINEL_PIDW "server.pid"
 $p = Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -ArgumentList $argString -RedirectStandardOutput $env:PAINEL_OUTW -RedirectStandardError $env:PAINEL_ERRW -PassThru
-[System.IO.File]::WriteAllText($env:PAINEL_PIDW, [string]$p.Id, [System.Text.Encoding]::ASCII)
+$pidPath = [System.IO.Path]::GetFullPath($env:PAINEL_PIDW)
+$pidBytes = [System.Text.Encoding]::ASCII.GetBytes([string]$p.Id)
+$pidWritten = $false
+try {
+  Assert-DirReal $env:PAINEL_CHECK_ADB
+  Assert-DirReal $env:PAINEL_CHECK_DIR
+  Assert-FileAbsent $pidPath "server.pid"
+  $fsPid = [System.IO.File]::Open($pidPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+  try {
+    $fsPid.Write($pidBytes, 0, $pidBytes.Length)
+    $fsPid.Flush($true)
+    $pidWritten = $true
+  } finally {
+    $fsPid.Dispose()
+    if (-not $pidWritten) {
+      Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue
+    }
+  }
+} catch {
+  try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {}
+  throw
+}
 PSEOF
 )"
 start_rc=0
-PAINEL_PS1W="$PS1W" \
-PAINEL_HTMLW="$HTMLW" \
-PAINEL_JSONW="$JSONW" \
-PAINEL_TOKENW="$TOKENW" \
-PAINEL_PORTW="$PORTW" \
-PAINEL_PORT="$PORT" \
-PAINEL_TIMEOUT_MIN="$TIMEOUT_MIN" \
-PAINEL_OUTW="$SERVER_OUTW" \
-PAINEL_ERRW="$SERVER_ERRW" \
-PAINEL_PIDW="$SERVER_PIDW" \
-"$PS" -NoProfile -Command "$PS_CMD" >/dev/null 2>"$LAUNCHER_ERR_FILE" || start_rc=$?
+(
+  set -C
+  PAINEL_CHECK_ADB="$ADB_DIRW" \
+  PAINEL_CHECK_DIR="$DIRW" \
+  PAINEL_PS1W="$PS1W" \
+  PAINEL_HTMLW="$HTMLW" \
+  PAINEL_JSONW="$JSONW" \
+  PAINEL_TOKENW="$TOKENW" \
+  PAINEL_PORTW="$PORTW" \
+  PAINEL_PORT="$PORT" \
+  PAINEL_TIMEOUT_MIN="$TIMEOUT_MIN" \
+  PAINEL_OUTW="$SERVER_OUTW" \
+  PAINEL_ERRW="$SERVER_ERRW" \
+  PAINEL_PIDW="$SERVER_PIDW" \
+  "$PS" -NoProfile -Command "$PS_CMD" >/dev/null 2>"$LAUNCHER_ERR_FILE"
+) || start_rc=$?
 if [[ -s "$SERVER_PID_FILE" ]]; then
   SERVER_PID="$(tr -d '\r\n' < "$SERVER_PID_FILE")"
 fi
@@ -219,7 +378,7 @@ PAINEL_TOKEN="$TOKEN" \
   $written = $false
   try {
     $fs.Write($bytes, 0, $bytes.Length)
-    $fs.Flush()
+    $fs.Flush($true)
     $written = $true
   } finally {
     $fs.Dispose()
