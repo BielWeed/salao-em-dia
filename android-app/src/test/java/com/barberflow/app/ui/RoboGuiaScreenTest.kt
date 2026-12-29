@@ -72,6 +72,8 @@ import org.robolectric.annotation.Config
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34])
 class RoboGuiaScreenTest : ShellHarness() {
+    // Evita o loop infinito do CircularProgressIndicator do passo 3 estourar o heap do Recomposer (ShadowTrace.endSection) / timeout de 25 min no Robolectric.
+    override val semAnimacao = true
 
     private fun recreateActivity(): ShellTestActivity {
         ShellTestActivity.initial = null
