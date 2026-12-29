@@ -42,6 +42,7 @@ import org.robolectric.shadows.ShadowDialog
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -82,18 +83,61 @@ class UiDelaysMainImmediate05115Test : ClientesHarness() {
         base: Context,
         calls: AtomicInteger,
         secondRead: CountDownLatch,
-        failRead: Boolean,
+        failFirstRead: Boolean,
+        failFromSecondRead: AtomicBoolean = AtomicBoolean(failFirstRead),
+        firstTickAnchorNanos: AtomicLong = AtomicLong(0L),
+        secondCallNanos: AtomicLong = AtomicLong(0L),
+        recordPowerServiceAnchor: Boolean = false,
     ): Context = object : ContextWrapper(base) {
         override fun getApplicationContext(): Context = this
 
         override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
             if (name == "messaging_safety") {
                 val n = calls.incrementAndGet()
-                if (n >= 2) secondRead.countDown()
-                if (failRead) throw IllegalStateException("falha controlada $n")
+                if (n == 1 && !recordPowerServiceAnchor) {
+                    firstTickAnchorNanos.compareAndSet(0L, System.nanoTime())
+                }
+                if (n == 2) {
+                    secondCallNanos.compareAndSet(0L, System.nanoTime())
+                    secondRead.countDown()
+                }
+                val shouldFail = if (n == 1) failFirstRead else failFromSecondRead.get()
+                if (shouldFail) throw IllegalStateException("falha controlada $n")
             }
             return super.getSharedPreferences(name, mode)
         }
+
+        override fun getSystemService(name: String): Any? {
+            if (recordPowerServiceAnchor && name == Context.POWER_SERVICE && calls.get() == 1) {
+                firstTickAnchorNanos.compareAndSet(0L, System.nanoTime())
+            }
+            return super.getSystemService(name)
+        }
+    }
+
+    private fun assertSecondReadBeforeDefaultExecutorDeadline(
+        label: String,
+        secondRead: CountDownLatch,
+        firstTickAnchorNanos: AtomicLong,
+        secondCallNanos: AtomicLong,
+        calls: AtomicInteger,
+    ) {
+        val anchorNanos = firstTickAnchorNanos.get()
+        assertTrue("$label: âncora do 1º tick não foi registrada", anchorNanos > 0L)
+        // Sem Main.immediate, o delay(1500) no DefaultExecutor só pode acordar em >= anchorNanos + 1_500 ms.
+        // Usar janela até anchorNanos + 1_200 ms dá margem maior ao Dispatchers.IO no CI (~1_195 ms livres)
+        // e preserva 300 ms de folga contra falso-positivo do DefaultExecutor.
+        val maxWindowNanos = TimeUnit.MILLISECONDS.toNanos(1_200L)
+        val remainingNanos = (maxWindowNanos - (System.nanoTime() - anchorNanos)).coerceAtLeast(0L)
+        val arrived = secondRead.await(remainingNanos, TimeUnit.NANOSECONDS)
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(
+            (secondCallNanos.get().takeIf { it > 0L } ?: System.nanoTime()) - anchorNanos,
+        )
+        assertTrue(
+            "$label deve iniciar a 2ª leitura logo após idleFor(1_500ms) e antes do DefaultExecutor " +
+                "(elapsed=${elapsedMs}ms, calls=${calls.get()})",
+            arrived && elapsedMs < 1_200L,
+        )
     }
 
     @OptIn(InternalComposeUiApi::class)
@@ -132,11 +176,15 @@ class UiDelaysMainImmediate05115Test : ClientesHarness() {
         val database = openInMemoryDb()
         val calls = AtomicInteger(0)
         val secondRead = CountDownLatch(1)
+        val firstTickAnchorNanos = AtomicLong(0L)
+        val secondCallNanos = AtomicLong(0L)
         val countingContext = countingMessagingPrefsContext(
             base = base,
             calls = calls,
             secondRead = secondRead,
-            failRead = true,
+            failFirstRead = true,
+            firstTickAnchorNanos = firstTickAnchorNanos,
+            secondCallNanos = secondCallNanos,
         )
         val expectedError = "Não foi possível verificar a ativação e o estado do robô."
 
@@ -165,9 +213,12 @@ class UiDelaysMainImmediate05115Test : ClientesHarness() {
         // Completando 1,5 s virtuais (+100 ms de folga), o delay acorda sem esperar tempo de parede.
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1_200L))
         shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(
-            "OnboardingPanel deve iniciar a 2ª leitura logo após idleFor(1_500ms); calls=${calls.get()}",
-            secondRead.await(800L, TimeUnit.MILLISECONDS),
+        assertSecondReadBeforeDefaultExecutorDeadline(
+            label = "OnboardingPanel",
+            secondRead = secondRead,
+            firstTickAnchorNanos = firstTickAnchorNanos,
+            secondCallNanos = secondCallNanos,
+            calls = calls,
         )
     }
 
@@ -238,11 +289,17 @@ class UiDelaysMainImmediate05115Test : ClientesHarness() {
         val base = ApplicationProvider.getApplicationContext<Context>()
         val calls = AtomicInteger(0)
         val secondRead = CountDownLatch(1)
+        val firstTickAnchorNanos = AtomicLong(0L)
+        val secondCallNanos = AtomicLong(0L)
         val countingContext = countingMessagingPrefsContext(
             base = base,
             calls = calls,
             secondRead = secondRead,
-            failRead = false,
+            failFirstRead = false,
+            failFromSecondRead = AtomicBoolean(true),
+            firstTickAnchorNanos = firstTickAnchorNanos,
+            secondCallNanos = secondCallNanos,
+            recordPowerServiceAnchor = true,
         )
         val observed = AtomicReference<List<EtapaInstalacao>?>(null)
 
@@ -262,10 +319,19 @@ class UiDelaysMainImmediate05115Test : ClientesHarness() {
 
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1_200L))
         shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(
-            "rememberEtapasPendentes deve iniciar a 2ª leitura logo após idleFor(1_500ms); calls=${calls.get()}",
-            secondRead.await(800L, TimeUnit.MILLISECONDS),
+        assertSecondReadBeforeDefaultExecutorDeadline(
+            label = "rememberEtapasPendentes",
+            secondRead = secondRead,
+            firstTickAnchorNanos = firstTickAnchorNanos,
+            secondCallNanos = secondCallNanos,
+            calls = calls,
         )
+
+        // A 2ª leitura falha antes de ActivationRuntime.get; drenar o retorno para null garante
+        // que nenhuma thread de IO siga ativa antes de resetForTest() no teardown.
+        awaitWithoutAdvancingClock("esperava 2ª leitura de rememberEtapasPendentes encerrar") {
+            observed.get() == null
+        }
     }
 
     @Test(timeout = 30_000)
