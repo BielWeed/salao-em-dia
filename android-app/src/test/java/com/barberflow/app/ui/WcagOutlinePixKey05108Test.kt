@@ -18,10 +18,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -30,6 +32,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import com.barberflow.app.BuildConfig
 import com.barberflow.app.HistoryDataFlows
 import com.barberflow.app.OperationsHistoryPanel
@@ -135,6 +138,7 @@ class WcagOutlinePixKey05108Test : ClientesHarness() {
 
     @Before
     fun preparaAmbiente() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
         ActivationRuntime.resetForTest()
         hojeNowEpochMs = { epoch(saturday, 10, 0) }
         agendaNowEpochMs = { epoch(wednesday, 10, 0) }
@@ -774,7 +778,9 @@ class WcagOutlinePixKey05108Test : ClientesHarness() {
     @Test
     fun `ClientesScreen ClientSearchBar usa outline sem foco e primary focado`() {
         val openedDb = openInMemoryDb()
+        lateinit var focusManager: FocusManager
         mostrar {
+            focusManager = LocalFocusManager.current
             ClientesTela(
                 db = openedDb,
                 data = readyAppData(),
@@ -782,7 +788,10 @@ class WcagOutlinePixKey05108Test : ClientesHarness() {
                 robot = null,
             )
         }
+        focusManager.clearFocus(force = true)
+        settle()
         val searchField = nodeWithDescription(ClientesTextos.DESCRICAO_BUSCA)
+        assertFalse(searchField.config.getOrNull(SemanticsProperties.Focused) == true)
         assertTopBorderColor(
             node = searchField,
             expected = BarberColorScheme.outline,
@@ -807,8 +816,10 @@ class WcagOutlinePixKey05108Test : ClientesHarness() {
             ContatoCelular(1L, "k-carlos", "Carlos Mendes", listOf(NumeroContato("(34) 99321-4455", null, 2, null))),
         )
         var salvando by mutableStateOf(false)
+        lateinit var focusManager: FocusManager
 
         mostrar {
+            focusManager = LocalFocusManager.current
             ContatosListaTela(
                 estado = rememberContatosListaEstado(),
                 leitura = LeituraContatos.Lidos(contatos, false),
@@ -819,6 +830,8 @@ class WcagOutlinePixKey05108Test : ClientesHarness() {
                 salvando = salvando,
             )
         }
+        focusManager.clearFocus(force = true)
+        settle()
 
         fun findBusca(): SemanticsNode = nodeWithDescription(ContatosTextos.BUSCA_CONTATOS)
 
@@ -829,8 +842,10 @@ class WcagOutlinePixKey05108Test : ClientesHarness() {
                 }
         }
 
+        val buscaSemFoco = findBusca()
+        assertFalse(buscaSemFoco.config.getOrNull(SemanticsProperties.Focused) == true)
         assertTopBorderColor(
-            node = findBusca(),
+            node = buscaSemFoco,
             expected = BarberColorScheme.outline,
             forbidden = listOf(BarberColorScheme.outlineVariant, BarberColorScheme.primary),
             label = "BuscaContatos habilitado sem foco",
