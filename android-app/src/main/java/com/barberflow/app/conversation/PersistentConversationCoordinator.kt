@@ -735,12 +735,14 @@ class PersistentConversationCoordinator(
                     rebuiltMenuReachedClient(conversationId, menu) &&
                     (menu.isBackChoice(text) || menu.choice(text.trim()) != null)
                 )
-            Step.TIME -> menu?.kind == "TIME" &&
-                rebuiltMenuReachedClient(conversationId, menu) && (
-                (menu.hasMore && menu.isMoreChoice(text)) ||
-                    (menu.hasPrevious && menu.isPreviousChoice(text)) ||
-                    menu.isBackChoice(text) ||
-                    menu.choice(text.trim()) != null
+            Step.TIME -> businessZone() == null || (
+                menu?.kind == "TIME" &&
+                    rebuiltMenuReachedClient(conversationId, menu) && (
+                    (menu.hasMore && menu.isMoreChoice(text)) ||
+                        (menu.hasPrevious && menu.isPreviousChoice(text)) ||
+                        menu.isBackChoice(text) ||
+                        menu.choice(text.trim()) != null
+                    )
                 )
             Step.REVIEW -> rebuiltMenuReachedClient(conversationId, menu) &&
                 (if (menusOnly) optionNumber == 1 || optionNumber == 2 else input == "confirmar")
@@ -1135,6 +1137,12 @@ class PersistentConversationCoordinator(
                         inactiveProfessionalId,
                         menusOnly,
                         withEmojis,
+                    )
+                }
+                if (businessZone() == null) {
+                    return Transition(
+                        current,
+                        "Não consegui consultar os horários agora. ${MenuCopy.helpHint(menusOnly)}${menusFooter(menusOnly)}",
                     )
                 }
                 if (timeSnapshot != null && menuUndelivered) {
@@ -2373,7 +2381,7 @@ class PersistentConversationCoordinator(
         suspend fun hasFreeDay(pid: String): Boolean = if (candidateSnapshot != null) {
             week.any { day -> candidateSnapshot.hasAnySlotForProfessional(pid, day, durationMs, now, zone) }
         } else {
-            week.any { day -> dayHasHours(pid, serviceId, day, enforceLink) }
+            false
         }
         val reopenedIds = allEligible
             .filter { hasFreeDay(it.id) }
@@ -2500,7 +2508,7 @@ class PersistentConversationCoordinator(
         val snapshot = slotSnapshot(session, week.first(), week.last(), zone, enforceServiceLink)
         week.filter { day -> snapshot.hasAnySlotFor(day, durationMs, now, zone) }
     } else {
-        week.filter { dayHasHours(session.professional.orEmpty(), session.service, it, enforceServiceLink) }
+        emptyList()
     }
     private suspend fun dateMenu(
         id: String,
@@ -2535,7 +2543,7 @@ class PersistentConversationCoordinator(
                 suspend fun hasFreeDay(pid: String): Boolean = if (candidateSnapshot != null) {
                     week.any { day -> candidateSnapshot.hasAnySlotForProfessional(pid, day, durationMs, now, zone) }
                 } else {
-                    week.any { day -> dayHasHours(pid, session.service, day, enforceLink) }
+                    false
                 }
                 val tentativeExcludedSet = tentativeExcluded.toSet()
                 val remainingHasDay = allEligibleIds
