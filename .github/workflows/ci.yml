@@ -79,6 +79,7 @@ jobs:
           if-no-files-found: warn
           path: |
             android-app/build/test-shard/**
+            android-app/build/conversas-estilos/**
             android-app/**/build/reports/**
             android-app/**/build/test-results/**
 
@@ -139,6 +140,7 @@ jobs:
           if-no-files-found: warn
           path: |
             android-app/build/test-shard/**
+            android-app/build/conversas-estilos/**
             android-app/**/build/reports/**
             android-app/**/build/test-results/**
 
