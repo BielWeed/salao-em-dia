@@ -154,20 +154,30 @@ internal fun ExemploConversaDialog(
             return@LaunchedEffect
         }
         while (revealedCount < baloes.size) {
+            // AndroidUiDispatcher não implementa Delay; sem Main.immediate o delay cai no
+            // DefaultExecutor e o ShadowLooper.idleFor do Robolectric não avança a animação.
             withContext(Dispatchers.Main.immediate) { delay(BUBBLE_REVEAL_DELAY_MS) }
             revealedCount += 1
         }
     }
 
     LaunchedEffect(revealedCount) {
-        if (!skippedAnimation && revealedCount > 1) {
-            // No Robolectric o Choreographer pode acordar antes da medida; espera o maxValue finito crescer.
-            val currentMax = lastScrolledMax
-            val targetMax = snapshotFlow { scrollState.maxValue }
-                .first { it > currentMax && it < Int.MAX_VALUE }
-            lastScrolledMax = targetMax
-            scrollState.animateScrollTo(targetMax)
+        if (skippedAnimation) return@LaunchedEffect
+        // No Robolectric, withFrameNanos dispara antes de measureAndLayoutForTest(); aguardar
+        // maxValue sair do Int.MAX_VALUE inicial e crescer via snapshotFlow garante ler o tamanho
+        // real do novo balão (e inicializa no balão 1 quando ele já excede a tela).
+        val currentMax = snapshotFlow { scrollState.maxValue }.first { it != Int.MAX_VALUE }
+        if (revealedCount == 1) {
+            lastScrolledMax = currentMax
+            return@LaunchedEffect
         }
+        val targetMax = if (currentMax > lastScrolledMax) {
+            currentMax
+        } else {
+            snapshotFlow { scrollState.maxValue }.first { it > currentMax && it < Int.MAX_VALUE }
+        }
+        lastScrolledMax = targetMax
+        scrollState.animateScrollTo(targetMax)
     }
 
     val stillAnimating = !skippedAnimation && revealedCount < baloes.size
