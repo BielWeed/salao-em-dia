@@ -95,6 +95,8 @@ internal object CopiaLimpezaPendente {
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (vm: VirtualMachineError) {
+            throw vm
         } catch (error: Throwable) {
             Log.w(TAG, "apagarSentinelaBestEffort falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
         }
@@ -108,6 +110,8 @@ internal object CopiaLimpezaPendente {
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (vm: VirtualMachineError) {
+            throw vm
         } catch (error: Throwable) {
             Log.w(TAG, "apagarChaveBestEffort($chave) falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
         }
@@ -149,6 +153,8 @@ internal object CopiaLimpezaPendente {
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (vm: VirtualMachineError) {
+            throw vm
         } catch (error: Throwable) {
             Log.w(TAG, "registrarPendenciaAposTentativa falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
         }
@@ -216,6 +222,8 @@ internal object CopiaLimpezaPendente {
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (vm: VirtualMachineError) {
+            throw vm
         } catch (error: Throwable) {
             Log.w(TAG, "dispensarPendenciaRobo falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
         }
@@ -278,6 +286,8 @@ internal object CopiaLimpezaPendente {
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (vm: VirtualMachineError) {
+            throw vm
         } catch (error: Throwable) {
             Log.w(TAG, "dispensarPendenciaEncaixe falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
         }
@@ -485,6 +495,8 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
                         )
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (vm: VirtualMachineError) {
+                        throw vm
                     } catch (error: Throwable) {
                         Log.w(TAG, "expandirPendenteNoBanco falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
                         false
@@ -558,7 +570,9 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
                     db.openHelper.writableDatabase
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
+                } catch (vm: VirtualMachineError) {
+                    throw vm
+                } catch (_: Throwable) {
                     null
                 }
                 if (file != null) {
@@ -566,14 +580,18 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
                         if (!file.inTransaction()) file.execSQL("VACUUM")
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (_: Exception) {
+                    } catch (vm: VirtualMachineError) {
+                        throw vm
+                    } catch (_: Throwable) {
                         // Melhor esforço: segue para o checkpoint e limpeza da pendência.
                     }
                     try {
                         file.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (_: Exception) {
+                    } catch (vm: VirtualMachineError) {
+                        throw vm
+                    } catch (_: Throwable) {
                         // Melhor esforço: segue para a limpeza da pendência mesmo se o checkpoint falhar.
                     }
                 }
@@ -609,6 +627,8 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (vm: VirtualMachineError) {
+                        throw vm
                     } catch (_: Throwable) {
                         false
                     }
@@ -635,6 +655,8 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
                         RobotWatchState(appContext).recordOwnSpeechCutoff(now().coerceAtLeast(0L))
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (vm: VirtualMachineError) {
+                        throw vm
                     } catch (_: Throwable) {
                         false
                     }
@@ -664,6 +686,8 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
                         true
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (vm: VirtualMachineError) {
+                        throw vm
                     } catch (_: Throwable) {
                         false
                     }
