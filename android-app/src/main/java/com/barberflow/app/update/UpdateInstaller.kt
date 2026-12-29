@@ -17,6 +17,7 @@ import android.util.Log
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.util.ArrayDeque
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.Executors
@@ -292,24 +293,51 @@ internal fun mapPackageInstallerStatusToFailure(status: Int): UpdateFailureReaso
     else -> UpdateFailureReason.INSTALL_FAILED
 }
 
-/** Reconhece falta de espaço ao criar ou escrever a sessão do PackageInstaller (ErrnoException ENOSPC em qualquer nível da causa). */
+private val ALLOCATE_BYTES_OUT_OF_SPACE_REGEX =
+    Regex("""\bfailed to allocate -?\d+ because only -?\d+ allocatable\b""", RegexOption.IGNORE_CASE)
+
+/**
+ * Reconhece falta de espaço ao criar ou escrever a sessão do PackageInstaller percorrendo o grafo
+ * completo `cause` + `suppressed` sem recursão e imune a ciclos. Padrões inequívocos (como
+ * `ErrnoException(ENOSPC)`, `Failed to allocate <n> because only <m> allocatable` e
+ * `INSTALL_FAILED_INSUFFICIENT_STORAGE`) valem em qualquer `Throwable`; padrões POSIX/genéricos
+ * permanecem restritos a `IOException` para evitar falsos positivos.
+ */
 internal fun isOutOfSpaceError(error: Throwable): Boolean {
     val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
-    var current: Throwable? = error
-    while (current != null && visited.add(current)) {
+    val queue = ArrayDeque<Throwable>()
+    visited.add(error)
+    queue.addLast(error)
+    while (queue.isNotEmpty()) {
+        val current = queue.removeFirst()
         if (current is ErrnoException && current.errno == OsConstants.ENOSPC) {
             return true
         }
         val message = current.message
-        if (current is IOException && message != null && (
-                message.contains("ENOSPC", ignoreCase = true) ||
-                    message.contains("no space left on device", ignoreCase = true) ||
-                    message.contains("not enough space", ignoreCase = true)
-                )
-        ) {
-            return true
+        if (message != null) {
+            if (ALLOCATE_BYTES_OUT_OF_SPACE_REGEX.containsMatchIn(message) ||
+                message.contains("INSTALL_FAILED_INSUFFICIENT_STORAGE", ignoreCase = true)
+            ) {
+                return true
+            }
+            if (current is IOException && (
+                    message.contains("ENOSPC", ignoreCase = true) ||
+                        message.contains("no space left on device", ignoreCase = true) ||
+                        message.contains("not enough space", ignoreCase = true)
+                    )
+            ) {
+                return true
+            }
         }
-        current = current.cause
+        val cause = current.cause
+        if (cause != null && visited.add(cause)) {
+            queue.addLast(cause)
+        }
+        for (suppressed in current.suppressed) {
+            if (visited.add(suppressed)) {
+                queue.addLast(suppressed)
+            }
+        }
     }
     return false
 }
