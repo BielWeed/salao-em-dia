@@ -2489,7 +2489,6 @@ class OperationalMessageProcessor(
         val dao = db.dao()
         val row = dao.outboxMessage(outboxId) ?: return DispatchGate.Defer()
         if (row.state != "PENDING" || row.attempts >= 3) return DispatchGate.Defer()
-        if (row.nextAttemptAt > now()) return DispatchGate.Defer(retryAt = row.nextAttemptAt)
         val current = dao.messagingBinding(row.conversationId)
             ?: return DispatchGate.Cancel("Conversa sem vínculo disponível; o robô não respondeu")
         if (current.blocked) {
@@ -2532,18 +2531,20 @@ class OperationalMessageProcessor(
                 DispatchGate.Cancel("Robô desligado; não respondeu")
             }
         }
-        if (confirmationIds.isNotEmpty()) {
-            val gateNow = now()
-            val maxPartnerRetryAt = confirmationIds.mapNotNull { partnerId ->
-                dao.outboxMessage(partnerId)?.takeIf {
-                    it.state == "PENDING" && it.attempts < 3 && it.nextAttemptAt > gateNow
-                }?.nextAttemptAt
-            }.maxOrNull()
-            if (maxPartnerRetryAt != null) return DispatchGate.Defer(retryAt = maxPartnerRetryAt)
-        }
         if (!snapshotCurrent()) {
             return DispatchGate.Defer(needsDismissedCheck = hasConfirmationAhead)
         }
+        val gateNow = now()
+        val maxRetryAt = buildList {
+            if (row.nextAttemptAt > gateNow) add(row.nextAttemptAt)
+            for (partnerId in confirmationIds) {
+                if (partnerId == outboxId) continue
+                dao.outboxMessage(partnerId)?.takeIf {
+                    it.state == "PENDING" && it.attempts < 3 && it.nextAttemptAt > gateNow
+                }?.nextAttemptAt?.let(::add)
+            }
+        }.maxOrNull()
+        if (maxRetryAt != null) return DispatchGate.Defer(retryAt = maxRetryAt)
         return DispatchGate.Ready
     }
 

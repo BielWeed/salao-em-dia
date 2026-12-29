@@ -38,6 +38,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -964,35 +965,8 @@ class MessagingWnsOutboxSubOndaB05110Test {
         assertEquals("PENDING", dao.outboxMessage("reply:p-n")?.state)
         assertEquals(noticeKey, dao.outboxMessage("reply:p-n")?.deduplicationKey)
 
-        // Subcaso A2: pós-pacing com parceiros em backoff E snapshotCurrent=false devolve retryAt sem chamar notificationDismissed().
-        val clockA2 = AtomicLong(baseTime + 10_000L)
-        val validA2 = AtomicBoolean(true)
-        val dismissedA2 = AtomicInteger(0)
-        val fakeA2 = FakeMessagingAdapter()
-        val gatePostPacingProcessor = OperationalMessageProcessor(
-            db = db,
-            adapter = fakeA2,
-            enabled = { true },
-            now = { clockA2.get() },
-            settings = settings,
-            replyPacing = ReplyPacing {
-                clockA2.set(baseTime)
-                validA2.set(false)
-            },
-            snapshotCurrent = { validA2.get() },
-            notificationDismissed = {
-                dismissedA2.incrementAndGet()
-                true
-            },
-            resetBackoffOnEmpty = false,
-        )
-        assertNull(gatePostPacingProcessor.process(combinedBatch))
-        assertEquals(retry2, gatePostPacingProcessor.pendingBackoffRetryAt)
-        assertEquals(0, dismissedA2.get())
-        assertTrue(fakeA2.sent.isEmpty())
-        assertEquals("PENDING", dao.outboxMessage("reply:p-n")?.state)
-
         // Subcaso B: relógio recua entre evaluateDispatchGateLocked e OutboxDispatcher.claimOutbox (pós-dispatch == null).
+        // Roda antes de A2 porque A2 cancela reply:p-c1/reply:p-c2 e grava aviso em settings.
         val clock = AtomicLong(baseTime + 10_000L)
         val stepBackOnSnapshot = AtomicBoolean(false)
         val fakeB = FakeMessagingAdapter()
@@ -1017,5 +991,118 @@ class MessagingWnsOutboxSubOndaB05110Test {
         assertEquals("PENDING", dao.outboxMessage("reply:p-n")?.state)
         assertEquals(0, dao.outboxMessage("reply:p-n")?.attempts)
         assertEquals(noticeKey, dao.outboxMessage("reply:p-n")?.deduplicationKey)
+
+        // Subcaso A3: pós-pacing com parceiros em backoff, snapshotCurrent=false e notificationDismissed=false
+        // consulta notificationDismissed(), não grava retryAt e mantém confirmações PENDING sem aviso.
+        val clockA3 = AtomicLong(baseTime + 10_000L)
+        val validA3 = AtomicBoolean(true)
+        val dismissedA3 = AtomicInteger(0)
+        val fakeA3 = FakeMessagingAdapter()
+        val gatePostPacingUpdatedProcessor = OperationalMessageProcessor(
+            db = db,
+            adapter = fakeA3,
+            enabled = { true },
+            now = { clockA3.get() },
+            settings = settings,
+            replyPacing = ReplyPacing {
+                clockA3.set(baseTime)
+                validA3.set(false)
+            },
+            snapshotCurrent = { validA3.get() },
+            notificationDismissed = {
+                dismissedA3.incrementAndGet()
+                false
+            },
+            resetBackoffOnEmpty = false,
+        )
+        assertNull(gatePostPacingUpdatedProcessor.process(combinedBatch))
+        assertNull(gatePostPacingUpdatedProcessor.pendingBackoffRetryAt)
+        assertEquals(1, dismissedA3.get())
+        assertTrue(fakeA3.sent.isEmpty())
+        assertEquals("PENDING", dao.outboxMessage("reply:p-c1")?.state)
+        assertEquals("PENDING", dao.outboxMessage("reply:p-c2")?.state)
+        assertEquals("PENDING", dao.outboxMessage("reply:p-n")?.state)
+        assertFalse(settings.isConfirmationWarningRecorded("reply:p-c1"))
+        assertFalse(settings.isConfirmationWarningRecorded("reply:p-c2"))
+
+        // Subcaso A2: pós-pacing com parceiros em backoff, snapshotCurrent=false e notificationDismissed=true
+        // consulta notificationDismissed() antes do backoff, cancela confirmações e grava aviso em settings.
+        val clockA2 = AtomicLong(baseTime + 10_000L)
+        val validA2 = AtomicBoolean(true)
+        val dismissedA2 = AtomicInteger(0)
+        val fakeA2 = FakeMessagingAdapter()
+        val gatePostPacingProcessor = OperationalMessageProcessor(
+            db = db,
+            adapter = fakeA2,
+            enabled = { true },
+            now = { clockA2.get() },
+            settings = settings,
+            replyPacing = ReplyPacing {
+                clockA2.set(baseTime)
+                validA2.set(false)
+            },
+            snapshotCurrent = { validA2.get() },
+            notificationDismissed = {
+                dismissedA2.incrementAndGet()
+                true
+            },
+            resetBackoffOnEmpty = false,
+        )
+        assertNull(gatePostPacingProcessor.process(combinedBatch))
+        assertNull(gatePostPacingProcessor.pendingBackoffRetryAt)
+        assertEquals(1, dismissedA2.get())
+        assertTrue(fakeA2.sent.isEmpty())
+        assertEquals("CANCELLED", dao.outboxMessage("reply:p-c1")?.state)
+        assertEquals("CANCELLED", dao.outboxMessage("reply:p-c2")?.state)
+        assertTrue(settings.isConfirmationWarningRecorded("reply:p-c1"))
+        assertTrue(settings.isConfirmationWarningRecorded("reply:p-c2"))
+        assertEquals("PENDING", dao.outboxMessage("reply:p-n")?.state)
+    }
+
+    @Test(timeout = 30_000)
+    fun `isolated confirmation in backoff checks notificationDismissed before deferring on nextAttemptAt`() = runBlocking {
+        seedShop(step = "COMPLETE", lastProcessedAt = baseTime)
+        seedAppointment("apt-iso-1", 3_600_000L)
+        val dao = db.dao()
+        dao.insertEvent(InboundEventEntity("iso-c1", baseTime))
+        val retryAt = baseTime + 9_000L
+        dao.enqueue(
+            OutboxEntity(
+                id = "reply:iso-c1",
+                conversationId = chat,
+                body = "Horário isolado confirmado",
+                deduplicationKey = "confirm:iso-c1|a:apt-iso-1",
+                state = "PENDING",
+                attempts = 1,
+                nextAttemptAt = retryAt,
+            ),
+        )
+        val clock = AtomicLong(baseTime + 10_000L)
+        val valid = AtomicBoolean(true)
+        val dismissed = AtomicInteger(0)
+        val fake = FakeMessagingAdapter()
+        val processor = OperationalMessageProcessor(
+            db = db,
+            adapter = fake,
+            enabled = { true },
+            now = { clock.get() },
+            settings = settings,
+            replyPacing = ReplyPacing {
+                clock.set(baseTime)
+                valid.set(false)
+            },
+            snapshotCurrent = { valid.get() },
+            notificationDismissed = {
+                dismissed.incrementAndGet()
+                true
+            },
+            resetBackoffOnEmpty = false,
+        )
+        assertNull(processor.process(batch(event("iso-c1", "1", baseTime))))
+        assertNull(processor.pendingBackoffRetryAt)
+        assertEquals(1, dismissed.get())
+        assertTrue(fake.sent.isEmpty())
+        assertEquals("CANCELLED", dao.outboxMessage("reply:iso-c1")?.state)
+        assertTrue(settings.isConfirmationWarningRecorded("reply:iso-c1"))
     }
 }
