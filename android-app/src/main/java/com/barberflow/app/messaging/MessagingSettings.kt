@@ -6,6 +6,7 @@ import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import android.security.keystore.UserNotAuthenticatedException
 import android.util.Log
 import androidx.annotation.RequiresApi
 import com.barberflow.app.contatos.contactDisplayName
@@ -79,23 +80,9 @@ internal interface AndroidKeyStoreBridge {
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private object Api33KeyStoreFailureInspector {
-    fun isTransientOrUserAuthFailure(error: Throwable): Boolean {
-        var current: Throwable? = error
-        var depth = 0
-        val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
-        while (current != null && depth < MAX_CAUSE_CHAIN_DEPTH && visited.add(current)) {
-            if (current is android.security.KeyStoreException &&
-                (current.isTransientFailure || current.requiresUserAuthentication())
-            ) {
-                return true
-            }
-            current = current.cause
-            depth += 1
-        }
-        return false
-    }
-
-    private const val MAX_CAUSE_CHAIN_DEPTH = 8
+    fun isNodeTransientOrUserAuth(error: Throwable): Boolean =
+        error is android.security.KeyStoreException &&
+            (error.isTransientFailure || error.requiresUserAuthentication())
 }
 
 internal class AndroidKeyStoreSecretBox(
@@ -184,8 +171,17 @@ internal class AndroidKeyStoreSecretBox(
                         throw error
                     }
                     deleteAliasQuietly(resolved.keyStore, deleteErrors)
-                    val regenerated = keyStoreBridge.generateKey(keyAlias)
-                    performEncrypt(regenerated, useExplicitIv = false, plaintext = plaintext)
+                    val regenerated = try {
+                        ResolvedEncryptKey(
+                            keyStore = resolved.keyStore,
+                            key = keyStoreBridge.generateKey(keyAlias),
+                            useExplicitIv = false,
+                            freshlyCreated = true,
+                        )
+                    } catch (generateError: Exception) {
+                        fallbackOrUnavailable(generateError) { unavailableError = it } ?: return@synchronized null
+                    }
+                    performEncrypt(regenerated.key, regenerated.useExplicitIv, plaintext)
                 }
             }
         } finally {
@@ -311,9 +307,22 @@ internal class AndroidKeyStoreSecretBox(
         }
     }
 
-    private fun isTransientOrUserAuthFailure(error: Throwable): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            Api33KeyStoreFailureInspector.isTransientOrUserAuthFailure(error)
+    private fun isTransientOrUserAuthFailure(error: Throwable): Boolean {
+        var current: Throwable? = error
+        var depth = 0
+        val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+        while (current != null && depth < MAX_CAUSE_CHAIN_DEPTH && visited.add(current)) {
+            if (current is UserNotAuthenticatedException) return true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                Api33KeyStoreFailureInspector.isNodeTransientOrUserAuth(current)
+            ) {
+                return true
+            }
+            current = current.cause
+            depth += 1
+        }
+        return false
+    }
 
     private fun isRecoverableGetKeyFailure(error: Throwable): Boolean {
         if (isTransientOrUserAuthFailure(error)) return false
@@ -386,6 +395,7 @@ internal class AndroidKeyStoreSecretBox(
         private const val GCM_TAG_BITS = 128
         private const val GCM_TAG_BYTES = 16
         private const val GCM_IV_BYTES = 12
+        private const val MAX_CAUSE_CHAIN_DEPTH = 8
         private val keyLock = Any()
         private val secureRandom = SecureRandom()
 

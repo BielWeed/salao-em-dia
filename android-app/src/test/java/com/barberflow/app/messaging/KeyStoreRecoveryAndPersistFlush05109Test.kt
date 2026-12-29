@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Process
 import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.UserNotAuthenticatedException
 import android.service.notification.StatusBarNotification
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +20,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -610,6 +612,196 @@ class KeyStoreRecoveryAndPersistFlush05109Test {
         assertTrue(logs.any { it.contains("KeyPermanentlyInvalidatedException") })
     }
 
+    @Test(timeout = 15_000)
+    fun `api 28 blocks deleteEntry and generateKey for UserNotAuthenticatedException in getKey and encryptInit`() {
+        fun buildDepthChain(depth: Int, leaf: Throwable, label: String): Throwable {
+            var current: Throwable = leaf
+            repeat(depth - 2) { idx ->
+                current = RuntimeException("$label-$idx", current)
+            }
+            return ProviderException("$label-outer", current)
+        }
+
+        // getKey: direta, embrulhada, profundidade 8 (bloqueia) e ciclo com auth (bloqueia).
+        val cycleAuthGetA = ProviderException("get-cycle-auth-a")
+        val cycleAuthGetB = UserNotAuthenticatedException("get-cycle-auth-b", cycleAuthGetA)
+        cycleAuthGetA.initCause(cycleAuthGetB)
+        val blockingGetErrors = listOf(
+            "direta" to UserNotAuthenticatedException("get-direct-auth"),
+            "embrulhada" to ProviderException("get-wrap-auth", UserNotAuthenticatedException("get-inner-auth")),
+            "profundidade-8" to buildDepthChain(8, UserNotAuthenticatedException("get-d8-auth"), "get-d8"),
+            "ciclo-com-auth" to cycleAuthGetA,
+        )
+        for ((label, error) in blockingGetErrors) {
+            val bridge = FakeKeyStoreBridge(initialKey = newAesKey()).apply {
+                onGetKey = { throw error }
+            }
+            assertNull("getKey $label devia retornar null", newSecretBox(bridge).encrypt("texto-$label"))
+            assertEquals("getKey $label devia ter 0 deleteEntry", 0, bridge.deleteCalls.get())
+            assertEquals("getKey $label devia ter 0 generateKey", 0, bridge.generateCalls.get())
+        }
+
+        // getKey: profundidade 9 (para no teto 8) e ciclo sem auth recuperam sem StackOverflowError.
+        val cyclePlainGetA = ProviderException("get-cycle-plain-a")
+        val cyclePlainGetB = RuntimeException("get-cycle-plain-b", cyclePlainGetA)
+        cyclePlainGetA.initCause(cyclePlainGetB)
+        val recoveringGetErrors = listOf(
+            "profundidade-9" to buildDepthChain(9, UserNotAuthenticatedException("get-d9-auth"), "get-d9"),
+            "ciclo-sem-auth" to cyclePlainGetA,
+        )
+        for ((label, error) in recoveringGetErrors) {
+            val bridge = FakeKeyStoreBridge(initialKey = newAesKey())
+            val failOnce = AtomicBoolean(true)
+            bridge.onGetKey = {
+                if (failOnce.compareAndSet(true, false)) throw error else bridge.currentKey
+            }
+            val box = newSecretBox(bridge)
+            val encrypted = box.encrypt("recuperado-get-$label")
+            assertNotNull("getKey $label devia recuperar", encrypted)
+            assertEquals("recuperado-get-$label", box.decrypt(encrypted!!))
+            assertEquals("getKey $label devia ter 1 deleteEntry", 1, bridge.deleteCalls.get())
+            assertEquals("getKey $label devia ter 1 generateKey", 1, bridge.generateCalls.get())
+        }
+
+        // encryptInit: direta, embrulhada, profundidade 8 (bloqueia) e ciclo com auth (bloqueia).
+        val cycleAuthEncA = ProviderException("enc-cycle-auth-a")
+        val cycleAuthEncB = UserNotAuthenticatedException("enc-cycle-auth-b", cycleAuthEncA)
+        cycleAuthEncA.initCause(cycleAuthEncB)
+        val blockingEncErrors = listOf(
+            "direta" to UserNotAuthenticatedException("enc-direct-auth"),
+            "embrulhada" to ProviderException("enc-wrap-auth", UserNotAuthenticatedException("enc-inner-auth")),
+            "profundidade-8" to buildDepthChain(8, UserNotAuthenticatedException("enc-d8-auth"), "enc-d8"),
+            "ciclo-com-auth" to cycleAuthEncA,
+        )
+        for ((label, error) in blockingEncErrors) {
+            val bridge = FakeKeyStoreBridge(initialKey = newAesKey()).apply {
+                onEncryptInit = { throw error }
+            }
+            assertNull("encryptInit $label devia retornar null", newSecretBox(bridge).encrypt("texto-$label"))
+            assertEquals("encryptInit $label devia ter 0 deleteEntry", 0, bridge.deleteCalls.get())
+            assertEquals("encryptInit $label devia ter 0 generateKey", 0, bridge.generateCalls.get())
+            assertEquals("encryptInit $label devia ter 1 tentativa", 1, bridge.encryptInitCalls.get())
+        }
+
+        // encryptInit: profundidade 9 (para no teto 8) e ciclo sem auth recuperam sem StackOverflowError.
+        val cyclePlainEncA = ProviderException("enc-cycle-plain-a")
+        val cyclePlainEncB = RuntimeException("enc-cycle-plain-b", cyclePlainEncA)
+        cyclePlainEncA.initCause(cyclePlainEncB)
+        val recoveringEncErrors = listOf(
+            "profundidade-9" to buildDepthChain(9, UserNotAuthenticatedException("enc-d9-auth"), "enc-d9"),
+            "ciclo-sem-auth" to cyclePlainEncA,
+        )
+        for ((label, error) in recoveringEncErrors) {
+            val staleKey = newAesKey()
+            val bridge = FakeKeyStoreBridge(initialKey = staleKey).apply {
+                onEncryptInit = { key ->
+                    if (key === staleKey) throw error
+                }
+            }
+            val box = newSecretBox(bridge)
+            val encrypted = box.encrypt("recuperado-enc-$label")
+            assertNotNull("encryptInit $label devia recuperar", encrypted)
+            assertEquals("recuperado-enc-$label", box.decrypt(encrypted!!))
+            assertEquals("encryptInit $label devia ter 1 deleteEntry", 1, bridge.deleteCalls.get())
+            assertEquals("encryptInit $label devia ter 1 generateKey", 1, bridge.generateCalls.get())
+            assertEquals("encryptInit $label devia ter 2 tentativas", 2, bridge.encryptInitCalls.get())
+        }
+    }
+
+    @Test(timeout = 15_000)
+    fun `encryptRaw retry generateKey failure respects ephemeral fallback and logs safely`() {
+        val nomeClienteTeste = "Joana Lima 11 97777-6666"
+
+        // Caso 1: useTestEphemeralFallback = false -> retorna null e loga keyStoreUnavailableMessage sem PII.
+        val staleNoFallback = newAesKey()
+        val noFallbackBridge = FakeKeyStoreBridge(initialKey = staleNoFallback).apply {
+            onEncryptInit = { key ->
+                if (key === staleNoFallback) throw KeyPermanentlyInvalidatedException("init:$nomeClienteTeste")
+            }
+            onGenerateKey = { throw ProviderException("gen:$nomeClienteTeste") }
+        }
+        ShadowLog.clear()
+        val noFallbackResult = newSecretBox(
+            bridge = noFallbackBridge,
+            useTestEphemeralFallback = false,
+            tag = "KeyStoreRetryGenFail",
+        ).encrypt("conteudo:$nomeClienteTeste")
+        assertNull(noFallbackResult)
+        assertEquals(1, noFallbackBridge.deleteCalls.get())
+        assertEquals(1, noFallbackBridge.generateCalls.get())
+        assertEquals(1, noFallbackBridge.encryptInitCalls.get())
+        val noFallbackLogs = ShadowLog.getLogsForTag("KeyStoreRetryGenFail").map { it.msg.orEmpty() }
+        assertTrue(
+            "esperava keyStoreUnavailableMessage com nome simples do erro",
+            noFallbackLogs.any { it.contains("keystore indisponivel") && it.contains("ProviderException") },
+        )
+        assertTrue("nao devia logar encryptFailureMessage", noFallbackLogs.none { it.contains("falha ao cifrar") })
+        assertTrue("logs nao podem conter PII", noFallbackLogs.none { it.contains(nomeClienteTeste) })
+
+        // Caso 2: falha de deleteEntry + falha de generateKey sem fallback mantem ambos os logs fora da trava.
+        val staleBothFail = newAesKey()
+        val bothFailBridge = FakeKeyStoreBridge(initialKey = staleBothFail).apply {
+            onDeleteEntry = { throw java.security.KeyStoreException("del:$nomeClienteTeste") }
+            onEncryptInit = { key ->
+                if (key === staleBothFail) throw KeyPermanentlyInvalidatedException("init:$nomeClienteTeste")
+            }
+            onGenerateKey = { throw ProviderException("gen:$nomeClienteTeste") }
+        }
+        ShadowLog.clear()
+        assertNull(
+            newSecretBox(
+                bridge = bothFailBridge,
+                useTestEphemeralFallback = false,
+                tag = "KeyStoreRetryBothFail",
+            ).encrypt("conteudo:$nomeClienteTeste"),
+        )
+        assertEquals(1, bothFailBridge.deleteCalls.get())
+        assertEquals(1, bothFailBridge.generateCalls.get())
+        assertEquals(1, bothFailBridge.encryptInitCalls.get())
+        val bothFailLogs = ShadowLog.getLogsForTag("KeyStoreRetryBothFail").map { it.msg.orEmpty() }
+        assertTrue(
+            bothFailLogs.any {
+                it.contains("falha ao remover alias do AndroidKeyStore") && it.contains("KeyStoreException")
+            },
+        )
+        assertTrue(bothFailLogs.any { it.contains("keystore indisponivel") && it.contains("ProviderException") })
+        assertTrue(bothFailLogs.none { it.contains("falha ao cifrar") })
+        assertTrue(bothFailLogs.none { it.contains(nomeClienteTeste) })
+
+        // Caso 3: useTestEphemeralFallback = true -> aciona chave efemera e conclui encrypt() e decrypt().
+        val staleFallback = newAesKey()
+        val initKeys = ArrayList<Key>()
+        val fallbackBridge = FakeKeyStoreBridge(initialKey = staleFallback).apply {
+            onEncryptInit = { key ->
+                initKeys.add(key)
+                if (key === staleFallback) throw KeyPermanentlyInvalidatedException("stale")
+            }
+            onGenerateKey = { throw ProviderException("gen-failed") }
+        }
+        val fallbackBox = newSecretBox(
+            bridge = fallbackBridge,
+            useTestEphemeralFallback = true,
+            tag = "KeyStoreRetryFallback",
+        )
+        ShadowLog.clear()
+        val encrypted = fallbackBox.encrypt("valor-apos-fallback")
+        assertNotNull(encrypted)
+        assertEquals(1, fallbackBridge.deleteCalls.get())
+        assertEquals(1, fallbackBridge.generateCalls.get())
+        assertEquals(2, fallbackBridge.encryptInitCalls.get())
+        assertEquals(2, initKeys.size)
+        assertTrue(initKeys[0] === staleFallback)
+        assertNotSame(staleFallback, initKeys[1])
+        val fallbackLogs = ShadowLog.getLogsForTag("KeyStoreRetryFallback").map { it.msg.orEmpty() }
+        assertTrue(fallbackLogs.none { it.contains("keystore indisponivel") })
+        assertTrue(fallbackLogs.none { it.contains("falha ao cifrar") })
+
+        fallbackBridge.onOpenKeyStore = { throw java.security.KeyStoreException("keystore-down") }
+        assertEquals("valor-apos-fallback", fallbackBox.decrypt(encrypted!!))
+        assertEquals(1, fallbackBridge.deleteCalls.get())
+        assertEquals(1, fallbackBridge.generateCalls.get())
+    }
+
     // ---------- 2) API 33+: transitório, requiresUserAuthentication, profundidade e ciclo ----------
 
     @Test(timeout = 15_000)
@@ -702,6 +894,26 @@ class KeyStoreRecoveryAndPersistFlush05109Test {
         assertNotNull("ciclo sem transitória deve terminar e recuperar", cycleEnc)
         assertEquals(1, cycleBridge.deleteCalls.get())
         assertEquals(1, cycleBridge.generateCalls.get())
+    }
+
+    @Test(timeout = 15_000)
+    @Config(sdk = [33])
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun `api 33 blocks deleteEntry and generateKey for direct UserNotAuthenticatedException`() {
+        val directGetBridge = FakeKeyStoreBridge(initialKey = newAesKey()).apply {
+            onGetKey = { throw UserNotAuthenticatedException("api33-get-direct") }
+        }
+        assertNull(newSecretBox(directGetBridge).encrypt("texto-get"))
+        assertEquals(0, directGetBridge.deleteCalls.get())
+        assertEquals(0, directGetBridge.generateCalls.get())
+
+        val directEncBridge = FakeKeyStoreBridge(initialKey = newAesKey()).apply {
+            onEncryptInit = { throw UserNotAuthenticatedException("api33-enc-direct") }
+        }
+        assertNull(newSecretBox(directEncBridge).encrypt("texto-enc"))
+        assertEquals(0, directEncBridge.deleteCalls.get())
+        assertEquals(0, directEncBridge.generateCalls.get())
+        assertEquals(1, directEncBridge.encryptInitCalls.get())
     }
 
     // ---------- 3) Concorrência sob keyLock ----------
