@@ -3,15 +3,14 @@ package com.barberflow.app.conversation
 import com.barberflow.app.contatos.stripIgnoredNameProbeCodePoints
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ConversationPreferencesEntity
-import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import com.barberflow.app.data.effectivePriceCents
 import com.barberflow.app.data.businessNameOf
 import com.barberflow.app.data.normalizeBusinessName
+import com.barberflow.app.data.resolveStoreTimeZone
 import com.barberflow.app.messaging.truncateWithEllipsis
 import java.text.Normalizer
 import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -145,10 +144,8 @@ class ConversationReplyFormatter(private val db: AppDatabase) {
         if (key == null || MessageTemplates.definitions.none { it.key == key }) return transition.reply
         val session = transition.session
         val target = session.targetAppointmentId?.let { db.dao().appointment(it) }
-        val rawZone = db.dao().settingsValue()?.timezone?.trim().orEmpty()
-        val zone = if (rawZone.isEmpty()) DEFAULT_STORE_ZONE
-        else try { ZoneId.of(rawZone) } catch (_: java.time.DateTimeException) { null }
-        val targetTime = if (target != null && zone != null) Instant.ofEpochMilli(target.startsAtEpochMs).atZone(zone) else null
+        val zone = resolveStoreTimeZone(db.dao().settingsValue()?.timezone)
+        val targetTime = target?.let { Instant.ofEpochMilli(it.startsAtEpochMs).atZone(zone) }
         val localDate = session.date?.let {
             try { LocalDate.parse(it) }
             catch (_: java.time.DateTimeException) { null }

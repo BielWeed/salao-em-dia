@@ -209,9 +209,12 @@ internal fun clientPhoneErrorText(raw: String): String {
     }
 }
 
-/** Remove o DDI brasileiro `55` quando o número tem 12 ou 13 dígitos começando com `55` (mesma regra de [formatPhone]). */
+/** Remove o DDI brasileiro `55` quando o número tem 12 ou 13 dígitos começando com `55` seguido de DDD válido (ou `550` + DDD válido em 13 dígitos), mesma regra de [formatPhone]. */
 internal fun stripBrazilDdi(digits: String): String = when {
-    (digits.length == 12 || digits.length == 13) && digits.startsWith("55") -> digits.drop(2)
+    (digits.length == 12 || digits.length == 13) &&
+        digits.startsWith("55") &&
+        (isBrazilianDdd(digits, startIndex = 2) || (digits.length == 13 && digits.startsWith("550") && isBrazilianDdd(digits, startIndex = 3))) ->
+        digits.drop(2)
     else -> digits
 }
 
@@ -293,7 +296,10 @@ private fun stripComparisonBrazilDdi(
     stripExplicitPlus55: Boolean,
 ): String = when {
     stripExplicitPlus55 && startsWithExplicitBrazilDdi(trimmed, digits) -> digits.drop(2)
-    (digits.length == 12 || digits.length == 13) && digits.startsWith("55") -> digits.drop(2)
+    (digits.length == 12 || digits.length == 13) &&
+        digits.startsWith("55") &&
+        (isBrazilianDdd(digits, startIndex = 2) || (digits.length == 13 && digits.startsWith("550") && isBrazilianDdd(digits, startIndex = 3))) ->
+        digits.drop(2)
     digits.length == 14 && digits.startsWith("550") && isBrazilianDdd(digits, startIndex = 3) -> digits.drop(2)
     (digits.length == 14 || digits.length == 15) && digits.startsWith("0055") && isBrazilianDdd(digits, startIndex = 4) -> digits.drop(4)
     (digits.length == 15 || digits.length == 16) && digits.startsWith("00550") && isBrazilianDdd(digits, startIndex = 5) -> digits.drop(4)
@@ -405,7 +411,8 @@ internal fun phoneComparisonKey(raw: String, stripExplicitPlus55: Boolean = fals
  * Indica se [raw] identifica o telefone de forma completa (não apenas um assinante local sem DDD):
  * - estrangeiro (`+` não-BR ou `00` não-BR): pelo menos [MIN_PHONE_DIGITS] (8) dígitos úteis após remover `00`,
  *   cobrindo números internacionais curtos válidos (ex.: `+376 123 456` / `00376 123 456` e `+1 555 1234` / `001 555 1234`);
- * - nacional: [phoneComparisonKey] com pelo menos [BRAZIL_COMPLETE_PHONE_DIGITS] (10) dígitos (DDD + assinante).
+ * - nacional: [phoneComparisonKey] com pelo menos [BRAZIL_COMPLETE_PHONE_DIGITS] (10) dígitos (DDD + assinante),
+ *   exigindo DDD válido quando começa com `0055`.
  */
 internal fun hasCompletePhoneKey(raw: String): Boolean {
     val trimmed = trimForComparison(raw)
@@ -414,6 +421,9 @@ internal fun hasCompletePhoneKey(raw: String): Boolean {
     return if (isForeignPhone(trimmed, digits)) {
         foreignDigitsForComparison(trimmed, digits).length >= MIN_PHONE_DIGITS
     } else {
+        if (startsWithDoubleZeroBrazilDdi(trimmed, digits) && !hasValidDoubleZeroBrazilDdiDigits(digits)) {
+            return false
+        }
         phoneComparisonKey(trimmed).length >= BRAZIL_COMPLETE_PHONE_DIGITS
     }
 }

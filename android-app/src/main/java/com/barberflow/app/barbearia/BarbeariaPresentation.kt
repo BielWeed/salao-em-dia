@@ -90,7 +90,8 @@ internal sealed interface PriceParseResult {
  * até [MAX_SERVICE_PRICE_CENTS] (R$ 99.999,99), diferenciando formato inválido de valor acima do teto.
  */
 internal fun parsePriceResult(raw: String): PriceParseResult {
-    val cleaned = REAIS_PREFIX.replace(raw.trim(::isCatalogWhitespace), "").trim(::isCatalogWhitespace)
+    val sanitized = stripControlAndInvisibleMarks(raw, preserveZwj = false).trim(::isCatalogWhitespace)
+    val cleaned = REAIS_PREFIX.replace(sanitized, "").trim(::isCatalogWhitespace)
     if (cleaned.isEmpty()) return PriceParseResult.Invalid
     val (intPart, fracPart) = PRICE_WITH_COMMA.matchEntire(cleaned)?.let { match ->
         match.groupValues[1].replace(".", "") to match.groupValues[3]
@@ -226,7 +227,10 @@ internal fun servicePriceChangedWithFutureAppointmentsMessage(futureCount: Int):
 
 /** Valida a duração de um serviço (1 a 1440 minutos, mesma regra de `domain.Service`). */
 internal fun parseDurationMinutes(raw: String): Int? =
-    raw.trim().toIntOrNull()?.takeIf { it in 1..1440 }
+    stripControlAndInvisibleMarks(raw, preserveZwj = false)
+        .trim(::isCatalogWhitespace)
+        .toIntOrNull()
+        ?.takeIf { it in 1..1440 }
 
 /** Formata a duração em minutos para exibição nos cartões ("30 min"). */
 internal fun formatDuration(durationMinutes: Int): String = "$durationMinutes min"
