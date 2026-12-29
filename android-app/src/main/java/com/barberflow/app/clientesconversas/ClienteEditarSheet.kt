@@ -150,6 +150,8 @@ internal fun ClienteEditarSheet(
     remocaoCarregada: Boolean = true,
 ) {
     val ocupadoAgora by rememberUpdatedState(host.busy)
+    val clientsLoadedAgora by rememberUpdatedState(clientsLoaded)
+    val remocaoCarregadaAgora by rememberUpdatedState(remocaoCarregada)
     val onErroMudouAgora by rememberUpdatedState(onErroMudou)
     val storeZoneLoaded = LocalStoreZoneLoaded.current
     val storeZoneLoadedAgora by rememberUpdatedState(storeZoneLoaded)
@@ -160,6 +162,7 @@ internal fun ClienteEditarSheet(
     }
     val executionState = LocalOperationalExecutionState.current
     val currentExecutionState by rememberUpdatedState(executionState)
+    fun isBusyNow(): Boolean = ocupadoAgora || currentExecutionState?.busy == true || currentExecutionState?.inFlight?.get() == true
     val pendingNotificationNavigationNow by rememberUpdatedState(LocalPendingNotificationNavigation.current)
     val executionFailureSeq = executionState?.failureSeq ?: 0
     // O nome de quando a folha abriu: se o robô renomear o cliente enquanto a folha está aberta, salvar só o telefone não pode
@@ -267,7 +270,7 @@ internal fun ClienteEditarSheet(
     }
 
     fun salvar() {
-        if (!clientsLoaded) return
+        if (isBusyNow() || !clientsLoadedAgora) return
         val (nomeLimpo, telefoneLimpo) = validarEPrepararCampos() ?: return
         val existenteId = cliente?.id
         val alvoId = existenteId ?: idNovo
@@ -315,7 +318,7 @@ internal fun ClienteEditarSheet(
     }
 
     fun salvarConferindoTelefone() {
-        if (!clientsLoaded) return
+        if (isBusyNow() || !clientsLoadedAgora) return
         val (_, telefoneLimpo) = validarEPrepararCampos() ?: return
         val outro = findDuplicateClientByPhone(
             phone = telefoneLimpo,
@@ -373,6 +376,7 @@ internal fun ClienteEditarSheet(
             OutlinedTextField(
                 value = nome,
                 onValueChange = {
+                    if (isBusyNow()) return@OutlinedTextField
                     salvandoAcao = null
                     salvandoAlvoId = null
                     val sanitized = limitCatalogName(stripInvisibleFormatMarks(it, preserveZwj = true))
@@ -396,6 +400,7 @@ internal fun ClienteEditarSheet(
             OutlinedTextField(
                 value = telefone,
                 onValueChange = {
+                    if (isBusyNow()) return@OutlinedTextField
                     salvandoAcao = null
                     salvandoAlvoId = null
                     val limitado = limitClientPhone(it)
@@ -449,7 +454,7 @@ internal fun ClienteEditarSheet(
                         )
                         Button(
                             enabled = !host.busy && clientsLoaded,
-                            onClick = { onUsarCliente(duplicado.name) },
+                            onClick = { if (!isBusyNow() && clientsLoadedAgora) onUsarCliente(duplicado.name) },
                             shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) { Text(ClientesTextos.USAR_ESSE_CLIENTE, style = MaterialTheme.typography.labelLarge) }
@@ -490,7 +495,7 @@ internal fun ClienteEditarSheet(
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                         TextButton(
                             enabled = !host.busy && remocaoCarregada,
-                            onClick = { if (remocaoCarregada) confirmandoRemocao = true },
+                            onClick = { if (!isBusyNow() && remocaoCarregadaAgora) confirmandoRemocao = true },
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(ClientesTextos.REMOVER_CLIENTE, style = MaterialTheme.typography.labelLarge, color = cores.error)
@@ -517,7 +522,7 @@ internal fun ClienteEditarSheet(
 
             TextButton(
                 enabled = canDismissClientesSheet(host.busy),
-                onClick = { if (canDismissClientesSheet(ocupadoAgora)) onFechar() },
+                onClick = { if (canDismissClientesSheet(isBusyNow())) onFechar() },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) { Text(ClientesTextos.CANCELAR, style = MaterialTheme.typography.labelLarge) }
             Spacer(Modifier.height(8.dp))
@@ -533,10 +538,10 @@ internal fun ClienteEditarSheet(
             ),
             confirmar = ClientesTextos.REMOVER_CONFIRMAR,
             destrutiva = true,
-            ocupado = host.busy,
-            onCancelar = { confirmandoRemocao = false },
+            ocupado = host.busy || currentExecutionState?.busy == true,
+            onCancelar = { if (!isBusyNow()) confirmandoRemocao = false },
             onConfirmar = {
-                if (!remocaoCarregada) return@ConfirmacaoPilula
+                if (isBusyNow() || !remocaoCarregadaAgora) return@ConfirmacaoPilula
                 confirmandoRemocao = false
                 erro = null
                 onErroMudouAgora(null)
@@ -584,7 +589,7 @@ internal fun ClienteEditarSheet(
                     }
                 }
             },
-            confirmarHabilitado = !host.busy && remocaoCarregada,
+            confirmarHabilitado = !host.busy && currentExecutionState?.busy != true && remocaoCarregada,
         )
     }
 }

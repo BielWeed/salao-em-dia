@@ -528,6 +528,8 @@ internal fun ClienteDetalheSheet(
     onErroMudou: (String?) -> Unit = {},
 ) {
     val ocupadoAgora by rememberUpdatedState(host.busy)
+    val dadosCarregadosAgora by rememberUpdatedState(dadosCarregados)
+    val sessoesCarregadasAgora by rememberUpdatedState(sessoesCarregadas)
     val acoesBloqueadas = host.busy || !dadosCarregados
     val devolverBloqueado = acoesBloqueadas || !sessoesCarregadas
     val onErroMudouAgora by rememberUpdatedState(onErroMudou)
@@ -538,6 +540,9 @@ internal fun ClienteDetalheSheet(
     }
     val executionState = LocalOperationalExecutionState.current
     val currentExecutionState by rememberUpdatedState(executionState)
+    fun isBusyNow(): Boolean = ocupadoAgora || currentExecutionState?.busy == true || currentExecutionState?.inFlight?.get() == true
+    fun isAcoesBloqueadasAgora(): Boolean = isBusyNow() || !dadosCarregadosAgora
+    fun isDevolverBloqueadoAgora(): Boolean = isAcoesBloqueadasAgora() || !sessoesCarregadasAgora
     val pendingNotificationNavigationNow by rememberUpdatedState(LocalPendingNotificationNavigation.current)
     val executionFailureSeq = executionState?.failureSeq ?: 0
     var corrigindo by rememberSaveable { mutableStateOf<String?>(null) }
@@ -650,6 +655,7 @@ internal fun ClienteDetalheSheet(
     }
 
     fun rodar(acao: String, alvos: List<String>, bloco: suspend () -> String) {
+        if (isBusyNow()) return
         atualizarErro(null)
         falhaSeqAoIniciar = executionState?.failureSeq ?: 0
         acaoEmCurso = acao
@@ -730,9 +736,9 @@ internal fun ClienteDetalheSheet(
                     ocupado = acoesBloqueadas,
                     devolverBloqueado = devolverBloqueado,
                     erro = erro,
-                    onEditar = { if (!acoesBloqueadas) onEditar() },
+                    onEditar = { if (!isAcoesBloqueadasAgora()) onEditar() },
                     onDevolver = { id ->
-                        if (devolverBloqueado) return@DetalheConteudo
+                        if (isDevolverBloqueadoAgora()) return@DetalheConteudo
                         rodar("devolver", listOf(id)) {
                             when (finishDespiteRotation { bindings.returnToRobot(id) }) {
                                 ReturnToRobotResult.RETURNED -> {
@@ -752,14 +758,14 @@ internal fun ClienteDetalheSheet(
                             }
                         }
                     },
-                    onBloquear = { if (!acoesBloqueadas) pedindoBloquear = true },
+                    onBloquear = { if (!isAcoesBloqueadasAgora()) pedindoBloquear = true },
                     onBloquearAntes = onBloquearAntes?.let { callback ->
                         { clientId: String, nomeNoWhatsApp: String ->
-                            if (!acoesBloqueadas) callback(clientId, nomeNoWhatsApp)
+                            if (!isAcoesBloqueadasAgora()) callback(clientId, nomeNoWhatsApp)
                         }
                     },
                     onDesbloquear = { ids ->
-                        if (acoesBloqueadas) return@DetalheConteudo
+                        if (isAcoesBloqueadasAgora()) return@DetalheConteudo
                         // O robô vai parar na outra conversa ativa: pergunta antes. Nos outros casos desbloqueia direto.
                         if (detalhe.desbloquearPedeConfirmacao) {
                             pedindoDesbloquear = true
@@ -768,13 +774,13 @@ internal fun ClienteDetalheSheet(
                         }
                     },
                     onJaTenho = { id ->
-                        if (acoesBloqueadas) return@DetalheConteudo
+                        if (isAcoesBloqueadasAgora()) return@DetalheConteudo
                         atualizarErro(null)
                         escolhido = null
                         escolhendo = id
                     },
                     onCorrigir = { id ->
-                        if (acoesBloqueadas) return@DetalheConteudo
+                        if (isAcoesBloqueadasAgora()) return@DetalheConteudo
                         atualizarErro(null)
                         corrigindo = id
                     },
@@ -796,16 +802,18 @@ internal fun ClienteDetalheSheet(
                     ocupado = acoesBloqueadas,
                     erro = erro,
                     onVoltar = {
-                        atualizarErro(null)
-                        corrigindo = null
+                        if (!isBusyNow()) {
+                            atualizarErro(null)
+                            corrigindo = null
+                        }
                     },
                     onOutroCliente = {
-                        if (acoesBloqueadas) return@CorrigirConversaConteudo
+                        if (isAcoesBloqueadasAgora()) return@CorrigirConversaConteudo
                         atualizarErro(null)
                         escolhido = null
                         escolhendo = item.id
                     },
-                    onSeparar = { if (!acoesBloqueadas) separando = item.id },
+                    onSeparar = { if (!isAcoesBloqueadasAgora()) separando = item.id },
                 )
             }
             Etapa.ESCOLHER -> {
@@ -816,14 +824,16 @@ internal fun ClienteDetalheSheet(
                     escolhido = escolhido,
                     ocupado = acoesBloqueadas,
                     erro = erro,
-                    onEscolher = { escolhido = it },
+                    onEscolher = { if (!isAcoesBloqueadasAgora()) escolhido = it },
                     onVoltar = {
-                        atualizarErro(null)
-                        escolhido = null
-                        escolhendo = null
+                        if (!isBusyNow()) {
+                            atualizarErro(null)
+                            escolhido = null
+                            escolhendo = null
+                        }
                     },
                     onConfirmar = confirmar@{
-                        if (acoesBloqueadas) return@confirmar
+                        if (isAcoesBloqueadasAgora()) return@confirmar
                         val clienteId = escolhido ?: return@confirmar
                         rodar("religar", listOf(id)) {
                             val (religou, outroCliente) = finishDespiteRotation {
@@ -858,9 +868,9 @@ internal fun ClienteDetalheSheet(
             mensagem = BLOCK_CONFIRMATION_MESSAGE,
             confirmar = ClientesTextos.BOTAO_BLOQUEAR,
             destrutiva = true,
-            ocupado = host.busy,
+            ocupado = host.busy || currentExecutionState?.busy == true,
             onConfirmar = {
-                if (acoesBloqueadas) return@ConfirmacaoPilula
+                if (isAcoesBloqueadasAgora()) return@ConfirmacaoPilula
                 pedindoBloquear = false
                 val ids = detalhe.bloquearConversaIds
                 val avisoTexto = ClientesTextos.bloqueadoAviso(detalhe.nome)
@@ -880,8 +890,8 @@ internal fun ClienteDetalheSheet(
                     if (mostrouFaixa) "" else avisoSemDesfazer
                 }
             },
-            onCancelar = { pedindoBloquear = false },
-            confirmarHabilitado = !host.busy && dadosCarregados,
+            onCancelar = { if (!isBusyNow()) pedindoBloquear = false },
+            confirmarHabilitado = !host.busy && currentExecutionState?.busy != true && dadosCarregados,
         )
     }
     if (pedindoDesbloquear) {
@@ -890,15 +900,15 @@ internal fun ClienteDetalheSheet(
             mensagem = ClientesTextos.DESBLOQUEAR_AVISO,
             confirmar = ClientesTextos.BOTAO_DESBLOQUEAR,
             destrutiva = false,
-            ocupado = host.busy,
+            ocupado = host.busy || currentExecutionState?.busy == true,
             onConfirmar = {
-                if (acoesBloqueadas) return@ConfirmacaoPilula
+                if (isAcoesBloqueadasAgora()) return@ConfirmacaoPilula
                 pedindoDesbloquear = false
                 val ids = detalhe.desbloquearConversaIds
                 rodar("desbloquear", ids) { desbloquear(ids) }
             },
-            onCancelar = { pedindoDesbloquear = false },
-            confirmarHabilitado = !host.busy && dadosCarregados,
+            onCancelar = { if (!isBusyNow()) pedindoDesbloquear = false },
+            confirmarHabilitado = !host.busy && currentExecutionState?.busy != true && dadosCarregados,
         )
     }
     val idParaSeparar = separando
@@ -909,9 +919,9 @@ internal fun ClienteDetalheSheet(
             mensagem = separateConfirmationMessage(detalhe.nome),
             confirmar = ClientesTextos.SEPARAR,
             destrutiva = false,
-            ocupado = host.busy,
+            ocupado = host.busy || currentExecutionState?.busy == true,
             onConfirmar = {
-                if (acoesBloqueadas) return@ConfirmacaoPilula
+                if (isAcoesBloqueadasAgora()) return@ConfirmacaoPilula
                 separando = null
                 rodar("separar", listOf(idParaSeparar)) {
                     if (!finishDespiteRotation { bindings.separate(idParaSeparar, clientesNowEpochMs()) }) {
@@ -926,8 +936,8 @@ internal fun ClienteDetalheSheet(
                     ClientesTextos.CONVERSA_SEPARADA
                 }
             },
-            onCancelar = { separando = null },
-            confirmarHabilitado = !host.busy && dadosCarregados,
+            onCancelar = { if (!isBusyNow()) separando = null },
+            confirmarHabilitado = !host.busy && currentExecutionState?.busy != true && dadosCarregados,
         )
     }
 }

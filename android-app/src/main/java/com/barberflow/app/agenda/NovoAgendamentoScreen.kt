@@ -197,6 +197,9 @@ internal fun NovoAgendamentoScreen(
 ) {
     val zone = data.zone
     val executionState = LocalOperationalExecutionState.current
+    val currentExecutionState by rememberUpdatedState(executionState)
+    val busyNow by rememberUpdatedState(host.busy)
+    fun isBusyNow(): Boolean = busyNow || currentExecutionState?.busy == true || currentExecutionState?.inFlight?.get() == true
     val storeZoneLoaded = LocalStoreZoneLoaded.current
     val pendingNotificationNavigationNow by rememberUpdatedState(LocalPendingNotificationNavigation.current)
     val executionFailureSeq = executionState?.failureSeq ?: 0
@@ -450,7 +453,7 @@ internal fun NovoAgendamentoScreen(
     val readySlot = selectedLocalTime?.takeIf { slotsReady && (it in availableSlots || selectedEncaixeValid) }
     val selectedEncaixe = readySlot?.takeIf { it !in availableSlots }
 
-    val initialPrefilledTime = remember { parseIsoTimeOrNull(args.time)?.format(TIME_FORMATTER).orEmpty() }
+    val initialPrefilledTime = remember(args.time) { parseIsoTimeOrNull(args.time)?.format(TIME_FORMATTER).orEmpty() }
     val selectedProfessionalHasHours = remember(selectedProfessional?.id, data.workingHours) {
         selectedProfessional != null && data.workingHours.any { it.professionalId == selectedProfessional.id }
     }
@@ -669,7 +672,7 @@ internal fun NovoAgendamentoScreen(
                         readySlot != null
                     Button(
                         onClick = {
-                            if (host.busy || !slotsReady) return@Button
+                            if (isBusyNow() || !slotsReady) return@Button
                             val client = selectedClient ?: return@Button
                             val professional = selectedProfessional ?: return@Button
                             val service = selectedService ?: return@Button
@@ -813,7 +816,7 @@ internal fun NovoAgendamentoScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
-                onClick = { if (!host.busy) onBack() },
+                onClick = { if (!isBusyNow()) onBack() },
                 enabled = !host.busy,
             ) {
                 Icon(
@@ -854,6 +857,7 @@ internal fun NovoAgendamentoScreen(
                         client = selectedClient,
                         enabled = !host.busy,
                         onChangeClient = {
+                            if (isBusyNow()) return@SelectedClientCard
                             clientId = ""
                             clientSearch = ""
                             reserveError = null
@@ -868,17 +872,17 @@ internal fun NovoAgendamentoScreen(
                         searchQuery = clientSearch,
                         showAll = showAllClients,
                         enabled = !host.busy,
-                        onSearchChange = { clientSearch = it },
-                        onToggleShowAll = { showAllClients = true },
+                        onSearchChange = { if (!isBusyNow()) clientSearch = it },
+                        onToggleShowAll = { if (!isBusyNow()) showAllClients = true },
                         onSelectClient = { picked ->
-                            if (host.busy) return@ClientPickerSection
+                            if (isBusyNow()) return@ClientPickerSection
                             clientId = picked.id
                             clientSearch = ""
                             reserveError = null
                             savingAppointmentId = null
                         },
                         onRequestNewClient = {
-                            if (host.busy || !data.clientsLoaded) return@ClientPickerSection
+                            if (isBusyNow() || !data.clientsLoaded) return@ClientPickerSection
                             val (prefilledName, prefilledPhone) = prefillNewClientFromSearch(clientSearch)
                             newClientName = prefilledName
                             newClientPhone = prefilledPhone
@@ -918,7 +922,7 @@ internal fun NovoAgendamentoScreen(
                                 enabled = !host.busy,
                                 maxLines = Int.MAX_VALUE,
                                 onClick = {
-                                    if (host.busy || !data.servicesLoaded) return@SelectableChip
+                                    if (isBusyNow() || !data.servicesLoaded) return@SelectableChip
                                     suppressServiceAutoSelect = false
                                     suppressProfessionalAutoSelect = false
                                     serviceId = service.id
@@ -1010,7 +1014,7 @@ internal fun NovoAgendamentoScreen(
                                 selected = professional.id == professionalId,
                                 enabled = !host.busy,
                                 onClick = {
-                                    if (host.busy || !data.professionalsLoaded) return@SelectableChip
+                                    if (isBusyNow() || !data.professionalsLoaded) return@SelectableChip
                                     encaixeError = null
                                     reserveError = null
                                     savingAppointmentId = null
@@ -1079,7 +1083,7 @@ internal fun NovoAgendamentoScreen(
                         enabled = !host.busy && storeZoneLoaded,
                         contentPadding = PaddingValues(horizontal = 24.dp),
                         onSelectDate = { picked ->
-                            if (host.busy || !storeZoneLoaded) return@BookingDaySelectorRow
+                            if (isBusyNow() || !storeZoneLoaded) return@BookingDaySelectorRow
                             userSelectedDate = picked != today
                             userClearedInitialDate = true
                             selectedDateText = picked.toString()
@@ -1117,7 +1121,7 @@ internal fun NovoAgendamentoScreen(
                                 }
                             }
                         },
-                        onOpenDatePicker = { if (!host.busy && storeZoneLoaded) showDatePicker = true },
+                        onOpenDatePicker = { if (!isBusyNow() && storeZoneLoaded) showDatePicker = true },
                     )
                 }
 
@@ -1142,7 +1146,7 @@ internal fun NovoAgendamentoScreen(
                                 selectedTime = selectedLocalTime,
                                 enabled = !host.busy,
                                 onSelectTime = { slot ->
-                                    if (host.busy) return@TimeSlotGrid
+                                    if (isBusyNow()) return@TimeSlotGrid
                                     selectedTimeText = slot.format(TIME_FORMATTER)
                                     encaixeError = null
                                     reserveError = null
@@ -1157,7 +1161,7 @@ internal fun NovoAgendamentoScreen(
                                 selectedEncaixe = selectedEncaixe,
                                 errorMessage = encaixeError,
                                 enabled = !host.busy && slotsReady,
-                                onOpenTimePicker = { if (!host.busy && slotsReady) showTimePicker = true },
+                                onOpenTimePicker = { if (!isBusyNow() && slotsReady) showTimePicker = true },
                             )
                         }
                     } else {
@@ -1183,9 +1187,9 @@ internal fun NovoAgendamentoScreen(
             initialDate = selectedDate,
             minDate = today,
             today = today,
-            onDismiss = { showDatePicker = false },
+            onDismiss = { if (!isBusyNow()) showDatePicker = false },
             onSelect = { picked ->
-                if (!storeZoneLoaded) return@AgendaDatePickerDialog
+                if (isBusyNow() || !storeZoneLoaded) return@AgendaDatePickerDialog
                 userSelectedDate = picked != today
                 userClearedInitialDate = true
                 selectedDateText = picked.toString()
@@ -1241,8 +1245,9 @@ internal fun NovoAgendamentoScreen(
         }
         AgendaTimePickerDialog(
             initialTime = initialTime,
-            onDismiss = { showTimePicker = false },
+            onDismiss = { if (!isBusyNow()) showTimePicker = false },
             onSelect = { picked ->
+                if (isBusyNow()) return@AgendaTimePickerDialog
                 showTimePicker = false
                 reserveError = null
                 val currentNow = agendaNowEpochMs()
@@ -1278,7 +1283,7 @@ internal fun NovoAgendamentoScreen(
             duplicateNewClientId?.let { id -> data.clients.find { it.id == id } }
         }
         fun saveNewClient() {
-            if (host.busy || !data.clientsLoaded) return
+            if (isBusyNow() || !data.clientsLoaded) return
             val trimmedName = limitCatalogName(newClientName).trim()
             val trimmedPhone = limitClientPhone(newClientPhone).trim()
             newClientSaveError = null
@@ -1343,7 +1348,7 @@ internal fun NovoAgendamentoScreen(
         val telaBaixa = screenHeightDp < 480
         BasicAlertDialog(
             onDismissRequest = {
-                if (!host.busy) {
+                if (!isBusyNow()) {
                     showNewClientDialog = false
                     newClientPhoneError = false
                     newClientSaveError = null
@@ -1387,7 +1392,7 @@ internal fun NovoAgendamentoScreen(
                     OutlinedTextField(
                         value = newClientName,
                         onValueChange = {
-                            if (host.busy) return@OutlinedTextField
+                            if (isBusyNow()) return@OutlinedTextField
                             savingNewClientId = null
                             newClientName = limitCatalogName(it)
                             newClientSaveError = null
@@ -1407,7 +1412,7 @@ internal fun NovoAgendamentoScreen(
                     OutlinedTextField(
                         value = newClientPhone,
                         onValueChange = {
-                            if (host.busy) return@OutlinedTextField
+                            if (isBusyNow()) return@OutlinedTextField
                             savingNewClientId = null
                             val limitado = limitClientPhone(it)
                             newClientPhone = limitado
@@ -1465,7 +1470,7 @@ internal fun NovoAgendamentoScreen(
                                 Button(
                                     enabled = !host.busy,
                                     onClick = {
-                                        if (host.busy) return@Button
+                                        if (isBusyNow()) return@Button
                                         clientId = duplicateNewClient.id
                                         clientSearch = ""
                                         reserveError = null
@@ -1507,7 +1512,7 @@ internal fun NovoAgendamentoScreen(
                         TextButton(
                             enabled = !host.busy,
                             onClick = {
-                                if (host.busy) return@TextButton
+                                if (isBusyNow()) return@TextButton
                                 showNewClientDialog = false
                                 newClientPhoneError = false
                                 newClientSaveError = null
@@ -1521,7 +1526,7 @@ internal fun NovoAgendamentoScreen(
                             TextButton(
                                 enabled = !host.busy && data.clientsLoaded && hasCatalogNameText(newClientName),
                                 onClick = {
-                                    if (host.busy || !data.clientsLoaded) return@TextButton
+                                    if (isBusyNow() || !data.clientsLoaded) return@TextButton
                                     val trimmedPhone = limitClientPhone(newClientPhone).trim()
                                     newClientSaveError = null
                                     if (!isValidClientPhone(trimmedPhone)) {

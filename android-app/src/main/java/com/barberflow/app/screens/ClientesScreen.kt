@@ -90,6 +90,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.AppStartup
+import com.barberflow.app.LocalOperationalExecutionState
 import com.barberflow.app.LocalStoreZoneLoaded
 import com.barberflow.app.barbearia.nameInitials
 import com.barberflow.app.barbearia.normalizeSearchText
@@ -292,6 +293,10 @@ internal fun ClientesTela(
     onTentarDeNovo: () -> Unit = {},
     dismissOverlaysSeq: Int = 0,
 ) {
+    val executionState = LocalOperationalExecutionState.current
+    val currentExecutionState by rememberUpdatedState(executionState)
+    val busyNow by rememberUpdatedState(host.busy)
+    fun isBusyNow(): Boolean = busyNow || currentExecutionState?.busy == true || currentExecutionState?.inFlight?.get() == true
     var filtro by rememberSaveable { mutableStateOf(FiltroClientes.TODOS) }
     var query by rememberSaveable { mutableStateOf("") }
     var detalheChave by rememberSaveable { mutableStateOf<String?>(null) }
@@ -502,13 +507,13 @@ internal fun ClientesTela(
     // Os dois atalhos dos contatos do celular abrem o mesmo caminho; muda só a explicação da permissão (07 ou 07b). Com a
     // permissão já dada a lista abre direto.
     val trazerDosContatos: () -> Unit = {
-        if (!host.busy) fluxoContatos.abrir(ContatosCaminho.TRAZER, temPermissaoDeContatos(appContext))
+        if (!isBusyNow()) fluxoContatos.abrir(ContatosCaminho.TRAZER, temPermissaoDeContatos(appContext))
     }
     val bloquearDosContatos: () -> Unit = {
-        if (!host.busy) fluxoContatos.abrir(ContatosCaminho.BLOQUEAR, temPermissaoDeContatos(appContext))
+        if (!isBusyNow()) fluxoContatos.abrir(ContatosCaminho.BLOQUEAR, temPermissaoDeContatos(appContext))
     }
     val novoCliente: () -> Unit = {
-        if (!host.busy) {
+        if (!isBusyNow()) {
             erroNaFolhaEditar = null
             editarClienteId = null
             editarAberto = true
@@ -607,7 +612,7 @@ internal fun ClientesTela(
                     TabHeader(
                         overline = if (carregando) "" else modelo.cadastradosTexto,
                         title = "Clientes",
-                        onOpenInstalacao = host::openInstalacao,
+                        onOpenInstalacao = { if (!isBusyNow()) host.openInstalacao() },
                         instalacaoEnabled = !host.busy,
                     )
                 }
@@ -615,9 +620,9 @@ internal fun ClientesTela(
             item(key = "robo-geral", contentType = "robo") {
                 RoboGeralCard(
                     estado = roboEstado,
-                    onLigar = { alternarRobo(true) },
-                    onDesligar = { alternarRobo(false) },
-                    onResolver = host.navigate,
+                    onLigar = { if (!isBusyNow()) alternarRobo(true) },
+                    onDesligar = { if (!isBusyNow()) alternarRobo(false) },
+                    onResolver = { destination -> if (!isBusyNow()) host.navigate(destination) },
                     busy = host.busy,
                     onConfirmando = { confirmandoDesligar = it },
                     fecharConfirmacaoSeq = dismissOverlaysSeq,
@@ -640,6 +645,7 @@ internal fun ClientesTela(
                         stackButton = stackWaitingButton,
                         onReturn = { request ->
                             janela.aoTocar {
+                                if (isBusyNow()) return@aoTocar
                                 host.execute {
                                     when (finishDespiteRotation { returnBindings.returnToRobot(request.conversationId, requireWaitingForBarber = true) }) {
                                         ReturnToRobotResult.RETURNED -> ClientesTextos.DEVOLVIDA
@@ -775,7 +781,7 @@ internal fun ClientesTela(
                             is ItemCartao.Pessoa -> ClienteLinha(
                                 linha = item.linha,
                                 onClick = {
-                                    if (!host.busy) {
+                                    if (!isBusyNow()) {
                                         erroNaFolhaDetalhe = null
                                         detalheChave = item.linha.chave
                                     }
@@ -787,7 +793,7 @@ internal fun ClientesTela(
                                 texto = item.texto,
                                 comChevron = item.abrir,
                                 enabled = !host.busy,
-                                onClick = { queEscreveramAberto = item.abrir },
+                                onClick = { if (!isBusyNow()) queEscreveramAberto = item.abrir },
                             )
                         }
                     }
@@ -817,6 +823,10 @@ internal fun ClientesTela(
                 reabilitarDesfazer = reabilitarDesfazer,
                 esperar = esperarAviso,
                 onDesfazer = {
+                    if (isBusyNow()) {
+                        reabilitarDesfazer++
+                        return@FabOuAvisoDesfazer
+                    }
                     val paraDesfazer = fotos
                     if (aviso == null || paraDesfazer.isEmpty()) return@FabOuAvisoDesfazer
                     // A faixa só sai quando o host de fato RODA o bloco e a escrita termina sem exceção: se havia outra gravação
