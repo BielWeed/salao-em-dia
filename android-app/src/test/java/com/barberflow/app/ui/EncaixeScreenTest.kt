@@ -1,7 +1,6 @@
 package com.barberflow.app.ui
 
 import android.content.Context
-import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -29,7 +28,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowDialog
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -44,15 +42,6 @@ import java.time.ZoneId
 @Config(sdk = [34])
 class EncaixeScreenTest : ShellHarness() {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
-
-    @OptIn(InternalComposeUiApi::class)
-    private fun unmergedTexts(activity: ShellTestActivity): List<String> {
-        val windows = listOf(activity.window.decorView) +
-            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
-        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
-            .flatMap { it.walk().toList() }
-            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
-    }
 
     private fun ShellTestActivity.awaitContentDescription(description: String) {
         fun present() = roots(this).asReversed().flatMap { it.walk().toList() }.any { node ->
