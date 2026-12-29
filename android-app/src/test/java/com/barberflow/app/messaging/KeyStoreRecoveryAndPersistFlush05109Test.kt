@@ -807,7 +807,6 @@ class KeyStoreRecoveryAndPersistFlush05109Test {
 
     @Test(timeout = 15_000)
     @Config(sdk = [31])
-    @RequiresApi(Build.VERSION_CODES.S)
     fun `api 31 blocks deleteEntry and generateKey for BackendBusyException in getKey and encryptInit`() {
         fun buildDepthChain(depth: Int, leaf: Throwable, label: String): Throwable {
             var current: Throwable = leaf
