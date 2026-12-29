@@ -56,6 +56,7 @@ internal fun ConfirmacaoPilula(
     ocupado: Boolean,
     onConfirmar: () -> Unit,
     onCancelar: () -> Unit,
+    confirmarHabilitado: Boolean = !ocupado,
 ) {
     val cores = MaterialTheme.colorScheme
     val medidor = rememberTextMeasurer()
@@ -108,7 +109,7 @@ internal fun ConfirmacaoPilula(
                 val acao: @Composable (Modifier) -> Unit = { modificador ->
                     Pilula(
                         rotulo = confirmar,
-                        habilitado = !ocupado,
+                        habilitado = confirmarHabilitado,
                         modificador = modificador,
                         onClick = onConfirmar,
                         fundo = if (destrutiva) cores.error else cores.primary,

@@ -290,7 +290,7 @@ class ClientesSheetsGuards05113Test : ClientesSheetHarness() {
         settle()
 
         assertTrue("diálogo de confirmação bloqueia confirmar sem dadosCarregados", desligado(ClientesTextos.BOTAO_BLOQUEAR))
-        assertTrue("diálogo de confirmação bloqueia cancelar sem dadosCarregados", desligado(ClientesTextos.CANCELAR))
+        assertFalse("diálogo de confirmação mantém cancelar habilitado sem dadosCarregados", desligado(ClientesTextos.CANCELAR))
     }
 
     @Test

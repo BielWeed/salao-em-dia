@@ -850,7 +850,7 @@ internal fun ClienteDetalheSheet(
             mensagem = BLOCK_CONFIRMATION_MESSAGE,
             confirmar = ClientesTextos.BOTAO_BLOQUEAR,
             destrutiva = true,
-            ocupado = acoesBloqueadas,
+            ocupado = host.busy,
             onConfirmar = {
                 if (acoesBloqueadas) return@ConfirmacaoPilula
                 pedindoBloquear = false
@@ -873,6 +873,7 @@ internal fun ClienteDetalheSheet(
                 }
             },
             onCancelar = { pedindoBloquear = false },
+            confirmarHabilitado = !host.busy && dadosCarregados,
         )
     }
     if (pedindoDesbloquear) {
@@ -881,7 +882,7 @@ internal fun ClienteDetalheSheet(
             mensagem = ClientesTextos.DESBLOQUEAR_AVISO,
             confirmar = ClientesTextos.BOTAO_DESBLOQUEAR,
             destrutiva = false,
-            ocupado = acoesBloqueadas,
+            ocupado = host.busy,
             onConfirmar = {
                 if (acoesBloqueadas) return@ConfirmacaoPilula
                 pedindoDesbloquear = false
@@ -889,6 +890,7 @@ internal fun ClienteDetalheSheet(
                 rodar("desbloquear", ids) { desbloquear(ids) }
             },
             onCancelar = { pedindoDesbloquear = false },
+            confirmarHabilitado = !host.busy && dadosCarregados,
         )
     }
     val idParaSeparar = separando
@@ -899,7 +901,7 @@ internal fun ClienteDetalheSheet(
             mensagem = separateConfirmationMessage(detalhe.nome),
             confirmar = ClientesTextos.SEPARAR,
             destrutiva = false,
-            ocupado = acoesBloqueadas,
+            ocupado = host.busy,
             onConfirmar = {
                 if (acoesBloqueadas) return@ConfirmacaoPilula
                 separando = null
@@ -917,6 +919,7 @@ internal fun ClienteDetalheSheet(
                 }
             },
             onCancelar = { separando = null },
+            confirmarHabilitado = !host.busy && dadosCarregados,
         )
     }
 }

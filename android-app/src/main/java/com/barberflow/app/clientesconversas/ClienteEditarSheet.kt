@@ -525,7 +525,7 @@ internal fun ClienteEditarSheet(
             ),
             confirmar = ClientesTextos.REMOVER_CONFIRMAR,
             destrutiva = true,
-            ocupado = host.busy || !remocaoCarregada,
+            ocupado = host.busy,
             onCancelar = { confirmandoRemocao = false },
             onConfirmar = {
                 if (!remocaoCarregada) return@ConfirmacaoPilula
@@ -576,6 +576,7 @@ internal fun ClienteEditarSheet(
                     }
                 }
             },
+            confirmarHabilitado = !host.busy && remocaoCarregada,
         )
     }
 }
