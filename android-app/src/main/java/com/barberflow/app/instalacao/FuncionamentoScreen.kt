@@ -52,8 +52,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -118,12 +120,15 @@ internal fun FuncionamentoPanel(
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
+    val storeZoneLoaded = LocalStoreZoneLoaded.current
     val settings = remember(context) { MessagingSettings(context) }
 
     val robot by rememberRobotStatus(db)
     var health by remember(db) { mutableStateOf(InstallationHealth()) }
     var lastDiagnostic by remember(settings) { mutableStateOf("Nenhum evento") }
     var lastDiagnosticAt by remember(settings) { mutableStateOf(0L) }
+    var diagnosticLoaded by remember(settings) { mutableStateOf(false) }
+    var diagnosticFailed by remember(settings) { mutableStateOf(false) }
     var dismissedWarnings by remember(settings) {
         mutableStateOf<List<DismissedConfirmationWarning>>(emptyList())
     }
@@ -151,10 +156,13 @@ internal fun FuncionamentoPanel(
             lastDiagnostic = diagnostic
             lastDiagnosticAt = diagnosticAt
             dismissedWarnings = dismissed
+            diagnosticLoaded = true
+            diagnosticFailed = false
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            // Mantém os últimos valores conhecidos em caso de falha transitória.
+            // Sem primeira leitura concluída, não exibe estado vazio falso; depois, mantém os últimos valores conhecidos.
+            diagnosticFailed = true
             Log.w("FuncionamentoScreen", "não consegui ler diagnóstico do robô: ${error.javaClass.simpleName}")
         }
         try {
@@ -208,8 +216,13 @@ internal fun FuncionamentoPanel(
         }
     }
 
-    val avisosLines = remember(robot, stoppedWithoutWarning, zone) {
-        buildFuncionamentoAvisosLines(robot, stoppedWithoutWarning, zone)
+    val avisosLines = remember(robot, stoppedWithoutWarning, zone, storeZoneLoaded) {
+        val stoppedForDisplay = if (storeZoneLoaded) {
+            stoppedWithoutWarning
+        } else {
+            stoppedWithoutWarning?.copy(lastAt = 0L)
+        }
+        buildFuncionamentoAvisosLines(robot, stoppedForDisplay, zone)
     }
     // "Avisos ligados/desligados" fica no cartão principal. O contador "parou sem avisar" é de suporte: a dona pediu que
     // ficasse escondido (17/12), então só aparece dentro de "Ferramentas de suporte", recolhido por padrão.
@@ -259,8 +272,8 @@ internal fun FuncionamentoPanel(
         val clean = lastDiagnostic.trim()
         clean.isNotEmpty() && clean != "Nenhum evento"
     }
-    val diagnosticTimeLabel = remember(lastDiagnosticAt, diagnosticNowMs, zone) {
-        if (lastDiagnosticAt > 0L) {
+    val diagnosticTimeLabel = remember(lastDiagnosticAt, diagnosticNowMs, zone, storeZoneLoaded) {
+        if (storeZoneLoaded && lastDiagnosticAt > 0L) {
             formatRobotDiagnosticTime(
                 nowEpochMs = diagnosticNowMs,
                 atEpochMs = lastDiagnosticAt,
@@ -271,12 +284,26 @@ internal fun FuncionamentoPanel(
         }
     }
 
-    val uncertainCount = if (health.failed) 0L else (health.outbox?.uncertain ?: 0L).coerceAtLeast(0L)
+    val uncertainCount: Long? = if (health.failed) null else health.outbox?.uncertain?.coerceAtLeast(0L)
+    val hasUncertainReplies = uncertainCount != null && uncertainCount > 0L
+    val outboxPendingCheck = !health.failed && health.outbox == null
     val cleanDiagnostic = lastDiagnostic.trim()
     val showGeneralDiagnostic = dismissedWarnings.isEmpty() || (
         cleanDiagnostic != MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC &&
             dismissedWarnings.none { it.message == cleanDiagnostic }
         )
+    val generalDiagnosticText: String = when {
+        !diagnosticLoaded && diagnosticFailed -> "Não foi possível conferir os avisos agora."
+        !diagnosticLoaded -> "Conferindo avisos…"
+        !hasDiagnosticWarning && dismissedWarnings.isEmpty() && (health.failed || diagnosticFailed) ->
+            "Não foi possível conferir os avisos agora."
+        !hasDiagnosticWarning && dismissedWarnings.isEmpty() && outboxPendingCheck -> "Conferindo avisos…"
+        else -> diagnosticText
+    }
+    val generalDiagnosticChecking = (!diagnosticLoaded && !diagnosticFailed) ||
+        (diagnosticLoaded && !hasDiagnosticWarning && dismissedWarnings.isEmpty() && outboxPendingCheck)
+    val generalDiagnosticFailed = (!diagnosticLoaded && diagnosticFailed) ||
+        (diagnosticLoaded && !hasDiagnosticWarning && dismissedWarnings.isEmpty() && (health.failed || diagnosticFailed))
 
     InstalacaoCard {
         Column(
@@ -291,7 +318,7 @@ internal fun FuncionamentoPanel(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.semantics { heading() },
             )
-            if (uncertainCount > 0L || dismissedWarnings.isNotEmpty()) {
+            if (hasUncertainReplies || dismissedWarnings.isNotEmpty()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
@@ -305,7 +332,7 @@ internal fun FuncionamentoPanel(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (uncertainCount > 0L) {
+                        if (uncertainCount != null && uncertainCount > 0L) {
                             Text(
                                 text = if (uncertainCount == 1L) {
                                     "1 resposta com resultado incerto. Confira a conversa no WhatsApp."
@@ -323,11 +350,15 @@ internal fun FuncionamentoPanel(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
-                                val warningTime = formatRobotDiagnosticTime(
-                                    nowEpochMs = diagnosticNowMs,
-                                    atEpochMs = warning.recordedAt,
-                                    zone = zone,
-                                )
+                                val warningTime = if (storeZoneLoaded) {
+                                    formatRobotDiagnosticTime(
+                                        nowEpochMs = diagnosticNowMs,
+                                        atEpochMs = warning.recordedAt,
+                                        zone = zone,
+                                    )
+                                } else {
+                                    null
+                                }
                                 if (warningTime != null) {
                                     Text(
                                         text = warningTime,
@@ -369,6 +400,8 @@ internal fun FuncionamentoPanel(
                                             dismissedWarnings = nextDismissed
                                             lastDiagnostic = nextDiagnostic
                                             lastDiagnosticAt = nextDiagnosticAt
+                                            diagnosticLoaded = true
+                                            diagnosticFailed = false
                                             healthPanelRefresh++
                                         }
                                     ) {
@@ -405,15 +438,21 @@ internal fun FuncionamentoPanel(
             }
             if (showGeneralDiagnostic) {
                 Text(
-                    text = diagnosticText,
+                    text = generalDiagnosticText,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = if (hasDiagnosticWarning) {
-                        MaterialTheme.colorScheme.onSurface
+                    color = when {
+                        generalDiagnosticFailed -> MaterialTheme.colorScheme.error
+                        generalDiagnosticChecking -> MaterialTheme.colorScheme.onSurfaceVariant
+                        hasDiagnosticWarning -> MaterialTheme.colorScheme.onSurface
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = if (generalDiagnosticChecking) {
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        Modifier
                     },
                 )
-                if (diagnosticTimeLabel != null) {
+                if (diagnosticLoaded && !generalDiagnosticChecking && !generalDiagnosticFailed && diagnosticTimeLabel != null) {
                     Text(
                         text = diagnosticTimeLabel,
                         style = MaterialTheme.typography.bodySmall,
@@ -424,19 +463,18 @@ internal fun FuncionamentoPanel(
         }
     }
 
-    val storeZoneLoaded = LocalStoreZoneLoaded.current
     var timezoneTouched by rememberSaveable { mutableStateOf(false) }
-    var selectedZoneId by rememberSaveable { mutableStateOf(zone.id) }
+    var selectedZoneId by rememberSaveable { mutableStateOf(if (storeZoneLoaded) zone.id else "") }
     var pendingTimezoneId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingAffectedAppointments by rememberSaveable { mutableIntStateOf(0) }
     var pendingAffectedPartialBlocks by rememberSaveable { mutableIntStateOf(0) }
-    LaunchedEffect(zone.id) {
-        if (!timezoneTouched) {
+    LaunchedEffect(zone.id, storeZoneLoaded) {
+        if (storeZoneLoaded && !timezoneTouched) {
             selectedZoneId = zone.id
         }
     }
-    val timezoneOptions = remember(zone.id, selectedZoneId) {
-        val base = timezoneOptionsFor(zone.id)
+    val timezoneOptions = remember(zone.id, selectedZoneId, storeZoneLoaded) {
+        val base = if (storeZoneLoaded) timezoneOptionsFor(zone.id) else BRAZIL_TIMEZONE_OPTIONS
         val clean = selectedZoneId.trim()
         if (clean.isEmpty() || base.any { it.id == clean }) {
             base
@@ -460,7 +498,7 @@ internal fun FuncionamentoPanel(
                     modifier = Modifier.semantics { heading() },
                 )
                 Text(
-                    text = "Atual: ${timezoneLabel(zone.id)}",
+                    text = if (storeZoneLoaded) "Atual: ${timezoneLabel(zone.id)}" else "Atual: carregando…",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -475,7 +513,7 @@ internal fun FuncionamentoPanel(
                 timezoneOptions.forEach { option ->
                     TimezoneOptionCard(
                         option = option,
-                        selected = selectedZoneId == option.id,
+                        selected = (storeZoneLoaded || timezoneTouched) && selectedZoneId == option.id,
                         enabled = !busy,
                         onSelect = {
                             timezoneTouched = true
@@ -488,7 +526,7 @@ internal fun FuncionamentoPanel(
             GuiaPrimaryStepButton(
                 label = "Salvar horário",
                 // Antes de o banco responder, o fuso na tela é o padrão, não o da agenda.
-                enabled = !busy && storeZoneLoaded,
+                enabled = !busy && storeZoneLoaded && selectedZoneId.isNotBlank(),
                 onClick = {
                     val chosenZoneId = selectedZoneId.trim()
                     execute {

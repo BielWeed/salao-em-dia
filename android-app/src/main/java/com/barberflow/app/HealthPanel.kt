@@ -154,6 +154,7 @@ fun HealthPanel(
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext ?: context }
+    val storeZoneLoaded = LocalStoreZoneLoaded.current
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf<DiagnosticSnapshot?>(null) }
     var dismissedWarnings by remember { mutableStateOf<List<DismissedConfirmationWarning>>(emptyList()) }
@@ -202,7 +203,11 @@ fun HealthPanel(
         }
         previousHostBusy = hostBusy
     }
-    LaunchedEffect(db, appContext, refresh, externalRefreshKey, zone, hostBusyReloadKey) {
+    LaunchedEffect(db, appContext, refresh, externalRefreshKey, zone, hostBusyReloadKey, storeZoneLoaded) {
+        if (!storeZoneLoaded) {
+            diaryLines = emptyList()
+            return@LaunchedEffect
+        }
         val currentZoneId = zone.id
         val isNewTrigger = lastRefreshedRefresh != refresh ||
             lastRefreshedExternalKey != externalRefreshKey ||
@@ -300,6 +305,13 @@ fun HealthPanel(
             )
         }
         HealthPanelFeedback(feedback = feedback, feedbackIsError = feedbackIsError)
+        if (snapshot == null && !storeZoneLoaded) {
+            Text(
+                text = "Conferindo…",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
         snapshot?.let { report ->
             val state = report.safety
             Text("Automação: ${if (state.paused) "pausada" else "ativada"}")
@@ -308,7 +320,18 @@ fun HealthPanel(
             Text("Licença: ${if (state.licenseAllowed) "válida para automação" else "automação não liberada pelos dados salvos no aparelho"}")
             Text("Bateria: ${when (unrestrictedBattery) { true -> "sem otimização para o aplicativo"; false -> "otimização ativa; teste a operação em segundo plano"; null -> "estado não consultado" }}")
             Text(formatOutboxCountsLine(report.outbox))
-            if (diaryLines.isNotEmpty()) {
+            if (!storeZoneLoaded) {
+                Text(
+                    "Diário do robô",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    "Conferindo…",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            } else if (diaryLines.isNotEmpty()) {
                 Text(
                     "Diário do robô",
                     style = MaterialTheme.typography.titleMedium,
@@ -350,11 +373,15 @@ fun HealthPanel(
                                     text = warning.message,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
-                                val warningTime = formatRobotDiagnosticTime(
-                                    nowEpochMs = diagnosticNowMs,
-                                    atEpochMs = warning.recordedAt,
-                                    zone = zone,
-                                )
+                                val warningTime = if (storeZoneLoaded) {
+                                    formatRobotDiagnosticTime(
+                                        nowEpochMs = diagnosticNowMs,
+                                        atEpochMs = warning.recordedAt,
+                                        zone = zone,
+                                    )
+                                } else {
+                                    null
+                                }
                                 if (warningTime != null) {
                                     Text(
                                         text = warningTime,

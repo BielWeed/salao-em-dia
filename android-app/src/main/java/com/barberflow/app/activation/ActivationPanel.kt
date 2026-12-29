@@ -1,6 +1,7 @@
 package com.barberflow.app.activation
 
 import com.barberflow.app.BuildConfig
+import com.barberflow.app.LocalStoreZoneLoaded
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -96,34 +97,49 @@ internal fun activationProblemMessage(
     problem: ActivationProblem,
     expiresAt: Instant? = null,
     zone: ZoneId = DEFAULT_STORE_ZONE,
+    storeZoneLoaded: Boolean = true,
 ): String = when (problem) {
     ActivationProblem.NO_DEVICE_ID -> activationMessage(ActivationResult.NO_DEVICE_ID)
     ActivationProblem.WRONG_DEVICE -> activationMessage(ActivationResult.WRONG_DEVICE)
     ActivationProblem.INVALID_CODE -> "O código guardado neste aparelho não vale. Cole o código de ativação de novo."
     ActivationProblem.STORAGE -> "Não foi possível ler o código guardado neste aparelho. Cole o código de ativação de novo."
     ActivationProblem.TRIAL_EXPIRED -> TRIAL_EXPIRED_MESSAGE
-    ActivationProblem.PAID_EXPIRED -> paidExpiredMessage(expiresAt, zone)
+    ActivationProblem.PAID_EXPIRED -> paidExpiredMessage(if (storeZoneLoaded) expiresAt else null, zone)
 }
 
 /** Mensagem enviada pelo WhatsApp: só o código do aparelho (nunca o código de ativação). */
 internal fun deviceShareText(deviceCode: String): String = "Código do meu aparelho (Salão em Dia): $deviceCode"
 
 /** O que a tela diz depois de ativar: com plano com prazo, até quando vale (o dia no fuso do negócio). */
-internal fun activationSuccessMessage(view: ActivationView, zone: ZoneId): String {
+internal fun activationSuccessMessage(
+    view: ActivationView,
+    zone: ZoneId,
+    storeZoneLoaded: Boolean = true,
+): String {
     val endsAt = view.expiresAt
     return when {
-        view.trialActive && endsAt != null -> "Pronto! Teste grátis ativado até ${formatTrialEndDay(endsAt, zone)}."
-        view.paidActive && endsAt != null -> "Pronto! Plano pago ativado até ${formatTrialEndDay(endsAt, zone)}."
+        view.trialActive && endsAt != null && storeZoneLoaded ->
+            "Pronto! Teste grátis ativado até ${formatTrialEndDay(endsAt, zone)}."
+        view.paidActive && endsAt != null && storeZoneLoaded ->
+            "Pronto! Plano pago ativado até ${formatTrialEndDay(endsAt, zone)}."
+        view.trialActive && endsAt != null -> "Pronto! Teste grátis ativado."
+        view.paidActive && endsAt != null -> "Pronto! Plano pago ativado."
         else -> activationMessage(ActivationResult.ACTIVATED)
     }
 }
 
 /** A linha de estado do topo da tela de Ativação (teste grátis, plano pago ou permanente). */
-internal fun activationStatusLine(view: ActivationView, zone: ZoneId): String {
+internal fun activationStatusLine(
+    view: ActivationView,
+    zone: ZoneId,
+    storeZoneLoaded: Boolean = true,
+): String {
     val endsAt = view.expiresAt
     return when {
-        view.trialActive && endsAt != null -> trialStatusText(endsAt, zone)
-        view.paidActive && endsAt != null -> paidStatusText(endsAt, zone)
+        view.trialActive && endsAt != null ->
+            if (storeZoneLoaded) trialStatusText(endsAt, zone) else "Teste grátis ativo — conferindo data…"
+        view.paidActive && endsAt != null ->
+            if (storeZoneLoaded) paidStatusText(endsAt, zone) else "Plano pago ativo — conferindo data…"
         view.activated -> "Ativado neste aparelho ✓"
         view.trialExpired -> TRIAL_OVER_STATUS
         view.paidExpired -> PAID_OVER_STATUS
@@ -213,7 +229,9 @@ fun ActivationPanel(
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val appContext = remember(context) { context.applicationContext ?: context }
+    val storeZoneLoaded = LocalStoreZoneLoaded.current
     val currentZone by rememberUpdatedState(zone)
+    val currentStoreZoneLoaded by rememberUpdatedState(storeZoneLoaded)
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val focusManager = LocalFocusManager.current
@@ -231,7 +249,7 @@ fun ActivationPanel(
     var feedbackIsError by rememberSaveable { mutableStateOf(false) }
     var activationBaselineReady by rememberSaveable { mutableStateOf(false) }
     var lastActiveLicenseKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var lastFeedbackZoneId by rememberSaveable { mutableStateOf(zone.id) }
+    var lastFeedbackZoneId by rememberSaveable { mutableStateOf(if (storeZoneLoaded) zone.id else null) }
     val whatsappTapGuard = remember { AtomicLong(-1L) }
     val finalButtonTapGuard = remember { AtomicLong(-1L) }
 
@@ -240,14 +258,16 @@ fun ActivationPanel(
         val doneView = done.view ?: active.view()
         view = doneView
         feedback = if (doneResult == ActivationResult.ACTIVATED) {
-            activationSuccessMessage(doneView, currentZone)
+            activationSuccessMessage(doneView, currentZone, currentStoreZoneLoaded)
         } else {
             activationMessage(doneResult)
         }
         feedbackIsError = doneResult != ActivationResult.ACTIVATED
         if (doneResult == ActivationResult.ACTIVATED) {
             lastActiveLicenseKey = doneView.activeLicenseKey()
-            lastFeedbackZoneId = currentZone.id
+            if (currentStoreZoneLoaded) {
+                lastFeedbackZoneId = currentZone.id
+            }
             activationBaselineReady = true
             input = ""
         }
@@ -308,19 +328,21 @@ fun ActivationPanel(
                 }
             }
         }
-        LaunchedEffect(zone.id) {
-            if (zone.id != lastFeedbackZoneId) {
-                lastFeedbackZoneId = zone.id
-                if (!feedbackIsError) {
-                    feedback = ""
-                }
+        LaunchedEffect(zone.id, storeZoneLoaded) {
+            if (!storeZoneLoaded) return@LaunchedEffect
+            val previousZoneId = lastFeedbackZoneId
+            lastFeedbackZoneId = zone.id
+            if (previousZoneId != null && zone.id != previousZoneId && !feedbackIsError) {
+                feedback = ""
             }
         }
-        Text(activationStatusLine(state, zone))
+        Text(activationStatusLine(state, zone, storeZoneLoaded))
         val deviceCode = state.deviceCode
         val displayedProblem = state.problem
             ?.takeUnless { it == ActivationProblem.NO_DEVICE_ID && deviceCode == null }
-        val problemMessage = displayedProblem?.let { activationProblemMessage(it, state.expiresAt, zone) }
+        val problemMessage = displayedProblem?.let {
+            activationProblemMessage(it, state.expiresAt, zone, storeZoneLoaded)
+        }
         if (problemMessage != null && problemMessage != feedback) {
             Text(
                 text = problemMessage,
