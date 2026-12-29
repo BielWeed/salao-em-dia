@@ -123,7 +123,7 @@ internal fun RemarcarSheet(
         data.appointments.find { it.id == appointmentId }
     }
     if (appointment == null) {
-        if (appointmentsLoaded) {
+        if (appointmentsLoaded && data.appointmentsLoaded) {
             LaunchedEffect(appointmentId) { onDismiss() }
         }
         return
@@ -133,6 +133,18 @@ internal fun RemarcarSheet(
     val zone = data.zone
     val executionState = LocalOperationalExecutionState.current
     val storeZoneLoaded = LocalStoreZoneLoaded.current
+    val effectiveAppointmentsLoaded = appointmentsLoaded && data.appointmentsLoaded
+    val rescheduleEligibilityLoaded = effectiveAppointmentsLoaded &&
+        data.servicesLoaded &&
+        data.professionalsLoaded &&
+        data.clientsLoaded
+    val slotsDataLoaded = storeZoneLoaded &&
+        rescheduleEligibilityLoaded &&
+        data.workingHoursLoaded &&
+        data.timeBlocksLoaded
+    val changeClientsLoaded = data.clientsLoaded && data.messagingBindingsLoaded
+    val canConfirmChangeClient = storeZoneLoaded && effectiveAppointmentsLoaded && changeClientsLoaded
+    val canMutateAppointment = storeZoneLoaded && effectiveAppointmentsLoaded
     val pendingNotificationNavigationNow by rememberUpdatedState(LocalPendingNotificationNavigation.current)
     val executionFailureSeq = executionState?.failureSeq ?: 0
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -172,8 +184,8 @@ internal fun RemarcarSheet(
     var showTimePicker by rememberSaveable(appointment.id) { mutableStateOf(false) }
     var encaixeError by rememberSaveable(appointment.id) { mutableStateOf<String?>(null) }
     var rescheduleError by rememberSaveable(appointment.id) { mutableStateOf<String?>(null) }
-    LaunchedEffect(zone, today, initialTargetDate, storeZoneLoaded, host.busy) {
-        if (!storeZoneLoaded || host.busy) return@LaunchedEffect
+    LaunchedEffect(zone, today, initialTargetDate, storeZoneLoaded, effectiveAppointmentsLoaded, host.busy) {
+        if (!storeZoneLoaded || !effectiveAppointmentsLoaded || host.busy) return@LaunchedEffect
         val currentTarget = parseIsoDateOrDefault(targetDateText, initialTargetDate)
         val expected = when {
             currentTarget.isBefore(today) -> {
@@ -336,7 +348,7 @@ internal fun RemarcarSheet(
         }
     }
     val readySlot = selectedLocalTime?.takeIf { it in availableSlots || selectedEncaixeValid }
-    val selectedEncaixe = readySlot?.takeIf { it !in availableSlots }
+    val selectedEncaixe = if (slotsDataLoaded) readySlot?.takeIf { it !in availableSlots } else null
 
     // A lista de escolha esconde provisórios do robô com conversa (como a aba Clientes); o cliente atual do agendamento segue visível pelo `data.clients` acima.
     // Só monta a lista quando o passo de troca está aberto ou há um cliente aguardando confirmação (ex.: após rotação).
@@ -352,15 +364,27 @@ internal fun RemarcarSheet(
         pendingNewClientId?.let { id -> changeClientCandidates.find { it.id == id } }
     }
 
-    LaunchedEffect(availableSlots, selectedEncaixeValid, permitirEncaixe, canReschedule, isConfirmed, sheetStep, storeZoneLoaded, host.busy) {
-        if (storeZoneLoaded && !host.busy && selectedLocalTime != null && readySlot == null) {
+    LaunchedEffect(
+        availableSlots,
+        selectedEncaixeValid,
+        permitirEncaixe,
+        canReschedule,
+        isConfirmed,
+        sheetStep,
+        storeZoneLoaded,
+        effectiveAppointmentsLoaded,
+        rescheduleEligibilityLoaded,
+        slotsDataLoaded,
+        host.busy,
+    ) {
+        if (slotsDataLoaded && !host.busy && selectedLocalTime != null && readySlot == null) {
             selectedTimeText = ""
         }
-        if (!permitirEncaixe || !canReschedule) {
+        if (!permitirEncaixe || (rescheduleEligibilityLoaded && !canReschedule)) {
             encaixeError = null
             showTimePicker = false
         }
-        if (!isConfirmed) {
+        if (effectiveAppointmentsLoaded && !isConfirmed) {
             sheetStepName = RemarcarSheetStep.SUMMARY.name
             rescheduleError = null
             changeClientError = null
@@ -373,7 +397,7 @@ internal fun RemarcarSheet(
             pendingDbAcknowledge = false
             savingRescheduleStartEpochMs = null
             savingChangeClientId = null
-        } else if (!canReschedule && sheetStep == RemarcarSheetStep.RESCHEDULE) {
+        } else if (rescheduleEligibilityLoaded && isConfirmed && !canReschedule && sheetStep == RemarcarSheetStep.RESCHEDULE) {
             sheetStepName = RemarcarSheetStep.SUMMARY.name
             rescheduleError = null
             showDatePicker = false
@@ -423,26 +447,26 @@ internal fun RemarcarSheet(
         }
     }
 
-    LaunchedEffect(appointmentsLoaded, host.busy, savingRescheduleStartEpochMs, appointment.startsAtEpochMs, appointment.status) {
+    LaunchedEffect(effectiveAppointmentsLoaded, host.busy, savingRescheduleStartEpochMs, appointment.startsAtEpochMs, appointment.status) {
         val targetStart = savingRescheduleStartEpochMs ?: return@LaunchedEffect
-        if (!appointmentsLoaded || host.busy) return@LaunchedEffect
+        if (!effectiveAppointmentsLoaded || host.busy) return@LaunchedEffect
         if (appointment.status == STATUS_CONFIRMED && appointment.startsAtEpochMs == targetStart) {
             savingRescheduleStartEpochMs = null
             rescheduleError = null
             onDismiss()
         }
     }
-    LaunchedEffect(appointmentsLoaded, host.busy, savingCancel, isConfirmed) {
-        if (!appointmentsLoaded || host.busy || !savingCancel) return@LaunchedEffect
+    LaunchedEffect(effectiveAppointmentsLoaded, host.busy, savingCancel, isConfirmed) {
+        if (!effectiveAppointmentsLoaded || host.busy || !savingCancel) return@LaunchedEffect
         if (!isConfirmed) {
             savingCancel = false
             cancelError = null
             onDismiss()
         }
     }
-    LaunchedEffect(appointmentsLoaded, host.busy, savingChangeClientId, appointment.clientId, isConfirmed) {
+    LaunchedEffect(effectiveAppointmentsLoaded, host.busy, savingChangeClientId, appointment.clientId, isConfirmed) {
         val targetId = savingChangeClientId ?: return@LaunchedEffect
-        if (!appointmentsLoaded || host.busy) return@LaunchedEffect
+        if (!effectiveAppointmentsLoaded || host.busy) return@LaunchedEffect
         if (isConfirmed && appointment.clientId == targetId) {
             savingChangeClientId = null
             changeClientError = null
@@ -450,7 +474,8 @@ internal fun RemarcarSheet(
         }
     }
 
-    LaunchedEffect(changeClientCandidates, pendingNewClientId, pendingNewClient) {
+    LaunchedEffect(changeClientsLoaded, changeClientCandidates, pendingNewClientId, pendingNewClient) {
+        if (!changeClientsLoaded) return@LaunchedEffect
         if (!shouldShowClientSearch(changeClientCandidates.size) && clientSearch.isNotEmpty()) {
             clientSearch = ""
         }
@@ -590,12 +615,17 @@ internal fun RemarcarSheet(
                         )
                         Spacer(Modifier.width(12.dp))
                         Text(
-                            text = "${formatFriendlyDate(originalStartZoned.toLocalDate(), today)} · ${originalStartZoned.toLocalTime().format(TIME_FORMATTER)} às ${formatEndTimeLabel(originalEndZoned.toLocalTime(), endsAtNextDayMidnight)}",
+                            text = if (storeZoneLoaded) {
+                                "${formatFriendlyDate(originalStartZoned.toLocalDate(), today)} · ${originalStartZoned.toLocalTime().format(TIME_FORMATTER)} às ${formatEndTimeLabel(originalEndZoned.toLocalTime(), endsAtNextDayMidnight)}"
+                            } else {
+                                "Carregando…"
+                            },
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                             ),
                             color = MaterialTheme.colorScheme.onSurface,
+                            modifier = if (!storeZoneLoaded) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
                         )
                     }
                     if (clientPhone.isNotEmpty()) {
@@ -620,7 +650,14 @@ internal fun RemarcarSheet(
                 }
 
                 if (isConfirmed) {
-                    if (!canReschedule) {
+                    if (!rescheduleEligibilityLoaded) {
+                        Text(
+                            text = "Carregando…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    } else if (!canReschedule) {
                         val serviceActive = service?.active == true
                         val professionalActive = professional?.active == true
                         val clientExists = client != null
@@ -643,7 +680,7 @@ internal fun RemarcarSheet(
 
                     Button(
                         onClick = {
-                            if (host.busy) return@Button
+                            if (host.busy || !rescheduleEligibilityLoaded || !canReschedule) return@Button
                             seenStartsAtEpochMs = appointment.startsAtEpochMs
                             rescheduleAnchorEpochMs = appointment.startsAtEpochMs
                             pendingAcknowledgedStartEpochMs = null
@@ -653,7 +690,7 @@ internal fun RemarcarSheet(
                             savingRescheduleStartEpochMs = null
                             sheetStepName = RemarcarSheetStep.RESCHEDULE.name
                         },
-                        enabled = !host.busy && canReschedule,
+                        enabled = !host.busy && rescheduleEligibilityLoaded && canReschedule,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 56.dp),
@@ -795,9 +832,14 @@ internal fun RemarcarSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "Marcado para ${formatFriendlyDate(originalStartZoned.toLocalDate(), today)} às ${originalStartZoned.toLocalTime().format(TIME_FORMATTER)}",
+                        text = if (storeZoneLoaded) {
+                            "Marcado para ${formatFriendlyDate(originalStartZoned.toLocalDate(), today)} às ${originalStartZoned.toLocalTime().format(TIME_FORMATTER)}"
+                        } else {
+                            "Carregando…"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = if (!storeZoneLoaded) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
                     )
                 }
 
@@ -810,10 +852,10 @@ internal fun RemarcarSheet(
                     AgendaSectionLabel("Novo dia", modifier = Modifier.padding(horizontal = 24.dp))
                     BookingDaySelectorRow(
                         days = dayChips,
-                        enabled = !host.busy,
+                        enabled = !host.busy && canMutateAppointment,
                         contentPadding = PaddingValues(horizontal = 24.dp),
                         onSelectDate = { picked ->
-                            if (host.busy) return@BookingDaySelectorRow
+                            if (host.busy || !canMutateAppointment) return@BookingDaySelectorRow
                             userSelectedTargetDate = picked != today
                             userClearedInitialTargetDate = true
                             targetDateText = picked.toString()
@@ -822,7 +864,7 @@ internal fun RemarcarSheet(
                             rescheduleError = null
                             savingRescheduleStartEpochMs = null
                         },
-                        onOpenDatePicker = { if (!host.busy) showDatePicker = true },
+                        onOpenDatePicker = { if (!host.busy && canMutateAppointment) showDatePicker = true },
                     )
                 }
 
@@ -831,26 +873,44 @@ internal fun RemarcarSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AgendaSectionLabel("Novo horário")
-                    TimeSlotGrid(
-                        slots = availableSlots,
-                        selectedTime = selectedLocalTime,
-                        enabled = !host.busy,
-                        onSelectTime = { slot ->
-                            if (host.busy) return@TimeSlotGrid
-                            selectedTimeText = slot.format(TIME_FORMATTER)
-                            encaixeError = null
-                            rescheduleError = null
-                            savingRescheduleStartEpochMs = null
-                        },
-                        emptyMessage = "Sem horários livres neste dia. Escolha outra data.",
-                        hideEmptyState = selectedEncaixe != null,
-                    )
+                    if (!slotsDataLoaded) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Text(
+                                text = "Carregando…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .padding(16.dp)
+                                    .semantics { liveRegion = LiveRegionMode.Polite },
+                            )
+                        }
+                    } else {
+                        TimeSlotGrid(
+                            slots = availableSlots,
+                            selectedTime = selectedLocalTime,
+                            enabled = !host.busy,
+                            onSelectTime = { slot ->
+                                if (host.busy || !slotsDataLoaded) return@TimeSlotGrid
+                                selectedTimeText = slot.format(TIME_FORMATTER)
+                                encaixeError = null
+                                rescheduleError = null
+                                savingRescheduleStartEpochMs = null
+                            },
+                            emptyMessage = "Sem horários livres neste dia. Escolha outra data.",
+                            hideEmptyState = selectedEncaixe != null,
+                        )
+                    }
                     if (permitirEncaixe) {
                         EncaixeSlotControls(
                             selectedEncaixe = selectedEncaixe,
                             errorMessage = encaixeError,
-                            enabled = !host.busy,
-                            onOpenTimePicker = { if (!host.busy) showTimePicker = true },
+                            enabled = !host.busy && slotsDataLoaded,
+                            onOpenTimePicker = { if (!host.busy && slotsDataLoaded) showTimePicker = true },
                         )
                     }
                 }
@@ -869,7 +929,7 @@ internal fun RemarcarSheet(
 
                 Button(
                     onClick = {
-                        if (host.busy) return@Button
+                        if (host.busy || !slotsDataLoaded || !canReschedule) return@Button
                         val slot = readySlot ?: return@Button
                         val date = targetDate
                         val opId = operationId
@@ -1014,7 +1074,7 @@ internal fun RemarcarSheet(
                             }
                         }
                     },
-                    enabled = !host.busy && canReschedule && readySlot != null,
+                    enabled = !host.busy && slotsDataLoaded && canReschedule && readySlot != null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp)
@@ -1044,30 +1104,32 @@ internal fun RemarcarSheet(
                     errorMessage = changeClientError,
                     enabled = !host.busy,
                     onSearchChange = {
-                        if (host.busy) return@TrocarClienteStep
+                        if (host.busy || !canConfirmChangeClient) return@TrocarClienteStep
                         clientSearch = it
                         changeClientError = null
                         savingChangeClientId = null
                     },
                     onSelectClient = { picked ->
-                        if (host.busy) return@TrocarClienteStep
+                        if (host.busy || !canConfirmChangeClient) return@TrocarClienteStep
                         changeClientError = null
                         savingChangeClientId = null
                         pendingNewClientId = picked.id
                     },
                     onBack = backFromChangeClientToSummary,
+                    clientsLoaded = canConfirmChangeClient,
                 )
             }
         }
     }
 
-    if (showDatePicker && isConfirmed && canReschedule) {
+    if (showDatePicker && isConfirmed && canReschedule && canMutateAppointment) {
         AgendaDatePickerDialog(
             initialDate = targetDate,
             minDate = today,
             today = today,
             onDismiss = { showDatePicker = false },
             onSelect = { picked ->
+                if (!canMutateAppointment) return@AgendaDatePickerDialog
                 userSelectedTargetDate = picked != today
                 userClearedInitialTargetDate = true
                 targetDateText = picked.toString()
@@ -1080,7 +1142,7 @@ internal fun RemarcarSheet(
         )
     }
 
-    if (showTimePicker && permitirEncaixe && canReschedule) {
+    if (showTimePicker && permitirEncaixe && canReschedule && slotsDataLoaded) {
         val initialTime = remember(targetDate, appointment.professionalId, selectedLocalTime, availableSlots, data.workingHours) {
             defaultEncaixePickerTime(
                 selectedTime = selectedLocalTime,
@@ -1094,6 +1156,7 @@ internal fun RemarcarSheet(
             initialTime = initialTime,
             onDismiss = { showTimePicker = false },
             onSelect = { picked ->
+                if (!slotsDataLoaded) return@AgendaTimePickerDialog
                 showTimePicker = false
                 rescheduleError = null
                 val currentNow = agendaNowEpochMs()
@@ -1133,17 +1196,26 @@ internal fun RemarcarSheet(
             onDismissRequest = { if (!host.busy) confirmCancel = false },
             title = { AgendaDialogTitleText("Cancelar este agendamento?") },
             text = {
-                Text(
-                    text = "O horário será liberado na agenda.",
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                )
+                if (!canMutateAppointment) {
+                    Text(
+                        text = "Carregando…",
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                } else {
+                    Text(
+                        text = "O horário será liberado na agenda.",
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
-                    enabled = !host.busy,
+                    enabled = !host.busy && canMutateAppointment,
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = confirmCancelClick@{
-                        if (host.busy) return@confirmCancelClick
+                        if (host.busy || !canMutateAppointment) return@confirmCancelClick
                         val apptId = appointment.id
                         val expectedStart = seenStartsAtEpochMs
                         confirmCancel = false
@@ -1263,8 +1335,10 @@ internal fun RemarcarSheet(
             enabled = !host.busy,
             onDismiss = { if (!host.busy) pendingNewClientId = null },
             nowEpochMs = nowEpochMs,
+            confirmEnabled = !host.busy && canConfirmChangeClient,
+            dataLoaded = canConfirmChangeClient,
             onConfirm = confirmChangeClient@{
-                if (host.busy) return@confirmChangeClient
+                if (host.busy || !canConfirmChangeClient) return@confirmChangeClient
                 val apptId = appointment.id
                 val targetId = targetClient.id
                 val currentName = clientName

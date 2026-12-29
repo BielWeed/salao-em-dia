@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.barberflow.app.LocalStoreZoneLoaded
 import com.barberflow.app.barbearia.IndexedClientSearch
 import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.data.ClientEntity
@@ -177,6 +178,7 @@ internal fun TrocarClienteStep(
     onSearchChange: (String) -> Unit,
     onSelectClient: (ClientEntity) -> Unit,
     onBack: () -> Unit,
+    clientsLoaded: Boolean = true,
 ) {
     val showSearch = shouldShowClientSearch(clients.size)
     val effectiveQuery = if (showSearch) searchQuery else ""
@@ -274,8 +276,8 @@ internal fun TrocarClienteStep(
             item(key = "search") {
                 OutlinedTextField(
                     value = searchQuery,
-                    onValueChange = onSearchChange,
-                    enabled = enabled,
+                    onValueChange = { if (enabled && clientsLoaded) onSearchChange(it) },
+                    enabled = enabled && clientsLoaded,
                     placeholder = {
                         DicaDaBusca(texto = "Buscar por nome", curta = "Buscar")
                     },
@@ -283,8 +285,8 @@ internal fun TrocarClienteStep(
                     trailingIcon = if (searchQuery.isNotEmpty()) {
                         {
                             IconButton(
-                                onClick = { if (enabled) onSearchChange("") },
-                                enabled = enabled,
+                                onClick = { if (enabled && clientsLoaded) onSearchChange("") },
+                                enabled = enabled && clientsLoaded,
                             ) {
                                 Icon(Icons.Outlined.Close, contentDescription = "Limpar busca")
                             }
@@ -321,7 +323,24 @@ internal fun TrocarClienteStep(
             }
         }
 
-        if (filteredClients.isNotEmpty()) {
+        if (!clientsLoaded && filteredClients.isEmpty()) {
+            item(key = "loading-clients") {
+                ChangeClientEmptyHint(
+                    text = "Carregando…",
+                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 14.dp),
+                    liveRegion = LiveRegionMode.Polite,
+                )
+            }
+        } else if (filteredClients.isNotEmpty()) {
+            if (!clientsLoaded) {
+                item(key = "loading-clients") {
+                    ChangeClientEmptyHint(
+                        text = "Carregando…",
+                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 14.dp),
+                        liveRegion = LiveRegionMode.Polite,
+                    )
+                }
+            }
             itemsIndexed(
                 items = filteredClients,
                 key = { _, candidate -> candidate.id },
@@ -353,10 +372,10 @@ internal fun TrocarClienteStep(
                             .fillMaxWidth()
                             .heightIn(min = 56.dp)
                             .clickable(
-                                enabled = enabled && !isCurrent,
+                                enabled = enabled && clientsLoaded && !isCurrent,
                                 role = Role.Button,
                             ) {
-                                if (!isCurrent) onSelectClient(candidate)
+                                if (enabled && clientsLoaded && !isCurrent) onSelectClient(candidate)
                             }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -448,7 +467,7 @@ internal fun TrocarClienteStep(
                     }
                 }
             }
-            if (!hasOtherClient) {
+            if (clientsLoaded && !hasOtherClient) {
                 item(key = "only-current-hint") {
                     Text(
                         text = "Cadastre outro cliente na aba Clientes para poder trocar.",
@@ -594,36 +613,49 @@ internal fun TrocarClienteConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     nowEpochMs: Long = startsAtEpochMs,
+    confirmEnabled: Boolean = enabled,
+    dataLoaded: Boolean = true,
 ) {
+    val loaded = dataLoaded && LocalStoreZoneLoaded.current
+    val canConfirm = enabled && confirmEnabled && loaded
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { AgendaDialogTitleText("Trocar cliente?") },
         text = {
-            val confirmDescription = formatChangeClientConfirmDescription(
-                startsAtEpochMs = startsAtEpochMs,
-                zone = zone,
-                currentClientName = currentClientName,
-                newClientName = newClientName,
-                nowEpochMs = nowEpochMs,
-            )
-            Text(
-                text = formatChangeClientConfirmMessage(
+            if (!loaded) {
+                Text(
+                    text = "Carregando…",
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            } else {
+                val confirmDescription = formatChangeClientConfirmDescription(
                     startsAtEpochMs = startsAtEpochMs,
                     zone = zone,
                     currentClientName = currentClientName,
                     newClientName = newClientName,
                     nowEpochMs = nowEpochMs,
-                ),
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .semantics { contentDescription = confirmDescription },
-            )
+                )
+                Text(
+                    text = formatChangeClientConfirmMessage(
+                        startsAtEpochMs = startsAtEpochMs,
+                        zone = zone,
+                        currentClientName = currentClientName,
+                        newClientName = newClientName,
+                        nowEpochMs = nowEpochMs,
+                    ),
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .semantics { contentDescription = confirmDescription },
+                )
+            }
         },
         confirmButton = {
             TextButton(
-                enabled = enabled,
+                enabled = canConfirm,
                 modifier = Modifier.heightIn(min = 48.dp),
-                onClick = onConfirm,
+                onClick = { if (canConfirm) onConfirm() },
             ) {
                 AgendaDialogButtonText("Passar horário")
             }
@@ -632,7 +664,7 @@ internal fun TrocarClienteConfirmDialog(
             TextButton(
                 enabled = enabled,
                 modifier = Modifier.heightIn(min = 48.dp),
-                onClick = onDismiss,
+                onClick = { if (enabled) onDismiss() },
             ) {
                 AgendaDialogButtonText("Cancelar")
             }
@@ -644,6 +676,7 @@ internal fun TrocarClienteConfirmDialog(
 private fun ChangeClientEmptyHint(
     text: String,
     modifier: Modifier = Modifier,
+    liveRegion: LiveRegionMode? = null,
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -655,7 +688,15 @@ private fun ChangeClientEmptyHint(
             text = text,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier
+                .padding(14.dp)
+                .then(
+                    if (liveRegion != null) {
+                        Modifier.semantics { this.liveRegion = liveRegion }
+                    } else {
+                        Modifier
+                    },
+                ),
         )
     }
 }

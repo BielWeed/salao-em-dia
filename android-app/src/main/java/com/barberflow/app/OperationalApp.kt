@@ -492,6 +492,9 @@ internal fun OperationalApp(
         clientsOrNull != null &&
         workingHoursOrNull != null &&
         timeBlocksOrNull != null
+    val remarcarSheetLoaded = storeZoneLoaded &&
+        appointmentsLoaded &&
+        messagingBindingsOrNull != null
     val messagingBindings = messagingBindingsOrNull.orEmpty()
     val zone = remember(botSettings?.timezone) { runCatching { ZoneId.of(botSettings?.timezone ?: "America/Sao_Paulo") }.getOrDefault(ZoneId.of("America/Sao_Paulo")) }
     var feedback by rememberSaveable { mutableStateOf("") }
@@ -1044,7 +1047,7 @@ internal fun OperationalApp(
                 host = host,
                 appointmentId = id,
                 onDismiss = { appointmentActionsId = null },
-                appointmentsLoaded = appointmentsLoaded,
+                appointmentsLoaded = remarcarSheetLoaded,
             )
         }
     }
