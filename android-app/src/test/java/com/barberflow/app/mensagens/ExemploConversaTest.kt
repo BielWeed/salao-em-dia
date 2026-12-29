@@ -1,5 +1,6 @@
 package com.barberflow.app.mensagens
 
+import androidx.compose.ui.text.font.FontWeight
 import com.barberflow.app.conversation.ConversationStyles
 import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import org.junit.Assert.assertEquals
@@ -193,5 +194,55 @@ class ExemploConversaTest {
         val confirmacao = nyPreview.last().texto
         assertTrue(confirmacao, confirmacao.contains("⏱️ *Duração:* cerca de 45 min (termina por volta de 11:15)"))
         assertFalse(confirmacao, confirmacao.contains("{{"))
+    }
+
+    @Test
+    fun `pix key with markdown characters stays literal when rendering confirmation bubble across all presets`() {
+        val longKey = "a".repeat(232) + "._vip_@x.com"
+        val cases = listOf(
+            "salao._vip_@x.com" to "salao._vip_@x.com",
+            "a.*b*@x.com" to "a.*b*@x.com",
+            "_vip_@x.com" to "_vip_@x.com",
+            "*Dia:*" to "*Dia:*",
+            longKey to longKey.take(240),
+        )
+        for (style in ConversationStyles.presetIds) {
+            for ((chavePix, expectedPix) in cases) {
+                val ultimo = exemploConversa(style, chavePix = chavePix).last()
+                assertTrue(
+                    "BalaoExemplo.texto em $style deve manter a chave crua $expectedPix:\n${ultimo.texto}",
+                    ultimo.texto.contains("Pagamento por Pix:* $expectedPix\n\n"),
+                )
+                assertEquals(
+                    "Estilo $style deve marcar exatamente um trecho literal para $expectedPix",
+                    1,
+                    ultimo.trechosLiterais.size,
+                )
+                val range = ultimo.trechosLiterais.single()
+                assertEquals(expectedPix, ultimo.texto.substring(range.first, range.last + 1))
+
+                val formatted = parseWhatsAppMarkdown(ultimo.texto, ultimo.trechosLiterais)
+                val pixPrefix = "Pagamento por Pix: "
+                val pixLineStart = formatted.text.indexOf(pixPrefix)
+                assertTrue("Linha de Pix ausente em $style:\n${formatted.text}", pixLineStart >= 0)
+                val pixStart = pixLineStart + pixPrefix.length
+                val pixEnd = pixStart + expectedPix.length
+                assertEquals(expectedPix, formatted.text.substring(pixStart, pixEnd))
+                assertTrue(
+                    "Chave Pix em $style não deve receber span de formatação: ${formatted.spanStyles}",
+                    formatted.spanStyles.none { it.start < pixEnd && it.end > pixStart },
+                )
+
+                val boldTexts = formatted.spanStyles
+                    .filter { it.item.fontWeight == FontWeight.Bold }
+                    .map { formatted.text.substring(it.start, it.end) }
+                assertTrue("Rótulo Dia: deve continuar em negrito em $style: $boldTexts", "Dia:" in boldTexts)
+                assertTrue(
+                    "Rótulo Pagamento por Pix: deve continuar em negrito em $style: $boldTexts",
+                    "Pagamento por Pix:" in boldTexts,
+                )
+                assertTrue("Opção 2 deve continuar em negrito em $style: $boldTexts", "2" in boldTexts)
+            }
+        }
     }
 }

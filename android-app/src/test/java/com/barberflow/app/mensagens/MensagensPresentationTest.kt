@@ -79,4 +79,97 @@ class MensagensPresentationTest {
 
         assertEquals("", parseWhatsAppMarkdown("").text)
     }
+
+    @Test
+    fun `parseWhatsAppMarkdown does not cross a new opening delimiter of the same type`() {
+        val bold = parseWhatsAppMarkdown("*VIP hoje *Agendar*")
+        assertEquals("*VIP hoje Agendar", bold.text)
+        assertEquals(1, bold.spanStyles.size)
+        assertEquals("Agendar", bold.text.substring(bold.spanStyles[0].start, bold.spanStyles[0].end))
+        assertEquals(FontWeight.Bold, bold.spanStyles[0].item.fontWeight)
+
+        val paren = parseWhatsAppMarkdown("*VIP hoje (*Agendar*)")
+        assertEquals("*VIP hoje (Agendar)", paren.text)
+        assertEquals(1, paren.spanStyles.size)
+        assertEquals("Agendar", paren.text.substring(paren.spanStyles[0].start, paren.spanStyles[0].end))
+        assertEquals(FontWeight.Bold, paren.spanStyles[0].item.fontWeight)
+
+        val nbsp = parseWhatsAppMarkdown("*VIP hoje\u00A0*Agendar*")
+        assertEquals("*VIP hoje\u00A0Agendar", nbsp.text)
+        assertEquals(1, nbsp.spanStyles.size)
+        assertEquals("Agendar", nbsp.text.substring(nbsp.spanStyles[0].start, nbsp.spanStyles[0].end))
+        assertEquals(FontWeight.Bold, nbsp.spanStyles[0].item.fontWeight)
+
+        val italic = parseWhatsAppMarkdown("_VIP hoje _Agendar_")
+        assertEquals("_VIP hoje Agendar", italic.text)
+        assertEquals(1, italic.spanStyles.size)
+        assertEquals("Agendar", italic.text.substring(italic.spanStyles[0].start, italic.spanStyles[0].end))
+        assertEquals(FontStyle.Italic, italic.spanStyles[0].item.fontStyle)
+
+        val chain = parseWhatsAppMarkdown("*a *b *c*")
+        assertEquals("*a *b c", chain.text)
+        assertEquals(1, chain.spanStyles.size)
+        assertEquals("c", chain.text.substring(chain.spanStyles[0].start, chain.spanStyles[0].end))
+
+        val spaced = parseWhatsAppMarkdown("*a * b*")
+        assertEquals("a * b", spaced.text)
+        assertEquals(1, spaced.spanStyles.size)
+        assertEquals("a * b", spaced.text.substring(spaced.spanStyles[0].start, spaced.spanStyles[0].end))
+
+        val doubleStar = parseWhatsAppMarkdown("*a **b*")
+        assertEquals("a **b", doubleStar.text)
+        assertEquals(1, doubleStar.spanStyles.size)
+        assertEquals("a **b", doubleStar.text.substring(doubleStar.spanStyles[0].start, doubleStar.spanStyles[0].end))
+
+        val consecutive = parseWhatsAppMarkdown("*a* *b*")
+        assertEquals("a b", consecutive.text)
+        assertEquals(
+            listOf("a", "b"),
+            consecutive.spanStyles.map { consecutive.text.substring(it.start, it.end) },
+        )
+
+        val crossed = parseWhatsAppMarkdown("*_texto*_")
+        assertEquals("_texto_", crossed.text)
+        assertEquals(1, crossed.spanStyles.size)
+        assertEquals("_texto", crossed.text.substring(crossed.spanStyles[0].start, crossed.spanStyles[0].end))
+        assertEquals(FontWeight.Bold, crossed.spanStyles[0].item.fontWeight)
+    }
+
+    @Test
+    fun `parseWhatsAppMarkdown preserves literalRanges without interpreting underscores or asterisks`() {
+        val emailUnderscore = "Chave Pix: salao._vip_@x.com"
+        val parsedUnderscore = parseWhatsAppMarkdown(emailUnderscore, listOf(11..27))
+        assertEquals(emailUnderscore, parsedUnderscore.text)
+        assertTrue(parsedUnderscore.spanStyles.isEmpty())
+
+        val emailAsterisk = "Chave Pix: a.*b*@x.com"
+        val parsedAsterisk = parseWhatsAppMarkdown(emailAsterisk, listOf(11..21))
+        assertEquals(emailAsterisk, parsedAsterisk.text)
+        assertTrue(parsedAsterisk.spanStyles.isEmpty())
+
+        val mixed = "*Pagamento por Pix:* salao._vip_@x.com e *pronto*"
+        val parsedMixed = parseWhatsAppMarkdown(
+            mixed,
+            listOf(IntRange.EMPTY, -5..-1, 21..37, 100..200),
+        )
+        assertEquals("Pagamento por Pix: salao._vip_@x.com e pronto", parsedMixed.text)
+        val boldTexts = parsedMixed.spanStyles
+            .filter { it.item.fontWeight == FontWeight.Bold }
+            .map { parsedMixed.text.substring(it.start, it.end) }
+        assertEquals(listOf("Pagamento por Pix:", "pronto"), boldTexts)
+
+        val insideBold = "*Chave: a.*b*@x.com*"
+        val parsedInsideBold = parseWhatsAppMarkdown(insideBold, listOf(8..18))
+        assertEquals("Chave: a.*b*@x.com", parsedInsideBold.text)
+        assertEquals(1, parsedInsideBold.spanStyles.size)
+        assertEquals("Chave: a.*b*@x.com", parsedInsideBold.text.substring(parsedInsideBold.spanStyles[0].start, parsedInsideBold.spanStyles[0].end))
+
+        val multiline = "*A:*\nsalao._vip_@x.com\n*B:*"
+        val parsedMultiline = parseWhatsAppMarkdown(multiline, listOf(4..22))
+        assertEquals("A:\nsalao._vip_@x.com\nB:", parsedMultiline.text)
+        assertEquals(
+            listOf("A:", "B:"),
+            parsedMultiline.spanStyles.map { parsedMultiline.text.substring(it.start, it.end) },
+        )
+    }
 }

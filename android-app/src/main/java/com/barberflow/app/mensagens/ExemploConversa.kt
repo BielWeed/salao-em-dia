@@ -25,6 +25,7 @@ data class BalaoExemplo(
     val autor: AutorBalao,
     val texto: String,
     val hora: String,
+    val trechosLiterais: List<IntRange> = emptyList(),
 ) {
     val doRobo: Boolean get() = autor == AutorBalao.ROBO
     val doCliente: Boolean get() = autor == AutorBalao.CLIENTE
@@ -190,13 +191,23 @@ fun exemploConversa(
         reviewSummary,
         rendered("review_cta_menus"),
     )
-    val confirmedDetailsValues = sanitizePixKeyForMessage(chavePix).takeIf(String::isNotEmpty)
+    val sanitizedPix = sanitizePixKeyForMessage(chavePix)
+    val confirmedDetailsValues = sanitizedPix.takeIf(String::isNotEmpty)
         ?.let { fullValues + ("pix" to it) }
         ?: fullValues
-    val confirmedReply = joinBlocks(
-        rendered("confirmed", fullValues, withClientName = true),
-        rendered("confirmed_details_menus", confirmedDetailsValues),
-    )
+    val confirmedHeader = rendered("confirmed", fullValues, withClientName = true)
+    val confirmedDetails = rendered("confirmed_details_menus", confirmedDetailsValues)
+    val confirmedReply = joinBlocks(confirmedHeader, confirmedDetails)
+    val pixLiteralRanges = if (sanitizedPix.isEmpty()) {
+        emptyList()
+    } else {
+        pixLiteralRangesInConfirmedReply(
+            confirmedDetails = confirmedDetails,
+            confirmedReply = confirmedReply,
+            probeA = rendered("confirmed_details_menus", fullValues + ("pix" to "A")),
+            probeB = rendered("confirmed_details_menus", fullValues + ("pix" to "B")),
+        )
+    }
 
     return listOf(
         BalaoExemplo(AutorBalao.CLIENTE, "Oi", "10:00"),
@@ -212,8 +223,26 @@ fun exemploConversa(
         BalaoExemplo(AutorBalao.CLIENTE, "3", "10:03"),
         BalaoExemplo(AutorBalao.ROBO, reviewReply, "10:03"),
         BalaoExemplo(AutorBalao.CLIENTE, "1", "10:03"),
-        BalaoExemplo(AutorBalao.ROBO, confirmedReply, "10:03"),
+        BalaoExemplo(AutorBalao.ROBO, confirmedReply, "10:03", pixLiteralRanges),
     )
+}
+
+private fun pixLiteralRangesInConfirmedReply(
+    confirmedDetails: String,
+    confirmedReply: String,
+    probeA: String,
+    probeB: String,
+): List<IntRange> {
+    val prefix = probeA.commonPrefixWith(probeB)
+    val suffix = probeA.commonSuffixWith(probeB)
+    if (prefix.length + suffix.length >= probeA.length) return emptyList()
+    if (!confirmedDetails.startsWith(prefix) || !confirmedDetails.endsWith(suffix)) return emptyList()
+    val startInDetails = prefix.length
+    val endExclusiveInDetails = confirmedDetails.length - suffix.length
+    if (endExclusiveInDetails <= startInDetails) return emptyList()
+    val detailsOffset = confirmedReply.length - confirmedDetails.length
+    if (detailsOffset < 0 || !confirmedReply.endsWith(confirmedDetails)) return emptyList()
+    return listOf((detailsOffset + startInDetails)..(detailsOffset + endExclusiveInDetails - 1))
 }
 
 private fun shortDayOptionLabel(day: LocalDate): String {

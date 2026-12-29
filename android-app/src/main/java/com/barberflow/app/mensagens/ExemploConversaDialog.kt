@@ -523,7 +523,9 @@ internal fun textoParaTalkBackExemploConversa(text: String): String {
 
 @Composable
 private fun WhatsAppConversationBubble(balao: BalaoExemplo) {
-    val formatted = remember(balao.texto) { parseWhatsAppMarkdown(balao.texto) }
+    val formatted = remember(balao.texto, balao.trechosLiterais) {
+        parseWhatsAppMarkdown(balao.texto, balao.trechosLiterais)
+    }
     val isBot = balao.doRobo
     val autor = if (isBot) "Robô" else "Cliente"
     val bubbleDescription = remember(autor, formatted.text, balao.hora) {
