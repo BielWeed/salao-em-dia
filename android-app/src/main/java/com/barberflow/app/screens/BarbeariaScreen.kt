@@ -418,6 +418,9 @@ private class BarbeariaScreenContext(
     val executionState: OperationalExecutionState?,
 )
 
+private fun isBarbeariaBusy(ctx: BarbeariaScreenContext): Boolean =
+    ctx.host.busy || ctx.executionState?.busy == true || ctx.executionState?.inFlight?.get() == true
+
 @Stable
 private class BarbeariaServiceDraftState(
     private val sheetOpenState: MutableState<Boolean>,
@@ -1623,6 +1626,7 @@ private fun saveServiceActiveAction(
     active: Boolean,
     force: Boolean,
 ) {
+    if (isBarbeariaBusy(ctx)) return
     service.feedback.sheetError = null
     service.feedback.sheetNotice = null
     service.save.savingUnchanged = false
@@ -1701,6 +1705,7 @@ private fun saveProfessionalActiveAction(
     active: Boolean,
     force: Boolean,
 ) {
+    if (isBarbeariaBusy(ctx)) return
     proDetail.activeSaveInFlight = true
     ctx.host.execute {
         try {
@@ -1733,6 +1738,7 @@ private fun saveProfessionalNameAction(
     proDetail: BarbeariaProDetailState,
     selectedProfessional: ProfessionalEntity,
 ): Boolean {
+    if (isBarbeariaBusy(ctx)) return false
     val dao = ctx.db.dao()
     val trimmed = proDetail.editName.trim()
     val error = when {
@@ -1789,6 +1795,7 @@ private fun saveProfessionalServicesAction(
     targetId: String,
     idsToSave: Set<String>,
 ) {
+    if (isBarbeariaBusy(ctx)) return
     val dao = ctx.db.dao()
     // Enquanto grava, a escolha conta como mudança: se girar no meio, a tela recriada compara com o que chegar do banco.
     proDetail.editServicesDirty = true
@@ -1826,6 +1833,7 @@ private fun submitServiceFormAction(
     derived: BarbeariaDerivedState,
     serviceErrorScroll: RolagemDeErro,
 ) {
+    if (isBarbeariaBusy(ctx)) return
     val dao = ctx.db.dao()
     val services = ctx.data.services
     val trimmedName = service.draft.name.trim()
@@ -1952,6 +1960,7 @@ private fun submitNewProfessionalAction(
     derived: BarbeariaDerivedState,
     newProErrorScroll: RolagemDeErro,
 ) {
+    if (isBarbeariaBusy(ctx)) return
     val trimmed = newPro.name.trim()
     val error = when {
         !hasCatalogNameText(trimmed) -> PROFESSIONAL_NAME_REQUIRED_MESSAGE
@@ -2919,9 +2928,10 @@ private fun BarbeariaConfirmationDialogs(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !ctx.host.busy,
+                    enabled = !ctx.host.busy && ctx.executionState?.busy != true,
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
+                        if (isBarbeariaBusy(ctx)) return@TextButton
                         service.feedback.confirmDeactivateId = null
                         saveServiceActiveAction(
                             ctx = ctx,
@@ -2963,9 +2973,10 @@ private fun BarbeariaConfirmationDialogs(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !ctx.host.busy,
+                    enabled = !ctx.host.busy && ctx.executionState?.busy != true,
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
+                        if (isBarbeariaBusy(ctx)) return@TextButton
                         proDetail.confirmDeactivateId = null
                         saveProfessionalActiveAction(
                             ctx = ctx,
@@ -2992,13 +3003,13 @@ private fun BarbeariaConfirmationDialogs(
 
     if (service.feedback.confirmDiscard && service.draft.sheetOpen && !derived.clearForSectionRequest) {
         ConfirmDiscardChangesDialog(
-            busy = ctx.host.busy,
+            busy = ctx.host.busy || ctx.executionState?.busy == true,
             onContinueEditing = {
                 service.feedback.confirmDiscard = false
                 nav.pendingSectionScrollOnDiscard = false
             },
             onDiscard = {
-                if (canDismissBarbeariaSheet(ctx.host.busy)) {
+                if (canDismissBarbeariaSheet(isBarbeariaBusy(ctx))) {
                     val shouldScroll = nav.pendingSectionScrollOnDiscard
                     nav.pendingSectionScrollOnDiscard = false
                     service.close()
@@ -3012,13 +3023,13 @@ private fun BarbeariaConfirmationDialogs(
 
     if (newPro.confirmDiscard && newPro.sheetOpen && !derived.clearForSectionRequest) {
         ConfirmDiscardChangesDialog(
-            busy = ctx.host.busy,
+            busy = ctx.host.busy || ctx.executionState?.busy == true,
             onContinueEditing = {
                 newPro.confirmDiscard = false
                 nav.pendingSectionScrollOnDiscard = false
             },
             onDiscard = {
-                if (canDismissBarbeariaSheet(ctx.host.busy)) {
+                if (canDismissBarbeariaSheet(isBarbeariaBusy(ctx))) {
                     val shouldScroll = nav.pendingSectionScrollOnDiscard
                     nav.pendingSectionScrollOnDiscard = false
                     newPro.close()
@@ -3032,13 +3043,13 @@ private fun BarbeariaConfirmationDialogs(
 
     if (proDetail.confirmDiscard && derived.selectedProfessional != null && !derived.clearForSectionRequest) {
         ConfirmDiscardChangesDialog(
-            busy = ctx.host.busy,
+            busy = ctx.host.busy || ctx.executionState?.busy == true,
             onContinueEditing = {
                 proDetail.confirmDiscard = false
                 nav.pendingSectionScrollOnDiscard = false
             },
             onDiscard = {
-                if (!ctx.host.busy) {
+                if (canDismissBarbeariaSheet(isBarbeariaBusy(ctx))) {
                     val shouldScroll = nav.pendingSectionScrollOnDiscard
                     nav.pendingSectionScrollOnDiscard = false
                     proDetail.close(nav)
