@@ -5,6 +5,8 @@ import java.io.File
 import java.io.IOException
 import java.io.PrintStream
 import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.DirectoryNotEmptyException
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.AclEntryPermission
@@ -184,6 +186,34 @@ class UpdateManifestToolTest {
             File(dir, UpdateKeyVault.PRIVATE_KEY_FILE).exists(),
         )
         assertFalse(File(dir, UpdateKeyVault.PUBLIC_KEY_FILE).exists())
+    }
+
+    @Test
+    fun updateVault_createPreservesCleanupSuppressedWhenPk8DeleteFailsAfterExists() {
+        val dir = File(tempFolder.root, "cofre-race-suppressed")
+        val vault = UpdateKeyVault(dir) { pubPath, _ ->
+            Files.writeString(pubPath, "chave-publica-vencedora", Charsets.UTF_8)
+            val pkPath = File(dir, UpdateKeyVault.PRIVATE_KEY_FILE).toPath()
+            Files.delete(pkPath)
+            Files.createDirectory(pkPath)
+            Files.writeString(pkPath.resolve("bloqueio"), "x", Charsets.UTF_8)
+            throw FileAlreadyExistsException(pubPath.toString())
+        }
+
+        val err = assertThrows(IllegalStateException::class.java) {
+            vault.create()
+        }
+
+        assertTrue(err.message!!.contains("Já existe uma chave de atualização"))
+        assertEquals(1, err.suppressed.size)
+        assertTrue(
+            "esperava DirectoryNotEmptyException como suppressed, veio ${err.suppressed[0]}",
+            err.suppressed[0] is DirectoryNotEmptyException,
+        )
+        assertEquals(
+            "chave-publica-vencedora",
+            Files.readString(File(dir, UpdateKeyVault.PUBLIC_KEY_FILE).toPath(), Charsets.UTF_8),
+        )
     }
 
     @Test
@@ -379,9 +409,9 @@ class UpdateManifestToolTest {
         )
         assertEquals(180L * UpdateManifestValidator.DAY_MS, verified.expiresAt - verified.issuedAt)
 
-        // > 180 dias ou <= 1 dia: recusado e não grava arquivo.
-        for (badDays in listOf("181", "365", "1", "0", "-10", "abc")) {
-            val badOut = File(tempFolder.root, "bad-$badDays.json")
+        // > 180 dias, <= 1 dia, sinal, zero à esquerda, espaço ou dígito não ASCII: recusado e não grava arquivo.
+        for ((index, badDays) in listOf("181", "365", "1", "0", "-10", "abc", "+7", "07", "007", " 7", "7 ", "７").withIndex()) {
+            val badOut = File(tempFolder.root, "bad-$index.json")
             val err = ByteArrayOutputStream()
             val badCode = runCli(
                 args = arrayOf(

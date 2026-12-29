@@ -2188,9 +2188,37 @@ class LocalDataTransfer(
             // linger in old pages. The rows are already gone at this point: a failure here (database busy)
             // must not surface as "your data was preserved", so it is best effort.
             // Must not be called from inside a caller's transaction (VACUUM would wait on its connection).
-            val file = runCatching { db.openHelper.writableDatabase }.getOrNull()
-            if (file != null) runCatching { if (!file.inTransaction()) file.execSQL("VACUUM") }
-            if (file != null) runCatching { file.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+            val file = try {
+                db.openHelper.writableDatabase
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (vm: VirtualMachineError) {
+                throw vm
+            } catch (_: Throwable) {
+                null
+            }
+            if (file != null) {
+                try {
+                    if (!file.inTransaction()) file.execSQL("VACUUM")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (vm: VirtualMachineError) {
+                    throw vm
+                } catch (_: Throwable) {
+                    // Melhor esforço após o commit do DELETE.
+                }
+            }
+            if (file != null) {
+                try {
+                    file.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (vm: VirtualMachineError) {
+                    throw vm
+                } catch (_: Throwable) {
+                    // Melhor esforço após o commit do DELETE.
+                }
+            }
             val sobrou = guardados.count { !it.delete() && it.exists() } > 0
             val targetContext = alvo
             val limpeza = if (targetContext != null) {

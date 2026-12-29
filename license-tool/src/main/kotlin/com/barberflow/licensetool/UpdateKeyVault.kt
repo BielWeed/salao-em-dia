@@ -82,10 +82,15 @@ class UpdateKeyVault internal constructor(
         try {
             publicKeyWriter(publicKeyFile.toPath(), publicBase64)
         } catch (_: FileAlreadyExistsException) {
-            runCatching { Files.deleteIfExists(privateKeyFile.toPath()) }
-            throw IllegalStateException(
+            val exists = IllegalStateException(
                 "Já existe uma chave de atualização nesta pasta (${dir.absolutePath}). Por segurança, nada foi substituído.",
             )
+            try {
+                Files.deleteIfExists(privateKeyFile.toPath())
+            } catch (cleanupError: Throwable) {
+                exists.addSuppressed(cleanupError)
+            }
+            throw exists
         } catch (e: Throwable) {
             try {
                 Files.deleteIfExists(privateKeyFile.toPath())

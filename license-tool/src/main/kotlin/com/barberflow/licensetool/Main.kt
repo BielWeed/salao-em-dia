@@ -517,7 +517,7 @@ private fun handleGenerate(
     } else if (diasRaw == null) {
         ActivationIssuer.DEFAULT_TRIAL_DAYS
     } else {
-        val days = diasRaw.toIntOrNull()
+        val days = parseStrictPositiveInt(diasRaw)
         if (days == null || days !in ActivationIssuer.MIN_TRIAL_DAYS..ActivationIssuer.MAX_TRIAL_DAYS) {
             err.println("Valor inválido para --dias: '$diasRaw'. $TRIAL_DAYS_RANGE_MESSAGE")
             return 1
@@ -705,6 +705,12 @@ private fun handleGenerateReview(
 
 private val PAID_MONTHS_TEXT = ActivationIssuer.ALLOWED_PAID_MONTHS.map { it.toString() }.toSet()
 
+// Dígitos ASCII estritos, sem sinal nem zero à esquerda (toIntOrNull aceitaria "+7" e "07").
+private val STRICT_POSITIVE_INT_REGEX = Regex("[1-9][0-9]*")
+
+private fun parseStrictPositiveInt(raw: String): Int? =
+    if (STRICT_POSITIVE_INT_REGEX.matches(raw)) raw.toIntOrNull() else null
+
 private fun paidRecordType(months: Int): String = when (months) {
     1 -> KeyVault.TYPE_MONTHLY
     3 -> KeyVault.TYPE_QUARTERLY
@@ -832,7 +838,7 @@ private fun handleUpdateManifest(
     val validityDays = if (diasRaw == null) {
         UpdateManifestPublisher.DEFAULT_VALIDITY_DAYS
     } else {
-        diasRaw.toIntOrNull() ?: run {
+        parseStrictPositiveInt(diasRaw) ?: run {
             err.println("Valor inválido para --dias: '$diasRaw'. Informe um número inteiro de dias.")
             return 1
         }

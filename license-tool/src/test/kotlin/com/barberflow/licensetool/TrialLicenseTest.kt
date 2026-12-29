@@ -240,7 +240,7 @@ class TrialLicenseTest {
     @Test
     fun cli_gerarTeste_diasOutOfRangeOrInvalidIsRefusedAndWritesNothing() {
         val dir = newVault("cofre-dias-ruim")
-        for (bad in listOf("0", "31", "-5", "abc", "7.5", "99999999999")) {
+        for (bad in listOf("0", "31", "-5", "abc", "7.5", "99999999999", "+7", "07", "007", " 7", "7 ", "７")) {
             val run = cli(dir, "gerar", "--teste", "--dias", bad, DeviceCode.format(deviceA))
             assertEquals("--dias $bad", 1, run.code)
             assertEquals("--dias $bad não pode emitir código", "", run.out)
