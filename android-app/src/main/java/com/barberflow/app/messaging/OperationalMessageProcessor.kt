@@ -981,6 +981,7 @@ class OperationalMessageProcessor(
                     // mas segue no lote e em inbound_events, permite reenviar somente confirmação pendente nascida no escuro
                     // (nunca habilita survivorRetry de prompt antigo).
                     val hasExpiredSeenAfterWatermark = if (latestSeenTimestamp != null && latestSeenTimestamp < effectiveBinding.lastProcessedAt) {
+                        val answerableKeys = events.mapTo(HashSet()) { it.eventKey }
                         val expiredCandidateKeys = batch.events.asSequence()
                             .filter {
                                 !it.own &&
