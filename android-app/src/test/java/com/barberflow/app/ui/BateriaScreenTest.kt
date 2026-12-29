@@ -158,7 +158,7 @@ class BateriaScreenTest : ShellHarness() {
 
             val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
             activity.click("Ferramentas de suporte")
-            activity.shows("Saúde do sistema", "Conferir configurações de bateria")
+            activity.shows("Saúde do sistema", "Estado atualizado localmente.", "Conferir configurações de bateria")
 
             activity.click("Conferir configurações de bateria")
             assertFalse(activity.isFinishing)
