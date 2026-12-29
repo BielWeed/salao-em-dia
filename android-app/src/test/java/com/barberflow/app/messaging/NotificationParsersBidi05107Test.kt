@@ -537,6 +537,81 @@ class NotificationParsersBidi05107Test {
     }
 
     @Test(timeout = 30_000)
+    fun `NotificationParser distinguishes homonymous peer with different key or uri from self and rejects multi-peer bypass`() {
+        // Cliente homônimo com key diferente de self: é aceito como cliente e observation marca próprio: não.
+        val homonymousByKey = notification(
+            messages = listOf(message("teste salão em dia", 1_000L, person("Maria", key = "peer-maria"))),
+            user = person("Maria", key = "self-maria"),
+        )
+        val parsedByKey = NotificationParser.parseOutcome("com.whatsapp.w4b", "k-hom-key", homonymousByKey, 1_000L)
+        assertTrue("Cliente homônimo com key diferente deve ser aceito", parsedByKey is LegacyParseOutcome.Parsed)
+        val keyMessage = (parsedByKey as LegacyParseOutcome.Parsed).message
+        assertEquals("Maria", keyMessage.sender)
+        assertEquals("teste salão em dia", keyMessage.body)
+        assertTrue(NotificationParser.observation(homonymousByKey, keyMessage).contains("próprio: não"))
+
+        // Cliente homônimo com uri diferente de self: também é aceito e observation marca próprio: não.
+        val homonymousByUri = notification(
+            messages = listOf(message("teste salão em dia", 2_000L, person("Maria", uri = "tel:+5534999990002"))),
+            user = person("Maria", uri = "tel:+5534999990001"),
+        )
+        val parsedByUri = NotificationParser.parseOutcome("com.whatsapp.w4b", "k-hom-uri", homonymousByUri, 2_000L)
+        assertTrue("Cliente homônimo com uri diferente deve ser aceito", parsedByUri is LegacyParseOutcome.Parsed)
+        val uriMessage = (parsedByUri as LegacyParseOutcome.Parsed).message
+        assertEquals("Maria", uriMessage.sender)
+        assertTrue(NotificationParser.observation(homonymousByUri, uriMessage).contains("próprio: não"))
+
+        // Múltiplos remetentes não-self onde um deles é homônimo de self mas tem key diferente: lote rejeitado.
+        val multiPeerHomonymousFirst = notification(
+            messages = listOf(
+                message("oi", 3_000L, person("Maria", key = "peer-maria")),
+                message("teste salão em dia", 4_000L, person("João", key = "peer-joao")),
+            ),
+            user = person("Maria", key = "self-maria"),
+        )
+        assertEquals(
+            LegacyParseOutcome.Ignored,
+            NotificationParser.parseOutcome("com.whatsapp.w4b", "k-hom-multi-1", multiPeerHomonymousFirst, 4_000L),
+        )
+
+        val multiPeerHomonymousLast = notification(
+            messages = listOf(
+                message("oi", 3_000L, person("João", key = "peer-joao")),
+                message("teste salão em dia", 4_000L, person("Maria", key = "peer-maria")),
+            ),
+            user = person("Maria", key = "self-maria"),
+        )
+        assertEquals(
+            LegacyParseOutcome.Ignored,
+            NotificationParser.parseOutcome("com.whatsapp.w4b", "k-hom-multi-2", multiPeerHomonymousLast, 4_000L),
+        )
+
+        // Mesmo contorno via uri diferente de self também é rejeitado.
+        val multiPeerHomonymousUri = notification(
+            messages = listOf(
+                message("oi", 3_000L, person("Maria", uri = "tel:+5534999990002")),
+                message("teste salão em dia", 4_000L, person("João", uri = "tel:+5534999990003")),
+            ),
+            user = person("Maria", uri = "tel:+5534999990001"),
+        )
+        assertEquals(
+            LegacyParseOutcome.Ignored,
+            NotificationParser.parseOutcome("com.whatsapp.w4b", "k-hom-multi-uri", multiPeerHomonymousUri, 4_000L),
+        )
+
+        // Controle: fala própria sem key/uri com mesmo nome (com bidi) continua reconhecida como própria.
+        val keylessOwnReply = notification(
+            messages = listOf(message("teste salão em dia", 5_000L, person("\u200EMaria"))),
+            user = person("Maria", key = "self-maria"),
+        )
+        assertEquals(
+            LegacyParseOutcome.Ignored,
+            NotificationParser.parseOutcome("com.whatsapp.w4b", "k-hom-keyless-own", keylessOwnReply, 5_000L),
+        )
+        assertTrue(NotificationParser.observation(keylessOwnReply, null).contains("próprio: sim"))
+    }
+
+    @Test(timeout = 30_000)
     @Config(sdk = [34])
     fun `NotificationParser on API 34 matches self key via EXTRA_MESSAGING_PERSON and ignores wrong parcelable type`() {
         val sameKeyOwn = notification(

@@ -291,11 +291,7 @@ object OperationalNotificationParser {
     /** "🚫 hoje não consigo ir" é recado do cliente. Só é mensagem apagada o 🚫 sozinho ou com uma frase que fala de apagar mensagem. */
     private fun isTypedForbiddenSign(trimmed: String): Boolean {
         if (!trimmed.startsWith(DELETED_PREFIX)) return false
-        val rest = trimmed.removePrefix(DELETED_PREFIX)
-            .replace("\uFE0F", "")
-            .replace("\uFE0E", "")
-            .trim(::isBlankOrVariation)
-            .lowercase(Locale.ROOT)
+        val rest = trimmed.removePrefix(DELETED_PREFIX).trim(::isBlankOrVariation).lowercase(Locale.ROOT)
         return rest.any { it.isLetterOrDigit() } && !(SPEAKS_OF_DELETING.containsMatchIn(rest) && SPEAKS_OF_MESSAGE.containsMatchIn(rest))
     }
 
@@ -353,7 +349,7 @@ object OperationalNotificationParser {
         // A mensagem da própria barbearia fica como está: o eco do robô é reconhecido a partir dela.
         if (!own && isTypedForbiddenSign(trimmed)) return false
         if (NON_TEXT_PREFIXES.any { trimmed.startsWith(it) }) return true
-        val normalized = trimmed.replace("\uFE0F", "").replace("\uFE0E", "").trimEnd('.').lowercase(Locale.ROOT)
+        val normalized = trimmed.trimEnd('.').lowercase(Locale.ROOT)
         return normalized in WHATSAPP_NON_TEXT_EXACT_BODIES || REACTION_PREFIX.containsMatchIn(normalized) ||
             MEDIA_REACTION_PREFIX.containsMatchIn(normalized)
     }

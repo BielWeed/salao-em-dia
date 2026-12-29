@@ -226,6 +226,9 @@ object NotificationParser {
         if (key != null && key in self.keys) return true
         val uri = validIdentityUri(person.uri)
         if (uri != null && uri in self.uris) return true
+        if ((key != null && self.keys.isNotEmpty()) || (uri != null && self.uris.isNotEmpty())) {
+            return false
+        }
         val name = normalizedVisibleName(person.name)
         return self.displayName != null && name == self.displayName
     }
