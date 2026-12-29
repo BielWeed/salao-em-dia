@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -965,20 +966,23 @@ class MessagingWnsOutboxSubOndaB05110Test {
         assertEquals("PENDING", dao.outboxMessage("reply:p-n")?.state)
         assertEquals(noticeKey, dao.outboxMessage("reply:p-n")?.deduplicationKey)
 
-        // Subcaso B: relógio recua entre evaluateDispatchGateLocked e OutboxDispatcher.claimOutbox (pós-dispatch == null).
+        // Subcaso B: relógio recua dentro de deferGate (OutboxDispatcher.kt:80, antes de claimedAt em :85),
+        // retornando null e exercitando OperationalMessageProcessor.kt:1670-1680.
         // Roda antes de A2 porque A2 cancela reply:p-c1/reply:p-c2 e grava aviso em settings.
         val clock = AtomicLong(baseTime + 10_000L)
-        val stepBackOnSnapshot = AtomicBoolean(false)
+        val postPacingB = AtomicBoolean(false)
+        val enabledInTxAfterPacingB = AtomicInteger(0)
+        val observedNowAfterPacingB = mutableListOf<Long>()
         val fakeB = FakeMessagingAdapter()
         val postDispatchProcessor = OperationalMessageProcessor(
             db = db,
             adapter = fakeB,
             enabled = { true },
-            now = { clock.get() },
+            now = { clock.get().also { if (postPacingB.get()) observedNowAfterPacingB += it } },
             settings = settings,
-            replyPacing = ReplyPacing { stepBackOnSnapshot.set(true) },
-            snapshotCurrent = {
-                if (stepBackOnSnapshot.compareAndSet(true, false)) {
+            replyPacing = ReplyPacing { postPacingB.set(true) },
+            enabledInTransaction = {
+                if (postPacingB.get() && enabledInTxAfterPacingB.incrementAndGet() == 2) {
                     clock.set(baseTime)
                 }
                 true
@@ -986,6 +990,9 @@ class MessagingWnsOutboxSubOndaB05110Test {
             resetBackoffOnEmpty = false,
         )
         assertNull(postDispatchProcessor.process(combinedBatch))
+        assertEquals(2, enabledInTxAfterPacingB.get())
+        assertEquals(listOf(baseTime + 10_000L, baseTime, baseTime), observedNowAfterPacingB)
+        assertEquals(0, claimExecutions.get())
         assertEquals(retry2, postDispatchProcessor.pendingBackoffRetryAt)
         assertTrue(fakeB.sent.isEmpty())
         assertEquals("PENDING", dao.outboxMessage("reply:p-n")?.state)
@@ -1104,5 +1111,68 @@ class MessagingWnsOutboxSubOndaB05110Test {
         assertTrue(fake.sent.isEmpty())
         assertEquals("CANCELLED", dao.outboxMessage("reply:iso-c1")?.state)
         assertTrue(settings.isConfirmationWarningRecorded("reply:iso-c1"))
+    }
+
+    @Test(timeout = 30_000)
+    fun `pre-pacing dismissed check cancellation cancels newly created confirmation and records warning`() = runBlocking {
+        seedShop(lastProcessedAt = baseTime - 1_000L)
+        val dao = db.dao()
+        dao.deleteConversation(chat)
+        var t = baseTime
+        val setupFake = FakeMessagingAdapter()
+        val setupProcessor = OperationalMessageProcessor(
+            db = db,
+            adapter = setupFake,
+            enabled = { !settings.paused },
+            now = { t },
+            settings = settings,
+        )
+        listOf("oi", "1", "1", "1", "1", "1").forEachIndexed { idx, body ->
+            t += 1_000L
+            assertEquals(
+                SendResult.Sent,
+                setupProcessor.process(batch(event("pre-cancel-prep-$idx", body, t))),
+            )
+        }
+        assertEquals("REVIEW", dao.conversation(chat)?.step)
+
+        t += 1_000L
+        val snapshotValid = AtomicBoolean(true)
+        val dismissedCalls = AtomicInteger(0)
+        val preCancelFake = FakeMessagingAdapter()
+        val expectedCancellation = CancellationException("cancelled during pre-pacing dismissed check")
+        val processor = OperationalMessageProcessor(
+            db = db,
+            adapter = preCancelFake,
+            enabled = { !settings.paused },
+            now = { t },
+            onDispatch = { snapshotValid.set(false) },
+            settings = settings,
+            replyPacing = ReplyPacing.None,
+            snapshotCurrent = { snapshotValid.get() },
+            notificationDismissed = {
+                dismissedCalls.incrementAndGet()
+                settings.paused = true
+                throw expectedCancellation
+            },
+        )
+        val caught: CancellationException? = try {
+            processor.process(batch(event("pre-cancel-c1", "1", t)))
+            null
+        } catch (cancelled: CancellationException) {
+            cancelled
+        }
+        assertTrue("CancellationException pré-pacing deve ser relançada", caught != null)
+        assertEquals(expectedCancellation.message, caught?.message)
+        assertEquals(1, dismissedCalls.get())
+        assertTrue(preCancelFake.sent.isEmpty())
+        val row = dao.outboxMessage("reply:pre-cancel-c1")
+        assertTrue(
+            "linha deve ser confirm: recém-criada: ${row?.deduplicationKey}",
+            row?.deduplicationKey?.startsWith("confirm:pre-cancel-c1|a:") == true,
+        )
+        assertEquals("CANCELLED", row?.state)
+        assertTrue(settings.isConfirmationWarningRecorded("reply:pre-cancel-c1"))
+        assertEquals(1, settings.dismissedConfirmationWarnings.size)
     }
 }

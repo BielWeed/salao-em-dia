@@ -1484,7 +1484,7 @@ class OperationalMessageProcessor(
                                 state = state,
                                 index = index,
                                 item = item,
-                                insideCancellationGuard = false,
+                                insideCancellationGuard = true,
                                 warnCancelledAfter = true,
                                 returnResult = null,
                                 useReturnResult = false,
@@ -2537,7 +2537,7 @@ class OperationalMessageProcessor(
         val gateNow = now()
         val maxRetryAt = buildList {
             if (row.nextAttemptAt > gateNow) add(row.nextAttemptAt)
-            for (partnerId in confirmationIds) {
+            for (partnerId in confirmationIds.distinct()) {
                 if (partnerId == outboxId) continue
                 dao.outboxMessage(partnerId)?.takeIf {
                     it.state == "PENDING" && it.attempts < 3 && it.nextAttemptAt > gateNow

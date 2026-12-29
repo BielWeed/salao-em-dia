@@ -4154,18 +4154,21 @@ class RealPhoneServiceR6Test {
             assertNull("não pode entrar em loop infinito após MAX_SKEW_RETRIES", exhaustedDirective)
             assertFalse(skewExhausted)
 
-            // Cenário 2: relógio recua entre evaluateDispatchGate e OutboxDispatcher.claimOutbox.
+            // Cenário 2: relógio recua dentro de deferGate (OutboxDispatcher.kt:80, antes de claimedAt em :85),
+            // retornando null e exercitando OperationalMessageProcessor.kt:1670-1680.
             clock.set(t0 + 1_000L)
-            val stepBackOnSnapshot = AtomicBoolean(false)
+            val postPacing = AtomicBoolean(false)
+            val enabledInTxAfterPacing = AtomicInteger(0)
+            val observedNowAfterPacing = mutableListOf<Long>()
             val claimProcessor = OperationalMessageProcessor(
                 db = memoryDb,
                 adapter = fake,
                 enabled = { true },
-                now = { clock.get() },
+                now = { clock.get().also { if (postPacing.get()) observedNowAfterPacing += it } },
                 settings = settings,
-                replyPacing = ReplyPacing { stepBackOnSnapshot.set(true) },
-                snapshotCurrent = {
-                    if (stepBackOnSnapshot.compareAndSet(true, false)) {
+                replyPacing = ReplyPacing { postPacing.set(true) },
+                enabledInTransaction = {
+                    if (postPacing.get() && enabledInTxAfterPacing.incrementAndGet() == 2) {
                         clock.set(t0 + 500L)
                     }
                     true
@@ -4173,6 +4176,8 @@ class RealPhoneServiceR6Test {
                 resetBackoffOnEmpty = false,
             )
             assertNull(claimProcessor.process(batch))
+            assertEquals(2, enabledInTxAfterPacing.get())
+            assertEquals(listOf(t0 + 1_000L, t0 + 500L, t0 + 500L), observedNowAfterPacing)
             assertEquals(t0 + 1_000L, claimProcessor.pendingBackoffRetryAt)
             assertEquals(0, fake.sent.size)
             assertEquals("PENDING", dao.outboxMessage("reply:backoff-rb-1")?.state)
