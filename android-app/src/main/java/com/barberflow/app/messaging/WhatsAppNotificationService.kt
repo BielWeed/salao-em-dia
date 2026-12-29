@@ -1085,6 +1085,17 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
     }
 
+    private data class TraySweepSnapshot(
+        val notificationKey: String,
+        val eventKeys: List<String>,
+    )
+
+    private data class SweepTriggerBudget(
+        val snapshot: TraySweepSnapshot,
+        val cycles: Int,
+        val exhausted: Boolean = false,
+    )
+
     /** Costura de teste: atrasos das releituras quando activeNotifications falha ou vem nulo na reconexão ou ao esgotar tentativas. */
     @Volatile
     internal var reconnectSweepRetryDelaysMs: List<Long> = RECONNECT_SWEEP_RETRY_DELAYS_MS
@@ -1096,18 +1107,44 @@ class WhatsAppNotificationService : NotificationListenerService() {
     // Bandeja que oscila: a releitura seguinte parte da próxima espera, senão o robô releria tudo a cada poucos segundos.
     private var nextSweepStep = 0
     private var lastGoodSweepAt = -1L
+    private var consecutiveGoodSweeps = 0
+    private val sweepBudgetsByConversation = LinkedHashMap<String, SweepTriggerBudget>()
+
+    private fun traySweepSnapshot(notificationKey: String, batch: OperationalBatch): TraySweepSnapshot =
+        TraySweepSnapshot(notificationKey = notificationKey, eventKeys = batch.events.map { it.eventKey })
+
+    private fun putSweepBudgetLocked(conversationId: String, budget: SweepTriggerBudget) {
+        sweepBudgetsByConversation.remove(conversationId)
+        sweepBudgetsByConversation[conversationId] = budget
+        while (sweepBudgetsByConversation.size > MAX_SWEEP_BUDGET_CONVERSATIONS) {
+            val oldest = sweepBudgetsByConversation.entries.iterator()
+            if (!oldest.hasNext()) break
+            oldest.next()
+            oldest.remove()
+        }
+    }
+
+    private fun isExhaustedSweepSnapshot(conversationId: String, snapshot: TraySweepSnapshot): Boolean =
+        synchronized(sweepLock) {
+            val budget = sweepBudgetsByConversation[conversationId]
+            budget != null && budget.exhausted && budget.snapshot == snapshot
+        }
 
     private fun cancelTraySweep() {
         val job = synchronized(sweepLock) {
             nextSweepStep = 0
+            lastGoodSweepAt = -1L
+            consecutiveGoodSweeps = 0
+            sweepBudgetsByConversation.clear()
             reconnectSweepJob.also { reconnectSweepJob = null }
         }
         job?.cancel()
     }
 
     // Releitura tardia única: não acumula corrotinas, encerra na primeira leitura boa e avisa no diagnóstico se esgotar.
-    private fun scheduleTraySweep() {
+    private fun scheduleTraySweep(triggerWork: QueuedOperationalWork? = null) {
         val delays = reconnectSweepRetryDelaysMs
+        var budgetExhausted = false
         val jobToStart = synchronized(sweepLock) {
             if (serviceDestroyed || !isCurrentConnectedInstance()) return
             if (reconnectSweepJob?.isCompleted == false) return
@@ -1117,9 +1154,39 @@ class WhatsAppNotificationService : NotificationListenerService() {
             } else {
                 -1L
             }
-            // Para no penúltimo passo: sobram sempre duas tentativas.
-            val lastStart = (delays.lastIndex - 1).coerceAtLeast(0)
-            val firstStep = if (sinceGoodSweep in 0..SWEEP_BACKOFF_MEMORY_MS) nextSweepStep.coerceIn(0, lastStart) else 0
+            val withinMemory = sinceGoodSweep in 0..SWEEP_BACKOFF_MEMORY_MS
+            if (!withinMemory) {
+                nextSweepStep = 0
+                consecutiveGoodSweeps = 0
+            }
+            val maxSnapshotCycles = delays.size.coerceAtLeast(1)
+            val maxGlobalCycles = maxOf(delays.size, MAX_GLOBAL_CONSECUTIVE_SWEEPS)
+            if (triggerWork != null) {
+                val conversationId = triggerWork.batch.identityHash
+                val snapshot = traySweepSnapshot(triggerWork.notificationKey, triggerWork.batch)
+                val existing = sweepBudgetsByConversation[conversationId]
+                val previousCycles = if (existing != null && existing.snapshot == snapshot) existing.cycles else 0
+                if (previousCycles >= maxSnapshotCycles || consecutiveGoodSweeps >= maxGlobalCycles) {
+                    if (previousCycles >= maxSnapshotCycles) {
+                        putSweepBudgetLocked(
+                            conversationId,
+                            SweepTriggerBudget(snapshot = snapshot, cycles = previousCycles, exhausted = true),
+                        )
+                    }
+                    budgetExhausted = true
+                    return@synchronized null
+                }
+                putSweepBudgetLocked(
+                    conversationId,
+                    SweepTriggerBudget(snapshot = snapshot, cycles = previousCycles + 1, exhausted = false),
+                )
+            } else if (consecutiveGoodSweeps >= maxGlobalCycles) {
+                budgetExhausted = true
+                return@synchronized null
+            }
+            // Em listas curtas de teste (<= 2 esperas) para no penúltimo passo; em produção (5 esperas) avança até 120 s (sem WakeLock).
+            val maxStart = if (delays.size <= 2) (delays.lastIndex - 1).coerceAtLeast(0) else delays.lastIndex
+            val firstStep = if (withinMemory) nextSweepStep.coerceIn(0, maxStart) else 0
             scope.launch(start = CoroutineStart.LAZY) {
                 val self = coroutineContext[Job]
                 try {
@@ -1135,10 +1202,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
                                     if (reconnectSweepJob === self) {
                                         nextSweepStep = step + 1
                                         lastGoodSweepAt = elapsedClock()
+                                        consecutiveGoodSweeps += 1
                                     }
                                 }
                                 retry.sortedBy { it.postTime }.forEach { sbn ->
-                                    handlePosted(sbn)?.let { seenConversationIds.add(it) }
+                                    handlePosted(sbn, skipExhaustedSweepSnapshot = true)?.let { seenConversationIds.add(it) }
                                 }
                             }
                         }
@@ -1157,7 +1225,13 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 }
             }.also { reconnectSweepJob = it }
         }
-        jobToStart.start()
+        if (budgetExhausted) {
+            if (!serviceDestroyed && isCurrentConnectedInstance()) {
+                settings.diagnostic(TRAY_UNREADABLE_EXHAUSTED_DIAGNOSTIC)
+            }
+            return
+        }
+        jobToStart?.start()
     }
 
     /** Costura de teste: simula fila operacional indisponível com o serviço ainda vivo. */
@@ -1612,7 +1686,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
                     cancelPendingConfirmationsOfStaleWork(work, allInConversation = waitsReturn)
                 }
                 if (trayUnreadableSeen.get() && authorized()) {
-                    scheduleTraySweep()
+                    scheduleTraySweep(work)
                 }
                 return null
             }
@@ -1733,6 +1807,12 @@ class WhatsAppNotificationService : NotificationListenerService() {
             onFutureSkewExhausted = { processor.recordFutureSkewSilence(batch) },
             backoffRetryAt = processor.pendingBackoffRetryAt,
         )
+        if (result == SendResult.Sent && !trayUnreadableSeen.get()) {
+            synchronized(sweepLock) {
+                sweepBudgetsByConversation.remove(batch.identityHash)
+                consecutiveGoodSweeps = 0
+            }
+        }
         val redeliverableOutcome = directive == null &&
             processor.futureSkewRetryAt == null &&
             processor.pendingBackoffRetryAt == null &&
@@ -1768,7 +1848,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
                         ) != null
                     )
                 if (stillNeedsLateSweep && authorized()) {
-                    scheduleTraySweep()
+                    scheduleTraySweep(work)
                 }
             }
         }
@@ -2089,7 +2169,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
         )
     }
 
-    private fun handlePosted(sbn: StatusBarNotification?): String? {
+    private fun handlePosted(
+        sbn: StatusBarNotification?,
+        skipExhaustedSweepSnapshot: Boolean = false,
+    ): String? {
         if (serviceDestroyed) return null
         val value = sbn ?: return null
         if (value.packageName != "com.whatsapp.w4b") return null
@@ -2119,6 +2202,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
                     }
                     return null
                 }
+            }
+            if (skipExhaustedSweepSnapshot &&
+                isExhaustedSweepSnapshot(batch.identityHash, traySweepSnapshot(value.key, batch))
+            ) {
+                return batch.identityHash
             }
             val dispatcher = ensureOperationalDispatcher()
             if (dispatcher == null || !dispatcher.enqueue(batch, value.key)) {
@@ -2203,6 +2291,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
         private const val TRAY_UNREADABLE_RETRY_MS = 1_000L
         private const val SWEEP_AWAKE_LIMIT_MS = 30_000L
         private const val SWEEP_BACKOFF_MEMORY_MS = 10 * 60_000L
+        internal const val MAX_SWEEP_BUDGET_CONVERSATIONS = 256
+        internal const val MAX_GLOBAL_CONSECUTIVE_SWEEPS = 8
         /** Atrasos crescentes (1 s, 3 s, 10 s, 30 s e 2 min) para reler activeNotifications na reconexão ou após esgotar tentativas. */
         internal val RECONNECT_SWEEP_RETRY_DELAYS_MS = listOf(1_000L, 3_000L, 10_000L, 30_000L, 120_000L)
         private val activeInstanceLock = Any()

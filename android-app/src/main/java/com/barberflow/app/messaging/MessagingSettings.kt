@@ -640,6 +640,21 @@ class MessagingSettings internal constructor(
         if (!preferences.contains(evaluated.chatHourKey) && chatHourWindows.size - expiredChatHour.size >= 2048) {
             return OperationalQuotaResult.REJECTED
         }
+        val activeChatDigests = buildSet {
+            for (key in minuteWindows.keys) {
+                if (key !in expiredMinute) add(key.removePrefix(KEY_CHAT_MIN_WINDOW_PREFIX))
+            }
+            for (key in chatHourWindows.keys) {
+                if (key !in expiredChatHour) add(key.removePrefix(KEY_CHAT_HOUR_WINDOW_PREFIX))
+            }
+        }
+        for (key in all.keys) {
+            if (key.startsWith(KEY_CHAT_PAUSE_REASON_PREFIX) &&
+                key.removePrefix(KEY_CHAT_PAUSE_REASON_PREFIX) !in activeChatDigests
+            ) {
+                editor.remove(key)
+            }
+        }
         editor.putLong(evaluated.minKey, if (evaluated.inMinWindow) evaluated.minStart else now)
             .putInt(evaluated.minCountKey, evaluated.minCount + 1)
             .putLong(evaluated.chatHourKey, if (evaluated.inChatHourWindow) evaluated.chatHourStart else now)
