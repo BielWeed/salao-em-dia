@@ -1,5 +1,7 @@
 package com.barberflow.app.ui
 
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
@@ -87,7 +89,7 @@ internal class SalaoVinculosParte2Test : SalaoVinculosTestBase() {
         abrir(vinculos = { db.dao().professionalServices() })
         clicar("Ana")
         mostra("Segunda-feira")
-        clicar("Remover")
+        clicarPorDescricao("Remover horário de Segunda-feira, 09:00–18:00")
         mostra("Confirmar remoção")
         clicar("Remover")
         ficaNaTela("Horário removido. Sem jornada de quem faz os serviços, o robô não consegue marcar horário.")
@@ -243,7 +245,7 @@ internal class SalaoVinculosParte2Test : SalaoVinculosTestBase() {
         abrir(vinculos = { db.dao().professionalServices() })
         clicar("Ana")
         mostra("Segunda-feira")
-        clicar("Remover")
+        clicarPorDescricao("Remover horário de Segunda-feira, 09:00–18:00")
         mostra("Confirmar remoção")
         girarGravando("Remover")
         ficaNaTela("Horário removido. $SEM_JORNADA")
@@ -316,5 +318,21 @@ internal class SalaoVinculosParte2Test : SalaoVinculosTestBase() {
         ficaNaTela("Serviço salvo. 1 horário já marcado continua com o preço antigo.")
         assertEquals(6_000L, runBlocking { db.dao().service("s1") }!!.priceCents)
         naoMostra("Editar serviço", "Sair sem salvar?")
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun clicarPorDescricao(descricao: String) {
+        val no = janelas().asReversed()
+            .flatMap { it.semanticsOwner.rootSemanticsNode.walk().toList() }
+            .firstOrNull {
+                it.config.contains(SemanticsActions.OnClick) &&
+                    it.walk().any { filho ->
+                        filho.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                            .any { desc -> desc == descricao || desc.startsWith("$descricao, ") }
+                    }
+            }
+            ?: error("nenhum botão '$descricao'; na tela: ${textos()}")
+        check(no.config[SemanticsActions.OnClick].action!!.invoke()) { "o botão '$descricao' recusou o toque" }
+        assenta()
     }
 }
