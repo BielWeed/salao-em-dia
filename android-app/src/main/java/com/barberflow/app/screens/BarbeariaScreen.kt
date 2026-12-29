@@ -3043,6 +3043,7 @@ private fun BarbeariaConfirmationDialogs(
     if (service.feedback.confirmDiscard && service.draft.sheetOpen && !derived.clearForSectionRequest) {
         ConfirmDiscardChangesDialog(
             busy = ctx.host.busy || ctx.executionState?.busy == true,
+            continueBusy = ctx.host.busy || ctx.executionState?.busy == true,
             onContinueEditing = {
                 if (isBarbeariaBusy(ctx)) return@ConfirmDiscardChangesDialog
                 service.feedback.confirmDiscard = false
@@ -3064,6 +3065,7 @@ private fun BarbeariaConfirmationDialogs(
     if (newPro.confirmDiscard && newPro.sheetOpen && !derived.clearForSectionRequest) {
         ConfirmDiscardChangesDialog(
             busy = ctx.host.busy || ctx.executionState?.busy == true,
+            continueBusy = ctx.host.busy || ctx.executionState?.busy == true,
             onContinueEditing = {
                 if (isBarbeariaBusy(ctx)) return@ConfirmDiscardChangesDialog
                 newPro.confirmDiscard = false
@@ -3083,10 +3085,20 @@ private fun BarbeariaConfirmationDialogs(
     }
 
     if (proDetail.confirmDiscard && derived.selectedProfessional != null && !derived.clearForSectionRequest) {
+        val allowContinueDuringNameSave = proDetail.nameBeingSaved != null &&
+            !proDetail.activeSaveInFlight &&
+            !proDetail.servicesSaveInFlight &&
+            !proDetail.scheduleActionInFlight
+        val dialogBusy = ctx.host.busy || ctx.executionState?.busy == true
         ConfirmDiscardChangesDialog(
-            busy = ctx.host.busy || ctx.executionState?.busy == true,
+            busy = dialogBusy,
+            continueBusy = dialogBusy && !allowContinueDuringNameSave,
             onContinueEditing = {
-                if (isBarbeariaBusy(ctx)) return@ConfirmDiscardChangesDialog
+                val allowNow = proDetail.nameBeingSaved != null &&
+                    !proDetail.activeSaveInFlight &&
+                    !proDetail.servicesSaveInFlight &&
+                    !proDetail.scheduleActionInFlight
+                if (isBarbeariaBusy(ctx) && !allowNow) return@ConfirmDiscardChangesDialog
                 proDetail.confirmDiscard = false
                 nav.pendingSectionScrollOnDiscard = false
             },
@@ -3107,11 +3119,12 @@ private fun BarbeariaConfirmationDialogs(
 @Composable
 private fun ConfirmDiscardChangesDialog(
     busy: Boolean,
+    continueBusy: Boolean,
     onContinueEditing: () -> Unit,
     onDiscard: () -> Unit,
 ) {
     AlertDialog(
-        onDismissRequest = { if (!busy) onContinueEditing() },
+        onDismissRequest = { if (!continueBusy) onContinueEditing() },
         title = { BarbeariaDialogTitleText("Sair sem salvar?") },
         text = {
             Text(
@@ -3131,9 +3144,9 @@ private fun ConfirmDiscardChangesDialog(
         },
         dismissButton = {
             TextButton(
-                enabled = !busy,
+                enabled = !continueBusy,
                 modifier = Modifier.heightIn(min = 48.dp),
-                onClick = { if (!busy) onContinueEditing() },
+                onClick = { if (!continueBusy) onContinueEditing() },
             ) {
                 BarbeariaDialogButtonText("Continuar editando")
             }

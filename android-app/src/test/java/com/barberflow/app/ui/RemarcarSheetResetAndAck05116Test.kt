@@ -455,6 +455,20 @@ class RemarcarSheetResetAndAck05116Test {
         settle()
     }
 
+    private fun RemarcarSheetBusyTestActivity.scrollDayStripToStart() {
+        val topRoot = roots(this).last()
+        val dayStrip = topRoot.walk().firstOrNull { node ->
+            node.config.contains(SemanticsProperties.HorizontalScrollAxisRange) &&
+                node.config.contains(SemanticsActions.ScrollToIndex)
+        } ?: throw AssertionError(
+            "nenhuma faixa horizontal rolável encontrada no topo; " +
+                "textos: ${texts(this)}",
+        )
+        val ok = dayStrip.config[SemanticsActions.ScrollToIndex].action?.invoke(0) == true
+        assertTrue("ScrollToIndex(0) na faixa de dias foi recusado", ok)
+        repeat(4) { settle() }
+    }
+
     @Test
     fun `reschedule from D plus 2 resets date time and confirm button after returning to summary`() {
         val (data, appointment) = sampleMultiDayData(dPlus2)
@@ -473,12 +487,14 @@ class RemarcarSheetResetAndAck05116Test {
 
         activity.shows("Confirmado", "Remarcar horário")
         activity.click("Remarcar horário")
-        activity.shows("Confirmar novo horário", "Hoje", "11:00")
+        activity.shows("Confirmar novo horário", "11:00")
         awaitCondition("Remarcar deve abrir em D+2") {
             activity.isSelectedByDescriptionInTopWindow(dPlus2Desc)
         }
         assertTrue(activity.isDisabled("Confirmar novo horário"))
 
+        activity.scrollDayStripToStart()
+        activity.shows("Hoje")
         activity.click("Hoje")
         assertTrue(activity.isSelectedInTopWindow("Hoje"))
         activity.click("11:00")
@@ -490,13 +506,16 @@ class RemarcarSheetResetAndAck05116Test {
         activity.doesNotShow("Confirmar novo horário")
 
         activity.click("Remarcar horário")
-        activity.shows("Confirmar novo horário", "Hoje", "11:00")
+        activity.shows("Confirmar novo horário", "11:00")
         awaitCondition("ao reabrir Remarcar, deve voltar para D+2 com seleção limpa") {
             activity.isSelectedByDescriptionInTopWindow(dPlus2Desc) &&
                 !activity.isSelectedInTopWindow("Hoje") &&
                 !activity.isSelectedInTopWindow("11:00") &&
                 activity.isDisabled("Confirmar novo horário")
         }
+        activity.scrollDayStripToStart()
+        activity.shows("Hoje")
+        assertFalse(activity.isSelectedInTopWindow("Hoje"))
     }
 
     @Test
@@ -520,7 +539,9 @@ class RemarcarSheetResetAndAck05116Test {
 
         activity.shows("Confirmado", "Remarcar horário")
         activity.click("Remarcar horário")
-        activity.shows("Confirmar novo horário", "Hoje", "11:00")
+        activity.shows("Confirmar novo horário", "11:00")
+        activity.scrollDayStripToStart()
+        activity.shows("Hoje")
         activity.click("Hoje")
         activity.click("11:00")
         assertTrue(activity.isSelectedInTopWindow("Hoje"))
@@ -565,7 +586,9 @@ class RemarcarSheetResetAndAck05116Test {
 
         activity.shows("Confirmado", "Remarcar horário")
         activity.click("Remarcar horário")
-        activity.shows("Confirmar novo horário", "Amanhã", "11:00")
+        activity.shows("Confirmar novo horário", "11:00")
+        activity.scrollDayStripToStart()
+        activity.shows("Amanhã")
         activity.click("Amanhã")
         activity.click("11:00")
         assertTrue(activity.isSelectedInTopWindow("Amanhã"))

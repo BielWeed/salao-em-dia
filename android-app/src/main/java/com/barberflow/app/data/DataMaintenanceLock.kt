@@ -2,6 +2,7 @@ package com.barberflow.app.data
 
 import android.util.Log
 import com.barberflow.app.messaging.invalidateStatusCountsCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -127,9 +128,25 @@ object DataMaintenanceLock {
         }
         return processingMutex.withLock {
             if (isMaintenanceActive) return@withLock null
-            withContext(ProcessingContextElement) {
-                block()
+            var vmError: VirtualMachineError? = null
+            val result = try {
+                withContext<T?>(ProcessingContextElement) {
+                    try {
+                        block()
+                    } catch (vm: VirtualMachineError) {
+                        vmError = vm
+                        null
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                val fatal = vmError
+                if (fatal != null) throw fatal
+                throw cancelled
             }
+            val fatal = vmError
+            if (fatal != null) throw fatal
+            @Suppress("UNCHECKED_CAST")
+            result as T
         }
     }
 }
