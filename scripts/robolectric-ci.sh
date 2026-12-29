@@ -10,7 +10,7 @@ set -u
 ENDERECOS="https://maven-central.storage-download.googleapis.com/maven2 https://repo1.maven.org/maven2"
 PASTA=org/robolectric/android-all-instrumented
 VERSOES="8.0.0_r4-robolectric-r1-i7 8.1.0-robolectric-4611349-i7 9-robolectric-4913185-2-i7 11-robolectric-6757853-i7
-13-robolectric-9030017-i7 14-robolectric-10818077-i7 15-robolectric-12650502-i7"
+12-robolectric-7732740-i7 13-robolectric-9030017-i7 14-robolectric-10818077-i7 15-robolectric-12650502-i7"
 
 sha512_valido() { # arquivo arquivo_sha512
   local arq=$1 sha=$2 hash

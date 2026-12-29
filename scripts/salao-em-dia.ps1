@@ -7,12 +7,35 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Android = Join-Path $Root 'android-app'
 
+function Invoke-Native([string]$FilePath, [string[]]$Arguments = @(), [string]$Label = '') {
+  $prevEap = $ErrorActionPreference
+  try {
+    $ErrorActionPreference = 'Continue'
+    $global:LASTEXITCODE = 1
+    & $FilePath @Arguments
+    $exitCode = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+  if ($exitCode -ne 0) {
+    $name = if ($Label) { $Label } else { $FilePath }
+    throw "$name failed with exit code $exitCode"
+  }
+}
+
 function Invoke-Gradle([string[]]$Arguments) {
   $wrapper = Join-Path $Root 'gradlew.bat'
-  if (Test-Path -LiteralPath $wrapper) { Push-Location -LiteralPath $Root; try { & $wrapper --console=plain @Arguments } finally { Pop-Location } }
-  elseif (Get-Command gradle -ErrorAction SilentlyContinue) { Push-Location -LiteralPath $Root; try { & gradle --console=plain @Arguments } finally { Pop-Location } }
-  else { throw 'Gradle was not found. Install it or add the Gradle wrapper.' }
-  if ($LASTEXITCODE -ne 0) { throw "Gradle failed with exit code $LASTEXITCODE" }
+  if (Test-Path -LiteralPath $wrapper) {
+    Push-Location -LiteralPath $Root
+    try { Invoke-Native -FilePath $wrapper -Arguments (@('--console=plain') + $Arguments) -Label 'Gradle' }
+    finally { Pop-Location }
+  } elseif (Get-Command gradle -ErrorAction SilentlyContinue) {
+    Push-Location -LiteralPath $Root
+    try { Invoke-Native -FilePath 'gradle' -Arguments (@('--console=plain') + $Arguments) -Label 'Gradle' }
+    finally { Pop-Location }
+  } else {
+    throw 'Gradle was not found. Install it or add the Gradle wrapper.'
+  }
 }
 
 function Test-Python3([string]$CommandPath, [string[]]$PrefixArgs = @()) {
@@ -41,21 +64,18 @@ function Invoke-ContractsTests {
     }
   }
   if ($py) {
-    & $py -B -m unittest discover -s $contractsDir -v
+    Invoke-Native -FilePath $py -Arguments @('-B', '-m', 'unittest', 'discover', '-s', $contractsDir, '-v') -Label 'Contract tests'
   } elseif ((Get-Command py -ErrorAction SilentlyContinue) -and (Test-Python3 -CommandPath 'py' -PrefixArgs @('-3'))) {
-    & py -3 -B -m unittest discover -s $contractsDir -v
+    Invoke-Native -FilePath 'py' -Arguments @('-3', '-B', '-m', 'unittest', 'discover', '-s', $contractsDir, '-v') -Label 'Contract tests'
   } else {
     throw 'Python was not found. Install Python 3 to run contract tests.'
   }
-  if ($LASTEXITCODE -ne 0) { throw "Contract tests failed with exit code $LASTEXITCODE" }
 }
 
 switch ($Task) {
   'prerequisites' {
-    java --version
-    if ($LASTEXITCODE -ne 0) { throw "java --version failed with exit code $LASTEXITCODE" }
-    git --version
-    if ($LASTEXITCODE -ne 0) { throw "git --version failed with exit code $LASTEXITCODE" }
+    Invoke-Native -FilePath 'java' -Arguments @('--version') -Label 'java --version'
+    Invoke-Native -FilePath 'git' -Arguments @('--version') -Label 'git --version'
     Invoke-Gradle @('--version')
   }
   'setup' {

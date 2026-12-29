@@ -6,7 +6,12 @@ if [[ -z "$ADB" ]]; then
   ADB="C:/Users/Gabriel/Documents/android_RN14/android/platform-tools/adb.exe"
   [[ -f "$ADB" ]] || die "adb is required"
 fi
-mapfile -t devices < <("$ADB" devices | awk '{gsub(/\r/,"")} NR>1 && $2 == "device" {print $1}')
+devices_out="$("$ADB" devices)"
+devices_raw="$(printf '%s\n' "$devices_out" | awk '{gsub(/\r/,"")} NR>1 && $2 == "device" {print $1}')"
+devices=()
+if [[ -n "$devices_raw" ]]; then
+  mapfile -t devices <<< "$devices_raw"
+fi
 if [[ -n "${ADB_SERIAL:-}" ]]; then
   found=0
   if (( ${#devices[@]} > 0 )); then
