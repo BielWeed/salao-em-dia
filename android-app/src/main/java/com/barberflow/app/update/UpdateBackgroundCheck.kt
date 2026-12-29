@@ -462,6 +462,8 @@ internal class StartupCheckTimestampStore(
     private val store: SharedPrefsUpdateCheckStore,
     private val now: () -> Long,
 ) : UpdateCheckTimestampStore {
+    private var pendingCheckMs: Long? = null
+
     override fun readLastCheckMs(): Long {
         val currentNow = now()
         val lastOpen = store.readLastCheckMs().takeIf { it in 1L..currentNow } ?: 0L
@@ -470,7 +472,8 @@ internal class StartupCheckTimestampStore(
     }
 
     override fun writeLastCheckMs(timestampMs: Long) {
-        store.writeLastCheckMs(timestampMs)
+        // Só é persistido em [commitSuccess], depois de admitReading/acceptReadingOfferLocked sob scopeLock aceitar a leitura.
+        pendingCheckMs = timestampMs
     }
 
     override fun readLastFailureMs(): Long {
@@ -479,7 +482,16 @@ internal class StartupCheckTimestampStore(
     }
 
     override fun writeLastFailureMs(timestampMs: Long) {
-        store.writeLastFailureMs(timestampMs)
+        // Limpeza (<= 0L) fica adiada para [commitSuccess], que grava check e remove falha em um único commit().
+        if (timestampMs > 0L) {
+            store.writeLastFailureMs(timestampMs)
+        }
+    }
+
+    fun commitSuccess(fallbackMs: Long) {
+        runCatching {
+            store.commitCheckDone(pendingCheckMs ?: fallbackMs)
+        }
     }
 }
 

@@ -11,6 +11,10 @@ import java.util.Base64
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -398,4 +402,197 @@ class UpdateRuntimeOffers05113Test {
         assertNull(UpdateRuntime.activeInstallUpdateForTest())
         assertEquals(listOf(60), abandoned)
     }
+
+    @Test(timeout = 30_000)
+    fun `checkForUpdates clears withdrawn cache when watermark rises without replacing cached offer`() {
+        val v7 = sampleUpdate(versionCode = 7)
+        val cases = listOf(
+            UpdateManifestValidityException() to UpdateErrorKind.OUT_OF_VALIDITY,
+            IllegalArgumentException("Update manifest rejected") to UpdateErrorKind.SECURITY_REJECTED,
+        )
+        for ((failure, expectedKind) in cases) {
+            resetEnvironment()
+            assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v7, manifestIssuedAt = 1_000L))
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            try {
+                UpdateRuntime.manifestReader = {
+                    entered.countDown()
+                    assertTrue("barreira deve ser liberada", release.await(5L, TimeUnit.SECONDS))
+                    throw failure
+                }
+                UpdateRuntime.checkForUpdates(app)
+                assertTrue("checkForUpdates deve entrar em manifestReader", entered.await(5L, TimeUnit.SECONDS))
+
+                // Simula background check que subiu watermark via admitReading e saiu por orçamento antes de limpar o cache.
+                assertTrue(UpdateRuntime.admitReading(app, 5_000L))
+                assertEquals(v7, store.readCachedUpdate())
+                assertEquals(5_000L, store.readMaxManifestIssuedAt())
+                release.countDown()
+
+                assertEquals(
+                    UpdateCheckState.Failed(expectedKind),
+                    awaitState { it == UpdateCheckState.Failed(expectedKind) },
+                )
+                UpdateRuntime.awaitIdleForTest()
+            } finally {
+                release.countDown()
+            }
+            assertNull("cache retirado ($expectedKind) deve ser limpo", store.readCachedUpdate())
+            assertEquals(-1, store.readCachedVersionCode())
+            assertNull(UpdateRuntime.availableBannerUpdate.value)
+            assertEquals(5_000L, store.readMaxManifestIssuedAt())
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `executeStartupTasks defers last_auto_check_ms and failure clear until admitted under scopeLock`() =
+        runBlocking {
+            val prefs = app.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
+            val prevCheckMs = baseNowMs - UpdateAutoChecker.INTERVAL_MS - 60_000L
+            val prevFailureMs = baseNowMs - UpdateAutoChecker.FAILURE_RETRY_INTERVAL_MS - 60_000L
+            val v6 = sampleUpdate(versionCode = 6)
+            val v7 = sampleUpdate(versionCode = 7)
+
+            // (a) Sem oferta válida no manifesto (validCandidate == null): corrida sobe watermark antes de scopeLock.
+            store.writeLastCheckMs(prevCheckMs)
+            store.writeLastFailureMs(prevFailureMs)
+            assertEquals(prevCheckMs, store.readLastCheckMs())
+            assertEquals(prevFailureMs, store.readLastFailureMs())
+            val fetchedA = AtomicBoolean(false)
+            val triggeredA = AtomicBoolean(false)
+            val errorA = AtomicReference<Throwable?>(null)
+            UpdateRuntime.manifestReader = {
+                fetchedA.set(true)
+                ManifestReading(null, 1_500L)
+            }
+            UpdateRuntime.clockMillis = {
+                if (fetchedA.get() && triggeredA.compareAndSet(false, true)) {
+                    val concurrent = Thread({
+                        try {
+                            assertEquals(1_500L, store.readMaxManifestIssuedAt())
+                            assertEquals(prevCheckMs, store.readLastCheckMs())
+                            assertEquals(prevFailureMs, store.readLastFailureMs())
+                            assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v6, manifestIssuedAt = 2_000L))
+                            assertEquals(2_000L, store.readMaxManifestIssuedAt())
+                        } catch (t: Throwable) {
+                            errorA.compareAndSet(null, t)
+                        }
+                    }, "startup-race-no-update").apply { isDaemon = true }
+                    concurrent.start()
+                    concurrent.join(5_000L)
+                    assertFalse("thread concorrente A não pode travar", concurrent.isAlive)
+                }
+                baseNowMs
+            }
+
+            UpdateRuntime.runStartupTasks(app)
+
+            assertTrue("corrida A deve ter ocorrido", triggeredA.get())
+            assertNull("sem erro na thread concorrente A: ${errorA.get()}", errorA.get())
+            assertEquals("last_auto_check_ms não pode ser gravado se admitReading falhar sob scopeLock", prevCheckMs, store.readLastCheckMs())
+            assertEquals("last_auto_failure_ms não pode ser limpo se admitReading falhar sob scopeLock", prevFailureMs, store.readLastFailureMs())
+            assertEquals(2_000L, store.readMaxManifestIssuedAt())
+            assertEquals(v6, store.readCachedUpdate())
+            assertEquals(v6, UpdateRuntime.availableBannerUpdate.value)
+            assertEquals(UpdateCheckState.Available(v6), UpdateRuntime.state.value)
+
+            // (b) Com oferta válida no manifesto (validCandidate != null): corrida sobe watermark antes de acceptReadingOfferLocked.
+            resetEnvironment()
+            store.writeLastCheckMs(prevCheckMs)
+            store.writeLastFailureMs(prevFailureMs)
+            val fetchedB = AtomicBoolean(false)
+            val triggeredB = AtomicBoolean(false)
+            val errorB = AtomicReference<Throwable?>(null)
+            UpdateRuntime.manifestReader = {
+                fetchedB.set(true)
+                ManifestReading(v6, 1_500L)
+            }
+            UpdateRuntime.clockMillis = {
+                if (fetchedB.get() && triggeredB.compareAndSet(false, true)) {
+                    val concurrent = Thread({
+                        try {
+                            assertEquals(1_500L, store.readMaxManifestIssuedAt())
+                            assertEquals(prevCheckMs, store.readLastCheckMs())
+                            assertEquals(prevFailureMs, store.readLastFailureMs())
+                            assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v7, manifestIssuedAt = 2_000L))
+                            assertEquals(2_000L, store.readMaxManifestIssuedAt())
+                        } catch (t: Throwable) {
+                            errorB.compareAndSet(null, t)
+                        }
+                    }, "startup-race-offer").apply { isDaemon = true }
+                    concurrent.start()
+                    concurrent.join(5_000L)
+                    assertFalse("thread concorrente B não pode travar", concurrent.isAlive)
+                }
+                baseNowMs
+            }
+
+            UpdateRuntime.runStartupTasks(app)
+
+            assertTrue("corrida B deve ter ocorrido", triggeredB.get())
+            assertNull("sem erro na thread concorrente B: ${errorB.get()}", errorB.get())
+            assertEquals("last_auto_check_ms não pode ser gravado se acceptReadingOfferLocked recusar", prevCheckMs, store.readLastCheckMs())
+            assertEquals("last_auto_failure_ms não pode ser limpo se acceptReadingOfferLocked recusar", prevFailureMs, store.readLastFailureMs())
+            assertEquals(2_000L, store.readMaxManifestIssuedAt())
+            assertEquals(v7, store.readCachedUpdate())
+            assertEquals(v7, UpdateRuntime.availableBannerUpdate.value)
+            assertEquals(UpdateCheckState.Available(v7), UpdateRuntime.state.value)
+
+            // (c) Controle positivo: leitura admitida sob scopeLock grava last_auto_check_ms e remove last_auto_failure_ms atomicamente.
+            resetEnvironment()
+            store.writeLastCheckMs(prevCheckMs)
+            store.writeLastFailureMs(prevFailureMs)
+            UpdateRuntime.manifestReader = { ManifestReading(null, 2_000L) }
+
+            UpdateRuntime.runStartupTasks(app)
+
+            assertEquals(baseNowMs, store.readLastCheckMs())
+            assertEquals(0L, store.readLastFailureMs())
+            assertFalse(prefs.contains(SharedPrefsUpdateCheckStore.KEY_LAST_FAILURE_MS))
+            assertEquals(2_000L, store.readMaxManifestIssuedAt())
+        }
+
+    @Test(timeout = 30_000)
+    fun `executeStartupTasks does not consume cooldown when isStaleAgainstKnownOffers rejects candidate and retries cleanly`() =
+        runBlocking {
+            val prefs = app.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
+            val prevCheckMs = baseNowMs - UpdateAutoChecker.INTERVAL_MS - 60_000L
+            val prevFailureMs = baseNowMs - UpdateAutoChecker.FAILURE_RETRY_INTERVAL_MS - 60_000L
+            val v6 = sampleUpdate(versionCode = 6)
+            val v7 = sampleUpdate(versionCode = 7)
+            val v8 = sampleUpdate(versionCode = 8)
+            var currentNow = baseNowMs
+            val fetchCalls = AtomicInteger(0)
+            store.writeLastCheckMs(prevCheckMs)
+            store.writeLastFailureMs(prevFailureMs)
+            store.writeCachedUpdate(v7, manifestIssuedAt = 3_000L)
+            UpdateRuntime.clockMillis = { currentNow }
+            UpdateRuntime.manifestReader = {
+                if (fetchCalls.incrementAndGet() == 1) {
+                    ManifestReading(v6, ManifestReading.UNKNOWN_ISSUED_AT)
+                } else {
+                    ManifestReading(v8, 4_000L)
+                }
+            }
+
+            UpdateRuntime.runStartupTasks(app)
+
+            assertEquals(1, fetchCalls.get())
+            assertEquals(prevCheckMs, store.readLastCheckMs())
+            assertEquals(prevFailureMs, store.readLastFailureMs())
+            assertEquals(v7, store.readCachedUpdate())
+            assertEquals(v7, UpdateRuntime.availableBannerUpdate.value)
+
+            currentNow = baseNowMs + 60_000L
+            UpdateRuntime.runStartupTasks(app)
+
+            assertEquals(2, fetchCalls.get())
+            assertEquals(currentNow, store.readLastCheckMs())
+            assertEquals(0L, store.readLastFailureMs())
+            assertFalse(prefs.contains(SharedPrefsUpdateCheckStore.KEY_LAST_FAILURE_MS))
+            assertEquals(v8, store.readCachedUpdate())
+            assertEquals(v8, UpdateRuntime.availableBannerUpdate.value)
+            assertEquals(UpdateCheckState.Available(v8), UpdateRuntime.state.value)
+        }
 }

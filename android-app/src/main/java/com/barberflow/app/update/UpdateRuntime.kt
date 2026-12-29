@@ -307,6 +307,7 @@ object UpdateRuntime {
         }
         val activeConfig = configProvider() ?: return
         val store = SharedPrefsUpdateCheckStore(appContext)
+        val startupStore = StartupCheckTimestampStore(store, clockMillis)
         var fetchSucceeded = false
         // O que esta consulta leu do canal (inclusive o carimbo do manifesto quando não há versão nova).
         var reading: ManifestReading? = null
@@ -314,7 +315,7 @@ object UpdateRuntime {
             manifestUrl = activeConfig.manifestUrl,
             publicKey = activeConfig.publicKey,
             // A janela de 1 h conta também a consulta que o vigia acabou de fazer em segundo plano.
-            store = StartupCheckTimestampStore(store, clockMillis),
+            store = startupStore,
             now = clockMillis,
             fetcher = { config ->
                 val read = readManifest(config)
@@ -332,7 +333,13 @@ object UpdateRuntime {
                 it.versionCode > installedVersionCodeProvider() && !isUpdateExpired(it, nowMs)
             }
             if (validCandidate != null) {
-                val result = synchronized(scopeLock) { acceptReadingOfferLocked(appContext, validCandidate, readingStamp) }
+                val result = synchronized(scopeLock) {
+                    val accepted = acceptReadingOfferLocked(appContext, validCandidate, readingStamp)
+                    if (accepted.accepted) {
+                        startupStore.commitSuccess(nowMs)
+                    }
+                    accepted
+                }
                 abandonSessionsOutsideLock(result.abandonedSession)
             } else {
                 // Só retira o que a leitura PROVA retirado (K3b): a abertura que leu o manifesto velho enquanto o vigia anunciava o novo
@@ -345,6 +352,7 @@ object UpdateRuntime {
                         val session = applyNoUpdateAvailable(appContext, nowMs, readingStamp)
                         clearCachedOfferIfWithdrawn(appContext, readingStamp)
                         expectedNotice = readNotifiedSnapshotLocked(store)
+                        startupStore.commitSuccess(nowMs)
                         session
                     } else {
                         null
@@ -1323,11 +1331,15 @@ object UpdateRuntime {
                                 val store = storeFor(targetContext)
                                 val currentSnapshot = readOfferCacheSnapshot(store)
                                 if (currentSnapshot.hasNewerOfferThan(preCheckSnapshot)) {
-                                    _availableBannerUpdate.value = nonWithdrawnCachedOfferLocked(
+                                    val preserved = nonWithdrawnCachedOfferLocked(
                                         store = store,
                                         excludedVersionCode = -1,
                                         watermark = currentSnapshot.watermark,
                                     )
+                                    _availableBannerUpdate.value = preserved
+                                    if (preserved == null) {
+                                        clearCachedUpdate(targetContext)
+                                    }
                                 } else {
                                     _availableBannerUpdate.value = null
                                     clearCachedUpdate(targetContext)
