@@ -27,6 +27,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -522,7 +523,7 @@ class ProcessingMutexPacing05109Test {
             // Guarda de hierarquia de travas: process() dentro de withProcessingIfIdle falha rápido.
             assertFalse(DataMaintenanceLock.isHoldingProcessingLock(coroutineContext))
             val thrown = DataMaintenanceLock.withProcessingIfIdle {
-                assertTrue(DataMaintenanceLock.isHoldingProcessingLock(coroutineContext))
+                assertTrue(DataMaintenanceLock.isHoldingProcessingLock(currentCoroutineContext()))
                 runCatching {
                     processor(now = { confirmAt + 1_000L })
                         .process(batch(event("reentrant-fail", "oi", confirmAt + 1_000L)))
