@@ -1133,12 +1133,15 @@ class OperationalNotificationBusyGuards05114Test {
             val saved = Bundle()
             firstController.pause().stop().saveInstanceState(saved).destroy()
             controller = null
-            assertFalse("saved Bundle deve conter estado salvo", saved.isEmpty)
+            // Sanity check de que o onSaveInstanceState populou o Bundle (o pendingAttemptId > 0L
+            // é garantido por isInFlight == true e busyEvents.contains(true) imediatamente acima).
+            assertFalse("saved Bundle não deveria estar vazio após saveInstanceState", saved.isEmpty)
 
             releaseWrite.countDown()
             assertTrue("escrita antiga deve encerrar antes de resetar memória", writeExited.await(10, TimeUnit.SECONDS))
             val finishDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
             while (ActivationUiAttemptState.isInFlight && System.nanoTime() < finishDeadline) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(25))
                 Thread.sleep(10)
             }
             assertFalse("tentativa antiga deve finalizar antes de simular morte de processo", ActivationUiAttemptState.isInFlight)
