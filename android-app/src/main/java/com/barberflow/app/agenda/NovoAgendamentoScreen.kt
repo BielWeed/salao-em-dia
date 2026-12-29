@@ -387,6 +387,8 @@ internal fun NovoAgendamentoScreen(
     }
     val selectedDate = maxOf(today, parseIsoDateOrDefault(selectedDateText, initialDate))
     val selectedLocalTime = parseIsoTimeOrNull(selectedTimeText)
+    val slotsDataLoaded = data.workingHoursLoaded && data.timeBlocksLoaded && data.appointmentsLoaded
+    val slotsReady = slotsDataLoaded && storeZoneLoaded
 
     val availableSlots = remember(
         selectedDate,
@@ -445,7 +447,7 @@ internal fun NovoAgendamentoScreen(
             ) == EncaixeResultado.Ok
         }
     }
-    val readySlot = selectedLocalTime?.takeIf { it in availableSlots || selectedEncaixeValid }
+    val readySlot = selectedLocalTime?.takeIf { slotsReady && (it in availableSlots || selectedEncaixeValid) }
     val selectedEncaixe = readySlot?.takeIf { it !in availableSlots }
 
     val initialPrefilledTime = remember { parseIsoTimeOrNull(args.time)?.format(TIME_FORMATTER).orEmpty() }
@@ -487,10 +489,11 @@ internal fun NovoAgendamentoScreen(
         selectedProfessionalHasHours,
         hoursLoaded,
         permitirEncaixe,
+        slotsDataLoaded,
         storeZoneLoaded,
         host.busy,
     ) {
-        if (storeZoneLoaded && !host.busy && catalogLoaded && hoursLoaded && selectedLocalTime != null) {
+        if (slotsDataLoaded && storeZoneLoaded && !host.busy && catalogLoaded && hoursLoaded && selectedLocalTime != null) {
             if (!selectedProfessionalHasHours || (selectedService != null && readySlot == null)) {
                 selectedTimeText = ""
             }
@@ -658,6 +661,7 @@ internal fun NovoAgendamentoScreen(
                         )
                     }
                     val canSave = !host.busy &&
+                        slotsReady &&
                         selectedClient != null &&
                         selectedProfessional != null &&
                         selectedService != null &&
@@ -665,7 +669,7 @@ internal fun NovoAgendamentoScreen(
                         readySlot != null
                     Button(
                         onClick = {
-                            if (host.busy) return@Button
+                            if (host.busy || !slotsReady) return@Button
                             val client = selectedClient ?: return@Button
                             val professional = selectedProfessional ?: return@Button
                             val service = selectedService ?: return@Button
@@ -874,7 +878,7 @@ internal fun NovoAgendamentoScreen(
                             savingAppointmentId = null
                         },
                         onRequestNewClient = {
-                            if (host.busy) return@ClientPickerSection
+                            if (host.busy || !data.clientsLoaded) return@ClientPickerSection
                             val (prefilledName, prefilledPhone) = prefillNewClientFromSearch(clientSearch)
                             newClientName = prefilledName
                             newClientPhone = prefilledPhone
@@ -1118,8 +1122,7 @@ internal fun NovoAgendamentoScreen(
                             maxLines = if (allowFullProfessionalName) Int.MAX_VALUE else 2,
                             overflow = if (allowFullProfessionalName) TextOverflow.Clip else TextOverflow.Ellipsis,
                         )
-                        val slotsDataLoaded = data.workingHoursLoaded && data.timeBlocksLoaded && data.appointmentsLoaded
-                        if (!slotsDataLoaded) {
+                        if (!slotsReady) {
                             EmptySelectionHint("Carregando…", liveRegion = LiveRegionMode.Polite)
                         } else {
                             TimeSlotGrid(
@@ -1141,8 +1144,8 @@ internal fun NovoAgendamentoScreen(
                             EncaixeSlotControls(
                                 selectedEncaixe = selectedEncaixe,
                                 errorMessage = encaixeError,
-                                enabled = !host.busy,
-                                onOpenTimePicker = { if (!host.busy) showTimePicker = true },
+                                enabled = !host.busy && slotsReady,
+                                onOpenTimePicker = { if (!host.busy && slotsReady) showTimePicker = true },
                             )
                         }
                     } else {
@@ -1211,7 +1214,7 @@ internal fun NovoAgendamentoScreen(
         )
     }
 
-    if (showTimePicker && permitirEncaixe && selectedProfessional != null && selectedService != null &&
+    if (showTimePicker && permitirEncaixe && slotsReady && selectedProfessional != null && selectedService != null &&
         selectedProfessionalPerformsService
     ) {
         val initialTime = remember(selectedDate, selectedProfessional.id, selectedLocalTime, availableSlots, data.workingHours) {
@@ -1262,7 +1265,7 @@ internal fun NovoAgendamentoScreen(
             duplicateNewClientId?.let { id -> data.clients.find { it.id == id } }
         }
         fun saveNewClient() {
-            if (host.busy) return
+            if (host.busy || !data.clientsLoaded) return
             val trimmedName = limitCatalogName(newClientName).trim()
             val trimmedPhone = limitClientPhone(newClientPhone).trim()
             newClientSaveError = null
@@ -1469,7 +1472,7 @@ internal fun NovoAgendamentoScreen(
                                     Text("Usar esse cliente", style = MaterialTheme.typography.labelLarge)
                                 }
                                 OutlinedButton(
-                                    enabled = !host.busy && hasCatalogNameText(newClientName),
+                                    enabled = !host.busy && data.clientsLoaded && hasCatalogNameText(newClientName),
                                     onClick = { saveNewClient() },
                                     shape = MaterialTheme.shapes.medium,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
@@ -1503,9 +1506,9 @@ internal fun NovoAgendamentoScreen(
                         ) { Text("Cancelar") }
                         if (duplicateNewClient == null) {
                             TextButton(
-                                enabled = !host.busy && hasCatalogNameText(newClientName),
+                                enabled = !host.busy && data.clientsLoaded && hasCatalogNameText(newClientName),
                                 onClick = {
-                                    if (host.busy) return@TextButton
+                                    if (host.busy || !data.clientsLoaded) return@TextButton
                                     val trimmedPhone = limitClientPhone(newClientPhone).trim()
                                     newClientSaveError = null
                                     if (!isValidClientPhone(trimmedPhone)) {
@@ -1749,7 +1752,7 @@ private fun ClientPickerSection(
 
         OutlinedButton(
             onClick = onRequestNewClient,
-            enabled = enabled,
+            enabled = enabled && clientsLoaded,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp),
