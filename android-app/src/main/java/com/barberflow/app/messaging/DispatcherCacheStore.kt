@@ -35,12 +35,19 @@ internal data class DispatcherCacheSnapshot(
     }
 }
 
+internal sealed interface DispatcherCacheReadResult {
+    data class Loaded(val snapshot: DispatcherCacheSnapshot) : DispatcherCacheReadResult
+    data object Empty : DispatcherCacheReadResult
+    data object TemporarilyUnavailable : DispatcherCacheReadResult
+}
+
 /**
  * Persistência mínima e opcional do [OperationalEventDispatcher] (apenas `firstSeenAt` e memória de falas próprias).
  * Testes unitários puros passam `null` e não tocam o disco.
  */
 internal interface DispatcherCacheStore {
     fun read(): DispatcherCacheSnapshot
+    fun readResult(): DispatcherCacheReadResult = DispatcherCacheReadResult.Loaded(read())
     fun write(snapshot: DispatcherCacheSnapshot, capturedEpoch: Long): Boolean
     fun clear()
     fun currentClearEpoch(): Long = 0L
@@ -82,12 +89,19 @@ internal class FileDispatcherCacheStore internal constructor(
 
     override fun handoffKey(): Any = logicalKey
 
-    override fun read(): DispatcherCacheSnapshot = synchronized(FILE_LOCK) {
-        if (!file.isFile) return@synchronized DispatcherCacheSnapshot.EMPTY
+    override fun read(): DispatcherCacheSnapshot = when (val result = readResult()) {
+        is DispatcherCacheReadResult.Loaded -> result.snapshot
+        DispatcherCacheReadResult.Empty,
+        DispatcherCacheReadResult.TemporarilyUnavailable,
+        -> DispatcherCacheSnapshot.EMPTY
+    }
+
+    override fun readResult(): DispatcherCacheReadResult = synchronized(FILE_LOCK) {
+        if (!file.isFile) return@synchronized DispatcherCacheReadResult.Empty
         val length = file.length()
         if (length <= 0L || length > maxCacheBytes) {
             runCatching { file.delete() }
-            return@synchronized DispatcherCacheSnapshot.EMPTY
+            return@synchronized DispatcherCacheReadResult.Empty
         }
         try {
             val raw = file.readText(Charsets.UTF_8)
@@ -109,7 +123,7 @@ internal class FileDispatcherCacheStore internal constructor(
             val root = JSONObject(jsonText)
             if (root.optInt("v", 0) != VERSION) {
                 runCatching { file.delete() }
-                return@synchronized DispatcherCacheSnapshot.EMPTY
+                return@synchronized DispatcherCacheReadResult.Empty
             }
             val firstSeen = LinkedHashMap<String, Long>()
             root.optJSONObject("firstSeen")?.let { obj ->
@@ -129,16 +143,18 @@ internal class FileDispatcherCacheStore internal constructor(
                     parseOwnConversation(item)?.let { ownList.add(it) }
                 }
             }
-            DispatcherCacheSnapshot(firstSeenAt = firstSeen, ownConversations = ownList)
+            DispatcherCacheReadResult.Loaded(
+                DispatcherCacheSnapshot(firstSeenAt = firstSeen, ownConversations = ownList),
+            )
         } catch (error: KeyStoreTemporarilyUnavailableException) {
             val cause = error.cause ?: error
             val causeName = cause.javaClass.simpleName.ifBlank { "Exception" }
             Log.w(TAG, "cache do dispatcher temporariamente indisponível; preservado: $causeName")
-            DispatcherCacheSnapshot.EMPTY
+            DispatcherCacheReadResult.TemporarilyUnavailable
         } catch (error: Exception) {
             Log.w(TAG, "cache do dispatcher ilegível; descartado: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
             runCatching { file.delete() }
-            DispatcherCacheSnapshot.EMPTY
+            DispatcherCacheReadResult.Empty
         }
     }
 

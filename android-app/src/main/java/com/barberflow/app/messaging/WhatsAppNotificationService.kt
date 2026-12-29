@@ -20,6 +20,7 @@ import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.OutboxSend
 import com.barberflow.app.conversation.PersistentConversationCoordinator
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.BancoDanificado
 import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.resolveStoreTimeZone
@@ -114,6 +115,7 @@ internal class OperationalEventDispatcher(
     private val waitLatches = ArrayList<CountDownLatch>()
     private var closingFlushRegistered = false
     private var cacheLoaded = cacheStore == null
+    private var cacheLoadDeferredByTransient = false
     private var snapshotGeneration = 0L
     private var persistedGeneration = 0L
     private var snapshotClearEpoch = cacheStore?.currentClearEpoch() ?: 0L
@@ -137,7 +139,16 @@ internal class OperationalEventDispatcher(
                 if (!cacheLoaded && !closed.get() && store != null && closingFlushesFor(store, instanceOrder).isNotEmpty()) {
                     null
                 } else {
-                    ensureCacheLoadedLocked(now())
+                    val currentTime = now()
+                    val wasAlreadyLoaded = cacheLoaded
+                    ensureCacheLoadedLocked(currentTime)
+                    if (wasAlreadyLoaded &&
+                        cacheLoadDeferredByTransient &&
+                        store != null &&
+                        store.currentClearEpoch() == snapshotClearEpoch
+                    ) {
+                        loadCacheFromStoreLocked(store, currentTime)
+                    }
                     firstSeenAt.size
                 }
             }
@@ -302,15 +313,42 @@ internal class OperationalEventDispatcher(
         cacheLoaded = true
         val store = cacheStore ?: return
         snapshotClearEpoch = store.currentClearEpoch()
-        val snapshot = store.read()
+        loadCacheFromStoreLocked(store, currentTime)
+    }
+
+    private fun loadCacheFromStoreLocked(
+        store: DispatcherCacheStore,
+        currentTime: Long,
+    ): Boolean = when (val result = store.readResult()) {
+        is DispatcherCacheReadResult.Loaded -> {
+            cacheLoadDeferredByTransient = false
+            applyLoadedSnapshotLocked(result.snapshot, currentTime)
+            true
+        }
+        DispatcherCacheReadResult.Empty -> {
+            cacheLoadDeferredByTransient = false
+            true
+        }
+        DispatcherCacheReadResult.TemporarilyUnavailable -> {
+            cacheLoadDeferredByTransient = true
+            false
+        }
+    }
+
+    private fun applyLoadedSnapshotLocked(snapshot: DispatcherCacheSnapshot, currentTime: Long) {
         for ((key, seenAt) in snapshot.firstSeenAt) {
             if (seenAt > 0L &&
                 currentTime - seenAt <= OperationalEventAge.ANSWER_LIMIT_MS &&
                 seenAt - currentTime <= FUTURE_GENERATION_TOLERANCE_MS
             ) {
-                firstSeenAt.putIfAbsent(key, seenAt)
+                val existing = firstSeenAt[key]
+                if (existing == null || seenAt < existing) {
+                    firstSeenAt[key] = seenAt
+                }
             }
         }
+        val maxOwnAge = OperationalEventAge.OWN_OBSERVABLE_MS +
+            OperationalEventAge.BLIND_ANSWER_LIMIT_MS
         for (entry in snapshot.ownConversations) {
             if (entry.rememberedAt > 0L &&
                 currentTime - entry.rememberedAt <= OperationalEventAge.OWN_OBSERVABLE_MS &&
@@ -320,21 +358,44 @@ internal class OperationalEventDispatcher(
                 val validEvents = entry.events
                     .filter {
                         it.own &&
-                            currentTime - it.timestamp <= OperationalEventAge.OWN_OBSERVABLE_MS + OperationalEventAge.BLIND_ANSWER_LIMIT_MS &&
+                            currentTime - it.timestamp <= maxOwnAge &&
                             it.timestamp - currentTime <= FUTURE_GENERATION_TOLERANCE_MS
                     }
                     .distinctBy { it.eventKey }
                     .sortedBy { it.timestamp }
                     .takeLast(MAX_CARRIED_OWN_EVENTS)
                 if (validEvents.isNotEmpty()) {
-                    ownMemory[entry.id] = RememberedOwn(
-                        events = validEvents,
-                        receivedAt = entry.receivedAt,
-                        rememberedAt = entry.rememberedAt,
-                        displayLabel = entry.displayLabel,
-                        identitySource = entry.identitySource,
-                        restoredFromDisk = true,
-                    )
+                    val existing = ownMemory[entry.id]
+                    ownMemory[entry.id] = if (existing == null) {
+                        RememberedOwn(
+                            events = validEvents,
+                            receivedAt = entry.receivedAt,
+                            rememberedAt = entry.rememberedAt,
+                            displayLabel = entry.displayLabel,
+                            identitySource = entry.identitySource,
+                            restoredFromDisk = true,
+                        )
+                    } else {
+                        val mergedEvents = (validEvents + existing.events)
+                            .distinctBy { it.eventKey }
+                            .sortedBy { it.timestamp }
+                            .takeLast(MAX_CARRIED_OWN_EVENTS)
+                        val displayLabel = existing.displayLabel.ifEmpty { entry.displayLabel }
+                        val identitySource = if (existing.displayLabel.isNotEmpty()) {
+                            existing.identitySource
+                        } else {
+                            entry.identitySource
+                        }
+                        RememberedOwn(
+                            events = mergedEvents,
+                            receivedAt = entry.receivedAt + existing.receivedAt,
+                            rememberedAt = maxOf(existing.rememberedAt, entry.rememberedAt),
+                            displayLabel = displayLabel,
+                            identitySource = identitySource,
+                            restoredFromDisk = existing.restoredFromDisk,
+                            precedence = existing.precedence,
+                        )
+                    }
                 }
             }
         }
@@ -485,6 +546,10 @@ internal class OperationalEventDispatcher(
             if (!cacheLoaded || snapshotGeneration == persistedGeneration) {
                 null
             } else {
+                if (cacheLoadDeferredByTransient) {
+                    if (store.currentClearEpoch() != snapshotClearEpoch) return@synchronized null
+                    if (!loadCacheFromStoreLocked(store, now())) return@synchronized null
+                }
                 val gen = snapshotGeneration
                 val epoch = snapshotClearEpoch
                 val snapshot = buildPersistSnapshotLocked(now())
@@ -512,7 +577,15 @@ internal class OperationalEventDispatcher(
                     return@synchronized null
                 }
                 val currentTime = now()
+                val wasAlreadyLoaded = cacheLoaded
                 ensureCacheLoadedLocked(currentTime)
+                if (wasAlreadyLoaded &&
+                    cacheLoadDeferredByTransient &&
+                    store != null &&
+                    store.currentClearEpoch() == snapshotClearEpoch
+                ) {
+                    loadCacheFromStoreLocked(store, currentTime)
+                }
                 val result = ArrayList<QueuedOperationalWork>()
                 val updated = ArrayList<Pair<String, RememberedOwn>>()
                 for ((id, entry) in ownMemory) {
@@ -569,7 +642,15 @@ internal class OperationalEventDispatcher(
                     return@synchronized false
                 }
                 val arrivedAt = now()
+                val wasAlreadyLoaded = cacheLoaded
                 ensureCacheLoadedLocked(arrivedAt)
+                if (wasAlreadyLoaded &&
+                    cacheLoadDeferredByTransient &&
+                    store != null &&
+                    store.currentClearEpoch() == snapshotClearEpoch
+                ) {
+                    loadCacheFromStoreLocked(store, arrivedAt)
+                }
                 val id = batch.identityHash
                 val previous = waiting[id]
                 // Reentrega idêntica não cancela backoff nem zera attempt/skewAttempt/trayAttempt.
@@ -918,6 +999,7 @@ internal class OperationalEventDispatcher(
     fun resetState() {
         val (latches, retries) = synchronized(lock) {
             cacheLoaded = true
+            cacheLoadDeferredByTransient = false
             waiting.clear()
             firstSeenAt.clear()
             ownMemory.clear()
@@ -2575,13 +2657,20 @@ class WhatsAppNotificationService : NotificationListenerService() {
         val out = writer ?: return
         try {
             out.println("Diário do robô (versão ${BuildConfig.VERSION_NAME}, distribuição ${if (BuildConfig.PLAY_DISTRIBUTION) "play" else "apk"})")
-            val zone = try {
-                runBlocking { resolveStoreTimeZone(db) }
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
+            val zone = if (
+                DataMaintenanceLock.isMaintenanceActive ||
+                BancoDanificado.observar(applicationContext).value != null
+            ) {
                 DEFAULT_STORE_ZONE
-            } catch (_: Exception) {
-                DEFAULT_STORE_ZONE
+            } else {
+                try {
+                    runBlocking { resolveStoreTimeZone(db) }
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    DEFAULT_STORE_ZONE
+                } catch (_: Exception) {
+                    DEFAULT_STORE_ZONE
+                }
             }
             RobotDiary(applicationContext).report(watchState(), zone = zone).forEach(out::println)
         } catch (_: RuntimeException) {
