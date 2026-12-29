@@ -327,15 +327,15 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
             }
         }
 
-        mostra("Maria", "Amanhã, 12:00", "Bruno", "Com você · volta 00:00")
+        mostraUnmerged("Maria", "Amanhã, 12:00", "Bruno", "Com você · volta 00:00")
 
         // 1) Expiração curta de pausa (10 s) acorda pelo Looper sem pause/resume.
         fakeNow = epochAt(tuesday, 0, 0, 1, saoPaulo)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
         settle()
 
-        mostra("Maria", "Hoje, 12:00", "Bruno")
-        naoMostra("Amanhã, 12:00", "Com você · volta 00:00")
+        mostraUnmerged("Maria", "Hoje, 12:00", "Bruno")
+        naoMostraUnmerged("Amanhã, 12:00", "Com você · volta 00:00")
     }
 
     @Test(timeout = 30_000)
@@ -377,7 +377,7 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
             }
         }
 
-        mostra("Bruno", "Com você · volta 00:00")
+        mostraUnmerged("Bruno", "Com você · volta 00:00")
 
         // Simula recuo de relógio (NTP/NITZ) durante a espera curta de 10 s até 00:00:00.
         fakeNow = epochAt(monday, 23, 59, 45, saoPaulo)
@@ -393,7 +393,7 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
             readsAposBackoff,
             reads.get(),
         )
-        mostra("Bruno", "Com você · volta 00:00")
+        mostraUnmerged("Bruno", "Com você · volta 00:00")
 
         // Relógio volta a avançar além do fim da pausa: apenas 1 tick (depois + antes) retoma e expira o selo.
         fakeNow = epochAt(tuesday, 0, 0, 1, saoPaulo)
@@ -404,8 +404,8 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
             readsAposBackoff + 2,
             reads.get(),
         )
-        mostra("Bruno")
-        naoMostra("Com você · volta 00:00")
+        mostraUnmerged("Bruno")
+        naoMostraUnmerged("Com você · volta 00:00")
     }
 
     @Test(timeout = 30_000)
@@ -459,7 +459,7 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
         }
 
         mostra("Carregando…")
-        naoMostra(
+        naoMostraUnmerged(
             "Maria Souza",
             "José Lima",
             "Hoje, 01:00",
@@ -475,14 +475,15 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
         settle()
 
         mostra("Carregando…")
-        naoMostra("Maria Souza", "José Lima", "Ainda não veio", "Hoje, 23:00")
+        naoMostraUnmerged("Maria Souza", "José Lima", "Ainda não veio", "Hoje, 23:00")
 
         dataState = dataState.copy(appointmentsLoaded = true)
         Snapshot.sendApplyNotifications()
         settle()
 
-        mostra("Maria Souza", "Hoje, 23:00", "José Lima", "Você respondeu · volta às 23:00")
-        naoMostra("Carregando…", "Hoje, 01:00", "Você respondeu · volta às 01:00")
+        mostraUnmerged("Maria Souza", "Hoje, 23:00", "José Lima", "Você respondeu · volta às 23:00")
+        naoMostra("Carregando…")
+        naoMostraUnmerged("Hoje, 01:00", "Você respondeu · volta às 01:00")
     }
 
     @Test(timeout = 30_000)
@@ -518,7 +519,8 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
         assertFalse("LinhaAtalho deve desabilitar com host.busy=true", expandBusy.isEnabled())
         invokeOnClickDirectly(expandBusy)
         mostra("Ver todos que escreveram (3)")
-        naoMostra("Mostrar menos", "Thiago")
+        naoMostra("Mostrar menos")
+        naoMostraUnmerged("Thiago")
 
         busy = false
         Snapshot.sendApplyNotifications()
@@ -527,7 +529,8 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
         val expandIdle = clickableWithText("Ver todos que escreveram (3)")
         assertTrue("LinhaAtalho deve habilitar com host.busy=false", expandIdle.isEnabled())
         tocar(expandIdle, "Ver todos que escreveram (3)")
-        mostra("Mostrar menos", "Thiago")
+        mostra("Mostrar menos")
+        mostraUnmerged("Thiago")
 
         busy = true
         Snapshot.sendApplyNotifications()
@@ -536,7 +539,8 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
         val foldBusy = clickableWithText("Mostrar menos")
         assertFalse("Mostrar menos deve desabilitar com host.busy=true", foldBusy.isEnabled())
         invokeOnClickDirectly(foldBusy)
-        mostra("Mostrar menos", "Thiago")
+        mostra("Mostrar menos")
+        mostraUnmerged("Thiago")
 
         busy = false
         Snapshot.sendApplyNotifications()
@@ -544,7 +548,8 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
 
         clicar("Mostrar menos")
         mostra("Ver todos que escreveram (3)")
-        naoMostra("Mostrar menos", "Thiago")
+        naoMostra("Mostrar menos")
+        naoMostraUnmerged("Thiago")
     }
 
     @Test(timeout = 30_000)
@@ -601,7 +606,7 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
             }
         }
 
-        clicar("Bruno Lima")
+        clicarLinha("Bruno Lima")
         clicar("Bloquear")
         clicar("Bloquear")
         awaitCondition("esperava faixa Bruno Lima bloqueado. com Desfazer") {
