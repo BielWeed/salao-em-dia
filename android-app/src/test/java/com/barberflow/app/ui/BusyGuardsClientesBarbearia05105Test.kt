@@ -170,6 +170,28 @@ class BusyGuardsClientesBarbearia05105Test : ClientesHarness() {
         return clickableWithText(texto)
     }
 
+    private fun scrollUntilClickableWithDescription(descricao: String): SemanticsNode {
+        fun find() = roots().asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == descricao }
+        }
+        var tries = 0
+        while (find() == null && tries++ < 12) {
+            allNodes()
+                .filter {
+                    it.config.contains(SemanticsActions.ScrollBy) &&
+                        it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
+                }
+                .maxByOrNull { it.size.height }
+                ?.config
+                ?.getOrNull(SemanticsActions.ScrollBy)
+                ?.action
+                ?.invoke(0f, 300f)
+            settle()
+        }
+        return find() ?: error("nenhum botão com descrição '$descricao'; descrições: ${descriptions()}")
+    }
+
     private fun bottomTabNode(tab: MainTab): SemanticsNode =
         allNodes().firstOrNull { node ->
             node.role() == Role.Tab &&
@@ -752,7 +774,7 @@ class BusyGuardsClientesBarbearia05105Test : ClientesHarness() {
             )
         }
 
-        val freeSlotBusy = scrollUntilClickableWithText("+ Agendar")
+        val freeSlotBusy = scrollUntilClickableWithDescription("09:00, livre até 10:30, agendar")
         val fabBusy = clickableWithText("Novo agendamento")
 
         assertFalse("FreeSlotRow deve ficar desabilitada com host.busy=true", freeSlotBusy.isEnabled())
@@ -766,13 +788,13 @@ class BusyGuardsClientesBarbearia05105Test : ClientesHarness() {
         Snapshot.sendApplyNotifications()
         settle()
 
-        val freeSlotIdle = scrollUntilClickableWithText("+ Agendar")
+        val freeSlotIdle = scrollUntilClickableWithDescription("09:00, livre até 10:30, agendar")
         val fabIdle = clickableWithText("Novo agendamento")
 
         assertTrue("FreeSlotRow deve reabilitar com host.busy=false", freeSlotIdle.isEnabled())
         assertTrue("NovoAgendamentoFab em AgendaScreen deve reabilitar com host.busy=false", fabIdle.isEnabled())
 
-        tocar(freeSlotIdle, "+ Agendar")
+        tocar(freeSlotIdle, "09:00, livre até 10:30, agendar")
         tocar(clickableWithText("Novo agendamento"), "Novo agendamento")
         assertEquals(2, navigated.size)
         assertEquals(

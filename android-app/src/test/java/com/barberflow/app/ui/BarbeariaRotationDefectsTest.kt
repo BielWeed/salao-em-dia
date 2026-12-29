@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.barberflow.app.NO_ACTIVE_SERVICE_ROBOT_WARNING
@@ -51,6 +52,19 @@ import kotlin.concurrent.thread
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
 class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
+
+    private fun ShellTestActivity.awaitContentDescription(description: String) {
+        fun present() = roots(this).asReversed().flatMap { it.walk().toList() }.any { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
+        }
+        var tries = 0
+        while (!present() && tries++ < 200) {
+            Thread.sleep(25)
+            settle()
+        }
+        assertTrue("esperava descrição '$description' na tela; textos: ${texts(this)}", present())
+    }
 
     @Test
     fun `rotating while the professional name is being saved finishes saving and preserves text typed afterwards`() {
@@ -828,8 +842,9 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
             activity.shows("Henrique Bastos")
             activity.click("Henrique Bastos")
-            activity.shows("Segunda-feira", "09:00–18:00", "Editar horário")
-            activity.click("Editar horário")
+            activity.shows("Segunda-feira", "09:00–18:00")
+            activity.awaitContentDescription("Editar horário de Segunda-feira, 09:00–18:00")
+            activity.clickByContentDescription("Editar horário de Segunda-feira, 09:00–18:00")
             activity.shows("Tem intervalo?", "Salvar alteração")
             activity.click("Tem intervalo?")
             activity.shows("Início do intervalo", "Fim do intervalo")
@@ -1250,12 +1265,13 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
             activity.shows("Cláudio Rezende")
             activity.click("Cláudio Rezende")
-            activity.shows("Segunda-feira", "09:00–18:00", "Remover")
+            activity.shows("Segunda-feira", "09:00–18:00")
+            activity.awaitContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
 
             val rotated: ShellTestActivity
             try {
                 segurarContagem.set(true)
-                activity.click("Remover")
+                activity.clickByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
                 assertTrue("esperava a contagem da remoção entrar na transação", contando.await(10, TimeUnit.SECONDS))
                 rotated = recreateActivity()
             } finally {
@@ -1270,7 +1286,8 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
                 runBlocking { db.dao().allWorkingHours().filter { it.professionalId == "p-rem-exp" }.map { it.id }.sorted() },
             )
 
-            rotated.click("Remover")
+            rotated.awaitContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
+            rotated.clickByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
             rotated.shows("Remover horário?", expectedMsg, "Confirmar", "Voltar")
             rotated.click("Confirmar")
             rotated.doesNotShow("Remover horário?")

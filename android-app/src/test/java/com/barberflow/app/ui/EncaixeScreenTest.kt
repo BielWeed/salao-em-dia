@@ -1,6 +1,8 @@
 package com.barberflow.app.ui
 
 import android.content.Context
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
@@ -27,6 +29,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -41,6 +44,50 @@ import java.time.ZoneId
 @Config(sdk = [34])
 class EncaixeScreenTest : ShellHarness() {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun unmergedTexts(activity: ShellTestActivity): List<String> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+            .flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+    }
+
+    private fun ShellTestActivity.awaitContentDescription(description: String) {
+        fun present() = roots(this).asReversed().flatMap { it.walk().toList() }.any { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
+        }
+        var tries = 0
+        while (!present() && tries++ < 200) {
+            Thread.sleep(25)
+            settle()
+        }
+        assertTrue(
+            "esperava descrição '$description' na tela; descrições: " +
+                roots(this).flatMap { it.walk().toList() }
+                    .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() },
+            present(),
+        )
+    }
+
+    private fun ShellTestActivity.clickByContentDescription(description: String) {
+        fun button() = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
+        }
+        var found = button()
+        var tries = 0
+        while (found == null && tries++ < 200) {
+            Thread.sleep(25)
+            settle()
+            found = button()
+        }
+        val node = found ?: error("nenhum botão com descrição '$description' na tela; textos: ${texts(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão '$description' recusou o toque" }
+        settle()
+    }
 
     private fun seedOneProfessionalAndService() = runBlocking {
         // 2031-02-03 é segunda-feira; com um só serviço e um só profissional ativos, a tela já os escolhe sozinha.
@@ -173,9 +220,10 @@ class EncaixeScreenTest : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Bruno", "09:40", "Livre até 10:20", "+ Agendar")
+            activity.shows("Bruno", "09:40")
+            activity.awaitContentDescription("09:40, livre até 10:20, agendar")
 
-            activity.click("+ Agendar")
+            activity.clickByContentDescription("09:40, livre até 10:20, agendar")
             activity.shows("Confirmar agendamento", "Barba · 30 min · R$ 25", "Corte · 40 min · R$ 40")
 
             // Ao escolher Corte (40 min), o horário pré-escolhido 09:40 continua válido sem erro.
@@ -229,8 +277,18 @@ class EncaixeScreenTest : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Bruna", "Livre até 12:00")
-            activity.doesNotShow("Livre até 10:20")
+            activity.shows("Bruna")
+            activity.awaitContentDescription("09:40, livre até 12:00, agendar")
+            assertTrue(
+                "não esperava descrição 'livre até 10:20' com encaixe desligado",
+                roots(activity).flatMap { it.walk().toList() }
+                    .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+                    .none { it.contains("livre até 10:20") },
+            )
+            assertFalse(
+                "não esperava 'Livre até 10:20' na árvore sem mesclar",
+                "Livre até 10:20" in unmergedTexts(activity),
+            )
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
             limparPermitirEncaixe(context)

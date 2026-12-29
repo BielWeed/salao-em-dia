@@ -841,7 +841,7 @@ fun TeamSchedulePanel(
                                         onClick = {
                                             editing = row.id; editingSavedSnapshot = workingHoursSnapshot(row); dayMask = 1 shl (day-1); start = row.startMinute; end = row.endMinute; lunch = false; lunchStart = DEFAULT_LUNCH_START; lunchEnd = DEFAULT_LUNCH_END; clearSavingDraft(); workingExpanded = true
                                         },
-                                    ) { Text("Editar horário") }
+                                    ) { Box(Modifier.clearAndSetSemantics {}) { Text("Editar horário") } }
                                     TextButton(
                                         enabled = !busy,
                                         modifier = Modifier.semantics {
@@ -870,7 +870,7 @@ fun TeamSchedulePanel(
                                                 ""
                                             }
                                         },
-                                    ) { Text("Remover") }
+                                    ) { Box(Modifier.clearAndSetSemantics {}) { Text("Remover") } }
                                 }
                             }
                         }
@@ -1400,7 +1400,13 @@ private fun ScheduleRemove(
             Modifier
         },
         onClick = { ask = true },
-    ) { Text(label) }
+    ) {
+        if (contentDescription != null) {
+            Box(Modifier.clearAndSetSemantics {}) { Text(label) }
+        } else {
+            Text(label)
+        }
+    }
     if (ask) AlertDialog(
         onDismissRequest = { ask = false },
         title = { ScheduleDialogTitleText("Confirmar remoção") },

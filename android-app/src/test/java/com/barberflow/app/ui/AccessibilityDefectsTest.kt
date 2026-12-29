@@ -572,7 +572,7 @@ class AccessibilityDefectsTest : ShellHarness() {
 
             // A5 + A7 AgendaScreen e AgendaComponents
             val agenda = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            agenda.shows("Maria", "09:00", "Livre até 10:00", "10:00")
+            agenda.shows("Maria", "09:00", "10:00")
 
             val agendaNodes = roots(agenda).first().walk().toList()
             val todayChipDesc = agendaNodes
@@ -591,10 +591,29 @@ class AccessibilityDefectsTest : ShellHarness() {
 
             val freeSlotClickable = agendaNodes.firstOrNull { node ->
                 node.config.contains(SemanticsActions.OnClick) &&
-                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "+ Agendar" }
+                    node.config.getOrNull(SemanticsProperties.Role) == Role.Button &&
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                        .any { it == "09:00, livre até 10:00, agendar" }
             }
             assertNotNull("nó clicável de FreeSlotRow deve existir", freeSlotClickable)
-            val freeSlotDesc = freeSlotClickable!!.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().joinToString(" ")
+            assertTrue(
+                "nó clicável de FreeSlotRow não deve duplicar Text na árvore mesclada; textos=${freeSlotClickable!!.config.getOrNull(SemanticsProperties.Text)}",
+                freeSlotClickable.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
+            )
+            val freeSlotUnmergedTexts = unmergedRoots(agenda).first().walk()
+                .first { it.id == freeSlotClickable.id }
+                .walk()
+                .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }
+                .toList()
+            assertTrue(
+                "FreeSlotRow deve manter 'Livre até 10:00' na árvore sem mesclar; veio: $freeSlotUnmergedTexts",
+                "Livre até 10:00" in freeSlotUnmergedTexts,
+            )
+            assertTrue(
+                "FreeSlotRow deve manter '+ Agendar' na árvore sem mesclar; veio: $freeSlotUnmergedTexts",
+                "+ Agendar" in freeSlotUnmergedTexts,
+            )
+            val freeSlotDesc = freeSlotClickable.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().joinToString(" ")
             assertTrue("nó clicável de FreeSlotRow precisa anunciar horário de início 09:00; veio: $freeSlotDesc", "09:00" in freeSlotDesc)
 
             val appointmentClickable = agendaNodes.firstOrNull { node ->

@@ -460,8 +460,9 @@ class AgendaBarbeariaDialogA11y05102Test : ClientesHarness() {
         }
         esperar("seção Folgas e bloqueios apareceu") { texts().any { it == "Folgas e bloqueios" } }
         clicar("Folgas e bloqueios")
-        esperar("botão Remover bloqueio apareceu") { texts().any { it == "Remover bloqueio" } }
-        clicar("Remover bloqueio")
+        val removerBloqueioDesc = "Remover bloqueio de 12/02/2031, Dia inteiro"
+        esperar("botão Remover bloqueio apareceu") { nodeWithDescriptionOrNull(removerBloqueioDesc) != null }
+        tocar(nodeWithDescription(removerBloqueioDesc), removerBloqueioDesc)
         esperar("diálogo Confirmar remoção abriu") { texts().any { it == "Confirmar remoção" } }
 
         confereAlertDialogSeguro(

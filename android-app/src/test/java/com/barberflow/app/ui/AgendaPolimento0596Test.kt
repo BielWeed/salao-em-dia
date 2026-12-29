@@ -164,13 +164,20 @@ class AgendaPolimento0596Test : ShellHarness() {
             ShellTestActivity.fontScale = 1.45f
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Agenda", "Livre até 10:30", "+ Agendar", "João Marcelo")
+            activity.shows("Agenda", "João Marcelo")
 
             val freeLabel = activity.scrollUntilVisible("Livre até 10:30")
             confereInteiro(freeLabel, "FreeSlotRow 320dp 1.45x")
 
             val agendarLabel = activity.scrollUntilVisible("+ Agendar")
             confereInteiro(agendarLabel, "FreeSlotRow + Agendar 320dp 1.45x")
+            assertTrue(
+                "esperava descrição '09:00, livre até 10:30, agendar' na Agenda",
+                roots(activity).first().walk().any { node ->
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                        .any { it == "09:00, livre até 10:30, agendar" }
+                },
+            )
             assertTrue(
                 "em 320dp 1.45x '+ Agendar' deve empilhar abaixo de 'Livre até 10:30' (free=${freeLabel.boundsInRoot}, agendar=${agendarLabel.boundsInRoot})",
                 agendarLabel.boundsInRoot.top >= freeLabel.boundsInRoot.bottom - 1f,

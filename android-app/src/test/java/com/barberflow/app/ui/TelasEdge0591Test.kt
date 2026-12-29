@@ -62,7 +62,9 @@ class TelasEdge0591Test : ClientesTelaHarness() {
             mostrar {
                 AgendaScreen(db = db, data = data, host = hostTela())
             }
-            mostra("Livre até 01:30", "Livre até 04:00")
+            textoSolto("Livre até 01:30")
+            textoSolto("Livre até 04:00")
+            naoMostra("Livre até 01:30", "Livre até 04:00")
             val descs = descriptions()
             assertTrue("esperava descrição do primeiro slot 01:00 EDT; tem: $descs", "01:00, livre até 01:30, agendar" in descs)
             assertTrue("esperava descrição do segundo slot 01:00 EST; tem: $descs", "01:00, livre até 04:00, agendar" in descs)

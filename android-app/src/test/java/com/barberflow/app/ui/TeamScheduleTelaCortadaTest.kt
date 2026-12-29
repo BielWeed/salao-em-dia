@@ -1004,17 +1004,47 @@ class TeamScheduleTelaCortadaTest : ShellHarness() {
                 return findButtonIn(mergedRoot(), label)
             }
 
+            fun findButtonByContentDescriptionIn(root: SemanticsNode, description: String): SemanticsNode =
+                root.walk().first { node ->
+                    node.config.contains(SemanticsActions.OnClick) &&
+                        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
+                }
+            fun hasButtonByContentDescription(description: String): Boolean =
+                mergedRoot().walk().any { node ->
+                    node.config.contains(SemanticsActions.OnClick) &&
+                        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
+                }
+            fun scrollHostUntilButtonByContentDescriptionVisible(description: String): SemanticsNode {
+                for (i in 0 until 25) {
+                    val root = mergedRoot()
+                    val maxBottom = root.boundsInRoot.bottom
+                    val button = findButtonByContentDescriptionIn(root, description)
+                    val b = button.boundsInRoot
+                    if (b.height > 0f && b.top >= 0f && b.bottom <= maxBottom + 1f) {
+                        return button
+                    }
+                    val scrollable = findVerticalScrollableOrNull(root) ?: break
+                    val axis = scrollable.config[SemanticsProperties.VerticalScrollAxisRange]
+                    val remaining = axis.maxValue() - axis.value()
+                    if (remaining <= 1f) break
+                    check(scrollable.config[SemanticsActions.ScrollBy].action!!.invoke(0f, minOf(160f, remaining)))
+                    settleHost()
+                }
+                return findButtonByContentDescriptionIn(mergedRoot(), description)
+            }
+
+            val editMonDesc = "Editar horário de Segunda-feira, 09:00–18:00"
             var initialRowLoaded = false
             for (i in 0 until 80) {
                 settleHost()
-                if (hasButton("Editar horário")) {
+                if (hasButtonByContentDescription(editMonDesc)) {
                     initialRowLoaded = true
                     break
                 }
                 Thread.sleep(25)
             }
-            assertTrue("o Flow inicial do Room deveria ter emitido 'Editar horário'", initialRowLoaded)
-            check(scrollHostUntilButtonVisible("Editar horário").config[SemanticsActions.OnClick].action!!.invoke())
+            assertTrue("o Flow inicial do Room deveria ter emitido '$editMonDesc'", initialRowLoaded)
+            check(scrollHostUntilButtonByContentDescriptionVisible(editMonDesc).config[SemanticsActions.OnClick].action!!.invoke())
             settleHost()
             assertTrue("esperava entrar em modo de edição", hasButton("Salvar alteração"))
 

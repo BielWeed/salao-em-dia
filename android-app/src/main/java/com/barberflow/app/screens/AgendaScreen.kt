@@ -831,7 +831,7 @@ private fun FreeSlotRow(
                     estiloSemPartirPalavra(actionLabel, actionStyleBase, maxWidthPx, textMeasurer)
                 }
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
@@ -854,22 +854,25 @@ private fun FreeSlotRow(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "Livre até $endLabel",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
+                Box(modifier = Modifier.weight(1f, fill = false).clearAndSetSemantics {}) {
+                    Text(
+                        text = "Livre até $endLabel",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "+ Agendar",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = actionColor,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+                Box(modifier = Modifier.clearAndSetSemantics {}) {
+                    Text(
+                        text = "+ Agendar",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = actionColor,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }

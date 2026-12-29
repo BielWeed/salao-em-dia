@@ -55,6 +55,32 @@ import kotlin.concurrent.thread
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
 class BarbeariaDefectsTest : BarbeariaDefectsBase() {
 
+    private fun ShellTestActivity.awaitContentDescription(description: String) {
+        fun present() = roots(this).asReversed().flatMap { it.walk().toList() }.any { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
+        }
+        var tries = 0
+        while (!present() && tries++ < 200) {
+            Thread.sleep(25)
+            settle()
+        }
+        assertTrue("esperava descrição '$description' na tela; textos: ${texts(this)}", present())
+    }
+
+    private fun ShellTestActivity.awaitEnabledByContentDescription(description: String) {
+        var tries = 0
+        while (tries++ < 40) {
+            val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
+                candidate.config.contains(SemanticsActions.OnClick) &&
+                    candidate.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
+            }
+            if (node != null && !node.config.contains(SemanticsProperties.Disabled)) return
+            Thread.sleep(25)
+            settle()
+        }
+    }
+
     @Test
     fun `B1 service sheet rejects price above 99999_99 inside sheet and accepts exact ceiling`() {
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
@@ -390,8 +416,9 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
             val expectedShortenMessage =
                 "2 clientes já marcados fora da nova jornada. Os agendamentos continuam marcados; avise os clientes ou remarque."
             activity.click("João")
-            activity.shows("Segunda-feira", "09:00–18:00", "Editar horário")
-            activity.click("Editar horário")
+            activity.shows("Segunda-feira", "09:00–18:00")
+            activity.awaitContentDescription("Editar horário de Segunda-feira, 09:00–18:00")
+            activity.clickByContentDescription("Editar horário de Segunda-feira, 09:00–18:00")
             activity.shows("Tem intervalo?", "Salvar alteração")
             activity.click("Tem intervalo?")
             activity.shows("Início do intervalo", "Fim do intervalo")
@@ -429,16 +456,16 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
             val expectedRemoveMessage =
                 "1 cliente já marcado nesse expediente. Os agendamentos continuam marcados; avise os clientes ou remarque."
             activity.shows("09:00–12:00", "13:00–18:00")
-            activity.awaitEnabled("Remover")
-            activity.click("Remover")
+            activity.awaitEnabledByContentDescription("Remover horário de Segunda-feira, 09:00–12:00")
+            activity.clickByContentDescription("Remover horário de Segunda-feira, 09:00–12:00")
             activity.shows("Remover horário?", expectedRemoveMessage, "Confirmar", "Voltar")
 
             activity.click("Voltar")
             activity.doesNotShow("Remover horário?")
             assertEquals(2, runBlocking { db.dao().allWorkingHours().filter { it.professionalId == "p1" } }.size)
 
-            activity.awaitEnabled("Remover")
-            activity.click("Remover")
+            activity.awaitEnabledByContentDescription("Remover horário de Segunda-feira, 09:00–12:00")
+            activity.clickByContentDescription("Remover horário de Segunda-feira, 09:00–12:00")
             activity.shows("Remover horário?", expectedRemoveMessage, "Confirmar")
             activity.awaitEnabled("Confirmar")
             activity.click("Confirmar")
@@ -453,8 +480,9 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
             settle()
             activity.shows("Serviços", "Equipe", "Lucas")
             activity.click("Lucas")
-            activity.shows("Segunda-feira", "09:00–18:00", "Editar horário")
-            activity.click("Editar horário")
+            activity.shows("Segunda-feira", "09:00–18:00")
+            activity.awaitContentDescription("Editar horário de Segunda-feira, 09:00–18:00")
+            activity.clickByContentDescription("Editar horário de Segunda-feira, 09:00–18:00")
             activity.click("Tem intervalo?")
             activity.awaitEnabled("Salvar alteração")
             activity.click("Salvar alteração")
@@ -770,8 +798,9 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
         activity.shows("Renato Souza")
         activity.click("Renato Souza")
-        activity.shows("Segunda-feira", "09:00–18:00", "Editar horário")
-        activity.click("Editar horário")
+        activity.shows("Segunda-feira", "09:00–18:00")
+        activity.awaitContentDescription("Editar horário de Segunda-feira, 09:00–18:00")
+        activity.clickByContentDescription("Editar horário de Segunda-feira, 09:00–18:00")
         activity.shows("Salvar alteração", "Cancelar edição")
         assertTrue(activity.buttonTexts("Abertura").contains("09:00"))
         assertTrue(activity.buttonTexts("Fechamento").contains("18:00"))
@@ -1117,16 +1146,18 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
 
         // 4) Edição de horário aberta: sem alteração sai direto; com alteração pergunta ao sair e Cancelar edição volta a sair direto.
         rotated.click("Eduardo Ramos")
-        rotated.shows("Segunda-feira", "Editar horário")
-        rotated.click("Editar horário")
+        rotated.shows("Segunda-feira")
+        rotated.awaitContentDescription("Editar horário de Segunda-feira, 09:00–18:00")
+        rotated.clickByContentDescription("Editar horário de Segunda-feira, 09:00–18:00")
         rotated.shows("Salvar alteração", "Cancelar edição")
         rotated.clickByContentDescription("Voltar")
         rotated.shows("Serviços", "Equipe")
         rotated.doesNotShow("Sair sem salvar?")
 
         rotated.click("Eduardo Ramos")
-        rotated.shows("Segunda-feira", "Editar horário")
-        rotated.click("Editar horário")
+        rotated.shows("Segunda-feira")
+        rotated.awaitContentDescription("Editar horário de Segunda-feira, 09:00–18:00")
+        rotated.clickByContentDescription("Editar horário de Segunda-feira, 09:00–18:00")
         rotated.shows("Salvar alteração", "Cancelar edição")
         rotated.click("Tem intervalo?")
         rotated.clickByContentDescription("Voltar")
@@ -1463,8 +1494,9 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
 
         // 1) Abrir "Editar horário" sem alterar nada sai direto.
         activity.click("Sérgio Paiva")
-        activity.shows("Terça-feira", "10:00–17:00", "Editar horário")
-        activity.click("Editar horário")
+        activity.shows("Terça-feira", "10:00–17:00")
+        activity.awaitContentDescription("Editar horário de Terça-feira, 10:00–17:00")
+        activity.clickByContentDescription("Editar horário de Terça-feira, 10:00–17:00")
         activity.shows("Salvar alteração", "Cancelar edição")
         assertTrue(activity.buttonTexts("Abertura").contains("10:00"))
         assertTrue(activity.buttonTexts("Fechamento").contains("17:00"))
@@ -1474,7 +1506,8 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
 
         // 2) Mesmo após girar com a edição intacta aberta, sair não pergunta.
         activity.click("Sérgio Paiva")
-        activity.click("Editar horário")
+        activity.awaitContentDescription("Editar horário de Terça-feira, 10:00–17:00")
+        activity.clickByContentDescription("Editar horário de Terça-feira, 10:00–17:00")
         activity.shows("Salvar alteração")
         val rotated = recreateActivity()
         rotated.shows("Salvar alteração", "Cancelar edição")
@@ -1485,7 +1518,8 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
 
         // 3) Mudar a abertura para 09:00 (padrão de criação, mas diferente de 10:00 do banco) pergunta; voltar para 10:00 sai direto.
         rotated.click("Sérgio Paiva")
-        rotated.click("Editar horário")
+        rotated.awaitContentDescription("Editar horário de Terça-feira, 10:00–17:00")
+        rotated.clickByContentDescription("Editar horário de Terça-feira, 10:00–17:00")
         rotated.pickHour("Abertura", 9, "09:00")
         rotated.clickByContentDescription("Voltar")
         rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
@@ -1499,7 +1533,8 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
 
         // 4) Marcar outro dia pergunta; cancelar edição limpa (inclusive abertura/fechamento) e volta a sair direto.
         rotated.click("Sérgio Paiva")
-        rotated.click("Editar horário")
+        rotated.awaitContentDescription("Editar horário de Terça-feira, 10:00–17:00")
+        rotated.clickByContentDescription("Editar horário de Terça-feira, 10:00–17:00")
         rotated.clickByContentDescription("Quarta-feira")
         rotated.onBackPressedDispatcher.onBackPressed()
         settle()
@@ -1728,10 +1763,12 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
             activity.shows("Eduardo")
             activity.click("Eduardo")
-            activity.shows("Segunda-feira", "Terça-feira", "Remover")
+            activity.shows("Segunda-feira", "Terça-feira")
+            activity.awaitContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
+            activity.awaitContentDescription("Remover horário de Terça-feira, 09:00–18:00")
 
             // 1) Remove segunda enquanto terça ainda existe: mensagem simples, sem aviso do robô.
-            activity.click("Remover")
+            activity.clickByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
             activity.shows("Confirmar remoção", "Remover")
             activity.click("Remover")
             assertEquals(1, awaitDb({ db.dao().allWorkingHours().size }, { it == 1 }))
@@ -1739,7 +1776,8 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
             activity.assertDoesNotContain(warning)
 
             // 2) Remove terça (último horário da jornada, com agendamento futuro): confirma e mostra aviso do robô.
-            activity.click("Remover")
+            activity.awaitContentDescription("Remover horário de Terça-feira, 09:00–18:00")
+            activity.clickByContentDescription("Remover horário de Terça-feira, 09:00–18:00")
             activity.shows("Remover horário?", "Confirmar", "Voltar")
             activity.click("Confirmar")
             assertEquals(0, awaitDb({ db.dao().allWorkingHours().size }, { it == 0 }))
@@ -1751,8 +1789,9 @@ class BarbeariaDefectsTest : BarbeariaDefectsBase() {
             runBlocking {
                 db.dao().saveWorkingHours(WorkingHoursEntity("w-wed", "p-gap", 3, 9 * 60, 18 * 60))
             }
-            activity.shows("Quarta-feira", "Remover")
-            activity.click("Remover")
+            activity.shows("Quarta-feira")
+            activity.awaitContentDescription("Remover horário de Quarta-feira, 09:00–18:00")
+            activity.clickByContentDescription("Remover horário de Quarta-feira, 09:00–18:00")
             activity.shows("Confirmar remoção", "Remover")
             activity.click("Remover")
             assertEquals(0, awaitDb({ db.dao().allWorkingHours().size }, { it == 0 }))

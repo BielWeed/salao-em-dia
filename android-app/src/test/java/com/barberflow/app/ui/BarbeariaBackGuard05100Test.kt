@@ -240,6 +240,29 @@ class BarbeariaBackGuard05100Test {
         return found ?: error("nenhum botão '$label' na tela; tem: ${texts(this)}")
     }
 
+    private fun BarbeariaBackGuard05100Activity.findButtonByContentDescription(description: String): SemanticsNode {
+        var found: SemanticsNode? = null
+        var tries = 0
+        while (found == null && tries++ < 40) {
+            found = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
+            }
+            if (found == null) {
+                Thread.sleep(25)
+                settle()
+            }
+        }
+        return found ?: error("nenhum botão com descrição '$description' na tela; tem: ${texts(this)}")
+    }
+
+    private fun BarbeariaBackGuard05100Activity.clickByContentDescription(description: String) {
+        val node = findButtonByContentDescription(description)
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão '$description' recusou o toque" }
+        settle()
+    }
+
     private fun BarbeariaBackGuard05100Activity.click(label: String) {
         val node = findButton(label)
         val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
@@ -318,9 +341,9 @@ class BarbeariaBackGuard05100Test {
 
         activity.shows("Equipe", "Rafael")
         activity.click("Rafael")
-        activity.shows("Jornada semanal", "09:00–18:00", "Remover")
+        activity.shows("Jornada semanal", "09:00–18:00")
 
-        activity.click("Remover")
+        activity.clickByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
         awaitCondition("esperava host.busy = true ao consultar remoção de expediente") { busy }
 
         val backButton = activity.findBackButton()
@@ -498,12 +521,13 @@ class BarbeariaBackGuard05100Test {
             }
         }
 
-        activity.shows("Jornada semanal", "09:00–18:00", "Remover")
+        activity.shows("Jornada semanal", "09:00–18:00")
+        val removeButton = activity.findButtonByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
         events.clear()
 
         // 1) Falha síncrona antes de lançar coroutine deve devolver false imediatamente.
         val failure = runCatching {
-            activity.findButton("Remover").config[SemanticsActions.OnClick].action!!.invoke()
+            removeButton.config[SemanticsActions.OnClick].action!!.invoke()
         }.exceptionOrNull()
         assertTrue("esperava IllegalStateException síncrona", failure is IllegalStateException)
         assertEquals(listOf(true, false), events)
@@ -511,7 +535,7 @@ class BarbeariaBackGuard05100Test {
         // 2) Ação iniciada cuja composição é desmontada antes do fim precisa limpar via onDispose.
         throwSync = false
         events.clear()
-        activity.click("Remover")
+        activity.clickByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
         assertTrue("esperava callback true ao iniciar ação", events.contains(true))
         assertTrue("esperava busy = true no stub", busy)
 
@@ -542,10 +566,10 @@ class BarbeariaBackGuard05100Test {
             )
         }
 
-        activity.shows("Jornada semanal", "09:00–18:00", "Remover")
+        activity.shows("Jornada semanal", "09:00–18:00")
         events.clear()
 
-        activity.click("Remover")
+        activity.clickByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
         assertTrue("esperava busy = true após disparo", busy)
         assertEquals(listOf(true), events)
 

@@ -275,10 +275,22 @@ class AgendaEquipeA11y0599Test : ShellHarness() {
             val editTue = activity.scrollMainUntilContentDescription("Editar horário de Terça-feira, 14:00–18:00")
             val remTue = activity.scrollMainUntilContentDescription("Remover horário de Terça-feira, 14:00–18:00")
 
-            assertEquals(listOf("Editar horário"), editMon.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text })
-            assertEquals(listOf("Remover"), remMon.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text })
-            assertEquals(listOf("Editar horário"), editTue.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text })
-            assertEquals(listOf("Remover"), remTue.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text })
+            val unmergedTexts: (SemanticsNode) -> List<String> = { merged ->
+                unmergedRoots(activity).flatMap { it.walk().toList() }
+                    .first { it.id == merged.id }
+                    .walk()
+                    .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+                    .toList()
+            }
+
+            assertTrue(editMon.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty())
+            assertTrue(remMon.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty())
+            assertTrue(editTue.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty())
+            assertTrue(remTue.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty())
+            assertEquals(listOf("Editar horário"), unmergedTexts(editMon))
+            assertEquals(listOf("Remover"), unmergedTexts(remMon))
+            assertEquals(listOf("Editar horário"), unmergedTexts(editTue))
+            assertEquals(listOf("Remover"), unmergedTexts(remTue))
 
             check(activity.scrollMainUntilClickable("Folgas e bloqueios").config[SemanticsActions.OnClick].action!!.invoke())
             settle()
@@ -286,8 +298,10 @@ class AgendaEquipeA11y0599Test : ShellHarness() {
 
             val remBlock1 = activity.scrollMainUntilContentDescription("Remover bloqueio de 24/03/2031, Dia inteiro")
             val remBlock2 = activity.scrollMainUntilContentDescription("Remover bloqueio de 25/03/2031, 10:00 até 25/03/2031 12:00")
-            assertEquals(listOf("Remover bloqueio"), remBlock1.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text })
-            assertEquals(listOf("Remover bloqueio"), remBlock2.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text })
+            assertTrue(remBlock1.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty())
+            assertTrue(remBlock2.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty())
+            assertEquals(listOf("Remover bloqueio"), unmergedTexts(remBlock1))
+            assertEquals(listOf("Remover bloqueio"), unmergedTexts(remBlock2))
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }

@@ -264,6 +264,16 @@ class BotoesInteirosTest : ClientesHarness() {
     private fun botaoDaJanela(janela: JanelaMedida, rotulo: String): SemanticsNode =
         botaoDaJanelaOuNulo(janela, rotulo) ?: error("nenhum botão '$rotulo' na janela; textos: ${texts()}")
 
+    private fun botaoDaJanelaPorDescricaoOuNulo(janela: JanelaMedida, descricao: String): SemanticsNode? =
+        janela.root.walk().firstOrNull { no ->
+            no.config.contains(SemanticsActions.OnClick) &&
+                no.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == descricao }
+        }
+
+    private fun botaoDaJanelaPorDescricao(janela: JanelaMedida, descricao: String): SemanticsNode =
+        botaoDaJanelaPorDescricaoOuNulo(janela, descricao)
+            ?: error("nenhum botão com descrição '$descricao' na janela; descrições: ${descriptions()}")
+
     private fun textoDaJanelaOuNulo(janela: JanelaMedida, esperado: String): SemanticsNode? =
         janela.unmergedRoot.walk().firstOrNull { no ->
             no.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == esperado
@@ -418,9 +428,12 @@ class BotoesInteirosTest : ClientesHarness() {
         rotulo: String,
         onde: String,
         rotulosExtras: List<String> = emptyList(),
+        descricao: String? = null,
     ): List<TextLayoutResult> {
-        val janela = rolarAteNoVisivel(obterJanela) { botaoDaJanelaOuNulo(it, rotulo) }
-        val botao = botaoDaJanela(janela, rotulo)
+        val janela = rolarAteNoVisivel(obterJanela) {
+            if (descricao != null) botaoDaJanelaPorDescricaoOuNulo(it, descricao) else botaoDaJanelaOuNulo(it, rotulo)
+        }
+        val botao = if (descricao != null) botaoDaJanelaPorDescricao(janela, descricao) else botaoDaJanela(janela, rotulo)
         confereDentroDaTela(janela, botao, "$onde (botão '$rotulo')")
         return (listOf(rotulo) + rotulosExtras).map { texto ->
             val textoNo = textoDoBotao(janela, botao, texto)
@@ -554,9 +567,15 @@ class BotoesInteirosTest : ClientesHarness() {
         mostrar(fontScale = escala) {
             AgendaScreen(db = banco, data = dadosProntos(), host = hostAgora())
         }
-        esperar("horário livre apareceu") { texts().any { it == "Livre até 18:00" } }
+        esperar("horário livre apareceu") { descriptions().any { it == "09:00, livre até 18:00, agendar" } }
         confereTextoNaTela(::janelaPrincipal, "09:00", "$onde (hora inicial)")
-        confereBotaoInteiro(::janelaPrincipal, "Livre até 18:00", onde, rotulosExtras = listOf("+ Agendar"))
+        confereBotaoInteiro(
+            ::janelaPrincipal,
+            "Livre até 18:00",
+            onde,
+            rotulosExtras = listOf("+ Agendar"),
+            descricao = "09:00, livre até 18:00, agendar",
+        )
     }
 
     @Test
@@ -589,10 +608,12 @@ class BotoesInteirosTest : ClientesHarness() {
                 )
             }
         }
-        esperar("expediente carregou") { texts().any { it == "Editar horário" } && texts().any { it == "Remover" } }
+        val editDesc = "Editar horário de Segunda-feira, 09:00–18:00"
+        val removeDesc = "Remover horário de Segunda-feira, 09:00–18:00"
+        esperar("expediente carregou") { descriptions().any { it == editDesc } && descriptions().any { it == removeDesc } }
         confereTextoNaTela(::janelaPrincipal, "09:00–18:00", "$onde (intervalo)")
-        confereBotaoInteiro(::janelaPrincipal, "Editar horário", onde)
-        confereBotaoInteiro(::janelaPrincipal, "Remover", onde)
+        confereBotaoInteiro(::janelaPrincipal, "Editar horário", onde, descricao = editDesc)
+        confereBotaoInteiro(::janelaPrincipal, "Remover", onde, descricao = removeDesc)
     }
 
     @Test
@@ -1164,11 +1185,13 @@ class BotoesInteirosTest : ClientesHarness() {
         }
 
         // Item 2: "Editar horário" e "Remover" lado a lado.
-        esperar("expediente em 411dp carregou") { texts().any { it == "Editar horário" } && texts().any { it == "Remover" } }
-        val janelaJornada = rolarAteNoVisivel(::janelaPrincipal) { botaoDaJanelaOuNulo(it, "Editar horário") }
+        val editDesc = "Editar horário de Segunda-feira, 09:00–18:00"
+        val removeDesc = "Remover horário de Segunda-feira, 09:00–18:00"
+        esperar("expediente em 411dp carregou") { descriptions().any { it == editDesc } && descriptions().any { it == removeDesc } }
+        val janelaJornada = rolarAteNoVisivel(::janelaPrincipal) { botaoDaJanelaPorDescricaoOuNulo(it, editDesc) }
         confereAoLado(
-            botaoDaJanela(janelaJornada, "Editar horário"),
-            botaoDaJanela(janelaJornada, "Remover"),
+            botaoDaJanelaPorDescricao(janelaJornada, editDesc),
+            botaoDaJanelaPorDescricao(janelaJornada, removeDesc),
             "item 2 em 411dp 1,0x",
         )
 

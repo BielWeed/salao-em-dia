@@ -1,5 +1,6 @@
 package com.barberflow.app.ui
 
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -44,6 +45,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowToast
 import java.time.Duration
 
@@ -472,8 +474,52 @@ class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
             db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", now.toLocalDate().dayOfWeek.value, 0, 1440))
         }
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-        activity.shows("Livre até")
+        activity.awaitContentDescriptionContaining("livre até")
         activity.doesNotShow("Nenhum agendamento neste dia.")
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun unmergedTexts(activity: ShellTestActivity): List<String> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+            .flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+    }
+
+    private fun ShellTestActivity.awaitContentDescriptionContaining(substring: String) {
+        fun present() = roots(this).flatMap { it.walk().toList() }.any { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { substring in it }
+        }
+        var tries = 0
+        while (!present() && tries++ < 200) {
+            Thread.sleep(25)
+            settle()
+        }
+        assertTrue(
+            "esperava descrição contendo '$substring' na tela; descrições: " +
+                roots(this).flatMap { it.walk().toList() }
+                    .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() },
+            present(),
+        )
+    }
+
+    private fun ShellTestActivity.clickByContentDescriptionContaining(substring: String) {
+        fun button() = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { substring in it }
+        }
+        var found = button()
+        var tries = 0
+        while (found == null && tries++ < 200) {
+            Thread.sleep(25)
+            settle()
+            found = button()
+        }
+        val node = found ?: error("nenhum botão com descrição contendo '$substring' na tela; textos: ${texts(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão com descrição '$substring' recusou o toque" }
+        settle()
     }
 
     @Config(sdk = [34], qualifiers = "w360dp-h800dp")
@@ -496,16 +542,22 @@ class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
         activity.shows("Todos", "Rafael", "Bruno", "Nenhum agendamento neste dia.")
         Thread.sleep(300); settle()
         assertTrue(
-            "em Todos com 2 barbeiros ativos não deve mostrar blocos de livre; tem: ${texts(activity)}",
-            texts(activity).none { it.contains("Livre até") },
+            "em Todos com 2 barbeiros ativos não deve mostrar blocos de livre; textos sem mesclar: ${unmergedTexts(activity)}",
+            unmergedTexts(activity).none { it.contains("Livre até") },
+        )
+        assertTrue(
+            "em Todos com 2 barbeiros ativos não deve expor descrição de slot livre",
+            roots(activity).flatMap { it.walk().toList() }
+                .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+                .none { it.contains("livre até") },
         )
 
         activity.click("Rafael")
-        activity.shows("Livre até")
+        activity.awaitContentDescriptionContaining("livre até")
         activity.doesNotShow("Nenhum agendamento neste dia.")
 
         // Abrir Novo agendamento pelo livre e fechar no X: a Agenda volta com "Rafael" ainda escolhido.
-        activity.click("+ Agendar")
+        activity.clickByContentDescriptionContaining(", agendar")
         activity.shows("Confirmar agendamento")
         val closeButton = roots(activity).flatMap { it.walk().toList() }.first { node ->
             node.config.contains(androidx.compose.ui.semantics.SemanticsActions.OnClick) &&
@@ -513,7 +565,7 @@ class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
         }
         closeButton.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!.invoke()
         settle()
-        activity.shows("Livre até")
+        activity.awaitContentDescriptionContaining("livre até")
         activity.doesNotShow("Nenhum agendamento neste dia.")
     }
 

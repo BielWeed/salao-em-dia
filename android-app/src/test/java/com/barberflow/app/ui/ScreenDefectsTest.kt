@@ -3,6 +3,7 @@ package com.barberflow.app.ui
 import android.content.Context
 import android.os.Looper
 import android.provider.Settings
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -54,6 +55,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import java.io.ByteArrayOutputStream
 import java.time.Duration
 import java.time.Instant
@@ -91,6 +93,14 @@ class ScreenDefectsTest : ShellHarness() {
             value = runBlocking { read() }
         }
         return value
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun unmergedRoots(activity: ShellTestActivity): List<SemanticsNode> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+            .also { check(it.isNotEmpty()) { "Compose não montou" } }
     }
 
     private fun ShellTestActivity.awaitContentDescription(description: String) {
@@ -487,14 +497,20 @@ class ScreenDefectsTest : ShellHarness() {
             }
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
             // Às 09:00:00 o minuto corrente já começou (cutoffMs avança para 09:01, igual a FreeSlots).
-            activity.shows("09:01", "Livre até 12:00")
+            activity.shows("09:01")
+            activity.awaitContentDescription("09:01, livre até 12:00, agendar")
 
             controller!!.pause(); settle()
             fakeNow = LocalDateTime.of(monday, LocalTime.of(12, 30, 0)).atZone(zone).toInstant().toEpochMilli()
             controller!!.resume(); settle()
 
             activity.shows("Nenhum agendamento neste dia.")
-            activity.doesNotShow("Livre até 12:00")
+            assertTrue(
+                "não esperava descrição 'livre até 12:00' após encerrar expediente",
+                roots(activity).flatMap { it.walk().toList() }
+                    .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+                    .none { it.contains("livre até 12:00") },
+            )
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }
@@ -514,7 +530,7 @@ class ScreenDefectsTest : ShellHarness() {
                 db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 12 * 60))
             }
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Livre até 12:00")
+            activity.awaitContentDescription("09:00, livre até 12:00, agendar")
             activity.doesNotShow("Ir para hoje")
 
             var mondaySelected = false
@@ -605,8 +621,9 @@ class ScreenDefectsTest : ShellHarness() {
         timeRotated.doesNotShow("Selecionar")
 
         // 2) ScheduleRemove: confirmação de remoção sobrevive à rotação
-        timeRotated.shows("Segunda-feira", "09:00–18:00", "Remover")
-        timeRotated.click("Remover")
+        timeRotated.shows("Segunda-feira", "09:00–18:00")
+        timeRotated.awaitContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
+        timeRotated.clickByContentDescription("Remover horário de Segunda-feira, 09:00–18:00")
         timeRotated.shows("Confirmar remoção", "Remover este horário? Os agendamentos existentes serão mantidos.")
         val removeRotated = recreateActivity()
         removeRotated.shows("Confirmar remoção", "Remover este horário? Os agendamentos existentes serão mantidos.")
@@ -958,15 +975,32 @@ class ScreenDefectsTest : ShellHarness() {
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
             activity.shows("Maria", "Carlos", "Corte · Rafael", "Corte · Bruno")
             Thread.sleep(100); settle()
-            activity.doesNotShow("Todos", "+ Agendar")
+            activity.doesNotShow("Todos")
+            val mondayUnmergedTexts = unmergedRoots(activity).flatMap { it.walk().toList() }
+                .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+            val mondayDescriptions = roots(activity).flatMap { it.walk().toList() }
+                .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
             assertTrue(
-                "Não deve intercalar faixas 'Livre até' quando há agendamento de barbeiro pausado; textos: ${texts(activity)}",
-                texts(activity).none { it.startsWith("Livre até") },
+                "Não deve exibir '+ Agendar' quando há agendamento de barbeiro pausado; textos sem mesclar: $mondayUnmergedTexts",
+                "+ Agendar" !in mondayUnmergedTexts,
+            )
+            assertTrue(
+                "Não deve intercalar faixas 'Livre até' quando há agendamento de barbeiro pausado; textos sem mesclar: $mondayUnmergedTexts",
+                mondayUnmergedTexts.none { it.startsWith("Livre até") },
+            )
+            assertTrue(
+                "Não deve expor descrição de slot livre quando há agendamento de barbeiro pausado; descrições: $mondayDescriptions",
+                mondayDescriptions.none { it.contains("livre até") },
             )
 
             // Terça: o barbeiro pausado não tem horários -> faixas livres do único ativo continuam visíveis.
             activity.clickByContentDescription("Ter, dia 4")
-            activity.shows("09:00", "Livre até 12:00", "+ Agendar")
+            activity.shows("09:00")
+            activity.awaitContentDescription("09:00, livre até 12:00, agendar")
+            val tuesdayUnmergedTexts = unmergedRoots(activity).flatMap { it.walk().toList() }
+                .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+            assertTrue("esperava 'Livre até 12:00' na árvore sem mesclar; tem: $tuesdayUnmergedTexts", "Livre até 12:00" in tuesdayUnmergedTexts)
+            assertTrue("esperava '+ Agendar' na árvore sem mesclar; tem: $tuesdayUnmergedTexts", "+ Agendar" in tuesdayUnmergedTexts)
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }
@@ -1011,8 +1045,9 @@ class ScreenDefectsTest : ShellHarness() {
             assertTrue(runBlocking { db.dao().allTimeBlocks() }.isEmpty())
 
             // 2) Diálogo de conflito de encurtar jornada sobrevive à rotação e Confirmar grava depois da rotação.
-            blockRotated.shows("Segunda-feira", "09:00–18:00", "Editar horário")
-            blockRotated.click("Editar horário")
+            blockRotated.shows("Segunda-feira", "09:00–18:00")
+            blockRotated.awaitContentDescription("Editar horário de Segunda-feira, 09:00–18:00")
+            blockRotated.clickByContentDescription("Editar horário de Segunda-feira, 09:00–18:00")
             blockRotated.click("Tem intervalo?")
             blockRotated.click("Salvar alteração")
             val scheduleMsg =
