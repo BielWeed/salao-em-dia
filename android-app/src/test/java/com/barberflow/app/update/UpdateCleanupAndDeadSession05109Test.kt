@@ -1,6 +1,8 @@
 package com.barberflow.app.update
 
+import android.Manifest
 import android.app.Application
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.os.Looper
@@ -43,6 +45,9 @@ class UpdateCleanupAndDeadSession05109Test {
     private val store: SharedPrefsUpdateCheckStore
         get() = SharedPrefsUpdateCheckStore(app)
 
+    private val notifications: NotificationManager
+        get() = app.getSystemService(NotificationManager::class.java)
+
     private val activeSessionIdField = UpdateRuntime::class.java
         .getDeclaredField("activeSessionId")
         .apply { isAccessible = true }
@@ -72,6 +77,7 @@ class UpdateCleanupAndDeadSession05109Test {
             .edit()
             .clear()
             .commit()
+        notifications.cancelAll()
         drainStartedActivities()
     }
 
@@ -85,6 +91,9 @@ class UpdateCleanupAndDeadSession05109Test {
             .edit()
             .clear()
             .commit()
+        notifications.cancelAll()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(notifications).setNotificationsEnabled(true)
         nowMs = 1_800_000_000_000L
         installedVersion = 5
         UpdateRuntime.selfUpdateEnabled = { true }
@@ -318,9 +327,14 @@ class UpdateCleanupAndDeadSession05109Test {
 
     @Test(timeout = 30_000)
     fun `dead session with withdrawn offer abandons session deletes apk and transitions to UpToDate`() {
+        // Subcaso 1: sem substituta em cache — limpa notificação de v6 e grava lastWithdrawnIssuedAt.
         val (apk6, v6) = writeCachedApk(6)
         val abandoned = Collections.synchronizedList(mutableListOf<Int>())
         assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v6, manifestIssuedAt = 2_000L))
+        assertTrue(UpdateNotification(app).notifyIfNew(v6, installedVersionCode = 5, manifestIssuedAt = 2_000L))
+        assertNotNull(shadowOf(notifications).getNotification(UpdateNotification.NOTIFICATION_ID))
+        assertEquals(6, store.readLastNotifiedVersionCode())
+        assertEquals(2_000L, store.readLastNotifiedManifestIssuedAt())
         seedAwaitingSession(v6, sessionId = 62)
         assertTrue(store.admitManifestIssuedAt(3_000L))
         UpdateRuntime.sessionAbandoner = { _, id ->
@@ -342,6 +356,72 @@ class UpdateCleanupAndDeadSession05109Test {
         assertNull(UpdateRuntime.availableBannerUpdate.value)
         assertNull(store.readCachedUpdate())
         assertFalse("APK retirado deve ser apagado", apk6.exists())
+        assertNull(
+            "notificação de v6 retirada deve sair da bandeja",
+            shadowOf(notifications).getNotification(UpdateNotification.NOTIFICATION_ID),
+        )
+        assertTrue(store.isNotificationCleared())
+        assertEquals(3_000L, store.readLastNotifiedWithdrawnIssuedAt())
+
+        // Subcaso 2 (K4m): v6 (2_000L) substituída no cache por v7 (3_000L) com notificação ativa de v7.
+        resetEnvironment()
+        val (apk6b, v6b) = writeCachedApk(6)
+        val (apk7b, v7b) = writeCachedApk(7)
+        val abandonedB = Collections.synchronizedList(mutableListOf<Int>())
+        assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v6b, manifestIssuedAt = 2_000L))
+        seedAwaitingSession(v6b, sessionId = 66)
+        assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v7b, manifestIssuedAt = 3_000L))
+        assertEquals(UpdateCheckState.AwaitingConfirmation(v6b), UpdateRuntime.state.value)
+        assertEquals(v7b, store.readCachedUpdate())
+        assertTrue(
+            UpdateNotification(app).notifyIfNew(
+                v7b,
+                installedVersionCode = 5,
+                manifestIssuedAt = 3_000L,
+                requireActiveOffer = true,
+            ),
+        )
+        assertNotNull(shadowOf(notifications).getNotification(UpdateNotification.NOTIFICATION_ID))
+        assertEquals(7, store.readLastNotifiedVersionCode())
+        assertEquals(3_000L, store.readLastNotifiedManifestIssuedAt())
+        assertEquals(ManifestReading.UNKNOWN_ISSUED_AT, store.readLastNotifiedWithdrawnIssuedAt())
+        UpdateRuntime.sessionAbandoner = { _, id ->
+            abandonedB += id
+            assertScopeLockIsFree("sessionAbandoner")
+        }
+        UpdateRuntime.sessionInfoChecker = { _, _ ->
+            assertScopeLockIsFree("sessionInfoChecker")
+            false
+        }
+
+        UpdateRuntime.onResumeInUpdatePanel(app)
+
+        assertEquals(listOf(66), abandonedB)
+        assertEquals(-1, activeSessionIdField.getInt(UpdateRuntime))
+        assertNull(ActiveInstallSessionStore.read(app))
+        assertNull(shadowOf(app).nextStartedActivity)
+        assertEquals(UpdateCheckState.Available(v7b), UpdateRuntime.state.value)
+        assertEquals(v7b, UpdateRuntime.availableBannerUpdate.value)
+        assertEquals(v7b, store.readCachedUpdate())
+        assertFalse("6.apk retirado deve ser apagado", apk6b.exists())
+        assertTrue("7.apk deve ser preservado", apk7b.exists())
+        assertNotNull(
+            "notificação ativa de v7 deve permanecer",
+            shadowOf(notifications).getNotification(UpdateNotification.NOTIFICATION_ID),
+        )
+        assertFalse(store.isNotificationCleared())
+        assertEquals(7, store.readLastNotifiedVersionCode())
+        assertEquals(3_000L, store.readLastNotifiedManifestIssuedAt())
+        assertEquals(ManifestReading.UNKNOWN_ISSUED_AT, store.readLastNotifiedWithdrawnIssuedAt())
+        assertTrue(
+            UpdateRuntime.withOfferStateLock {
+                UpdateRuntime.isActiveNonWithdrawnOfferLocked(app, v7b, 3_000L)
+            },
+        )
+        assertFalse(
+            "v7 já avisada no mesmo carimbo não duplica",
+            UpdateNotification(app).notifyIfNew(v7b, installedVersionCode = 5, manifestIssuedAt = 3_000L),
+        )
     }
 
     @Test(timeout = 30_000)
@@ -379,9 +459,11 @@ class UpdateCleanupAndDeadSession05109Test {
 
     @Test(timeout = 30_000)
     fun `dead session for already installed version abandons session deletes apk and transitions to UpToDate`() {
+        // Grava v5 (< 6) no cache para discriminar clearCachedUpdateIfAtMost(6) de clearCachedUpdateIfVersion(6).
         val (apk6, v6) = writeCachedApk(6)
+        val v5 = sampleUpdate(versionCode = 5)
         val abandoned = Collections.synchronizedList(mutableListOf<Int>())
-        store.writeCachedUpdate(v6, manifestIssuedAt = 2_000L)
+        store.writeCachedUpdate(v5, manifestIssuedAt = 2_000L)
         seedAwaitingSession(v6, sessionId = 64)
         installedVersion = 6
         UpdateRuntime.sessionAbandoner = { _, id ->

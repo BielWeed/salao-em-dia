@@ -1588,7 +1588,7 @@ object UpdateRuntime {
                 val session = abandonActiveSessionLocked(appContext)
                 discardWithdrawnOffer(appContext, update)
                 transitionAfterWithdrawnOfferLocked(store, update.versionCode, otherCached)
-                withdrawnWatermark = watermark
+                if (otherCached == null) withdrawnWatermark = watermark
                 return@synchronized session
             }
             val newerCached = nonWithdrawnCachedOfferLocked(
