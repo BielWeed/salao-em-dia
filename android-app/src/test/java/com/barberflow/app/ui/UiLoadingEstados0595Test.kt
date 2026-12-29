@@ -468,7 +468,10 @@ class UiLoadingEstados0595Test : ClientesTelaHarness() {
             mostrar {
                 AgendaScreen(db = db, data = state, host = hostTela())
             }
-            mostra("André Souza")
+            assertTrue(
+                "esperava 'André Souza' em descriptions(); descrições=${descriptions()}",
+                descriptions().any { "André Souza" in it },
+            )
             naoMostra("Nenhum agendamento neste dia.", "Carregando…")
         } finally {
             agendaNowEpochMs = System::currentTimeMillis

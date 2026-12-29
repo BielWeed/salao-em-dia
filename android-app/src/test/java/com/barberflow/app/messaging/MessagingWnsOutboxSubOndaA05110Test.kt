@@ -945,15 +945,16 @@ class MessagingWnsOutboxSubOndaA05110Test {
             val finalizeFinished = CompletableDeferred<Unit>()
 
             // Leituras esperadas de activeNotificationsProvider neste caminho:
-            // #1 initialLookup (WNS:1874)
+            // #1 initialLookup (WNS:1882)
             // #2 phaseA snapshotCurrent (OMP:314)
             // #3 transação snapshotCurrent (OMP:591)
             // #4 pré-cota snapshotCurrent (OMP:1012)
-            // #5 evaluateDispatchGateLocked (OMP:2516)
-            // #6 OutboxDispatcher deferGate pré-claim (OD:78)
-            // #7 OutboxDispatcher deferGate pós-claim em UNCERTAIN (OD:164 -> uncertainReads = 1)
-            // #8 OperationalAndroidAdapter currentNotification em UNCERTAIN (OAA:64 -> uncertainReads = 2)
-            // #9 finalizeOperationalAttempt -> canRetry -> currentMatches (WNS:2043 -> roda manutenção e devolve vazio)
+            // #5 evaluateDispatchGateLocked pré-pacing (OMP:1466 -> OMP:2534)
+            // #6 evaluateDispatchGateLocked pós-pacing (OMP:1504 -> OMP:2534; WNS:1949/2028 sempre embrulha pacedRunner)
+            // #7 OutboxDispatcher deferGate pré-claim (OD:80)
+            // #8 OutboxDispatcher deferGate pós-claim em UNCERTAIN (OD:168 -> uncertainReads = 1)
+            // #9 OperationalAndroidAdapter currentNotification em UNCERTAIN (OAA:79 -> uncertainReads = 2)
+            // #10 finalizeOperationalAttempt -> canRetry -> currentMatches (WNS:2056 -> roda manutenção e devolve vazio)
             service.profileSerialProvider = {
                 if (uncertainReads.get() == 2 && structuralFailureThrown.compareAndSet(false, true)) {
                     throw IllegalStateException("falha estrutural simulada")
@@ -987,7 +988,7 @@ class MessagingWnsOutboxSubOndaA05110Test {
             assertTrue("manutenção durante canRetry devia ter rodado", maintRan.get())
             assertTrue("manutenção devia ter avançado maintenanceEpoch", DataMaintenanceLock.currentMaintenanceEpoch > epochBefore)
             assertEquals(2, uncertainReads.get())
-            assertEquals(9, providerCalls.get())
+            assertEquals(10, providerCalls.get())
             assertEquals(
                 "manutenção durante canRetry deve impedir finalizeOperationalAttempt de incrementar op_failures",
                 2,

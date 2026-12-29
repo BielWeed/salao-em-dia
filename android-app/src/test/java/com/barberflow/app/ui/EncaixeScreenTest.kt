@@ -242,7 +242,8 @@ class EncaixeScreenTest : ShellHarness() {
             activity.click("09:40")
             activity.click("Lucas")
             activity.click("Confirmar agendamento")
-            activity.shows("Agendamento salvo.", "Lucas")
+            activity.shows("Agendamento salvo.")
+            activity.showsInDescription("Lucas")
 
             val saved = runBlocking { db.dao().appointments().first() }.firstOrNull { it.clientId == "c-new" }
             assertEquals(epoch(9, 40), saved?.startsAtEpochMs)

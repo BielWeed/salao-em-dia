@@ -105,6 +105,12 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
                 }
         }
 
+    private fun ShellTestActivity.isSelectedByDescriptionInTopWindow(description: String): Boolean =
+        roots(this).last().walk().any { node ->
+            node.config.getOrNull(SemanticsProperties.Selected) == true &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
+        }
+
     private fun ShellTestActivity.isDisabled(label: String): Boolean {
         val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
             node.config.contains(SemanticsActions.OnClick) &&
@@ -598,7 +604,7 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             activity.click("Selecionar")
             activity.doesNotShow("Selecione a data")
             awaitCondition("chip Seg, 10 deve estar selecionado após confirmar 10/02") {
-                activity.isSelectedInTopWindow("Seg, 10")
+                activity.isSelectedByDescriptionInTopWindow("segunda-feira, 10 de fevereiro")
             }
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
