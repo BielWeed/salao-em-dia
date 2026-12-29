@@ -13,7 +13,7 @@ function Invoke-Native([string]$FilePath, [string[]]$Arguments = @(), [string]$L
     $ErrorActionPreference = 'Continue'
     $global:LASTEXITCODE = 1
     & $FilePath @Arguments
-    $exitCode = $LASTEXITCODE
+    $exitCode = $global:LASTEXITCODE
   } finally {
     $ErrorActionPreference = $prevEap
   }
@@ -44,7 +44,7 @@ function Test-Python3([string]$CommandPath, [string[]]$PrefixArgs = @()) {
     $ErrorActionPreference = 'Continue'
     $global:LASTEXITCODE = 1
     & $CommandPath @PrefixArgs -c 'import sys; raise SystemExit(0 if sys.version_info[0]==3 else 1)' *> $null
-    return ($LASTEXITCODE -eq 0)
+    return ($global:LASTEXITCODE -eq 0)
   } catch {
     return $false
   } finally {
