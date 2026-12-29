@@ -119,9 +119,11 @@ import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.TabHeader
 import com.barberflow.app.ui.theme.BarberColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalTime
 import java.util.Locale
@@ -144,7 +146,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 nowEpochMs = agendaNowEpochMs()
-                delay(CLOCK_REFRESH_MS)
+                withContext(Dispatchers.Main.immediate) { delay(CLOCK_REFRESH_MS) }
             }
         }
     }
@@ -441,20 +443,36 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                             }
                         }
                         Surface(
-                            onClick = { showDatePicker = true },
+                            onClick = { if (storeZoneLoaded) showDatePicker = true },
+                            enabled = storeZoneLoaded,
                             modifier = Modifier
                                 .width(48.dp)
                                 .height(68.dp)
                                 .semantics { role = Role.Button },
                             shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            color = if (storeZoneLoaded) {
+                                MaterialTheme.colorScheme.surface
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (storeZoneLoaded) {
+                                    MaterialTheme.colorScheme.outline
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                },
+                            ),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Outlined.CalendarMonth,
                                     contentDescription = "Escolher outra data",
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = if (storeZoneLoaded) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                 )
                             }
                         }
@@ -616,7 +634,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
 
         NovoAgendamentoFab(
             onClick = {
-                if (!host.busy) {
+                if (!host.busy && storeZoneLoaded) {
                     host.navigate(
                         Destination.NovoAgendamento(
                             date = maxOf(today, selectedDate).toString(),
@@ -628,16 +646,17 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .onSizeChanged { fabHeightPx = it.height },
-            enabled = !host.busy,
+            enabled = !host.busy && storeZoneLoaded,
         )
     }
 
-    if (showDatePicker) {
+    if (showDatePicker && storeZoneLoaded) {
         AgendaDatePickerDialog(
             initialDate = selectedDate,
             today = today,
             onDismiss = { showDatePicker = false },
             onSelect = { picked ->
+                if (!storeZoneLoaded) return@AgendaDatePickerDialog
                 userSelectedDate = picked != today
                 selectedDateText = picked.toString()
                 showDatePicker = false

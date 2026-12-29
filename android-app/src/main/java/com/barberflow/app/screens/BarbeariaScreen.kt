@@ -2918,7 +2918,7 @@ private fun BarbeariaConfirmationDialogs(
     val confirmDeactivateService = derived.confirmDeactivateService
     if (confirmDeactivateService != null && service.draft.sheetOpen && !derived.clearForSectionRequest) {
         AlertDialog(
-            onDismissRequest = { service.feedback.confirmDeactivateId = null },
+            onDismissRequest = { if (!isBarbeariaBusy(ctx)) service.feedback.confirmDeactivateId = null },
             title = { BarbeariaDialogTitleText("Desativar serviço?") },
             text = {
                 Text(
@@ -2951,8 +2951,12 @@ private fun BarbeariaConfirmationDialogs(
             },
             dismissButton = {
                 TextButton(
+                    enabled = !ctx.host.busy && ctx.executionState?.busy != true,
                     modifier = Modifier.heightIn(min = 48.dp),
-                    onClick = { service.feedback.confirmDeactivateId = null },
+                    onClick = {
+                        if (isBarbeariaBusy(ctx)) return@TextButton
+                        service.feedback.confirmDeactivateId = null
+                    },
                 ) {
                     BarbeariaDialogButtonText("Cancelar")
                 }
@@ -2963,7 +2967,7 @@ private fun BarbeariaConfirmationDialogs(
     val confirmDeactivatePro = derived.confirmDeactivatePro
     if (confirmDeactivatePro != null && derived.selectedProfessional?.id == confirmDeactivatePro.id && !derived.clearForSectionRequest) {
         AlertDialog(
-            onDismissRequest = { proDetail.confirmDeactivateId = null },
+            onDismissRequest = { if (!isBarbeariaBusy(ctx)) proDetail.confirmDeactivateId = null },
             title = { BarbeariaDialogTitleText("Desativar profissional?") },
             text = {
                 Text(
@@ -2995,8 +2999,12 @@ private fun BarbeariaConfirmationDialogs(
             },
             dismissButton = {
                 TextButton(
+                    enabled = !ctx.host.busy && ctx.executionState?.busy != true,
                     modifier = Modifier.heightIn(min = 48.dp),
-                    onClick = { proDetail.confirmDeactivateId = null },
+                    onClick = {
+                        if (isBarbeariaBusy(ctx)) return@TextButton
+                        proDetail.confirmDeactivateId = null
+                    },
                 ) {
                     BarbeariaDialogButtonText("Cancelar")
                 }

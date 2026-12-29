@@ -340,15 +340,17 @@ internal fun ClientesTela(
     var nowEpochMs by remember { mutableLongStateOf(clientesNowEpochMs()) }
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var relogioCongelado = false
-            while (true) {
-                val antes = clientesNowEpochMs()
-                nowEpochMs = antes
-                val proximoFim = if (relogioCongelado) null else indiceClientesRef[0]?.proximoFimDePausaMs(antes)
-                val delayMs = calcularDelayProximoTick(antes, proximoFim, CLOCK_REFRESH_MS)
-                delay(delayMs)
-                val depois = clientesNowEpochMs()
-                relogioCongelado = depois <= antes && delayMs < CLOCK_REFRESH_MS
+            withContext(Dispatchers.Main.immediate) {
+                var relogioCongelado = false
+                while (!relogioCongelado) {
+                    val antes = clientesNowEpochMs()
+                    nowEpochMs = antes
+                    val proximoFim = indiceClientesRef[0]?.proximoFimDePausaMs(antes)
+                    val delayMs = calcularDelayProximoTick(antes, proximoFim, CLOCK_REFRESH_MS)
+                    delay(delayMs)
+                    val depois = clientesNowEpochMs()
+                    relogioCongelado = depois <= antes && delayMs < CLOCK_REFRESH_MS
+                }
             }
         }
     }
@@ -406,8 +408,8 @@ internal fun ClientesTela(
     // T14: ao entrar na tela, o app relê os contatos e aprende o nome novo de quem foi renomeado (só com a permissão já dada).
     SincronizarNomesAoEntrar(db = db, fonte = fonteDeContatos, fluxo = fluxoContatos)
 
-    val carregando = !(data.clientsLoaded && data.messagingBindingsLoaded)
     val storeZoneLoaded = LocalStoreZoneLoaded.current
+    val carregando = !(data.clientsLoaded && data.messagingBindingsLoaded && data.appointmentsLoaded && storeZoneLoaded)
     val conversasErro = data.conversationsFailed
     val conversasCarregadas = data.conversationsLoaded && !conversasErro
     val conversasCarregando = !carregando && !data.conversationsLoaded && !conversasErro
@@ -633,6 +635,7 @@ internal fun ClientesTela(
                         waiting = waiting,
                         nowEpochMs = nowEpochMs,
                         zone = data.zone,
+                        storeZoneLoaded = storeZoneLoaded,
                         busy = host.busy,
                         stackButton = stackWaitingButton,
                         onReturn = { request ->
@@ -783,6 +786,7 @@ internal fun ClientesTela(
                             is ItemCartao.Atalho -> LinhaAtalho(
                                 texto = item.texto,
                                 comChevron = item.abrir,
+                                enabled = !host.busy,
                                 onClick = { queEscreveramAberto = item.abrir },
                             )
                         }
@@ -1019,26 +1023,32 @@ private sealed interface ItemCartao {
 
 /** "Ver todos que escreveram (3)" e "Mostrar menos": o texto em cobre, alinhado com o nome das linhas, e o filete em cima. */
 @Composable
-private fun LinhaAtalho(texto: String, comChevron: Boolean, onClick: () -> Unit) {
+private fun LinhaAtalho(
+    texto: String,
+    comChevron: Boolean,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
     val cores = MaterialTheme.colorScheme
+    val tom = if (enabled) cores.primary else cores.onSurfaceVariant
     Column {
         HorizontalDivider(modifier = Modifier.padding(start = 72.dp), thickness = 1.dp, color = cores.surfaceVariant)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
-                .clickable(role = Role.Button, onClick = onClick)
+                .clickable(enabled = enabled, role = Role.Button, onClick = { if (enabled) onClick() })
                 .padding(start = 72.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = texto,
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                color = cores.primary,
+                color = tom,
                 modifier = Modifier.weight(1f),
             )
             if (comChevron) {
-                Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = cores.primary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = tom, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -1267,6 +1277,7 @@ private fun WaitingForBarberCard(
     stackButton: Boolean,
     onReturn: (WaitingForBarber) -> Unit,
     modifier: Modifier = Modifier,
+    storeZoneLoaded: Boolean = true,
 ) {
     val answeredCount = waiting.count { it.resumesAt != null }
     Surface(
@@ -1297,8 +1308,11 @@ private fun WaitingForBarberCard(
                     // ANTES do divisor: quando a 2ª linha vira a 1ª ele some, e o Compose recria o que foi lembrado logo depois dele.
                     val lugar = rememberLugarDaLinha(index)
                     if (index > 0) HorizontalDivider(thickness = 1.dp, color = BarberColors.WaitingBorder.copy(alpha = 0.4f))
-                    val subtitle = request.resumesAt?.let { ClientesTextos.esperandoRespondido(horaCurta(it, zone)) }
-                        ?: formatAskedAgo(request.requestedAt, nowEpochMs)
+                    val subtitle = when {
+                        request.resumesAt != null && !storeZoneLoaded -> "Você respondeu · carregando…"
+                        request.resumesAt != null -> ClientesTextos.esperandoRespondido(horaCurta(request.resumesAt, zone))
+                        else -> formatAskedAgo(request.requestedAt, nowEpochMs)
+                    }
                     WaitingForBarberRow(
                         request = request,
                         askedAgo = subtitle,
