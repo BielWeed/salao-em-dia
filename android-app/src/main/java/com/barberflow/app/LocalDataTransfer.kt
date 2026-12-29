@@ -1583,11 +1583,14 @@ class LocalDataTransfer(
             }
         }
         stream.endObject()
+        val start = requireField(startsAtEpochMs, "startsAtEpochMs")
+        val end = requireField(endsAtEpochMs, "endsAtEpochMs")
+        require(start >= 0L && end > start) { "Invalid time block interval" }
         return TimeBlockEntity(
             id = requireField(id, "id"),
             professionalId = requireField(professionalId, "professionalId"),
-            startsAtEpochMs = requireField(startsAtEpochMs, "startsAtEpochMs"),
-            endsAtEpochMs = requireField(endsAtEpochMs, "endsAtEpochMs"),
+            startsAtEpochMs = start,
+            endsAtEpochMs = end,
             reason = requireField(reason, "reason"),
         )
     }
@@ -1635,7 +1638,7 @@ class LocalDataTransfer(
         val start = requireField(startsAtEpochMs, "startsAtEpochMs")
         val end = requireField(endsAtEpochMs, "endsAtEpochMs")
         val resolvedStatus = requireField(status, "status")
-        require(end > start) { "Invalid appointment interval" }
+        require(start >= 0L && end > start) { "Invalid appointment interval" }
         require(resolvedStatus in VALID_APPOINTMENT_STATUSES) { "Invalid appointment status" }
         return RawAppointment(
             id = requireField(id, "id"),
