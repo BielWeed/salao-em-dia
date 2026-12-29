@@ -587,7 +587,25 @@ class OperationalMessageProcessor(
             }
         }
         val outboxOwnCutoff = activeOwnSpeechCutoff(currentTime)
-        val outcome = try { db.withTransaction {
+        val outcome: TransactionOutcome = try {
+            db.runCommittedTransaction(
+                needsPostCommit = { txResult ->
+                    txResult.expiredConfirmationIds.isNotEmpty() ||
+                        txResult.droppedConfirmationIds.isNotEmpty() ||
+                        txResult.unsentConfirmationIds.isNotEmpty() ||
+                        txResult.ownerNotices.isNotEmpty() ||
+                        (
+                            settings != null && (
+                                txResult.outcome == TransactionOutcome.GlobalQuotaPaused ||
+                                    txResult.outcome is TransactionOutcome.ConversationQuotaPaused
+                                )
+                            )
+                },
+                postCommit = { txResult ->
+                    runContinuePostCommit(batch.identityHash, txResult)
+                },
+            ) {
+                val txOutcome: TransactionOutcome = run {
             ownerNotices.clear()
             observedLeftWaiting.clear()
             expiredConfirmationClientId = null
@@ -607,7 +625,7 @@ class OperationalMessageProcessor(
                         newInbound = true
                     }
                 }
-                return@withTransaction if (newInbound) {
+                return@run if (newInbound) {
                     TransactionOutcome.Silent("Conversa bloqueada; o robô não responde")
                 } else {
                     TransactionOutcome.Nothing
@@ -765,7 +783,8 @@ class OperationalMessageProcessor(
                         "Conversa sem vínculo disponível; o robô não respondeu"
                     else -> null
                 }
-                return@withTransaction silenceReason?.let(TransactionOutcome::Silent) ?: TransactionOutcome.Nothing
+                return@run silenceReason?.let(TransactionOutcome::Silent)
+                    ?: TransactionOutcome.Nothing
             }
             // Check the entire batch before any provisional client or booking transition, even when a confirmation precedes the own message.
             // An own event may only become visible after a newer inbound event; the inbound watermark must not hide it.
@@ -795,7 +814,7 @@ class OperationalMessageProcessor(
                     if (!snapshotCurrent()) throw StaleBatchException()
                     cancelAllPending()
                     bindings.pause(batch.identityHash, now = ownPauseAt(unseenOwnAt, currentTime, afterResumeBinding?.pausedAt ?: 0L))
-                    return@withTransaction TransactionOutcome.Silent(
+                    return@run TransactionOutcome.Silent(
                         "Você respondeu nesta conversa; o robô volta nela 1 hora depois da sua última mensagem",
                     )
                 }
@@ -948,7 +967,7 @@ class OperationalMessageProcessor(
                 val existingClient = initialBinding.clientId
                 if (existingClient == null) {
                     recordIgnoredInbound(ignoredInbound, currentTime)
-                    return@withTransaction TransactionOutcome.Nothing
+                    return@run TransactionOutcome.Nothing
                 }
                 val nextProcessedAt = if (repeatedInbound.isNotEmpty()) {
                     maxOf(initialBinding.lastProcessedAt, repeatedInbound.maxOf { it.timestamp })
@@ -1019,7 +1038,9 @@ class OperationalMessageProcessor(
                             }
                         }
                     }
-                    if ((!confirmationsOnly && !survivorRetry) || latestInbound == null) return@withTransaction TransactionOutcome.Nothing
+                    if ((!confirmationsOnly && !survivorRetry) || latestInbound == null) {
+                        return@run TransactionOutcome.Nothing
+                    }
                 }
                 val shouldResetBackoff = resetBackoffOnEmpty || ignoredInbound.isNotEmpty() || newOwnEcho
                 val session = dao.conversation(batch.identityHash)
@@ -1079,7 +1100,7 @@ class OperationalMessageProcessor(
                 }
                 if (pendingRows.isEmpty()) {
                     recordIgnoredInbound(ignoredInbound, currentTime, advancedBinding)
-                    return@withTransaction TransactionOutcome.Nothing
+                    return@run TransactionOutcome.Nothing
                 }
                 val bodiesById = pendingRows.associate { (row, _) -> row.id to row.body }
                 val rawItems = pendingRows.map { (row, isConfirmation) ->
@@ -1109,12 +1130,12 @@ class OperationalMessageProcessor(
                 if (dispatchItems.isEmpty()) {
                     recordIgnoredInbound(ignoredInbound, currentTime, advancedBinding)
                     cancelUncombinableConfirmations()
-                    return@withTransaction TransactionOutcome.Nothing
+                    return@run TransactionOutcome.Nothing
                 }
                 if (!snapshotCurrent()) throw StaleBatchException()
                 val quota = settings?.checkOperationalQuota(batch.identityHash, currentTime, initialBinding.automationSince)
                     ?: OperationalQuotaResult.ALLOWED
-                return@withTransaction when (quota) {
+                return@run when (quota) {
                     OperationalQuotaResult.ALLOWED -> {
                         recordIgnoredInbound(ignoredInbound, currentTime, advancedBinding)
                         cancelUncombinableConfirmations()
@@ -1176,7 +1197,7 @@ class OperationalMessageProcessor(
                 } else {
                     "Conversa com você; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver"
                 }
-                return@withTransaction TransactionOutcome.Silent(silenceReason)
+                return@run TransactionOutcome.Silent(silenceReason)
             }
             // Check quota BEFORE creating a provisional client or committing any conversation/booking transition.
             val quota = settings?.checkOperationalQuota(batch.identityHash, currentTime, initialBinding.automationSince)
@@ -1189,15 +1210,20 @@ class OperationalMessageProcessor(
                     pauseForConversationQuota(initialBinding, currentTime)
                     cancelAllPending()
                     for (event in events) dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
-                    return@withTransaction TransactionOutcome.ConversationQuotaPaused(quota, initialBinding.automationSince)
+                    return@run TransactionOutcome.ConversationQuotaPaused(
+                        quota,
+                        initialBinding.automationSince,
+                    )
                 }
                 OperationalQuotaResult.GLOBAL_HOURLY_LIMIT -> {
                     if (!snapshotCurrent()) throw StaleBatchException()
                     for (event in events) dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
-                    return@withTransaction TransactionOutcome.GlobalQuotaPaused
+                    return@run TransactionOutcome.GlobalQuotaPaused
                 }
                 OperationalQuotaResult.REJECTED ->
-                    return@withTransaction TransactionOutcome.Silent("Limite temporário de envio; o robô não respondeu")
+                    return@run TransactionOutcome.Silent(
+                        "Limite temporário de envio; o robô não respondeu",
+                    )
             }
             recordIgnoredInbound(ignoredInbound, currentTime)
             val activeBinding = if (initialBinding.clientId == null) {
@@ -1389,7 +1415,7 @@ class OperationalMessageProcessor(
                             confirmationIds = combinedConfirmations.map { it.id },
                         ),
                     )
-                    return@withTransaction TransactionOutcome.Dispatch(
+                    return@run TransactionOutcome.Dispatch(
                         savedBinding,
                         noticeItems,
                         carriedOutboxId = notice.id.takeIf { it !in batchOutboxIds },
@@ -1409,7 +1435,7 @@ class OperationalMessageProcessor(
                         "O cliente pediu para falar com você; o robô não responde até você devolver"
                     else -> "Conversa com você; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver"
                 }
-                return@withTransaction TransactionOutcome.Silent(reason)
+                return@run TransactionOutcome.Silent(reason)
             }
             val confirmationResult = eligiblePendingConfirmations(batch.identityHash, batchOutboxIds)
             if (confirmationResult.cancelledUnwarnedIds.isNotEmpty()) {
@@ -1443,7 +1469,26 @@ class OperationalMessageProcessor(
                 val carriedId = lastReply?.takeIf { id -> id !in batchOutboxIds && dispatchItems.any { it.outboxId == id } }
                 TransactionOutcome.Dispatch(savedBinding, dispatchItems, carriedOutboxId = carriedId, bookedSlots = snapshotBookedSlots(dispatchItems))
             }
-        } } catch (_: StaleBatchException) {
+                }
+                ContinueTxResult(
+                    outcome = txOutcome,
+                    expiredConfirmationClientId = expiredConfirmationClientId
+                        ?.takeIf { it.isNotBlank() },
+                    expiredConfirmationIds = expiredConfirmationIds.distinct(),
+                    droppedConfirmationClientId = droppedConfirmationClientId
+                        ?.takeIf { it.isNotBlank() },
+                    droppedConfirmationIds = droppedConfirmationIds.distinct(),
+                    unsentConfirmationClientId = unsentConfirmationClientId
+                        ?.takeIf { it.isNotBlank() },
+                    unsentConfirmationIds = unsentConfirmationIds.distinct(),
+                    ownerNotices = (
+                        observedLeftWaiting.map {
+                            OwnerNotice.LeftWaiting(it, resetThrottle = true)
+                        } + ownerNotices
+                        ).distinct(),
+                )
+            }.outcome
+        } catch (_: StaleBatchException) {
             ownerNotices.clear()
             observedLeftWaiting.clear()
             expiredConfirmationClientId = null
@@ -1459,26 +1504,8 @@ class OperationalMessageProcessor(
             TransactionOutcome.Nothing
         }
 
-        // A transação gravou (qualquer desfecho que chega aqui): grava avisos de confirmação não enviada antes de entregar
-        // avisos ao dono (um cancelamento em onOwnerNotice não pode perder o aviso), e depois avisa o dono antes de enviar.
-        // Quem deixou de esperar vem primeiro: um pedido novo do mesmo lote não pode perder o aviso dele.
-        if (expiredConfirmationIds.isNotEmpty()) {
-            recordUnsentConfirmationWarning(
-                expiredConfirmationClientId?.takeIf { id -> id.isNotBlank() },
-                expiredConfirmationIds.distinct(),
-            )
-        }
-        if (droppedConfirmationIds.isNotEmpty()) {
-            recordUnsentConfirmationWarning(
-                droppedConfirmationClientId?.takeIf { id -> id.isNotBlank() },
-                droppedConfirmationIds.distinct(),
-            )
-        }
-        if (unsentConfirmationIds.isNotEmpty()) {
-            recordUnsentConfirmationWarning(unsentConfirmationClientId?.takeIf { it.isNotBlank() }, unsentConfirmationIds.distinct())
-        }
-        deliverOwnerNotices((observedLeftWaiting.map { OwnerNotice.LeftWaiting(it, resetThrottle = true) } + ownerNotices).distinct())
-
+        // Avisos e efeitos de cota já rodaram no postCommit sob NonCancellable; aqui seguem apenas
+        // fluxos que precisam continuar canceláveis (Silent, maybeCollectBlindOverdue e Dispatch).
         return when (outcome) {
             TransactionOutcome.Nothing -> {
                 if (blindOverdueEvents.isNotEmpty() && events.none { !it.own && !it.media }) {
@@ -1497,14 +1524,9 @@ class OperationalMessageProcessor(
                 recordSilence(outcome.reason)
                 DispatchStep.Finished(null)
             }
-            TransactionOutcome.GlobalQuotaPaused -> {
-                settings?.pauseForGlobalHourlyLimit()
-                DispatchStep.Finished(null)
-            }
-            is TransactionOutcome.ConversationQuotaPaused -> {
-                settings?.recordConversationQuotaPause(batch.identityHash, outcome.reason, outcome.generation)
-                DispatchStep.Finished(null)
-            }
+            TransactionOutcome.GlobalQuotaPaused,
+            is TransactionOutcome.ConversationQuotaPaused,
+            -> DispatchStep.Finished(null)
             is TransactionOutcome.Dispatch -> {
                 outcome.diagnosticReason?.let { recordSilence(it) }
                 lastCarriedOutboxId = outcome.carriedOutboxId
@@ -1947,19 +1969,51 @@ class OperationalMessageProcessor(
         val unsentConfirmationIds = mutableListOf<String>()
         var unsentConfirmationClientId: String? = null
         var leftWaiting = false
-        db.withTransaction {
+        db.runCommittedTransaction(
+            needsPostCommit = { it.unsentConfirmationIds.isNotEmpty() || it.leftWaiting },
+            postCommit = { outcome ->
+                var firstError: Throwable? = null
+                if (outcome.unsentConfirmationIds.isNotEmpty()) {
+                    try {
+                        recordUnsentConfirmationWarning(
+                            outcome.clientId,
+                            outcome.unsentConfirmationIds,
+                        )
+                    } catch (vm: VirtualMachineError) {
+                        throw vm
+                    } catch (error: Throwable) {
+                        firstError = mergePostCommitError(firstError, error)
+                    }
+                }
+                if (outcome.leftWaiting) {
+                    try {
+                        deliverOwnerNotices(
+                            listOf(OwnerNotice.LeftWaiting(conversationId, resetThrottle = true)),
+                        )
+                    } catch (vm: VirtualMachineError) {
+                        throw vm
+                    } catch (error: Throwable) {
+                        firstError = mergePostCommitError(firstError, error)
+                    }
+                }
+                val error = firstError
+                if (error != null) throw error
+            },
+        ) {
             leftWaiting = false
             unsentConfirmationIds.clear()
             unsentConfirmationClientId = null
             val dao = db.dao()
             val binding = dao.messagingBinding(conversationId)
-            if (binding != null && binding.blocked) return@withTransaction
+            if (binding != null && binding.blocked) {
+                return@runCommittedTransaction StaleOwnerSpeechOutcome()
+            }
             // Já pausada: a fala nova renova a hora e dá prazo à pausa sem prazo, igual ao caminho normal (sem isso a conversa
             // ficava presa até alguém devolvê-la); só o cliente ligado a outra conversa segue sem prazo, por segurança.
             if (binding != null && binding.paused &&
                 binding.clientId?.let { ConversationBindings(db).clientLinkedElsewhere(conversationId, it) } == true
             ) {
-                return@withTransaction
+                return@runCommittedTransaction StaleOwnerSpeechOutcome()
             }
             val effectiveAutomationSince = maxOf(
                 binding?.let { effectiveOwnClockMark(it.automationSince, currentTime) } ?: 0L,
@@ -1996,14 +2050,12 @@ class OperationalMessageProcessor(
                         .pause(conversationId, now = ownPauseAt(ownerSpokeAt, currentTime, binding.pausedAt))
                 }
             }
-        }
-        if (unsentConfirmationIds.isNotEmpty()) {
-            recordUnsentConfirmationWarning(
-                unsentConfirmationClientId?.takeIf { it.isNotBlank() },
-                unsentConfirmationIds.distinct(),
+            StaleOwnerSpeechOutcome(
+                clientId = unsentConfirmationClientId?.takeIf { it.isNotBlank() },
+                unsentConfirmationIds = unsentConfirmationIds.distinct(),
+                leftWaiting = leftWaiting,
             )
         }
-        if (leftWaiting) deliverOwnerNotices(listOf(OwnerNotice.LeftWaiting(conversationId, resetThrottle = true)))
     }
 
     /** Mesma proteção para o serviço, que descarta o lote antes de chamar [process] quando a bandeja não o confirma. */
@@ -2037,31 +2089,45 @@ class OperationalMessageProcessor(
         batch: OperationalBatch,
         allInConversation: Boolean = false,
     ) {
-        DataMaintenanceLock.withProcessingIfIdle {
-            if (!batch.identityHash.matches(IDENTITY_HASH_REGEX)) return@withProcessingIfIdle Unit
+        DataMaintenanceLock.withProcessingIfIdle<Unit> {
+            if (!batch.identityHash.matches(IDENTITY_HASH_REGEX)) return@withProcessingIfIdle
             val batchOutboxIds = batch.events.asSequence()
                 .filter { !it.own && !it.media }
                 .map { "reply:${it.eventKey}" }
                 .toSet()
-            if (!allInConversation && batchOutboxIds.isEmpty()) return@withProcessingIfIdle Unit
-            val cancelled = mutableListOf<String>()
-            var clientId: String? = null
-            db.withTransaction {
+            if (!allInConversation && batchOutboxIds.isEmpty()) return@withProcessingIfIdle
+            db.runCommittedTransaction(
+                needsPostCommit = { it.cancelledIds.isNotEmpty() },
+                postCommit = { outcome ->
+                    val unwarned = outcome.cancelledIds.filter {
+                        settings?.isConfirmationWarningRecorded(it) != true
+                    }
+                    if (unwarned.isNotEmpty()) {
+                        recordUnsentConfirmationWarning(outcome.clientId, unwarned)
+                    }
+                },
+            ) {
+                val cancelled = mutableListOf<String>()
+                var clientId: String? = null
                 val dao = db.dao()
                 val binding = dao.messagingBinding(batch.identityHash)
-                if (binding?.blocked == true) return@withTransaction
+                if (binding?.blocked == true) {
+                    return@runCommittedTransaction StaleCancelledConfirmations()
+                }
                 for (row in dao.pendingConfirmations(batch.identityHash)) {
-                    if ((allInConversation || row.id in batchOutboxIds) && dao.cancelOutboxById(row.id) == 1) {
+                    if ((allInConversation || row.id in batchOutboxIds) &&
+                        dao.cancelOutboxById(row.id) == 1
+                    ) {
                         cancelled += row.id
                     }
                 }
                 if (cancelled.isNotEmpty()) {
                     clientId = binding?.clientId ?: dao.conversation(batch.identityHash)?.clientId
                 }
-            }
-            val unwarned = cancelled.filter { settings?.isConfirmationWarningRecorded(it) != true }
-            if (unwarned.isNotEmpty()) {
-                recordUnsentConfirmationWarning(clientId, unwarned)
+                StaleCancelledConfirmations(
+                    clientId = clientId?.takeIf { it.isNotBlank() },
+                    cancelledIds = cancelled.distinct(),
+                )
             }
         }
     }
@@ -2326,8 +2392,77 @@ class OperationalMessageProcessor(
         return true
     }
 
-    // Se `observe` cancelar depois do commit de bloqueio pelo nome, os avisos já coletados ainda saem em NonCancellable;
-    // falhas secundárias viram `suppressed` para não mascarar o cancelamento original.
+    private suspend fun runContinuePostCommit(
+        conversationId: String,
+        txResult: ContinueTxResult,
+    ) {
+        var firstError: Throwable? = null
+        suspend fun runStep(step: suspend () -> Unit) {
+            try {
+                step()
+            } catch (vm: VirtualMachineError) {
+                throw vm
+            } catch (error: Throwable) {
+                firstError = mergePostCommitError(firstError, error)
+            }
+        }
+        if (txResult.expiredConfirmationIds.isNotEmpty()) {
+            runStep {
+                recordUnsentConfirmationWarning(
+                    txResult.expiredConfirmationClientId,
+                    txResult.expiredConfirmationIds,
+                )
+            }
+        }
+        if (txResult.droppedConfirmationIds.isNotEmpty()) {
+            runStep {
+                recordUnsentConfirmationWarning(
+                    txResult.droppedConfirmationClientId,
+                    txResult.droppedConfirmationIds,
+                )
+            }
+        }
+        if (txResult.unsentConfirmationIds.isNotEmpty()) {
+            runStep {
+                recordUnsentConfirmationWarning(
+                    txResult.unsentConfirmationClientId,
+                    txResult.unsentConfirmationIds,
+                )
+            }
+        }
+        if (txResult.ownerNotices.isNotEmpty()) {
+            runStep { deliverOwnerNotices(txResult.ownerNotices) }
+        }
+        when (val txOutcome = txResult.outcome) {
+            TransactionOutcome.GlobalQuotaPaused ->
+                runStep { settings?.pauseForGlobalHourlyLimit() }
+            is TransactionOutcome.ConversationQuotaPaused ->
+                runStep {
+                    settings?.recordConversationQuotaPause(
+                        conversationId,
+                        txOutcome.reason,
+                        txOutcome.generation,
+                    )
+                }
+            else -> Unit
+        }
+        val error = firstError
+        if (error != null) throw error
+    }
+
+    private fun mergePostCommitError(current: Throwable?, next: Throwable): Throwable {
+        if (current == null) return next
+        return if (current !is CancellationException && next is CancellationException) {
+            addSuppressedToSameClassRoot(next, current)
+            next
+        } else {
+            addSuppressedToSameClassRoot(current, next)
+            current
+        }
+    }
+
+    // Os avisos já coletados após o commit do bloqueio pelo nome saem sempre em NonCancellable,
+    // mesmo sem cancelamento prévio em `observe`; cada bloco isola erro não-VME e preserva a raiz.
     internal suspend fun runObserveWithLabelBlockDelivery(
         observe: suspend () -> Unit,
         observedLeftWaiting: MutableList<String>,
@@ -2340,7 +2475,7 @@ class OperationalMessageProcessor(
         } catch (cancelled: CancellationException) {
             observeCancelled = cancelled
         }
-        val cancelled = observeCancelled
+        var primaryError: Throwable? = observeCancelled
         val confirmations = labelBlockedConfirmations()
         if (confirmations.isNotEmpty()) {
             val warnBlock: suspend () -> Unit = {
@@ -2349,53 +2484,74 @@ class OperationalMessageProcessor(
                     .map { it.id }
                     .distinct()
                 if (unwarned.isNotEmpty()) {
-                    recordUnsentConfirmationWarning(labelBlockedClientId()?.takeIf { it.isNotBlank() }, unwarned)
+                    val clientId = labelBlockedClientId()?.takeIf { it.isNotBlank() }
+                    recordUnsentConfirmationWarning(clientId, unwarned)
                 }
             }
-            if (cancelled != null) {
-                withContext(NonCancellable) {
-                    try {
-                        warnBlock()
-                    } catch (error: Exception) {
-                        addSuppressedToSameClassRoot(cancelled, error)
-                    }
+            var warnError: Throwable? = null
+            val vmError: VirtualMachineError? = withContext(NonCancellable) {
+                try {
+                    warnBlock()
+                    null
+                } catch (vm: VirtualMachineError) {
+                    vm
+                } catch (error: Throwable) {
+                    warnError = error
+                    null
                 }
-            } else {
-                warnBlock()
+            }
+            if (vmError != null) throw vmError
+            warnError?.let { error ->
+                primaryError = mergePostCommitError(primaryError, error)
             }
         }
         if (observedLeftWaiting.isNotEmpty()) {
-            val leftWaitingNotices = observedLeftWaiting.map { OwnerNotice.LeftWaiting(it, resetThrottle = true) }
-            try {
-                if (cancelled != null) {
-                    withContext(NonCancellable) {
-                        try {
-                            deliverOwnerNotices(leftWaitingNotices)
-                        } catch (error: Exception) {
-                            addSuppressedToSameClassRoot(cancelled, error)
-                        }
+            val leftWaitingNotices = observedLeftWaiting.map {
+                OwnerNotice.LeftWaiting(it, resetThrottle = true)
+            }
+            var noticeError: Throwable? = null
+            val vmError: VirtualMachineError? = try {
+                withContext(NonCancellable) {
+                    try {
+                        deliverOwnerNotices(leftWaitingNotices)
+                        null
+                    } catch (vm: VirtualMachineError) {
+                        vm
+                    } catch (error: Throwable) {
+                        noticeError = error
+                        null
                     }
-                } else {
-                    deliverOwnerNotices(leftWaitingNotices)
                 }
             } finally {
                 observedLeftWaiting.clear()
             }
+            if (vmError != null) throw vmError
+            noticeError?.let { error ->
+                primaryError = mergePostCommitError(primaryError, error)
+            }
         }
-        if (cancelled != null) throw cancelled
+        val error = primaryError
+        if (error != null) throw error
     }
 
     private suspend fun deliverOwnerNotices(notices: List<OwnerNotice>) {
+        var firstCancel: CancellationException? = null
         for (notice in consolidateOwnerNotices(notices)) {
             try {
                 onOwnerNotice(notice)
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
+            } catch (cancelled: CancellationException) {
+                val primary = firstCancel
+                if (primary == null) {
+                    firstCancel = cancelled
+                } else {
+                    addSuppressedToSameClassRoot(primary, cancelled)
+                }
             } catch (error: Exception) {
                 // O aviso é um extra: nunca pausa nem derruba o robô.
                 Log.w(TAG, "aviso ao dono falhou: ${error.javaClass.simpleName}")
             }
         }
+        if (firstCancel != null) throw firstCancel
     }
 
     private fun recordSilence(reason: String) {
@@ -2720,6 +2876,28 @@ class OperationalMessageProcessor(
         val isConfirmation: Boolean,
         val isNotice: Boolean = false,
         val confirmationIds: List<String> = emptyList(),
+    )
+
+    private data class ContinueTxResult(
+        val outcome: TransactionOutcome,
+        val expiredConfirmationClientId: String? = null,
+        val expiredConfirmationIds: List<String> = emptyList(),
+        val droppedConfirmationClientId: String? = null,
+        val droppedConfirmationIds: List<String> = emptyList(),
+        val unsentConfirmationClientId: String? = null,
+        val unsentConfirmationIds: List<String> = emptyList(),
+        val ownerNotices: List<OwnerNotice> = emptyList(),
+    )
+
+    private data class StaleOwnerSpeechOutcome(
+        val clientId: String? = null,
+        val unsentConfirmationIds: List<String> = emptyList(),
+        val leftWaiting: Boolean = false,
+    )
+
+    private data class StaleCancelledConfirmations(
+        val clientId: String? = null,
+        val cancelledIds: List<String> = emptyList(),
     )
 
     private sealed interface TransactionOutcome {
