@@ -224,7 +224,7 @@ internal class AndroidKeyStoreSecretBox(
         require(iv.size == GCM_IV_BYTES) { "IV inválido." }
         require(encrypted.size >= GCM_TAG_BYTES) { "Dados cifrados inválidos." }
         return synchronized(keyLock) {
-            val key = resolveKeyForDecryptLocked() ?: throw IllegalStateException("Chave indisponível.")
+            val key = resolveKeyForDecryptLocked() ?: throw KeyUnavailableException("Chave indisponível.")
             val cipher = keyStoreBridge.createCipher()
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
             cipher.updateAAD(aadBytes)
@@ -313,28 +313,6 @@ internal class AndroidKeyStoreSecretBox(
         }
     }
 
-    private fun isTransientOrUserAuthFailure(error: Throwable): Boolean {
-        var current: Throwable? = error
-        var depth = 0
-        val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
-        while (current != null && depth < MAX_CAUSE_CHAIN_DEPTH && visited.add(current)) {
-            if (current is UserNotAuthenticatedException) return true
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                Api31KeyStoreFailureInspector.isNodeBackendBusy(current)
-            ) {
-                return true
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                Api33KeyStoreFailureInspector.isNodeTransientOrUserAuth(current)
-            ) {
-                return true
-            }
-            current = current.cause
-            depth += 1
-        }
-        return false
-    }
-
     private fun isRecoverableGetKeyFailure(error: Throwable): Boolean {
         if (isTransientOrUserAuthFailure(error)) return false
         return error is UnrecoverableKeyException ||
@@ -400,6 +378,8 @@ internal class AndroidKeyStoreSecretBox(
         override fun createCipher(): Cipher = Cipher.getInstance(TRANSFORMATION)
     }
 
+    internal class KeyUnavailableException(message: String) : IllegalStateException(message)
+
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -409,6 +389,28 @@ internal class AndroidKeyStoreSecretBox(
         private const val MAX_CAUSE_CHAIN_DEPTH = 8
         private val keyLock = Any()
         private val secureRandom = SecureRandom()
+
+        internal fun isTransientOrUserAuthFailure(error: Throwable): Boolean {
+            var current: Throwable? = error
+            var depth = 0
+            val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+            while (current != null && depth < MAX_CAUSE_CHAIN_DEPTH && visited.add(current)) {
+                if (current is UserNotAuthenticatedException) return true
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    Api31KeyStoreFailureInspector.isNodeBackendBusy(current)
+                ) {
+                    return true
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    Api33KeyStoreFailureInspector.isNodeTransientOrUserAuth(current)
+                ) {
+                    return true
+                }
+                current = current.cause
+                depth += 1
+            }
+            return false
+        }
 
         private fun safeErrorName(error: Throwable): String =
             error.javaClass.simpleName.ifBlank { "Exception" }
@@ -653,6 +655,12 @@ class MessagingSettings internal constructor(
         storeDismissedConfirmationWarningLocked(message, atEpochMs, warnedOutboxIds)
     }
 
+    private sealed interface DismissedReadResult {
+        data class Loaded(val items: List<DismissedConfirmationWarning>) : DismissedReadResult
+        data object Corrupted : DismissedReadResult
+        data object TemporarilyUnavailable : DismissedReadResult
+    }
+
     private fun storeDismissedConfirmationWarningLocked(
         message: String,
         atEpochMs: Long,
@@ -661,7 +669,14 @@ class MessagingSettings internal constructor(
         val clean = message.trim()
         if (clean.isEmpty()) return false
         val timestamp = if (atEpochMs > 0L) atEpochMs else now()
-        val existing = readDismissedConfirmationWarnings().filterNot { it.message == clean }
+        val existing = when (val readResult = readDismissedConfirmationWarningsResult()) {
+            is DismissedReadResult.Loaded -> readResult.items
+            DismissedReadResult.Corrupted -> emptyList()
+            DismissedReadResult.TemporarilyUnavailable -> {
+                Log.w(TAG, "aviso de confirmação não gravado: avisos anteriores temporariamente indisponíveis")
+                return false
+            }
+        }.filterNot { it.message == clean }
         val updated = (listOf(DismissedConfirmationWarning(clean, timestamp)) + existing)
             .take(MAX_DISMISSED_CONFIRMATION_WARNINGS)
         val array = JSONArray()
@@ -713,7 +728,11 @@ class MessagingSettings internal constructor(
     }
 
     fun clearDismissedConfirmationWarnings(): Int = synchronized(operationalLock) {
-        val existing = readDismissedConfirmationWarnings()
+        val existing = when (val readResult = readDismissedConfirmationWarningsResult()) {
+            is DismissedReadResult.Loaded -> readResult.items
+            DismissedReadResult.Corrupted -> emptyList()
+            DismissedReadResult.TemporarilyUnavailable -> return@synchronized 0
+        }
         if (existing.isEmpty() && !preferences.contains(KEY_DISMISSED_CONFIRMATIONS)) {
             return@synchronized 0
         }
@@ -1198,15 +1217,28 @@ class MessagingSettings internal constructor(
     private fun isDismissedWarningExpired(recordedAt: Long, currentTime: Long): Boolean =
         recordedAt <= 0L || (currentTime > recordedAt && currentTime - recordedAt > DISMISSED_WARNING_TTL_MS)
 
-    private fun readDismissedConfirmationWarnings(): List<DismissedConfirmationWarning> {
-        val raw = preferences.getString(KEY_DISMISSED_CONFIRMATIONS, null) ?: return emptyList()
-        if (raw.isBlank()) return emptyList()
+    private fun readDismissedConfirmationWarnings(): List<DismissedConfirmationWarning> =
+        when (val result = readDismissedConfirmationWarningsResult()) {
+            is DismissedReadResult.Loaded -> result.items
+            DismissedReadResult.Corrupted,
+            DismissedReadResult.TemporarilyUnavailable -> emptyList()
+        }
+
+    private fun readDismissedConfirmationWarningsResult(): DismissedReadResult {
+        val raw = preferences.getString(KEY_DISMISSED_CONFIRMATIONS, null)
+            ?: return DismissedReadResult.Loaded(emptyList())
+        if (raw.isBlank()) return DismissedReadResult.Loaded(emptyList())
         val jsonText = if (raw.startsWith(DISMISSED_ENCRYPTED_PREFIX)) {
             try {
                 secretBox.decrypt(raw)
             } catch (error: Exception) {
-                Log.w(TAG, "não consegui decifrar avisos de confirmação: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
-                return emptyList()
+                val errorName = error.javaClass.simpleName.ifBlank { "Exception" }
+                if (AndroidKeyStoreSecretBox.isTransientOrUserAuthFailure(error)) {
+                    Log.w(TAG, "avisos de confirmação temporariamente indisponíveis: $errorName")
+                    return DismissedReadResult.TemporarilyUnavailable
+                }
+                Log.w(TAG, "não consegui decifrar avisos de confirmação: $errorName")
+                return DismissedReadResult.Corrupted
             }
         } else {
             // Legado em texto claro: leitura transparente para migração; a próxima escrita regrava cifrado.
@@ -1215,7 +1247,7 @@ class MessagingSettings internal constructor(
         return try {
             val array = JSONArray(jsonText)
             val currentTime = now()
-            buildList(array.length()) {
+            val items = buildList(array.length()) {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: continue
                     val message = obj.optString("message", "").trim()
@@ -1225,9 +1257,10 @@ class MessagingSettings internal constructor(
                     }
                 }
             }
+            DismissedReadResult.Loaded(items)
         } catch (error: Exception) {
             Log.w(TAG, "não consegui ler avisos de confirmação: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
-            emptyList()
+            DismissedReadResult.Corrupted
         }
     }
 

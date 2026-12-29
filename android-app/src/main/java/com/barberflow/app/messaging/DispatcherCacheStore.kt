@@ -93,7 +93,14 @@ internal class FileDispatcherCacheStore internal constructor(
             val raw = file.readText(Charsets.UTF_8)
             val jsonText = when {
                 raw.startsWith(ENCRYPTED_V2_PREFIX) -> decryptEnvelopeV2(raw)
-                raw.startsWith(ENCRYPTED_V1_PREFIX) -> legacySecretBox.decrypt(raw)
+                raw.startsWith(ENCRYPTED_V1_PREFIX) -> try {
+                    legacySecretBox.decrypt(raw)
+                } catch (error: Exception) {
+                    if (isPreservableKeyStoreReadFailure(error)) {
+                        throw KeyStoreTemporarilyUnavailableException(error)
+                    }
+                    throw error
+                }
                 else -> {
                     // Legado em texto claro (<= 0.5.95): leitura transparente para migração; próximo write() regrava em enc2:.
                     raw
@@ -123,6 +130,11 @@ internal class FileDispatcherCacheStore internal constructor(
                 }
             }
             DispatcherCacheSnapshot(firstSeenAt = firstSeen, ownConversations = ownList)
+        } catch (error: KeyStoreTemporarilyUnavailableException) {
+            val cause = error.cause ?: error
+            val causeName = cause.javaClass.simpleName.ifBlank { "Exception" }
+            Log.w(TAG, "cache do dispatcher temporariamente indisponível; preservado: $causeName")
+            DispatcherCacheSnapshot.EMPTY
         } catch (error: Exception) {
             Log.w(TAG, "cache do dispatcher ilegível; descartado: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
             runCatching { file.delete() }
@@ -159,6 +171,12 @@ internal class FileDispatcherCacheStore internal constructor(
             if (tmp.exists()) runCatching { tmp.delete() }
         }
     }
+
+    private class KeyStoreTemporarilyUnavailableException(cause: Throwable) : RuntimeException(cause)
+
+    private fun isPreservableKeyStoreReadFailure(error: Throwable): Boolean =
+        AndroidKeyStoreSecretBox.isTransientOrUserAuthFailure(error) ||
+            error is AndroidKeyStoreSecretBox.KeyUnavailableException
 
     private sealed interface EncodeResult {
         class Ready(val bytes: ByteArray) : EncodeResult
@@ -265,7 +283,14 @@ internal class FileDispatcherCacheStore internal constructor(
         require(iv.size == GCM_IV_BYTES) { "IV inválido." }
         val encrypted = decoder.decode(cipherB64)
         require(encrypted.size >= GCM_TAG_BYTES) { "Dados cifrados inválidos." }
-        val dekBytes = dekBox.decryptBytes(wrappedDek)
+        val dekBytes = try {
+            dekBox.decryptBytes(wrappedDek)
+        } catch (error: Exception) {
+            if (isPreservableKeyStoreReadFailure(error)) {
+                throw KeyStoreTemporarilyUnavailableException(error)
+            }
+            throw error
+        }
         var dekKey: SecretKeySpec? = null
         return try {
             require(dekBytes.size == DEK_BYTES) { "DEK inválida." }
