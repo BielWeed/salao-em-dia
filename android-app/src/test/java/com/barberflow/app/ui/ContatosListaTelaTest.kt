@@ -407,8 +407,8 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
             )
         }
         assertTrue(
-            "textos visuais dos filtros não devem vazar na árvore sem mesclar",
-            allUnmergedNodes().none { no ->
+            "textos visuais dos filtros não devem vazar na árvore mesclada",
+            allNodes().none { no ->
                 no.config.getOrNull(SemanticsProperties.Text).orEmpty().any {
                     it.text in setOf("Todos", "Já conversaram", "Escolhidos", "7", "1")
                 }

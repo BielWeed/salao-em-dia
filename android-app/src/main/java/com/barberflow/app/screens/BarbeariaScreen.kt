@@ -66,6 +66,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -1009,6 +1010,13 @@ private fun rememberBarbeariaNewProState(): BarbeariaNewProState {
     }
 }
 
+// Guarda apenas o valor imutável no Bundle para que onDispose na destruição da Activity
+// não mute a mesma MutableState viva antes da restauração pós-rotação.
+private val BooleanStateSaver: Saver<MutableState<Boolean>, Boolean> = Saver(
+    save = { it.value },
+    restore = { mutableStateOf(it) },
+)
+
 @Composable
 private fun rememberBarbeariaProDetailState(): BarbeariaProDetailState {
     // Guarda o último nome gravado observado: acompanha troca externa sem apagar digitação nem perder texto na rotação.
@@ -1024,9 +1032,11 @@ private fun rememberBarbeariaProDetailState(): BarbeariaProDetailState {
     val servicesJustSavedJson = rememberSaveable { mutableStateOf<String?>(null) }
     val confirmDeactivateId = rememberSaveable { mutableStateOf<String?>(null) }
     val confirmDeactivateCount = rememberSaveable { mutableIntStateOf(0) }
-    val activeSaveInFlight = rememberSaveable { mutableStateOf(false) }
-    val servicesSaveInFlight = rememberSaveable { mutableStateOf(false) }
-    val scheduleActionInFlight = rememberSaveable { mutableStateOf(false) }
+    val activeSaveInFlight = rememberSaveable(saver = BooleanStateSaver) { mutableStateOf(false) }
+    val servicesSaveInFlight = rememberSaveable(saver = BooleanStateSaver) { mutableStateOf(false) }
+    val scheduleActionInFlight = rememberSaveable(saver = BooleanStateSaver) {
+        mutableStateOf(false)
+    }
     val hasUnsavedSchedule = rememberSaveable { mutableStateOf(false) }
     val confirmDiscard = rememberSaveable { mutableStateOf(false) }
     return remember(

@@ -74,8 +74,11 @@ class ExemploConversaScroll05112Test : ClientesHarness() {
         val viewport = viewportBounds()
         val scrollRange = viewportConversa().config[SemanticsProperties.VerticalScrollAxisRange]
         val ultimoBalao = janela().walk().lastOrNull { node ->
-            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text.contains("Horário confirmado") }
-        } ?: error("último balão ('Horário confirmado') não encontrado; textos=${texts()}")
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                .any { it.contains("Horário confirmado") }
+        } ?: error(
+            "último balão ('Horário confirmado') não encontrado; descrições=${descriptions()}",
+        )
         val unclippedTop = ultimoBalao.positionInRoot.y
         val unclippedBottom = unclippedTop + ultimoBalao.size.height
         assertTrue(
@@ -112,7 +115,7 @@ class ExemploConversaScroll05112Test : ClientesHarness() {
 
         assertTrue(
             "estilo Formal deveria estar aplicado após clique no chip",
-            texts().any { it.contains("Que bom ter você no nosso salão.") },
+            descriptions().any { it.contains("Que bom ter você no nosso salão.") },
         )
         val viewport = viewportBounds()
         val scrollDepois = viewportConversa().config[SemanticsProperties.VerticalScrollAxisRange].value()
@@ -120,7 +123,7 @@ class ExemploConversaScroll05112Test : ClientesHarness() {
             "scroll deveria continuar no topo após trocar estilo (scroll=$scrollDepois)",
             scrollDepois <= 1f,
         )
-        val primeiroBalao = nodeWithText("Oi")
+        val primeiroBalao = nodeWithDescription("Cliente: Oi, 10:00")
         val unclippedTop = primeiroBalao.positionInRoot.y
         val unclippedBottom = unclippedTop + primeiroBalao.size.height
         assertTrue(
