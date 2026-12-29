@@ -3,12 +3,11 @@ package com.barberflow.licensetool
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
+import java.nio.channels.Channels
 import java.nio.channels.FileChannel
 import java.nio.charset.Charset
 import java.nio.charset.CharsetDecoder
 import java.nio.charset.CodingErrorAction
-import java.nio.file.Files
-import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.util.Locale
 
@@ -61,13 +60,30 @@ internal object RegisterCsvReader {
         failOnOversizedToken: Boolean,
         onToken: (String) -> Unit,
     ): ScanOutcome {
-        val input = try {
-            if (Files.size(file) > MAX_FILE_BYTES) return ScanOutcome.Unreadable
-            Files.newInputStream(file)
-        } catch (_: NoSuchFileException) {
-            return ScanOutcome.Missing
-        } catch (_: Exception) {
-            return ScanOutcome.Unreadable
+        val input = when (val opened = VaultFileSecurity.openRegularFileNoFollow(file, MAX_FILE_BYTES)) {
+            RegularFileOpenResult.Missing -> return ScanOutcome.Missing
+            RegularFileOpenResult.SymbolicLink,
+            RegularFileOpenResult.NotRegular,
+            RegularFileOpenResult.TooLarge,
+            RegularFileOpenResult.Unreadable,
+            -> return ScanOutcome.Unreadable
+            is RegularFileOpenResult.Opened -> try {
+                Channels.newInputStream(opened.channel)
+            } catch (_: Exception) {
+                try {
+                    opened.channel.close()
+                } catch (_: Throwable) {
+                    // Falha ao fechar não deve esconder o retorno Unreadable.
+                }
+                return ScanOutcome.Unreadable
+            } catch (t: Throwable) {
+                try {
+                    opened.channel.close()
+                } catch (closeError: Throwable) {
+                    t.addSuppressed(closeError)
+                }
+                throw t
+            }
         }
 
         return try {

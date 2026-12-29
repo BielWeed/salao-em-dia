@@ -120,25 +120,33 @@ class KeyVault internal constructor(
 
     /** Carrega o identificador (`chave-venda.kid`) e a chave privada (`chave-venda.pk8`). */
     fun load(): Pair<String, ECPrivateKey> {
-        if (!privateKeyFile.exists() || !kidFile.exists()) {
-            throw IllegalStateException(
-                "A chave de venda não foi encontrada em ${dir.absolutePath}. " +
-                    "Se este computador é novo, copie para essa pasta a cópia de segurança (pen drive) " +
-                    "da pasta SalaoEmDia-Licencas. Sem a chave não é possível gerar códigos de ativação.",
-            )
+        val privateKeyPath = privateKeyFile.toPath()
+        val kidPath = kidFile.toPath()
+        if (Files.isSymbolicLink(privateKeyPath)) {
+            throw IllegalStateException("O arquivo $PRIVATE_KEY_FILE não pode ser um link simbólico.")
+        }
+        if (Files.isSymbolicLink(kidPath)) {
+            throw IllegalStateException("O arquivo $KID_FILE não pode ser um link simbólico.")
+        }
+        if (!Files.exists(privateKeyPath, LinkOption.NOFOLLOW_LINKS) ||
+            !Files.exists(kidPath, LinkOption.NOFOLLOW_LINKS)
+        ) {
+            throw IllegalStateException(missingKeyMessage())
         }
 
-        val kidPath = kidFile.toPath()
-        val kidSize = try {
-            Files.size(kidPath)
-        } catch (_: Exception) {
-            throw IllegalStateException("O arquivo $KID_FILE está vazio ou inválido.")
-        }
-        if (kidSize > MAX_KID_FILE_BYTES) {
-            throw IllegalStateException("O arquivo $KID_FILE está vazio ou inválido.")
+        val kidBytes = when (val result = VaultFileSecurity.readRegularFileBytesNoFollow(kidPath, MAX_KID_FILE_BYTES)) {
+            is RegularFileReadResult.Ok -> result.bytes
+            RegularFileReadResult.Missing -> throw IllegalStateException(missingKeyMessage())
+            RegularFileReadResult.SymbolicLink -> throw IllegalStateException(
+                "O arquivo $KID_FILE não pode ser um link simbólico.",
+            )
+            RegularFileReadResult.NotRegular,
+            RegularFileReadResult.TooLarge,
+            RegularFileReadResult.Unreadable,
+            -> throw IllegalStateException("O arquivo $KID_FILE está vazio ou inválido.")
         }
         val kid = try {
-            decodeStrictUtf8(Files.readAllBytes(kidPath), KID_FILE, subject = "Arquivo")
+            decodeStrictUtf8(kidBytes, KID_FILE, subject = "Arquivo")
                 .trimStart('\uFEFF')
                 .trim()
         } catch (e: IllegalArgumentException) {
@@ -150,17 +158,21 @@ class KeyVault internal constructor(
             throw IllegalStateException("O arquivo $KID_FILE está vazio ou inválido.")
         }
 
-        val privateKeyPath = privateKeyFile.toPath()
-        val privateSize = try {
-            Files.size(privateKeyPath)
-        } catch (_: Exception) {
-            throw IllegalStateException("Não foi possível ler a chave de venda em ${dir.absolutePath}.")
+        val privateBytes = when (val result = VaultFileSecurity.readRegularFileBytesNoFollow(privateKeyPath, MAX_PRIVATE_KEY_FILE_BYTES)) {
+            is RegularFileReadResult.Ok -> result.bytes
+            RegularFileReadResult.Missing -> throw IllegalStateException(missingKeyMessage())
+            RegularFileReadResult.SymbolicLink -> throw IllegalStateException(
+                "O arquivo $PRIVATE_KEY_FILE não pode ser um link simbólico.",
+            )
+            RegularFileReadResult.NotRegular,
+            RegularFileReadResult.TooLarge,
+            RegularFileReadResult.Unreadable,
+            -> throw IllegalStateException("Não foi possível ler a chave de venda em ${dir.absolutePath}.")
         }
-        if (privateSize !in 1L..MAX_PRIVATE_KEY_FILE_BYTES) {
-            throw IllegalStateException("Não foi possível ler a chave de venda em ${dir.absolutePath}.")
-        }
-        val privateBytes = Files.readAllBytes(privateKeyPath)
         val privateKey = try {
+            if (privateBytes.isEmpty()) {
+                throw IllegalStateException("Não foi possível ler a chave de venda em ${dir.absolutePath}.")
+            }
             val generated = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(privateBytes))
             generated as? ECPrivateKey
                 ?: throw IllegalStateException("O arquivo $PRIVATE_KEY_FILE não contém uma chave EC válida.")
@@ -175,6 +187,11 @@ class KeyVault internal constructor(
         requireP256(privateKey.params)
         return kid to privateKey
     }
+
+    private fun missingKeyMessage(): String =
+        "A chave de venda não foi encontrada em ${dir.absolutePath}. " +
+            "Se este computador é novo, copie para essa pasta a cópia de segurança (pen drive) " +
+            "da pasta SalaoEmDia-Licencas. Sem a chave não é possível gerar códigos de ativação."
 
     /**
      * Acrescenta uma linha no registro local (`registro.csv`) com o código de ativação emitido.

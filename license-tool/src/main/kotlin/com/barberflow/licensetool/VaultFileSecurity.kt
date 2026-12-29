@@ -3,9 +3,12 @@ package com.barberflow.licensetool
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.channels.SeekableByteChannel
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileSystem
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.AclEntry
@@ -13,14 +16,34 @@ import java.nio.file.attribute.AclEntryFlag
 import java.nio.file.attribute.AclEntryPermission
 import java.nio.file.attribute.AclEntryType
 import java.nio.file.attribute.AclFileAttributeView
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileAttribute
 import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.attribute.UserPrincipal
 import java.nio.file.attribute.UserPrincipalNotFoundException
 import java.util.EnumSet
 
+internal sealed class RegularFileOpenResult {
+    data class Opened(val channel: SeekableByteChannel) : RegularFileOpenResult()
+    object Missing : RegularFileOpenResult()
+    object SymbolicLink : RegularFileOpenResult()
+    object NotRegular : RegularFileOpenResult()
+    object TooLarge : RegularFileOpenResult()
+    object Unreadable : RegularFileOpenResult()
+}
+
+internal sealed class RegularFileReadResult {
+    data class Ok(val bytes: ByteArray) : RegularFileReadResult()
+    object Missing : RegularFileReadResult()
+    object SymbolicLink : RegularFileReadResult()
+    object NotRegular : RegularFileReadResult()
+    object TooLarge : RegularFileReadResult()
+    object Unreadable : RegularFileReadResult()
+}
+
 /**
- * Criação segura de pasta nova e arquivo novo de chave privada do cofre.
+ * Criação segura de pasta nova e arquivo novo de chave privada do cofre, e leitura segura sem
+ * seguir links simbólicos.
  *
  * - Em POSIX (Linux/macOS): diretório novo com `0700` e arquivo novo atomicamente com `0600`
  *   via [Files.newByteChannel] + `CREATE_NEW, WRITE`.
@@ -224,6 +247,123 @@ internal object VaultFileSecurity {
             builder.setFlags(DIR_ACL_FLAGS)
         }
         return builder.build()
+    }
+
+    /**
+     * Abre um arquivo regular existente sem seguir links simbólicos e recusando tipos não regulares
+     * (diretório, junction NTFS, FIFO/device) ou tamanho acima de [maxBytes].
+     *
+     * Em POSIX/Linux, [LinkOption.NOFOLLOW_LINKS] envia `O_NOFOLLOW` ao `open()` (atômico).
+     * Em Windows NTFS, evita seguir reparse points e reconfere `isSymbolicLink` após a abertura.
+     */
+    fun openRegularFileNoFollow(path: Path, maxBytes: Long): RegularFileOpenResult {
+        require(maxBytes >= 0L) { "Limite de leitura inválido." }
+        val attrs = try {
+            if (Files.isSymbolicLink(path)) return RegularFileOpenResult.SymbolicLink
+            Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        } catch (_: NoSuchFileException) {
+            return RegularFileOpenResult.Missing
+        } catch (_: Exception) {
+            return if (safeIsSymbolicLink(path)) {
+                RegularFileOpenResult.SymbolicLink
+            } else {
+                RegularFileOpenResult.Unreadable
+            }
+        }
+        if (attrs.isSymbolicLink) return RegularFileOpenResult.SymbolicLink
+        if (!attrs.isRegularFile) return RegularFileOpenResult.NotRegular
+        if (attrs.size() > maxBytes) return RegularFileOpenResult.TooLarge
+
+        val channel = try {
+            Files.newByteChannel(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
+        } catch (_: NoSuchFileException) {
+            return RegularFileOpenResult.Missing
+        } catch (_: Exception) {
+            return if (safeIsSymbolicLink(path)) {
+                RegularFileOpenResult.SymbolicLink
+            } else {
+                RegularFileOpenResult.Unreadable
+            }
+        }
+
+        return try {
+            when {
+                safeIsSymbolicLink(path) -> {
+                    closeQuietly(channel)
+                    RegularFileOpenResult.SymbolicLink
+                }
+                channel.size() > maxBytes -> {
+                    closeQuietly(channel)
+                    RegularFileOpenResult.TooLarge
+                }
+                else -> RegularFileOpenResult.Opened(channel)
+            }
+        } catch (_: Exception) {
+            closeQuietly(channel)
+            if (safeIsSymbolicLink(path)) {
+                RegularFileOpenResult.SymbolicLink
+            } else {
+                RegularFileOpenResult.Unreadable
+            }
+        } catch (t: Throwable) {
+            closeQuietly(channel, t)
+            throw t
+        }
+    }
+
+    /**
+     * Lê até [maxBytes] bytes de um arquivo regular existente sem seguir links simbólicos,
+     * zerando o buffer temporário ao terminar (inclusive em erro ou estouro de tamanho).
+     */
+    fun readRegularFileBytesNoFollow(path: Path, maxBytes: Long): RegularFileReadResult {
+        require(maxBytes in 0L until Int.MAX_VALUE.toLong()) { "Limite de leitura inválido." }
+        return when (val opened = openRegularFileNoFollow(path, maxBytes)) {
+            RegularFileOpenResult.Missing -> RegularFileReadResult.Missing
+            RegularFileOpenResult.SymbolicLink -> RegularFileReadResult.SymbolicLink
+            RegularFileOpenResult.NotRegular -> RegularFileReadResult.NotRegular
+            RegularFileOpenResult.TooLarge -> RegularFileReadResult.TooLarge
+            RegularFileOpenResult.Unreadable -> RegularFileReadResult.Unreadable
+            is RegularFileOpenResult.Opened -> {
+                val scratch = ByteArray(maxBytes.toInt() + 1)
+                try {
+                    opened.channel.use { channel ->
+                        val buffer = ByteBuffer.wrap(scratch)
+                        while (buffer.hasRemaining()) {
+                            val read = channel.read(buffer)
+                            if (read == -1) break
+                        }
+                        val totalRead = buffer.position()
+                        if (totalRead > maxBytes.toInt()) {
+                            RegularFileReadResult.TooLarge
+                        } else {
+                            RegularFileReadResult.Ok(scratch.copyOf(totalRead))
+                        }
+                    }
+                } catch (_: Exception) {
+                    if (safeIsSymbolicLink(path)) {
+                        RegularFileReadResult.SymbolicLink
+                    } else {
+                        RegularFileReadResult.Unreadable
+                    }
+                } finally {
+                    scratch.fill(0.toByte())
+                }
+            }
+        }
+    }
+
+    private fun safeIsSymbolicLink(path: Path): Boolean = try {
+        Files.isSymbolicLink(path)
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun closeQuietly(channel: SeekableByteChannel, primary: Throwable? = null) {
+        try {
+            channel.close()
+        } catch (closeError: Throwable) {
+            primary?.addSuppressed(closeError)
+        }
     }
 
     private fun aclFileAttribute(entries: List<AclEntry>): FileAttribute<List<AclEntry>> =
