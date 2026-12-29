@@ -781,13 +781,18 @@ class PerfReconhecimentoEBatchOmp05108Test {
             ),
         )
         val alreadySeenEvent = OperationalEvent("dark-already-seen", "oi", blindFrom + 5L * 60_000L, own = false)
-        db.dao().insertEvent(InboundEventEntity(alreadySeenEvent.eventKey, blindFrom - 10_000L))
+        db.dao().insertEvent(InboundEventEntity(alreadySeenEvent.eventKey, blindUntil))
         val alreadySeenResult = darkProcessor.process(
             OperationalBatch(chatAlreadySeen, OperationalIdentitySource.SHORTCUT, "Cliente Ja Visto", listOf(alreadySeenEvent)),
             receivedAt = mapOf(alreadySeenEvent.eventKey to blindUntil),
         )
         assertNull("evento ja gravado em inbound_events (seenInDb=true) sem retry PENDING nao deve responder", alreadySeenResult)
         assertTrue(fake.sent.isEmpty())
+        assertEquals(
+            "seenInDb=true deve descartar antes de observe/transacao sem atualizar lastSeenAt",
+            blindFrom,
+            db.dao().messagingBinding(chatAlreadySeen)?.lastSeenAt,
+        )
 
         // Parte B: retry sob blindActive quando a resposta da 4a mensagem ficou PENDING e todas ja estao em inbound_events.
         fake.sent.clear()
