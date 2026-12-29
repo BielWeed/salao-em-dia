@@ -37,6 +37,7 @@ import com.barberflow.app.messaging.diskBoolean
 import com.barberflow.app.messaging.sharedPrefsDiskText
 import com.barberflow.app.ui.FreshSandboxRunner
 import com.barberflow.app.ui.theme.BarberTheme
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -283,8 +284,8 @@ class DadosDanificadosRetry05113Test {
             assertFalse(BancoDanificado.posTrabalhoConcluido(context, vista))
             assertEquals(BancoDanificado.SENTINELA_ERASE, runBlocking { db.dao().inboundEventAt(chave) })
             assertEquals(ERASE_PREFERENCES_CLEANUP_NOTICE, AvisoLimpezaPosDano.ler(context))
-            assertFalse("aviso não foi gravado no disco enquanto BrokenDisk estava ativo", sharedPrefsDiskText(avisoPrefs).contains("aviso"))
-            assertEquals(true, diskBoolean(sharedPrefsDiskText(robotPrefs), "operational"))
+            assertFalse("aviso não foi gravado no disco enquanto BrokenDisk estava ativo", avisoDisco.diskText().contains("aviso"))
+            assertEquals(true, diskBoolean(robotDisco.diskText(), "operational"))
             assertFalse("botões precisam seguir acionáveis para retry", desligado("Começar do zero"))
 
             // Simula restart descartando estado em memória do aviso e reabrindo com dados_danificados_aviso saudável.
@@ -357,8 +358,8 @@ class DadosDanificadosRetry05113Test {
             assertNull(runBlocking { db.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ROBO) })
             assertNull(runBlocking { db.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_DANIFICADOS) })
             assertEquals(ERASE_PREFERENCES_CLEANUP_NOTICE, AvisoLimpezaPosDano.ler(context))
-            assertFalse(sharedPrefsDiskText(avisoPrefs).contains("aviso"))
-            assertTrue(sharedPrefsDiskText(encaixePrefs).contains("permitir_encaixe"))
+            assertFalse(avisoDisco.diskText().contains("aviso"))
+            assertTrue(encaixeDisco.diskText().contains("permitir_encaixe"))
 
             // Cura somente o aviso: reconciliação persiste o aviso, sai da tela e mantém apenas copia_limpeza:encaixe.
             AvisoLimpezaPosDano.resetMemoryForTest()
@@ -470,6 +471,8 @@ class DadosDanificadosRetry05113Test {
         semear()
         estragarCabecalho()
         val db = abrir()
+        // AppDatabase.open é lazy; força a leitura para disparar onCorruption e popular BancoDanificado.observar().
+        runBlocking { db.dao().clients().first() }
         val tela = montar {
             val dano by remember { BancoDanificado.observar(context) }.collectAsState()
             dano?.let { DadosDanificadosTela(db = db, dano = it) }
