@@ -180,17 +180,17 @@ class PerfTelasRestantes05104Test : ClientesTelaHarness() {
             )
         }
 
-        mostra("André Souza", "+55 34 99877-1203")
-        naoMostra("Bruno Lima")
+        mostraUnmerged("André Souza", "+55 34 99877-1203")
+        naoMostraUnmerged("Bruno Lima")
 
         // itensCartao acompanha inclusão e renomeação em AppData sem staleness.
         state = state.copy(clients = listOf(andreRenomeado, bruno))
         settle()
-        mostra("André Renomeado", "Bruno Lima")
-        naoMostra("André Souza")
+        mostraUnmerged("André Renomeado", "Bruno Lima")
+        naoMostraUnmerged("André Souza")
 
         // Abre detalhe -> editar: clienteEmEdicao e remocao devem refletir mudanças vivas em AppData.
-        clicar("André Renomeado")
+        clicarLinha("André Renomeado")
         mostra(ClientesTextos.BOTAO_EDITAR)
         clicar(ClientesTextos.BOTAO_EDITAR)
         mostra(ClientesTextos.EDITAR_TITULO, ClientesTextos.REMOVER_CLIENTE)

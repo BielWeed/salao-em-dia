@@ -184,7 +184,7 @@ class ClientesContatosFluxoTest : ClientesTelaHarness() {
         clicar("Ver clientes")
         naoMostra("Ver clientes", ContatosTextos.DESFAZER_IMPORTACAO)
         dados = lerDados() // o aplicativo relê o banco sozinho depois de gravar
-        esperar("a lista mostra o cliente novo") { texts().contains("Carlos Mendes") }
+        esperar("a lista mostra o cliente novo") { textosUnmerged().contains("Carlos Mendes") }
         mostra("Clientes", "Trazer dos contatos")
     }
 

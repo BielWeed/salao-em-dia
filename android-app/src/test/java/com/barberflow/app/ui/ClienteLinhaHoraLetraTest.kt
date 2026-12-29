@@ -38,7 +38,7 @@ class ClienteLinhaHoraLetraTest : ClientesHarness() {
     fun `at 2x the lonely hour says it is the last message`() {
         mostrarLinha(comVoce("09:06"), 2f)
         confereInteiro(textoSolto("Última mensagem às 09:06"), "2x")
-        naoMostra("09:06")
+        naoMostraUnmerged("09:06")
         assertTrue(descriptions().toString(), "Felipe Ramos, Pediu atendimento, Volta sozinho às 10:06, Última mensagem às 09:06" in descriptions())
     }
 
@@ -46,7 +46,7 @@ class ClienteLinhaHoraLetraTest : ClientesHarness() {
     fun `at 2x yesterday and older dates also say what they are`() {
         for ((data, esperado) in listOf("Ontem" to "Última mensagem ontem", "28 nov" to "Última mensagem em 28 nov")) {
             mostrarLinha(comVoce(data), 2f)
-            mostra(esperado)
+            mostraUnmerged(esperado)
             fechaHarness()
         }
     }
@@ -55,7 +55,7 @@ class ClienteLinhaHoraLetraTest : ClientesHarness() {
     fun `beside the name the hour stays bare`() {
         for (escala in listOf(1f, 1.3f)) {
             mostrarLinha(comVoce("09:06"), escala)
-            mostra("09:06")
+            mostraUnmerged("09:06")
             fechaHarness()
         }
     }
@@ -63,6 +63,6 @@ class ClienteLinhaHoraLetraTest : ClientesHarness() {
     @Test
     fun `at 2x a row without a return line keeps its date as it is`() {
         mostrarLinha(linha("André Souza", "(34) 99811-2020", "Veio 28 nov"), 2f)
-        assertEquals(1, texts().count { it == "Veio 28 nov" })
+        assertEquals(1, textosUnmerged().count { it == "Veio 28 nov" })
     }
 }

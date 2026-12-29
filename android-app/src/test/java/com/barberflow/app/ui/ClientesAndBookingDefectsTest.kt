@@ -244,6 +244,15 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
     private fun flowTexts(activity: ClientesRotationFlowActivity): List<String> =
         flowRoots(activity).flatMap { it.allTexts() }
 
+    @OptIn(InternalComposeUiApi::class)
+    private fun flowUnmergedTexts(activity: ClientesRotationFlowActivity): List<String> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+            .also { check(it.isNotEmpty()) { "Compose não montou" } }
+            .flatMap { it.allTexts() }
+    }
+
     private fun ClientesRotationFlowActivity.flowShows(vararg expected: String) {
         var on = flowTexts(this)
         var tries = 0
@@ -255,6 +264,31 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         for (text in expected) {
             assertTrue("esperava '$text' na tela; tem: $on", on.any { it.contains(text) })
         }
+    }
+
+    private fun ClientesRotationFlowActivity.flowShowsUnmerged(vararg expected: String) {
+        var on = flowUnmergedTexts(this)
+        var tries = 0
+        while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 40) {
+            Thread.sleep(25)
+            flowSettle()
+            on = flowUnmergedTexts(this)
+        }
+        for (text in expected) {
+            assertTrue("esperava '$text' na árvore sem mesclar; tem: $on", on.any { it.contains(text) })
+        }
+    }
+
+    private fun ClientesRotationFlowActivity.flowClickLinha(name: String) {
+        val node = flowRoots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
+            candidate.config.contains(SemanticsActions.OnClick) &&
+                candidate.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any {
+                    it == name || it.startsWith("$name, ")
+                }
+        } ?: error("nenhuma linha de cliente '$name' na tela; descrições: ${flowDescriptions(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "a linha '$name' recusou o toque" }
+        flowSettle()
     }
 
     private fun ClientesRotationFlowActivity.flowDoesNotShow(vararg unexpected: String) {
@@ -480,9 +514,17 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         )
     }
 
-    private fun ShellTestActivity.assertTopWindowClientOrder(expectedNames: List<String>) {
-        shows(*expectedNames.toTypedArray())
-        val topTexts = roots(this).last().walk().toList()
+    @OptIn(InternalComposeUiApi::class)
+    private fun ShellTestActivity.assertTopWindowClientOrder(expectedNames: List<String>, unmerged: Boolean = false) {
+        if (unmerged) showsUnmerged(*expectedNames.toTypedArray()) else shows(*expectedNames.toTypedArray())
+        val topRoot = if (unmerged) {
+            val windows = listOf(window.decorView) +
+                ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+            windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }.last()
+        } else {
+            roots(this).last()
+        }
+        val topTexts = topRoot.walk().toList()
             .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
         val visible = topTexts.filter { it in expectedNames }
         assertEquals("esperava clientes em ordem alfabética pt-BR", expectedNames, visible)
@@ -496,7 +538,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
 
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        activity.shows("Maria", "Carlos")
+        activity.showsUnmerged("Maria", "Carlos")
 
         // 1) Novo cliente com o mesmo telefone (+55) não salva de primeira e mostra o aviso
         activity.click("Novo cliente")
@@ -521,10 +563,10 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             "Salvar mesmo assim",
             "Adicionar cliente",
         )
-        activity.shows("Maria", "(34) 99123-4567")
+        activity.showsUnmerged("Maria", "(34) 99123-4567")
         assertEquals(2, runBlocking { db.dao().clients().first() }.size)
         activity.clickByContentDescription("Limpar busca")
-        activity.shows("Carlos", "Maria")
+        activity.showsUnmerged("Carlos", "Maria")
 
         // 3) "Salvar mesmo assim" permite dividir telefone (ex.: pai e filho)
         activity.click("Novo cliente")
@@ -538,7 +580,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         assertTrue(afterSave.any { it.name == "João Filho" })
 
         // 4) Editar cliente trocando o telefone para um já existente também avisa sem salvar
-        activity.click("Carlos")
+        activity.clickLinha("Carlos")
         activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
         activity.setText("Telefone", "34991234567")
@@ -759,7 +801,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
 
             // 1) Aba Clientes
             val clientes = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-            clientes.assertTopWindowClientOrder(expectedOrder)
+            clientes.assertTopWindowClientOrder(expectedOrder, unmerged = true)
 
             // 2) Novo agendamento
             val novo = relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = today.toString())))
@@ -796,15 +838,16 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
 
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        activity.shows("Caloteiro", "Cadastrado pelo robô")
+        activity.showsUnmerged("Caloteiro", "Cadastrado pelo robô")
 
         // 1) Editar somente o telefone preserva source="whatsapp" e nameConfirmed=false.
-        activity.click("Caloteiro")
+        activity.clickLinha("Caloteiro")
         activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
         activity.setText("Telefone", "(34) 99123-4567")
         activity.click("Salvar cliente")
-        activity.shows("Cliente salvo.", "(34) 99123-4567")
+        activity.shows("Cliente salvo.")
+        activity.showsUnmerged("(34) 99123-4567")
         activity.doesNotShow("Editar cliente")
         val afterPhoneEdit = awaitDb({ db.dao().client("wa-provisional") }, { it?.phone == "(34) 99123-4567" })
         assertEquals("Caloteiro", afterPhoneEdit?.name)
@@ -828,13 +871,14 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         // 2) Salvar com espaços extras em volta do mesmo nome (trim igual) também preserva nameConfirmed=false.
         activity.click("Cliente salvo.")
         activity.doesNotShow("Cliente salvo.")
-        activity.click("Caloteiro")
+        activity.clickLinha("Caloteiro")
         activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
         activity.setText("Nome", "  Caloteiro  ")
         activity.setText("Telefone", "(34) 99888-7777")
         activity.click("Salvar cliente")
-        activity.shows("Cliente salvo.", "(34) 99888-7777")
+        activity.shows("Cliente salvo.")
+        activity.showsUnmerged("(34) 99888-7777")
         activity.doesNotShow("Editar cliente")
         val afterTrimSameName = awaitDb({ db.dao().client("wa-provisional") }, { it?.phone == "(34) 99888-7777" })
         assertEquals("Caloteiro", afterTrimSameName?.name)
@@ -844,12 +888,13 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         // 3) Alterar o nome de fato confirma nameConfirmed=true mantendo source="whatsapp".
         activity.click("Cliente salvo.")
         activity.doesNotShow("Cliente salvo.")
-        activity.click("Caloteiro")
+        activity.clickLinha("Caloteiro")
         activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
         activity.setText("Nome", "Carlos Silva")
         activity.click("Salvar cliente")
-        activity.shows("Cliente salvo.", "Carlos Silva")
+        activity.shows("Cliente salvo.")
+        activity.showsUnmerged("Carlos Silva")
         activity.doesNotShow("Editar cliente")
         val afterRename = awaitDb({ db.dao().client("wa-provisional") }, { it?.name == "Carlos Silva" })
         assertEquals("whatsapp", afterRename?.source)
@@ -875,7 +920,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         activity.shows("Adicionar cliente")
         activity.setText("Nome", "Maria")
         activity.click("Adicionar cliente")
-        activity.shows("Cliente salvo.", "Maria")
+        activity.shows("Cliente salvo.")
+        activity.showsUnmerged("Maria")
         val created = awaitDb({ db.dao().clients().first() }, { list -> list.any { it.name == "Maria" } })
             .single { it.name == "Maria" }
         assertEquals(null, created.source)
@@ -902,10 +948,10 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
 
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        activity.shows("Contato Zap", "Cadastrado pelo robô")
+        activity.showsUnmerged("Contato Zap", "Cadastrado pelo robô")
 
         // Barbeiro abre a folha para preencher o telefone enquanto o cliente ainda tem nome provisório.
-        activity.click("Contato Zap")
+        activity.clickLinha("Contato Zap")
         activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
 
@@ -922,8 +968,10 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         // Barbeiro altera somente o telefone e salva sem tocar no campo de nome.
         activity.setText("Telefone", "(34) 99123-4567")
         activity.click("Salvar cliente")
-        activity.shows("Cliente salvo.", "Carlos Silva", "(34) 99123-4567")
-        activity.doesNotShow("Editar cliente", "Contato Zap")
+        activity.shows("Cliente salvo.")
+        activity.showsUnmerged("Carlos Silva", "(34) 99123-4567")
+        activity.doesNotShow("Editar cliente")
+        activity.doesNotShowUnmerged("Contato Zap")
 
         val saved = awaitDb({ db.dao().client("wa-race") }, { it?.phone == "(34) 99123-4567" })
         assertEquals("Carlos Silva", saved?.name)
@@ -957,7 +1005,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         try {
             runBlocking { dbLocal.dao().saveClient(ClientEntity("c-base-giro", "Lucas Dias", "(34) 99000-1111")) }
             val activity = launchClientesFlow(dbLocal)
-            activity.flowShows("Lucas Dias", "Novo cliente")
+            activity.flowShows("Novo cliente")
+            activity.flowShowsUnmerged("Lucas Dias")
             activity.flowClick("Novo cliente")
             activity.flowShows("Adicionar cliente")
             activity.flowSetText("Nome", "Murilo Alves")
@@ -978,7 +1027,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 { list -> list.any { it.name == "Murilo Alves" && it.phone == "(34) 99611-2233" } },
             )
             assertTrue("cliente novo precisa terminar de gravar após o giro", saved.any { it.name == "Murilo Alves" })
-            rotated.flowShows("Cliente salvo.", "Murilo Alves")
+            rotated.flowShows("Cliente salvo.")
+            rotated.flowShowsUnmerged("Murilo Alves")
             awaitFlowCondition("folha de novo cliente precisa fechar sozinha após concluir a gravação") {
                 flowRoots(rotated).size == 1 && flowTexts(rotated).none { it == "Adicionar cliente" }
             }
@@ -1014,8 +1064,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         try {
             runBlocking { dbLocal.dao().saveClient(ClientEntity("c-err-giro", "Eduardo Cunha", "(34) 99555-1122")) }
             val activity = launchClientesFlow(dbLocal)
-            activity.flowShows("Eduardo Cunha")
-            activity.flowClick("Eduardo Cunha")
+            activity.flowShowsUnmerged("Eduardo Cunha")
+            activity.flowClickLinha("Eduardo Cunha")
             activity.flowClick("Editar")
             activity.flowShows("Editar cliente", "Salvar cliente")
             activity.flowSetText("Nome", "Eduardo Silva")
@@ -1076,8 +1126,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 dbLocal.dao().saveClient(ClientEntity("c-rem-outro", "Pedro Nunes", "(34) 99111-9999"))
             }
             val activity = launchClientesFlow(dbLocal)
-            activity.flowShows("Lauro Teixeira")
-            activity.flowClick("Lauro Teixeira")
+            activity.flowShowsUnmerged("Lauro Teixeira")
+            activity.flowClickLinha("Lauro Teixeira")
             activity.flowClick("Editar")
             activity.flowShows("Editar cliente", "Remover cliente")
             activity.flowClick("Remover cliente")
@@ -1155,8 +1205,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 conversations = { dbLocal.dao().conversations() },
             )
             val activity = launchClientesFlow(dbLocal, flows)
-            activity.flowShows("Fábio Mendes")
-            activity.flowClick("Fábio Mendes")
+            activity.flowShowsUnmerged("Fábio Mendes")
+            activity.flowClickLinha("Fábio Mendes")
             activity.flowClick("Editar")
             activity.flowShows("Editar cliente", "Remover cliente")
             activity.flowClick("Remover cliente")
@@ -1221,8 +1271,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 )
             }
             val activity = launchClientesFlow(dbLocal)
-            activity.flowShows("Igor Nogueira")
-            activity.flowClick("Igor Nogueira")
+            activity.flowShowsUnmerged("Igor Nogueira")
+            activity.flowClickLinha("Igor Nogueira")
             activity.flowShows("Bloquear")
             activity.flowClick("Bloquear")
             activity.flowShows("Bloquear Igor Nogueira?")
@@ -1286,8 +1336,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 )
             }
             val activity = launchClientesFlow(dbLocal)
-            activity.flowShows("Natan Rocha")
-            activity.flowClick("Natan Rocha")
+            activity.flowShowsUnmerged("Natan Rocha")
+            activity.flowClickLinha("Natan Rocha")
             activity.flowClick("Bloquear")
             activity.flowShows("Bloquear Natan Rocha?")
             activity.flowClick("Bloquear")
@@ -1345,8 +1395,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 )
             }
             val activity = launchClientesFlow(dbLocal)
-            activity.flowShows("Breno Costa")
-            activity.flowClick("Breno Costa")
+            activity.flowShowsUnmerged("Breno Costa")
+            activity.flowClickLinha("Breno Costa")
             activity.flowShows("Desbloquear")
 
             val rotated: ClientesRotationFlowActivity
@@ -1401,8 +1451,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 )
             }
             val activity = launchClientesFlow(dbLocal)
-            activity.flowShows("Danilo Farias")
-            activity.flowClick("Danilo Farias")
+            activity.flowShowsUnmerged("Danilo Farias")
+            activity.flowClickLinha("Danilo Farias")
             activity.flowShowsDescription("Corrigir conversa Dani Zap")
             activity.flowClickDescription("Corrigir conversa Dani Zap")
             activity.flowShows("Separar de Danilo Farias")
@@ -1497,8 +1547,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             rotated.flowDoesNotShow("Conversa devolvida ao robô.")
 
             // 2) Folha ClienteDetalheSheet.
-            rotated.flowShows("Vitor Sales")
-            rotated.flowClick("Vitor Sales")
+            rotated.flowShowsUnmerged("Vitor Sales")
+            rotated.flowClickLinha("Vitor Sales")
             rotated.flowShows("Vitor Sales", "Devolver ao robô")
             gravando.set(CountDownLatch(1))
             soltar.set(CountDownLatch(1))
@@ -1558,8 +1608,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 )
             }
             val activity = launchClientesFlow(dbLocal)
-            activity.flowShows("Mateus Pinto")
-            activity.flowClick("Mateus Pinto")
+            activity.flowShowsUnmerged("Mateus Pinto")
+            activity.flowClickLinha("Mateus Pinto")
             activity.flowShowsDescription("Corrigir conversa Mateus Zap")
             activity.flowClickDescription("Corrigir conversa Mateus Zap")
             activity.flowShows("É outro cliente")
@@ -1635,8 +1685,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             val activity = launchClientesFlow(dbLocal)
             subirFalhaSeqPeloCartaoEsperando(activity, dbLocal, removerSessaoAuxiliarId = "conv-bump-bloq")
 
-            activity.flowShows("Heitor Prado")
-            activity.flowClick("Heitor Prado")
+            activity.flowShowsUnmerged("Heitor Prado")
+            activity.flowClickLinha("Heitor Prado")
             activity.flowShows("Bloquear")
             activity.flowClick("Bloquear")
             activity.flowShows("Bloquear Heitor Prado?")
@@ -1664,7 +1714,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 fluxosComConversasESessoesAtrasadas(dbLocal, liberarConversas, liberarSessoes),
             )
             // Só clientes carregaram: a lista de conversas ainda está vazia e a folha não pode fechar calada.
-            reopened.flowShows("Heitor Prado")
+            reopened.flowShowsUnmerged("Heitor Prado")
             repeat(3) { Thread.sleep(25); flowSettle() }
             assertTrue("folha não pode fechar antes das conversas carregarem", flowRoots(reopened).size >= 2)
 
@@ -1744,7 +1794,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             val activity = launchClientesFlow(dbLocal)
             subirFalhaSeqPeloCartaoEsperando(activity, dbLocal)
 
-            activity.flowClick("Sandro Peixoto")
+            activity.flowClickLinha("Sandro Peixoto")
             awaitFlowCondition("folha precisa abrir com Devolver ao robô") {
                 flowRoots(activity).size >= 2 && overlayTexts(activity).any { it == "Devolver ao robô" }
             }
@@ -1771,7 +1821,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 salvo,
                 fluxosComConversasESessoesAtrasadas(dbLocal, liberarConversas, liberarSessoes),
             )
-            reopened.flowShows("Sandro Peixoto")
+            reopened.flowShowsUnmerged("Sandro Peixoto")
             repeat(3) { Thread.sleep(25); flowSettle() }
             assertTrue("folha não pode fechar antes das conversas carregarem", flowRoots(reopened).size >= 2)
 
@@ -1859,8 +1909,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             val activity = launchClientesFlow(dbLocal)
             subirFalhaSeqPeloCartaoEsperando(activity, dbLocal, removerSessaoAuxiliarId = "conv-bump-unbl")
 
-            activity.flowShows("César Tavares")
-            activity.flowClick("César Tavares")
+            activity.flowShowsUnmerged("César Tavares")
+            activity.flowClickLinha("César Tavares")
             activity.flowShows("Desbloquear")
 
             val salvo = Bundle()
@@ -1885,7 +1935,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 salvo,
                 fluxosComConversasESessoesAtrasadas(dbLocal, liberarConversas, liberarSessoes),
             )
-            reopened.flowShows("César Tavares")
+            reopened.flowShowsUnmerged("César Tavares")
             repeat(3) { Thread.sleep(25); flowSettle() }
             assertTrue("folha não pode fechar antes das conversas carregarem", flowRoots(reopened).size >= 2)
 
@@ -1968,8 +2018,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             val activity = launchClientesFlow(dbLocal)
             subirFalhaSeqPeloCartaoEsperando(activity, dbLocal, removerSessaoAuxiliarId = "conv-bump-sep")
 
-            activity.flowShows("Jonas Queiroz")
-            activity.flowClick("Jonas Queiroz")
+            activity.flowShowsUnmerged("Jonas Queiroz")
+            activity.flowClickLinha("Jonas Queiroz")
             activity.flowShowsDescription("Corrigir conversa Jonas Zap")
             activity.flowClickDescription("Corrigir conversa Jonas Zap")
             activity.flowShows("Separar de Jonas Queiroz")
@@ -1998,7 +2048,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 salvo,
                 fluxosComConversasESessoesAtrasadas(dbLocal, liberarConversas, liberarSessoes),
             )
-            reopened.flowShows("Jonas Queiroz")
+            reopened.flowShowsUnmerged("Jonas Queiroz")
             repeat(3) { Thread.sleep(25); flowSettle() }
             assertTrue("folha não pode fechar antes das conversas carregarem", flowRoots(reopened).size >= 2)
 
@@ -2073,8 +2123,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 dbLocal.dao().saveClient(ClientEntity("c-kill-rel-b", "Elias Aguiar", "(34) 99120-3306"))
             }
             val activity = launchClientesFlow(dbLocal)
-            activity.flowShows("Lúcio Duarte")
-            activity.flowClick("Lúcio Duarte")
+            activity.flowShowsUnmerged("Lúcio Duarte")
+            activity.flowClickLinha("Lúcio Duarte")
             activity.flowShowsDescription("Corrigir conversa Lúcio Zap")
             activity.flowClickDescription("Corrigir conversa Lúcio Zap")
             activity.flowShows("É outro cliente")
@@ -2105,7 +2155,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 salvo,
                 fluxosComConversasESessoesAtrasadas(dbLocal, liberarConversas, liberarSessoes),
             )
-            reopened.flowShows("Lúcio Duarte")
+            reopened.flowShowsUnmerged("Lúcio Duarte")
             repeat(3) { Thread.sleep(25); flowSettle() }
             assertTrue("folha não pode fechar antes das conversas carregarem", flowRoots(reopened).size >= 2)
 
@@ -2181,8 +2231,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             subirFalhaSeqPeloCartaoEsperando(activity, dbLocal, removerSessaoAuxiliarId = "conv-bump-ok")
             removerTravaDeBindings(dbLocal)
 
-            activity.flowShows("Flávio Cunha")
-            activity.flowClick("Flávio Cunha")
+            activity.flowShowsUnmerged("Flávio Cunha")
+            activity.flowClickLinha("Flávio Cunha")
             activity.flowShows("Bloquear")
             activity.flowClick("Bloquear")
             activity.flowShows("Bloquear Flávio Cunha?")
@@ -2207,7 +2257,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 salvo,
                 fluxosComConversasESessoesAtrasadas(dbLocal, liberarConversas, liberarSessoes),
             )
-            reopened.flowShows("Flávio Cunha")
+            reopened.flowShowsUnmerged("Flávio Cunha")
             repeat(3) { Thread.sleep(25); flowSettle() }
             assertTrue("folha precisa esperar as conversas carregarem", flowRoots(reopened).size >= 2)
 
@@ -2248,8 +2298,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         try {
             runBlocking { dbLocal.dao().saveClient(ClientEntity("c-edit-ok-giro", "Tiago Barros", "(34) 99610-2030")) }
             val activity = launchClientesFlow(dbLocal)
-            activity.flowShows("Tiago Barros")
-            activity.flowClick("Tiago Barros")
+            activity.flowShowsUnmerged("Tiago Barros")
+            activity.flowClickLinha("Tiago Barros")
             activity.flowClick("Editar")
             activity.flowShows("Editar cliente", "Salvar cliente")
             activity.flowSetText("Nome", "Tiago Ferreira")
@@ -2271,7 +2321,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             )
             assertEquals("Tiago Ferreira", saved?.name)
             assertEquals("(34) 99610-4050", saved?.phone)
-            rotated.flowShows("Cliente salvo.", "Tiago Ferreira")
+            rotated.flowShows("Cliente salvo.")
+            rotated.flowShowsUnmerged("Tiago Ferreira")
             awaitFlowCondition("folha de editar precisa fechar sozinha após concluir a gravação com giro") {
                 flowRoots(rotated).size == 1 && flowTexts(rotated).none { it == "Editar cliente" }
             }
@@ -2315,8 +2366,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 dbLocal.dao().saveClient(ClientEntity("c-rel-ok-b", "Otávio Lima", "(34) 99710-1002"))
             }
             val activity = launchClientesFlow(dbLocal)
-            activity.flowShows("Kleber Ramos")
-            activity.flowClick("Kleber Ramos")
+            activity.flowShowsUnmerged("Kleber Ramos")
+            activity.flowClickLinha("Kleber Ramos")
             activity.flowShowsDescription("Corrigir conversa Kleber Zap")
             activity.flowClickDescription("Corrigir conversa Kleber Zap")
             activity.flowShows("É outro cliente")
@@ -2396,8 +2447,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 )
             }
             val activity = launchClientesFlow(dbLocal, flows)
-            activity.flowShows(estranho, "Otávio Lima")
-            activity.flowClick(estranho)
+            activity.flowShowsUnmerged(estranho, "Otávio Lima")
+            activity.flowClickLinha(estranho)
             activity.flowShows("É um cliente que já tenho")
             activity.flowClick("É um cliente que já tenho")
             activity.flowShows("Confirmar")
@@ -2418,11 +2469,12 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             repeat(3) { Thread.sleep(25); flowSettle() }
             // Só agora a tela nova lê as conversas, e quem a folha mostrava já não existe: o estado guardado dela sobra.
             portao.complete(Unit)
-            rotated.flowShows("Otávio Lima", "Cliente da conversa atualizado.")
+            rotated.flowShows("Cliente da conversa atualizado.")
+            rotated.flowShowsUnmerged("Otávio Lima")
             awaitFlowCondition("a folha de quem sumiu não pode ficar aberta") { flowRoots(rotated).size == 1 }
 
             // Outra pessoa, de propósito: a conversa ligada não é dela, e o estado herdado concluiria "já saiu daqui".
-            rotated.flowClick("Renata Moura")
+            rotated.flowClickLinha("Renata Moura")
             awaitFlowCondition("a ficha do cliente precisa abrir") { flowRoots(rotated).size == 2 }
             repeat(6) { Thread.sleep(25); flowSettle() }
             assertEquals("a ficha do cliente não pode fechar sozinha", 2, flowRoots(rotated).size)
@@ -2476,8 +2528,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         try {
             runBlocking { dbLocal.dao().saveClient(ClientEntity("c-trava-edit", "Vinícius Gomes", "(34) 99210-3040")) }
             val activity = launchClientesFlow(dbLocal)
-            activity.flowShows("Vinícius Gomes")
-            activity.flowClick("Vinícius Gomes")
+            activity.flowShowsUnmerged("Vinícius Gomes")
+            activity.flowClickLinha("Vinícius Gomes")
             activity.flowClick("Editar")
             activity.flowShows("Editar cliente", "Salvar cliente")
             activity.flowSetText("Nome", "Vinícius Prado")
@@ -2534,7 +2586,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             )
             assertEquals("Vinícius Rocha", saved?.name)
             assertEquals("(34) 99210-7080", saved?.phone)
-            activity.flowShows("Cliente salvo.", "Vinícius Rocha")
+            activity.flowShows("Cliente salvo.")
+            activity.flowShowsUnmerged("Vinícius Rocha")
         } finally {
             soltar.countDown()
             encerrarFlowLocal(dbLocal)

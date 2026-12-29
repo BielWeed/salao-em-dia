@@ -305,7 +305,7 @@ class Ui2x320dp05101Test : ClientesHarness() {
             }
         }
 
-        val caixa = clickableWithText("Marcos Silva").boundsInRoot
+        val caixa = linhaWithNome("Marcos Silva").boundsInRoot
         val selo = unmergedTextInside("2 conversas neste cliente", caixa)
         confereInteiro(selo, "ClienteLinha Selo 320dp 2.0x")
         val seloBounds = selo.boundsInRoot

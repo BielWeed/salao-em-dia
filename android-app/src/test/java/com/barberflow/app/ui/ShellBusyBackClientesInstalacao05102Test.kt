@@ -257,6 +257,34 @@ class ShellBusyBackClientesInstalacao05102Test {
         roots(activity).flatMap { it.walk().toList() }
             .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
 
+    @OptIn(InternalComposeUiApi::class)
+    private fun unmergedTexts(activity: ComponentActivity): List<String> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+            .also { check(it.isNotEmpty()) { "Compose não montou" } }
+            .flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+    }
+
+    private fun showsUnmerged(activity: ComponentActivity, vararg expected: String) {
+        awaitCondition(activity, "esperava ${expected.toList()} na árvore sem mesclar") {
+            val on = unmergedTexts(activity)
+            expected.all { text -> on.any { it.contains(text) } }
+        }
+    }
+
+    private fun clickLinha(activity: ComponentActivity, name: String) {
+        val node = roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any {
+                    it == name || it.startsWith("$name, ")
+                }
+        } ?: error("nenhuma linha de cliente '$name' na tela; tem: ${unmergedTexts(activity)}")
+        check(node.config[SemanticsActions.OnClick].action!!.invoke()) { "linha '$name' recusou o toque" }
+        settle(activity)
+    }
+
     private fun awaitCondition(activity: ComponentActivity, description: String, condition: () -> Boolean) {
         var tries = 0
         while (!condition() && tries++ < 120) {
@@ -457,17 +485,18 @@ class ShellBusyBackClientesInstalacao05102Test {
         try {
             started.newIntent(MainActivity.openTabIntent(context, MainTab.CLIENTES))
             settle(activity)
-            shows(activity, "Maria", ClientesTextos.ROBO_LIGADO)
+            shows(activity, ClientesTextos.ROBO_LIGADO)
+            showsUnmerged(activity, "Maria")
 
             // 1) ClienteDetalheSheet aberto já na aba CLIENTES fecha ao receber openTabIntent(CLIENTES).
-            click(activity, "Maria")
+            clickLinha(activity, "Maria")
             shows(activity, "Editar")
             started.newIntent(MainActivity.openTabIntent(context, MainTab.CLIENTES))
             settle(activity)
             doesNotShow(activity, "Editar")
 
             // 2) ClienteEditarSheet aberto fecha ao receber openTabIntent(CLIENTES).
-            click(activity, "Maria")
+            clickLinha(activity, "Maria")
             shows(activity, "Editar")
             click(activity, "Editar")
             shows(activity, "Editar cliente", "Salvar cliente")
@@ -516,7 +545,8 @@ class ShellBusyBackClientesInstalacao05102Test {
         try {
             started.newIntent(MainActivity.openTabIntent(context, MainTab.CLIENTES))
             settle(activity)
-            shows(activity, "Maria", ClientesTextos.ROBO_LIGADO)
+            shows(activity, ClientesTextos.ROBO_LIGADO)
+            showsUnmerged(activity, "Maria")
 
             // Abre o diálogo de confirmação e sai para HOJE deixando o estado salvo no SaveableStateProvider da aba.
             clickByDescription(activity, ClientesTextos.DESCRICAO_CHAVE)
@@ -530,7 +560,8 @@ class ShellBusyBackClientesInstalacao05102Test {
             // Voltar a CLIENTES via notificação precisa fechar o diálogo restaurado da aba.
             started.newIntent(MainActivity.openTabIntent(context, MainTab.CLIENTES))
             settle(activity)
-            shows(activity, "Maria", ClientesTextos.ROBO_LIGADO)
+            shows(activity, ClientesTextos.ROBO_LIGADO)
+            showsUnmerged(activity, "Maria")
             doesNotShow(activity, ClientesTextos.DESLIGAR_TITULO)
 
             // Reabrir o diálogo depois disso e girar a tela deve mantê-lo aberto.

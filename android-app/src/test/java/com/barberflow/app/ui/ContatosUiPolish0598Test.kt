@@ -108,8 +108,8 @@ class ContatosUiPolish0598Test : ClientesScreenTestBase() {
         repeat(20) {
             val brunoVisivel = roots().asReversed().flatMap { it.walk().toList() }.any { node ->
                 node.config.contains(SemanticsActions.OnClick) &&
-                    node.walk().any { child ->
-                        child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Bruno Lima" }
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any {
+                        it == "Bruno Lima" || it.startsWith("Bruno Lima, ")
                     }
             }
             if (brunoVisivel) return
@@ -274,7 +274,7 @@ class ContatosUiPolish0598Test : ClientesScreenTestBase() {
         bloquearBruno()
 
         rolarAteOFimNaJanelaDeCima()
-        val ultimoCard = clickableWithText("Zulmira Costa").boundsInRoot
+        val ultimoCard = linhaWithNome("Zulmira Costa").boundsInRoot
         val topoDoSurface = nodeWithText("Bruno Lima bloqueado.").boundsInRoot.top - 16f * density
         assertTrue(
             "último cliente ($ultimoCard) não pode ficar coberto pela faixa Desfazer (topo=$topoDoSurface)",

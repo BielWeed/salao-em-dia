@@ -83,18 +83,21 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         abrirTela()
         mostra("Ver todos que escreveram (3)")
         buscar("Rafael")
-        mostra("3 resultados em Todos", "Rafael Dias", "Rafael Souza", "Rafael Lima")
-        naoMostra("Ver todos que escreveram (3)", "André Souza")
+        mostra("3 resultados em Todos")
+        mostraUnmerged("Rafael Dias", "Rafael Souza", "Rafael Lima")
+        naoMostra("Ver todos que escreveram (3)")
+        naoMostraUnmerged("André Souza")
         buscar("")
-        mostra("Ver todos que escreveram (3)", "André Souza")
-        naoMostra("Rafael Souza")
+        mostra("Ver todos que escreveram (3)")
+        mostraUnmerged("André Souza")
+        naoMostraUnmerged("Rafael Souza")
     }
 
     @Test
     fun `a draft typed in one edit sheet never leaks into the sheet for another client or a new one`() {
         semear(listOf(andre), listOf(conversaAndre))
         abrirTela()
-        clicar("André Souza")
+        clicarLinha("André Souza")
         clicar("Editar")
         mostra("Editar cliente")
         digitar("Nome", "Rascunho que não é do próximo")
@@ -132,7 +135,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
             runBlocking { db.dao().saveMessagingBinding(binding(conversaBruno.conversationId)!!.copy(blocked = false)) }
             dados = lerDados()
             settle()
-            clicar("Bruno Lima")
+            clicarLinha("Bruno Lima")
             clicar("Bloquear")
             clicar("Bloquear")
             esperar("o segundo bloqueio foi gravado") { binding(conversaBruno.conversationId)?.blocked == true }
@@ -161,8 +164,8 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         esperar("o filtro Com você ficou escolhido") { filtroSelecionado("Com você, 3") == true }
         assertEquals("o aplicativo é avisado uma vez, para apagar o pedido", 1, pedidosAtendidos.get())
         assertTrue("Todos deixou de estar escolhido", filtroSelecionado("Todos") == false)
-        mostra("Bruno Lima", "Renato Dias")
-        naoMostra("André Souza")
+        mostraUnmerged("Bruno Lima", "Renato Dias")
+        naoMostraUnmerged("André Souza")
         // O dono troca de filtro por conta própria: nada o puxa de volta a Com você, e o pedido não é refeito.
         clicarFiltro("Todos")
         assertTrue(filtroSelecionado("Todos") == true)
@@ -177,12 +180,12 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         abrirTela()
         clicarFiltro("Bloqueados")
         buscar("Rod")
-        mostra("Rodrigo Alves")
+        mostraUnmerged("Rodrigo Alves")
         pedidoComVoce = true
         esperar("o filtro Com você ficou escolhido") { filtroSelecionado("Com você, 3") == true }
         assertEquals("a busca antiga não esconde as pessoas de Com você", "", campoDeBusca().config.getOrNull(SemanticsProperties.EditableText)?.text)
-        mostra("Bruno Lima")
-        naoMostra("Rodrigo Alves")
+        mostraUnmerged("Bruno Lima")
+        naoMostraUnmerged("Rodrigo Alves")
         assertEquals(1, pedidosAtendidos.get())
     }
 
@@ -226,8 +229,9 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         semearElenco()
         abrirTela()
         val codigo = Regex("[0-9a-f]{8,}|wa:")
-        assertTrue("a lista não mostra código de conversa; tem: ${texts()}", texts().none { codigo.containsMatchIn(it) })
-        clicar("Bruno Lima")
+        assertTrue("a lista não mostra código de conversa; tem: ${textosUnmerged()}", textosUnmerged().none { codigo.containsMatchIn(it) })
+        assertTrue("a descrição não mostra código de conversa; tem: ${descriptions()}", descriptions().none { codigo.containsMatchIn(it) })
+        clicarLinha("Bruno Lima")
         mostra("Devolver ao robô")
         assertTrue("a folha não mostra código de conversa; tem: ${texts()}", texts().none { codigo.containsMatchIn(it) })
     }
@@ -238,10 +242,10 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         semearElenco()
         abrirTela()
         clicarFiltro("Com você")
-        mostra("Bruno Lima", "Renato Dias")
+        mostraUnmerged("Bruno Lima", "Renato Dias")
         // Antes: Renato (não volta sozinho) vem antes de Bruno (volta 09:58).
-        assertTrue("Renato primeiro", topo("Renato Dias") < topo("Bruno Lima"))
-        clicar("Renato Dias")
+        assertTrue("Renato primeiro", topoDaLinha("Renato Dias") < topoDaLinha("Bruno Lima"))
+        clicarLinha("Renato Dias")
         mostra("Devolver ao robô", "Bloquear")
         // Por fora, a pausa do Renato passa a ter hora (volta 09:59) e Bruno passa à frente dele na lista.
         runBlocking { db.dao().saveMessagingBinding(binding(conversaRenato.conversationId)!!.copy(pausedAt = at("08:59"))) }
@@ -259,12 +263,12 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
     fun `the com voce request closes a detail sheet left open on the tab instead of reopening it on top of the list`() {
         semearElenco()
         abrirTela()
-        clicar("André Souza")
+        clicarLinha("André Souza")
         mostra("Editar")
         pedidoComVoce = true
         esperar("o filtro Com você ficou escolhido") { filtroSelecionado("Com você, 3") == true }
         naoMostra("Editar")
-        mostra("Bruno Lima", "Renato Dias")
+        mostraUnmerged("Bruno Lima", "Renato Dias")
     }
 
     @Test
@@ -286,10 +290,11 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         abrirTela()
         // Controle: sem o pedido só a mais recente aparece e as outras ficam atrás do atalho.
         mostra("Ver todos que escreveram (3)")
-        naoMostra("+55 34 99102-7744", "Mostrar menos")
+        naoMostraUnmerged("+55 34 99102-7744")
+        naoMostra("Mostrar menos")
         pedidoComVoce = true
         esperar("a lista de quem escreveu abriu sozinha") { texts().contains("Mostrar menos") }
-        mostra("Thiago", "+55 34 99877-1203", "+55 34 99102-7744")
+        mostraUnmerged("Thiago", "+55 34 99877-1203", "+55 34 99102-7744")
         naoMostra("Ver todos que escreveram (3)")
         assertEquals(1, pedidosAtendidos.get())
     }
@@ -335,7 +340,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         robo = robotLigado().copy(licensed = false)
         abrirTela()
         mostra("Falta ativar este aparelho na Instalação.")
-        clicar("André Souza")
+        clicarLinha("André Souza")
         mostra(ClientesTextos.STATUS_PARADO_TITULO, ClientesTextos.STATUS_PARADO_TEXTO)
         naoMostra(ClientesTextos.STATUS_RESPONDE_TITULO, ClientesTextos.STATUS_RESPONDE_TEXTO)
     }

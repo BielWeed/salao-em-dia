@@ -81,8 +81,8 @@ class ClienteLinhaTest : ClientesHarness() {
 
     private fun mostrarLinhas(vararg linhas: ClienteLinhaModelo, escala: Float? = null) = mostrar(fontScale = escala) { Cartao(*linhas) }
 
-    /** A caixa da linha inteira: o nó tocável que contém o nome. */
-    private fun caixaDa(nome: String): Rect = clickableWithText(nome).boundsInRoot
+    /** A caixa da linha inteira: o nó tocável com a descrição começando pelo nome. */
+    private fun caixaDa(nome: String): Rect = linhaWithNome(nome).boundsInRoot
 
     private fun linhasDe(no: SemanticsNode): TextLayoutResult {
         val resultados = mutableListOf<TextLayoutResult>()
@@ -93,15 +93,15 @@ class ClienteLinhaTest : ClientesHarness() {
     @Test
     fun `com voce row has three lines and 80dp`() {
         mostrarLinhas(felipe)
-        mostra("Felipe Ramos", "Pediu atendimento", "Volta sozinho às 10:06", "09:06")
-        assertEquals(80f, clickableWithText("Felipe Ramos").heightDp(), 0.6f)
+        mostraUnmerged("Felipe Ramos", "Pediu atendimento", "Volta sozinho às 10:06", "09:06")
+        assertEquals(80f, linhaWithNome("Felipe Ramos").heightDp(), 0.6f)
         capturar("t5c-02-com-voce-uma-linha")
     }
 
     @Test
     fun `plain rows are 72dp and a three line row is never shorter than 80dp`() {
         mostrarLinhas(andre)
-        assertEquals(72f, clickableWithText("André Souza").heightDp(), 0.6f)
+        assertEquals(72f, linhaWithNome("André Souza").heightDp(), 0.6f)
     }
 
     @Test
@@ -160,7 +160,7 @@ class ClienteLinhaTest : ClientesHarness() {
     @Test
     fun `tapping the row calls onClick and keeps 48dp touch`() {
         mostrarLinhas(andre)
-        val linha = clickableWithText("André Souza")
+        val linha = linhaWithNome("André Souza")
         assertTrue(linha.heightDp() >= 48f && linha.widthDp() >= 48f)
         tocar(linha, "André Souza")
         assertEquals(1, toques)
@@ -190,7 +190,7 @@ class ClienteLinhaTest : ClientesHarness() {
         for (escala in listOf(1.3f, 2f)) {
             mostrarLinhas(marcos, escala = escala)
             val caixa = caixaDa("Marcos Silva")
-            assertTrue("em ${escala}x a linha de 3 linhas cresce: ${clickableWithText("Marcos Silva").heightDp()}", clickableWithText("Marcos Silva").heightDp() >= 80f)
+            assertTrue("em ${escala}x a linha de 3 linhas cresce: ${linhaWithNome("Marcos Silva").heightDp()}", linhaWithNome("Marcos Silva").heightDp() >= 80f)
             val quando = if (escala >= 2f) "Última mensagem ontem" else "Ontem"
             for (texto in listOf("Marcos Silva", "2 conversas neste cliente", "Resolva em Corrigir", quando)) {
                 val caixaTexto = unmergedTextInside(texto, caixa).boundsInRoot
@@ -209,7 +209,7 @@ class ClienteLinhaTest : ClientesHarness() {
         val caixa = caixaDa(novo.nome)
         val segunda = unmergedTextInside("Escreveu há 5 min · não é cliente", caixa)
         assertEquals("a segunda linha do desenho cabe em uma linha só", 1, linhasDe(segunda).lineCount)
-        assertEquals(72f, clickableWithText(novo.nome).heightDp(), 0.6f)
+        assertEquals(72f, linhaWithNome(novo.nome).heightDp(), 0.6f)
     }
 
     @Test
@@ -235,6 +235,6 @@ class ClienteLinhaTest : ClientesHarness() {
         fechaHarness()
         mostrar(fontScale = 2f) { Cartao(felipe, bruno) }
         capturar("t5c-12b-amostra")
-        mostra("Felipe Ramos", "Bruno Lima")
+        mostraUnmerged("Felipe Ramos", "Bruno Lima")
     }
 }

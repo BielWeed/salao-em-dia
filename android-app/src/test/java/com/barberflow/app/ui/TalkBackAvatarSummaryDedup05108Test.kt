@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -178,16 +179,32 @@ class TalkBackAvatarSummaryDedup05108Test : ClientesHarness() {
 
             val blUnmerged = textoSolto("BL")
             confereInteiro(blUnmerged, "ClienteLinha Avatar BL ${escala}x")
+            confereInteiro(textoSolto("Bruno Lima"), "ClienteLinha nome ${escala}x")
+            confereInteiro(textoSolto("Com você · volta 09:58"), "ClienteLinha selo ${escala}x")
+            confereInteiro(textoSolto("Veio 3 dez"), "ClienteLinha data ${escala}x")
 
             val row = nodeWithDescription(expectedDesc)
             val rowTexts = row.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-            assertFalse(
-                "linha mesclada não pode incluir a sigla 'BL' em ${escala}x; textos=$rowTexts",
-                "BL" in rowTexts,
+            assertEquals(Role.Button, row.role())
+            assertEquals(
+                listOf(expectedDesc),
+                row.config.getOrNull(SemanticsProperties.ContentDescription),
             )
             assertTrue(
-                "linha mesclada deve manter o nome em ${escala}x; textos=$rowTexts",
-                "Bruno Lima" in rowTexts,
+                "linha mesclada não deve duplicar Text em ${escala}x; textos=$rowTexts",
+                rowTexts.isEmpty(),
+            )
+            assertTrue(
+                "linha mesclada não deve expor filhos em ${escala}x",
+                row.children.isEmpty(),
+            )
+            assertTrue(
+                "nenhum nó da árvore mesclada deve expor nome, selo ou data em ${escala}x",
+                allNodes().none { node ->
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any {
+                        it.text in setOf("Bruno Lima", "Com você · volta 09:58", "Veio 3 dez")
+                    }
+                },
             )
             assertTrue("linha deve continuar tocável em ${escala}x", row.config.contains(SemanticsActions.OnClick))
 
@@ -223,6 +240,19 @@ class TalkBackAvatarSummaryDedup05108Test : ClientesHarness() {
             }
 
             val row = nodeWithDescription(expectedDesc)
+            assertEquals(Role.Button, row.role())
+            assertEquals(
+                listOf(expectedDesc),
+                row.config.getOrNull(SemanticsProperties.ContentDescription),
+            )
+            assertTrue(
+                "linha sem iniciais não deve duplicar Text em ${escala}x",
+                row.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
+            )
+            assertTrue(
+                "linha sem iniciais não deve expor filhos em ${escala}x",
+                row.children.isEmpty(),
+            )
             assertTrue("linha sem iniciais deve continuar tocável em ${escala}x", row.config.contains(SemanticsActions.OnClick))
             val caixa = row.boundsInRoot
             val unmergedTexts = allUnmergedNodes().filter { node ->
@@ -233,6 +263,63 @@ class TalkBackAvatarSummaryDedup05108Test : ClientesHarness() {
                 setOf("+55 34 99877-1203", "Escreveu há 5 min · não é cliente", "09:05"),
                 unmergedTexts.toSet(),
             )
+
+            fechaHarness()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `cliente linha com terceira linha deduplica talkback em 1_0x e 2_0x mantendo textos em allUnmergedNodes`() {
+        val felipe = ClienteLinhaModelo(
+            chave = "c:felipe",
+            clientId = "c2",
+            conversationIds = emptyList(),
+            nome = "Felipe Ramos",
+            naoECliente = false,
+            bloqueado = false,
+            marcador = false,
+            estado = ConversaEstado.RoboResponde,
+            iniciais = "FR",
+            segundaLinha = "Pediu atendimento",
+            icone = ConversaIcone.MAO,
+            terceiraLinha = "Volta sozinho às 10:06",
+            data = "09:06",
+            dataDeHoje = false,
+        )
+
+        for (escala in listOf(1.0f, 2.0f)) {
+            mostrar(fontScale = escala) {
+                Column(Modifier.padding(horizontal = 24.dp).fillMaxWidth()) {
+                    ClienteLinha(linha = felipe, onClick = {})
+                }
+            }
+
+            val dataEsperada = if (escala >= 2.0f) "Última mensagem às 09:06" else "09:06"
+            val expectedDesc = "Felipe Ramos, Pediu atendimento, Volta sozinho às 10:06, $dataEsperada"
+
+            val row = nodeWithDescription(expectedDesc)
+            assertEquals(Role.Button, row.role())
+            assertEquals(
+                listOf(expectedDesc),
+                row.config.getOrNull(SemanticsProperties.ContentDescription),
+            )
+            assertTrue(
+                "Row mesclado não deve expor Text em ${escala}x",
+                row.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
+            )
+            assertTrue(
+                "Row mesclado não deve expor filhos em ${escala}x",
+                row.children.isEmpty(),
+            )
+            assertTrue(
+                "linha com terceira linha deve continuar tocável em ${escala}x",
+                row.config.contains(SemanticsActions.OnClick),
+            )
+
+            naoMostra("FR", "Felipe Ramos", "Pediu atendimento", "Volta sozinho às 10:06", dataEsperada)
+            for (texto in listOf("FR", "Felipe Ramos", "Pediu atendimento", "Volta sozinho às 10:06", dataEsperada)) {
+                confereInteiro(textoSolto(texto), "ClienteLinha terceira linha '$texto' ${escala}x")
+            }
 
             fechaHarness()
         }

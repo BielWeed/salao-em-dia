@@ -56,7 +56,7 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         semearElencoComPedido()
         abrirTela()
         // Lida com sucesso: os números e os estados aparecem e não há erro.
-        mostra("André Souza", "Bruno Lima")
+        mostraUnmerged("André Souza", "Bruno Lima")
         assertNotNull(nodeWithDescriptionOrNull("${ClientesTextos.BOTAO_DEVOLVER}: André Souza"))
         naoMostra(ClientesTextos.ERRO_TITULO, ClientesTextos.ERRO_TENTAR_DE_NOVO)
         assertTrue("com a leitura boa o filtro tem número", descriptions().any { it.startsWith("Com você, ") })
@@ -65,8 +65,9 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         aoTentarDeNovo = { tentativas.incrementAndGet(); dados = lerDados() }
         falharConversas()
         // 1) o cartão fica no alto e os clientes continuam embaixo dele.
-        mostra(ClientesTextos.ERRO_TEXTO, ClientesTextos.ERRO_TENTAR_DE_NOVO, "André Souza", "Bruno Lima")
-        assertTrue("o cartão vem antes da lista", topo(ClientesTextos.ERRO_TITULO) < topo("André Souza"))
+        mostra(ClientesTextos.ERRO_TEXTO, ClientesTextos.ERRO_TENTAR_DE_NOVO)
+        mostraUnmerged("André Souza", "Bruno Lima")
+        assertTrue("o cartão vem antes da lista", topo(ClientesTextos.ERRO_TITULO) < topoDaLinha("André Souza"))
         // As linhas dizem só o que foi lido: nome, telefone e visita. O bloqueio vem dos vínculos.
         assertEquals("André Souza, (34) 99811-2020, Veio 28 nov", linhaNaTela("André Souza"))
         assertEquals("Bruno Lima, (34) 99702-3344, Veio 3 dez", linhaNaTela("Bruno Lima"))
@@ -75,7 +76,8 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         buscar("Rodrigo")
         assertTrue(linhaNaTela("Rodrigo Alves"), ClientesTextos.BLOQUEADO in linhaNaTela("Rodrigo Alves"))
         buscar("")
-        naoMostra(ClientesTextos.BOTAO_DEVOLVER, ClientesTextos.PEDIU_BARBEIRO)
+        naoMostra(ClientesTextos.BOTAO_DEVOLVER)
+        naoMostraUnmerged(ClientesTextos.PEDIU_BARBEIRO)
         assertNull(nodeWithDescriptionOrNull("${ClientesTextos.BOTAO_DEVOLVER}: André Souza"))
         mostra(ClientesTextos.ROBO_LIGADO)
         // Anúncio calmo pelo leitor de tela.
@@ -101,8 +103,9 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         abrirTela()
         falharConversas()
         buscar("Bruno")
-        mostra(ClientesTextos.ERRO_TITULO, "Bruno Lima", ClientesTextos.resultadosEm(1, ClientesTextos.FILTRO_TODOS))
-        naoMostra("André Souza")
+        mostra(ClientesTextos.ERRO_TITULO, ClientesTextos.resultadosEm(1, ClientesTextos.FILTRO_TODOS))
+        mostraUnmerged("Bruno Lima")
+        naoMostraUnmerged("André Souza")
     }
 
     @Test
@@ -112,15 +115,18 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         falharConversas()
         clicarFiltro("Com você")
         mostra(ClientesTextos.ERRO_TITULO)
-        naoMostra("Ninguém esperando você", ClientesTextos.VAZIO_COM_VOCE_TEXTO, "Bruno Lima", "Renato Dias", "Thiago")
+        naoMostra("Ninguém esperando você", ClientesTextos.VAZIO_COM_VOCE_TEXTO)
+        naoMostraUnmerged("Bruno Lima", "Renato Dias", "Thiago")
         assertTrue("nenhuma linha", descriptions().none { it.startsWith("Bruno Lima, ") || it.startsWith("Renato Dias, ") })
         buscar("Bruno")
         mostra(ClientesTextos.ERRO_TITULO)
         naoMostra(ClientesTextos.SEM_RESULTADO_TITULO, ClientesTextos.resultadosEm(0, ClientesTextos.FILTRO_COM_VOCE))
         buscar("")
         clicarFiltro("Bloqueados")
-        mostra(ClientesTextos.ERRO_TITULO, "Rodrigo Alves", "+55 34 98811-0022")
-        naoMostra("André Souza", "Ninguém bloqueado")
+        mostra(ClientesTextos.ERRO_TITULO)
+        mostraUnmerged("Rodrigo Alves", "+55 34 98811-0022")
+        naoMostra("Ninguém bloqueado")
+        naoMostraUnmerged("André Souza")
     }
 
     @Test
@@ -130,7 +136,8 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         falharConversas()
         clicarFiltro("Bloqueados")
         mostra(ClientesTextos.ERRO_TITULO)
-        naoMostra("Ninguém bloqueado", "André Souza", ClientesTextos.LINK_BLOQUEAR_DOS_CONTATOS)
+        naoMostra("Ninguém bloqueado", ClientesTextos.LINK_BLOQUEAR_DOS_CONTATOS)
+        naoMostraUnmerged("André Souza")
     }
 
     @Test
@@ -146,7 +153,7 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         semear(emptyList(), listOf(estranho, thiago))
         abrirTela()
         clicar(ClientesTextos.verTodosQueEscreveram(2))
-        mostra("Thiago", "Com você · volta 09:40")
+        mostraUnmerged("Thiago", "Com você · volta 09:40")
         tocar(nodeWithDescription(linhaNaTela("Thiago")), "Thiago")
         mostra(ClientesTextos.STATUS_COM_VOCE_TITULO, ClientesTextos.BOTAO_DEVOLVER)
 
@@ -162,12 +169,14 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         settle()
         telaVisivel = true
         settle()
-        mostra(ClientesTextos.ERRO_TITULO, "+55 34 99877-1203", ClientesTextos.verTodosQueEscreveram(2))
-        assertTrue("o cartão vem antes de quem escreveu", topo(ClientesTextos.ERRO_TITULO) < topo("+55 34 99877-1203"))
+        mostra(ClientesTextos.ERRO_TITULO, ClientesTextos.verTodosQueEscreveram(2))
+        mostraUnmerged("+55 34 99877-1203")
+        assertTrue("o cartão vem antes de quem escreveu", topo(ClientesTextos.ERRO_TITULO) < topoDaLinha("+55 34 99877-1203"))
         clicar(ClientesTextos.verTodosQueEscreveram(2))
         assertEquals("+55 34 99877-1203, Escreveu há 5 min · não é cliente, 09:05", linhaNaTela("+55 34 99877-1203"))
         assertEquals("Thiago, Escreveu há 30 min · não é cliente, 08:40", linhaNaTela("Thiago"))
-        naoMostra("Com você · volta 09:40", ClientesTextos.VAZIO_TODOS_TITULO)
+        naoMostra(ClientesTextos.VAZIO_TODOS_TITULO)
+        naoMostraUnmerged("Com você · volta 09:40")
     }
 
     @Test
@@ -211,7 +220,7 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         try {
             semearElenco()
             abrirTela()
-            clicar("Bruno Lima")
+            clicarLinha("Bruno Lima")
             clicar("Bloquear")
             clicar("Bloquear")
             esperar("o bloqueio foi gravado") { binding(conversaBruno.conversationId)?.blocked == true }
@@ -263,8 +272,9 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         clicar(ClientesTextos.USAR_ESSE_CLIENTE)
         esperar("voltou para a lista filtrada") { texts().contains(ClientesTextos.resultadosEm(1, ClientesTextos.FILTRO_TODOS)) }
         assertEquals(true, filtroSelecionado("Todos"))
-        mostra("Amanda")
-        naoMostra("André Souza", ClientesTextos.SEM_RESULTADO_TITULO)
+        mostraUnmerged("Amanda")
+        naoMostra(ClientesTextos.SEM_RESULTADO_TITULO)
+        naoMostraUnmerged("André Souza")
     }
 
     @Test
@@ -289,7 +299,8 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         clicar(ClientesTextos.USAR_ESSE_CLIENTE)
         esperar("filtrou em Bloqueados") { texts().contains(ClientesTextos.resultadosEm(1, ClientesTextos.FILTRO_BLOQUEADOS)) }
         assertEquals(true, filtroSelecionado("Bloqueados, 1"))
-        mostra("Amanda")
-        naoMostra("André Souza", ClientesTextos.SEM_RESULTADO_TITULO)
+        mostraUnmerged("Amanda")
+        naoMostra(ClientesTextos.SEM_RESULTADO_TITULO)
+        naoMostraUnmerged("André Souza")
     }
 }

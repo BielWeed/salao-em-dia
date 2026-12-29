@@ -118,7 +118,7 @@ class ClientesSheetSaveableUnicode05106Test : ClientesTelaHarness() {
         semear(clientes = listOf(renato, andre))
         abrirTelaControlada(atualizarDadosAposAcao = false)
 
-        clicar("Renato Dias")
+        clicarLinha("Renato Dias")
         clicar(ClientesTextos.BOTAO_EDITAR)
         mostra(ClientesTextos.EDITAR_TITULO, ClientesTextos.SALVAR_CLIENTE)
         digitar(ClientesTextos.CAMPO_NOME, "Renato Editado")
@@ -152,7 +152,7 @@ class ClientesSheetSaveableUnicode05106Test : ClientesTelaHarness() {
         semear(clientes = listOf(bruno, andre), conversas = listOf(conversaBruno, conversaAndre))
         abrirTelaControlada(atualizarDadosAposAcao = false)
 
-        clicar("Bruno Lima")
+        clicarLinha("Bruno Lima")
         mostra(ClientesTextos.SECAO_ROBO, ClientesTextos.BOTAO_DEVOLVER)
 
         runBlocking { db.clientesDao().deleteMessagingBinding(conversaBruno.conversationId) }
@@ -185,7 +185,7 @@ class ClientesSheetSaveableUnicode05106Test : ClientesTelaHarness() {
         semear(clientes = listOf(renato, andre))
         abrirTelaControlada(atualizarDadosAposAcao = false)
 
-        clicar("Renato Dias")
+        clicarLinha("Renato Dias")
         clicar(ClientesTextos.BOTAO_EDITAR)
         runBlocking { db.clientesDao().deleteClient(renato.id) }
         clicar(ClientesTextos.SALVAR_CLIENTE)
@@ -205,7 +205,7 @@ class ClientesSheetSaveableUnicode05106Test : ClientesTelaHarness() {
         settle()
         assertTrue("fechamento manual após rotação não deve encaminhar erro", avisosDoTopo.isEmpty())
 
-        clicar("André Souza")
+        clicarLinha("André Souza")
         clicar(ClientesTextos.BOTAO_EDITAR)
         mostra(ClientesTextos.EDITAR_TITULO)
         runBlocking { db.clientesDao().deleteClient(andre.id) }

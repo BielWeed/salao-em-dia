@@ -191,8 +191,8 @@ class FeedbackVisibilityTest : ShellHarness() {
 
         // 1) ClientesScreen: ModalBottomSheet de editar cliente mantém erro dentro da folha
         val clientes = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        clientes.shows("Maria")
-        clientes.click("Maria")
+        clientes.showsUnmerged("Maria")
+        clientes.clickLinha("Maria")
         clientes.click("Editar")
         clientes.shows("Editar cliente", "Salvar cliente")
         clientes.click("Salvar cliente")
@@ -303,12 +303,12 @@ class FeedbackVisibilityTest : ShellHarness() {
 
             // 1) Clientes: lista longa rolada até o último cliente
             val clientes = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-            clientes.shows("Cliente 01")
+            clientes.showsUnmerged("Cliente 01")
             clientes.scrollVerticallyBy(2_000f)
             val clientesScroll = clientes.awaitVerticalScroll { it > 0f }
             assertTrue("Clientes precisa estar rolada; scroll=$clientesScroll", clientesScroll > 0f)
-            clientes.shows("Cliente 20")
-            clientes.click("Cliente 20")
+            clientes.showsUnmerged("Cliente 20")
+            clientes.clickLinha("Cliente 20")
             clientes.click("Editar")
             clientes.shows("Salvar cliente")
             clientes.click("Salvar cliente")

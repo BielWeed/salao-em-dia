@@ -129,12 +129,13 @@ class UiLoadingEstados0595Test : ClientesTelaHarness() {
         assertNull(nodeWithDescriptionOrNull("Com você, 2"))
         assertTrue(texts().none { it.startsWith("Esperando atendimento") })
         assertTrue(texts().none { it.contains("atendendo ") })
-        assertTrue(texts().none { it.contains("Com você · volta") })
+        assertTrue(textosUnmerged().none { it.contains("Com você · volta") })
 
         clicarFiltro("Com você")
         mostra("Carregando…")
-        naoMostra(ClientesTextos.VAZIO_COM_VOCE_TITULO, ClientesTextos.ERRO_TITULO, "Bruno Lima")
-        assertTrue(texts().none { it.contains("Volta sozinho às") })
+        naoMostra(ClientesTextos.VAZIO_COM_VOCE_TITULO, ClientesTextos.ERRO_TITULO)
+        naoMostraUnmerged("Bruno Lima")
+        assertTrue(textosUnmerged().none { it.contains("Volta sozinho às") })
 
         buscar("xyz")
         mostra("Carregando…")
@@ -143,7 +144,7 @@ class UiLoadingEstados0595Test : ClientesTelaHarness() {
         buscar("")
 
         clicarFiltro("Todos")
-        clicar("André Souza")
+        clicarLinha("André Souza")
         mostra("Bloquear", "Carregando…", "Conferindo a conversa no aparelho.")
         naoMostra(
             "Devolver ao robô",
@@ -166,7 +167,7 @@ class UiLoadingEstados0595Test : ClientesTelaHarness() {
         mostra(ClientesTextos.ERRO_TITULO, ClientesTextos.ERRO_TENTAR_DE_NOVO)
         naoMostra("Carregando…")
 
-        clicar("André Souza")
+        clicarLinha("André Souza")
         mostra(ClientesTextos.STATUS_NAO_CONFERIDO_TITULO, ClientesTextos.STATUS_NAO_CONFERIDO_TEXTO)
         naoMostra("Carregando…", "Devolver ao robô")
     }

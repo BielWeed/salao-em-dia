@@ -153,6 +153,8 @@ abstract class ClientesTelaHarness : ClientesSheetHarness() {
 
     protected fun topo(texto: String): Float = nodeWithText(texto).boundsInRoot.top
 
+    protected fun topoDaLinha(nome: String): Float = linhaWithNome(nome).boundsInRoot.top
+
     protected fun topoDaDescricao(descricao: String): Float = nodeWithDescription(descricao).boundsInRoot.top
 
     protected fun campoDeBusca(): SemanticsNode = allNodes().first {

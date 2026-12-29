@@ -128,7 +128,13 @@ internal fun ClienteLinha(
         ) {
             Avatar(linha, medidor)
             Spacer(Modifier.width(16.dp))
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                // O contêiner limpa a árvore mesclada sem apagar os nós de texto da árvore sem mesclar (GetTextLayoutResult).
+                modifier = Modifier
+                    .weight(1f)
+                    .clearAndSetSemantics {},
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val cortaEmUmaLinha = !dataEmbaixo && linha.data != null
                     Text(

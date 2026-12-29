@@ -421,7 +421,7 @@ class UiA11yPainelClientes0593Test : ClientesTelaHarness() {
             dataDeHoje = false,
         )
         mostrar(fontScale = 1.0f) { ClienteLinha(longo, onClick = {}) }
-        val nome = unmergedTextInside(longo.nome, clickableWithText(longo.nome).boundsInRoot)
+        val nome = unmergedTextInside(longo.nome, linhaWithNome(longo.nome).boundsInRoot)
         val layout = layoutMedido(nome)
         assertEquals(1, layout.lineCount)
         assertTrue("em 1.0x com data ao lado mantém reticências", layout.isLineEllipsized(0))
@@ -446,7 +446,7 @@ class UiA11yPainelClientes0593Test : ClientesTelaHarness() {
             dataDeHoje = false,
         )
         mostrar(fontScale = 2.0f) { ClienteLinha(longo, onClick = {}) }
-        val nome = unmergedTextInside(longo.nome, clickableWithText(longo.nome).boundsInRoot)
+        val nome = unmergedTextInside(longo.nome, linhaWithNome(longo.nome).boundsInRoot)
         val layout = layoutMedido(nome)
         assertTrue("em 2.0x com data embaixo deve quebrar em 3+ linhas (linhas=${layout.lineCount})", layout.lineCount >= 3)
         assertFalse(layout.didOverflowHeight)

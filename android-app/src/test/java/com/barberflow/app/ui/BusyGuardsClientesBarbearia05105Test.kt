@@ -250,7 +250,7 @@ class BusyGuardsClientesBarbearia05105Test : ClientesHarness() {
             )
         }
 
-        val linhaBusy = clickableWithText("Bruno Lima")
+        val linhaBusy = linhaWithNome("Bruno Lima")
         val linkBusy = clickableWithText(ClientesTextos.LINK_TRAZER_DOS_CONTATOS)
         val fabBusy = clickableWithText(ClientesTextos.BOTAO_NOVO_CLIENTE)
 
@@ -271,7 +271,7 @@ class BusyGuardsClientesBarbearia05105Test : ClientesHarness() {
         Snapshot.sendApplyNotifications()
         settle()
 
-        val linhaIdle = clickableWithText("Bruno Lima")
+        val linhaIdle = linhaWithNome("Bruno Lima")
         val linkIdle = clickableWithText(ClientesTextos.LINK_TRAZER_DOS_CONTATOS)
         val fabIdle = clickableWithText(ClientesTextos.BOTAO_NOVO_CLIENTE)
 
@@ -284,7 +284,7 @@ class BusyGuardsClientesBarbearia05105Test : ClientesHarness() {
         clicar(ContatosTextos.AGORA_NAO)
         naoMostra(ContatosTextos.TRAZER_TITULO)
 
-        tocar(clickableWithText("Bruno Lima"), "Bruno Lima")
+        tocar(linhaWithNome("Bruno Lima"), "Bruno Lima")
         mostra(ClientesTextos.SECAO_ROBO)
         dismissSeq += 1
         Snapshot.sendApplyNotifications()

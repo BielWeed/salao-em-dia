@@ -48,10 +48,10 @@ class ClientesScreenLetraGrandeTest : ClientesTelaHarness() {
     fun `large font 1_3x keeps 48dp touch targets`() {
         semearElenco()
         abrirTela(escala = 1.3f)
-        mostra("André Souza", "Bruno Lima")
+        mostraUnmerged("André Souza", "Bruno Lima")
         confereToque("tela 1,3x")
         clicarFiltro("Com você")
-        mostra("Bruno Lima")
+        mostraUnmerged("Bruno Lima")
         confereToque("com você 1,3x")
     }
 
@@ -91,7 +91,7 @@ class ClientesScreenLetraGrandeTest : ClientesTelaHarness() {
         semearElenco()
         abrirTela()
         clicarFiltro("Com você")
-        mostra("Bruno Lima")
+        mostraUnmerged("Bruno Lima")
         capturar("t7-02-com-voce")
     }
 
@@ -100,7 +100,7 @@ class ClientesScreenLetraGrandeTest : ClientesTelaHarness() {
         comFoto()
         semearElenco()
         abrirTela()
-        clicar("Bruno Lima")
+        clicarLinha("Bruno Lima")
         clicar("Bloquear")
         clicar("Bloquear")
         esperar("a faixa apareceu") { texts().contains("Desfazer") }

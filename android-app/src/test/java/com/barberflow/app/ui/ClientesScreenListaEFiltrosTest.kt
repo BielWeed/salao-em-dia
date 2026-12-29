@@ -39,9 +39,12 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         abrirTela()
         mostra(
             "4 CADASTRADOS", "Clientes", "Instalação", "Robô ligado · atendendo 2 agora",
-            "Trazer dos contatos", "+55 34 99877-1203", "Escreveu há 5 min · não é cliente", "Ver todos que escreveram (3)",
+            "Trazer dos contatos", "Ver todos que escreveram (3)", "Novo cliente",
+        )
+        mostraUnmerged(
+            "+55 34 99877-1203", "Escreveu há 5 min · não é cliente",
             "André Souza", "(34) 99811-2020", "Veio 28 nov", "Bruno Lima", "Com você · volta 09:58", "Veio 3 dez",
-            "Renato Dias", "Rodrigo Alves", "Bloqueado", "Novo cliente",
+            "Renato Dias", "Rodrigo Alves", "Bloqueado",
         )
         val dicaBusca = textoSolto("Buscar por nome ou telefone")
         assertTrue(
@@ -53,12 +56,13 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         assertNotNull(nodeWithDescriptionOrNull("Com você, 3"))
         assertNotNull(nodeWithDescriptionOrNull("Bloqueados, 2"))
         // Quem escreveu e não é cliente: só o mais recente aparece; o resto fica atrás do "Ver todos".
-        naoMostra("Thiago", "+55 34 99102-7744", "+55 34 98811-0022", "Mostrar menos")
+        naoMostraUnmerged("Thiago", "+55 34 99102-7744", "+55 34 98811-0022")
+        naoMostra("Mostrar menos")
 
         val ordem = listOf(
             topo("4 CADASTRADOS"), topo("Robô ligado · atendendo 2 agora"), dicaBusca.boundsInRoot.top,
-            topoDaDescricao("Todos"), topo("Trazer dos contatos"), topo("+55 34 99877-1203"), topo("Ver todos que escreveram (3)"),
-            topo("André Souza"), topo("Bruno Lima"), topo("Renato Dias"), topo("Rodrigo Alves"),
+            topoDaDescricao("Todos"), topo("Trazer dos contatos"), topoDaLinha("+55 34 99877-1203"), topo("Ver todos que escreveram (3)"),
+            topoDaLinha("André Souza"), topoDaLinha("Bruno Lima"), topoDaLinha("Renato Dias"), topoDaLinha("Rodrigo Alves"),
         )
         assertEquals("a tela devia seguir a ordem do desenho; tops: $ordem", ordem.sorted(), ordem)
         assertEquals("sem erro nem aviso no topo", emptyList<String>(), avisosDoTopo.toList())
@@ -69,12 +73,14 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         semearElenco()
         abrirTela()
         clicar("Ver todos que escreveram (3)")
-        mostra("+55 34 99877-1203", "+55 34 99102-7744", "Thiago", "Mostrar menos")
+        mostraUnmerged("+55 34 99877-1203", "+55 34 99102-7744", "Thiago")
+        mostra("Mostrar menos")
         naoMostra("Ver todos que escreveram (3)")
-        assertTrue("os clientes continuam abaixo", topo("Thiago") < topo("André Souza"))
+        assertTrue("os clientes continuam abaixo", topoDaLinha("Thiago") < topoDaLinha("André Souza"))
 
         clicar("Mostrar menos")
-        naoMostra("Thiago", "+55 34 99102-7744", "Mostrar menos")
+        naoMostraUnmerged("Thiago", "+55 34 99102-7744")
+        naoMostra("Mostrar menos")
         mostra("Ver todos que escreveram (3)")
     }
 
@@ -85,16 +91,17 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         semearElenco()
         abrirTela()
         clicarFiltro("Com você")
-        mostra(
+        mostraUnmerged(
             "Renato Dias", "Você corrigiu a conversa", "Só volta quando você devolver",
             "Thiago", "Você respondeu", "Volta sozinho às 09:40", "Bruno Lima", "Volta sozinho às 09:58",
         )
         textoSolto("Buscar em Com você")
-        naoMostra("André Souza", "Rodrigo Alves", "Trazer dos contatos", "Ver todos que escreveram (3)")
+        naoMostraUnmerged("André Souza", "Rodrigo Alves")
+        naoMostra("Trazer dos contatos", "Ver todos que escreveram (3)")
         assertTrue(filtroSelecionado("Com você, 3") == true)
         // A ordem do robô: quem não volta sozinho primeiro, depois por quem volta mais cedo.
-        assertTrue(topo("Renato Dias") < topo("Thiago"))
-        assertTrue(topo("Thiago") < topo("Bruno Lima"))
+        assertTrue(topoDaLinha("Renato Dias") < topoDaLinha("Thiago"))
+        assertTrue(topoDaLinha("Thiago") < topoDaLinha("Bruno Lima"))
     }
 
     @Test
@@ -110,9 +117,11 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         semearElenco()
         abrirTela()
         clicarFiltro("Bloqueados")
-        mostra("O robô não responde estas pessoas.", "Rodrigo Alves", "+55 34 98811-0022", "Bloquear dos contatos")
+        mostra("O robô não responde estas pessoas.", "Bloquear dos contatos")
+        mostraUnmerged("Rodrigo Alves", "+55 34 98811-0022")
         textoSolto("Buscar em Bloqueados")
-        naoMostra("Trazer dos contatos", "Bruno Lima")
+        naoMostra("Trazer dos contatos")
+        naoMostraUnmerged("Bruno Lima")
         val antes = conversasDoBanco().size
         clicar("Bloquear dos contatos")
         assertEquals("o atalho ainda não faz nada: nenhuma sheet, nenhuma linha nova", antes, conversasDoBanco().size)
@@ -126,7 +135,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
     fun `blocking bruno shows the undo banner with counts already updated`() {
         semearElenco()
         abrirTela()
-        clicar("Bruno Lima")
+        clicarLinha("Bruno Lima")
         mostra("Devolver ao robô", "Bloquear")
         clicar("Bloquear")
         mostra("Bloquear Bruno Lima?")
@@ -145,7 +154,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
     fun `undo restores bruno com voce and the strip goes away`() {
         semearElenco()
         abrirTela()
-        clicar("Bruno Lima")
+        clicarLinha("Bruno Lima")
         clicar("Bloquear")
         clicar("Bloquear")
         esperar("a faixa apareceu") { texts().contains("Desfazer") }
@@ -157,7 +166,8 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         assertEquals(at("08:58"), volta.pausedAt)
         esperar("os números voltaram") { nodeWithDescriptionOrNull("Com você, 3") != null && nodeWithDescriptionOrNull("Bloqueados, 2") != null }
         naoMostra("Desfazer", "Bruno Lima bloqueado.")
-        mostra("Novo cliente", "Com você · volta 09:58")
+        mostra("Novo cliente")
+        mostraUnmerged("Com você · volta 09:58")
         assertTrue("o aviso final é o do desfazer", mensagens.contains("Bloqueio desfeito."))
     }
 
@@ -165,7 +175,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
     fun `undo that the conversation changed meanwhile is refused with a warning and changes nothing`() {
         semearElenco()
         abrirTela()
-        clicar("Bruno Lima")
+        clicarLinha("Bruno Lima")
         clicar("Bloquear")
         clicar("Bloquear")
         esperar("a faixa apareceu") { texts().contains("Desfazer") }
@@ -186,15 +196,16 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         semearElenco()
         abrirTela()
         buscar("Bru")
-        mostra("1 resultado em Todos", "Bruno Lima")
-        naoMostra("André Souza", "Renato Dias")
+        mostra("1 resultado em Todos")
+        mostraUnmerged("Bruno Lima")
+        naoMostraUnmerged("André Souza", "Renato Dias")
 
         clicarFiltro("Bloqueados")
         mostra("Nenhum cliente encontrado", "Limpar busca")
-        naoMostra("Bruno Lima")
+        naoMostraUnmerged("Bruno Lima")
         clicar("Limpar busca")
         naoMostra("Nenhum cliente encontrado")
-        mostra("Rodrigo Alves", "+55 34 98811-0022")
+        mostraUnmerged("Rodrigo Alves", "+55 34 98811-0022")
     }
 
     // ---- Vazios e carregamento -------------------------------------------------------------------------------------------
@@ -243,8 +254,8 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         abrirTela()
         mostra(
             "Esperando atendimento (1)", "Pediram para falar com uma pessoa. O robô não responde a essas pessoas até você devolver.",
-            "Pediu atendimento",
         )
+        mostraUnmerged("Pediu atendimento")
         assertTrue("nada de volta sozinha em 1 hora", texts().none { it.contains("1 hora") || it.contains("volta sozinho") })
         tocar(nodeWithDescription("Devolver ao robô: Felipe Ramos"), "Devolver ao robô")
         esperar("o pedido foi devolvido") { mensagens.contains("Conversa devolvida ao robô.") }
@@ -281,7 +292,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         val diego = cliente("Diego Costa", "(34) 99654-7788", source = encodeOrigem(OrigemCliente.Contatos("Diego Costa")))
         semear(listOf(diego))
         abrirTela()
-        clicar("Diego Costa")
+        clicarLinha("Diego Costa")
         mostra("Ainda não escreveu", "Editar", "Nome no app", "Nome no WhatsApp")
         // O Bloquear de quem nunca escreveu cria o marcador, e quem cria é o T12/T13 (e só depois do T15 apagar o painel antigo).
         naoMostra("Bloquear")
@@ -295,7 +306,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         val conversaGustavo = conversa("u1", "Gustavo Reis", gustavo)
         semear(listOf(gustavo), listOf(conversaGustavo))
         abrirTela()
-        clicar("Gustavo Reis")
+        clicarLinha("Gustavo Reis")
         clicar("Editar")
         mostra(
             "Editar cliente",
@@ -305,7 +316,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         clicar("Salvar cliente")
         esperar("o cliente foi salvo") { clienteNoBanco(gustavo.id)?.name == "Gustavo dos Reis" }
         assertEquals("o rótulo da conversa não muda", "Gustavo Reis", binding(conversaGustavo.conversationId)?.displayLabel)
-        esperar("a folha fechou e a lista mostra o nome novo") { texts().contains("Gustavo dos Reis") && !texts().contains("Editar cliente") }
+        esperar("a folha fechou e a lista mostra o nome novo") { textosUnmerged().contains("Gustavo dos Reis") && !texts().contains("Editar cliente") }
     }
 
     @Test
@@ -318,7 +329,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         digitar("Telefone", "34991112233")
         clicar("Adicionar cliente")
         esperar("o cliente foi gravado") { clientesDoBanco().any { it.name == "Paulo Freitas" } }
-        esperar("a lista mostra o cliente novo") { texts().contains("Paulo Freitas") }
+        esperar("a lista mostra o cliente novo") { textosUnmerged().contains("Paulo Freitas") }
         assertTrue("cliente cadastrado à mão não cria conversa nem marcador", marcadoresNoBanco().isEmpty())
     }
 
@@ -330,8 +341,8 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         abrirTela()
         clicarFiltro("Bloqueados")
         buscar("Rod")
-        mostra("Rodrigo Alves")
-        clicar("Rodrigo Alves")
+        mostraUnmerged("Rodrigo Alves")
+        clicarLinha("Rodrigo Alves")
         mostra("Desbloquear")
 
         recriar()
@@ -348,7 +359,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
     fun `rotation drops the undo strip since the photo lives only in memory and nothing is changed`() {
         semearElenco()
         abrirTela()
-        clicar("Bruno Lima")
+        clicarLinha("Bruno Lima")
         clicar("Bloquear")
         clicar("Bloquear")
         esperar("a faixa apareceu") { texts().contains("Desfazer") }
@@ -367,15 +378,16 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         semear(conversas = listOf(estranhoBloqueado))
         abrirTela()
         clicarFiltro("Bloqueados")
-        mostra("+55 34 98811-0022", "Bloquear dos contatos")
-        clicar("+55 34 98811-0022")
+        mostra("Bloquear dos contatos")
+        mostraUnmerged("+55 34 98811-0022")
+        clicarLinha("+55 34 98811-0022")
         clicar("Desbloquear")
         esperar("desbloqueou") { binding(estranhoBloqueado.conversationId)?.blocked == false }
         // Sem cadastrado nem bloqueado os filtros somem: a tela tem de voltar para Todos, com a pessoa à vista.
         esperar("a tela voltou para Todos") {
             allUnmergedNodes().any { it.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == "Buscar por nome ou telefone" }
         }
-        mostra("+55 34 98811-0022")
+        mostraUnmerged("+55 34 98811-0022")
         naoMostra("Ninguém bloqueado", "Bloquear dos contatos")
         assertNull("os filtros sumiram porque não há o que filtrar", nodeWithDescriptionOrNull("Todos"))
     }
@@ -385,7 +397,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         semear(listOf(andre, rodrigo), listOf(conversaAndre, conversaRodrigo))
         abrirTela()
         clicarFiltro("Bloqueados")
-        mostra("Rodrigo Alves")
+        mostraUnmerged("Rodrigo Alves")
         // Depois de girar a tela os dados chegam vazios por um instante: o filtro escolhido não pode ser apagado por isso.
         dados = lerDados(carregado = false).copy(clients = emptyList(), messagingBindings = emptyList(), conversations = emptyList())
         recriar()

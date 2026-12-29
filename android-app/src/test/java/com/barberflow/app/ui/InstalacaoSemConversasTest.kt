@@ -131,7 +131,8 @@ class InstalacaoSemConversasTest : ShellHarness() {
         assertTrue("o resumo da linha saiu junto; tem: $todos", todos.none { it.contains("Nenhuma conversa ainda") })
         // O cartão é um botão só (a seta e os dois textos juntos) e leva a Clientes, no filtro de sempre.
         activity.click("Abrir Clientes")
-        activity.shows("André Souza", "Novo cliente")
+        activity.shows("Novo cliente")
+        activity.showsUnmerged("André Souza")
         activity.shows(*barLabels.toTypedArray())
         activity.doesNotShow("Para o robô funcionar")
         assertEquals("Clientes", activity.abaEscolhida())
@@ -161,28 +162,28 @@ class InstalacaoSemConversasTest : ShellHarness() {
         semearUmaConversaQuePrecisaDeVoce()
         // O dono estava em Clientes, no filtro Todos, e foi para Hoje pela barra de baixo.
         val clientes = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        clientes.shows("Lucas Andrade", "Maria Souza")
+        clientes.showsUnmerged("Lucas Andrade", "Maria Souza")
         assertEquals(true, clientes.filtroEscolhido("Todos"))
         clientes.click("Hoje")
         clientes.shows("Conversas esperando você")
         clientes.click("Conversas esperando você")
-        clientes.shows("Lucas Andrade")
+        clientes.showsUnmerged("Lucas Andrade")
         assertEquals("o pedido da Hoje vale mais que o filtro em que a aba ficou", true, clientes.filtroEscolhido("Com você"))
-        clientes.doesNotShow("Maria Souza")
+        clientes.doesNotShowUnmerged("Maria Souza")
     }
 
     @Test
     fun `com voce request is used once so a rotation keeps the filter the person chose afterwards`() {
         semearUmaConversaQuePrecisaDeVoce()
         val activity = launch(AppNavigationState().openClientesComVoce())
-        activity.shows("Lucas Andrade")
+        activity.showsUnmerged("Lucas Andrade")
         assertEquals(true, activity.filtroEscolhido("Com você"))
         // Ele mesmo troca para Todos. Se o pedido da Hoje ficasse vivo no estado salvo, girar a tela o traria de volta a Com você.
         activity.clickFiltro("Todos")
-        activity.shows("Maria Souza")
+        activity.showsUnmerged("Maria Souza")
         assertEquals(true, activity.filtroEscolhido("Todos"))
         val girada = recriarActivity()
-        girada.shows("Maria Souza")
+        girada.showsUnmerged("Maria Souza")
         assertEquals("a rotação não pode refazer o pedido já atendido", true, girada.filtroEscolhido("Todos"))
         assertEquals(false, girada.filtroEscolhido("Com você"))
     }
@@ -212,7 +213,8 @@ class InstalacaoSemConversasTest : ShellHarness() {
             "o botão 'Ligar o robô no WhatsApp, pendente' recusou o toque"
         }
         settle()
-        activity.shows("André Souza", "Novo cliente")
+        activity.shows("Novo cliente")
+        activity.showsUnmerged("André Souza")
         activity.shows(*barLabels.toTypedArray())
         activity.doesNotShow("Vamos preparar seu salão", "Para o robô funcionar")
         assertEquals("Clientes", activity.abaEscolhida())
@@ -341,10 +343,10 @@ class InstalacaoSemConversasTest : ShellHarness() {
             db.dao().saveMessagingBinding(MessagingBindingEntity(idChat, "Lucas Zap", "c1", paused = false, lastSeenAt = System.currentTimeMillis() - 60_000L))
         }
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        activity.shows("Lucas", "Pedro")
+        activity.showsUnmerged("Lucas", "Pedro")
 
         // 1) Toque duplo em "Confirmar" do É outro cliente.
-        activity.click("Lucas")
+        activity.clickLinha("Lucas")
         activity.shows("Aparece como")
         val corrigirOutro = roots(activity).asReversed().flatMap { it.walk().toList() }.first { node ->
             node.config.contains(SemanticsActions.OnClick) &&
@@ -363,7 +365,7 @@ class InstalacaoSemConversasTest : ShellHarness() {
         // 2) Toque duplo em "Separar".
         var tentativas = 0
         while (texts(activity).any { it == "Corrigir conversa" } && tentativas++ < 40) { Thread.sleep(25); settle() }
-        activity.click("Pedro")
+        activity.clickLinha("Pedro")
         activity.shows("Aparece como")
         val corrigirSeparar = roots(activity).asReversed().flatMap { it.walk().toList() }.first { node ->
             node.config.contains(SemanticsActions.OnClick) &&
@@ -381,8 +383,8 @@ class InstalacaoSemConversasTest : ShellHarness() {
         // 3) Toque duplo em "Bloquear" (agora é alguém que não é cliente).
         tentativas = 0
         while (texts(activity).any { it == "Corrigir conversa" || it == "Separar" } && tentativas++ < 40) { Thread.sleep(25); settle() }
-        activity.shows("Lucas Zap")
-        activity.click("Lucas Zap")
+        activity.showsUnmerged("Lucas Zap")
+        activity.clickLinha("Lucas Zap")
         activity.shows("Bloquear")
         activity.click("Bloquear")
         activity.shows("Bloquear Lucas Zap?")

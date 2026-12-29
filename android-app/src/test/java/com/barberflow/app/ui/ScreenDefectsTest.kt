@@ -248,8 +248,8 @@ class ScreenDefectsTest : ShellHarness() {
 
         // 1) ClientesScreen: edição de cliente sobrevive à rotação
         val clientes = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        clientes.shows("Maria")
-        clientes.click("Maria")
+        clientes.showsUnmerged("Maria")
+        clientes.clickLinha("Maria")
         clientes.click("Editar")
         clientes.shows("Editar cliente", "Salvar cliente")
         val clientesRotated = recreateActivity()
@@ -272,8 +272,8 @@ class ScreenDefectsTest : ShellHarness() {
 
         // 3) Folha de uma pessoa em Clientes (era o menu ⋮ da Conversas): aberta, sobrevive à rotação
         val conversas = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        conversas.shows("Maria")
-        conversas.click("Maria")
+        conversas.showsUnmerged("Maria")
+        conversas.clickLinha("Maria")
         conversas.shows("Lucas Zap")
         assertTrue(
             roots(conversas).asReversed().flatMap { it.walk().toList() }.any { node ->
@@ -371,8 +371,8 @@ class ScreenDefectsTest : ShellHarness() {
 
         // 4) Corrigir › É outro cliente em Clientes (era o diálogo "Trocar cliente" da Conversas): sobrevive à rotação
         val conversas = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        conversas.shows("Maria")
-        conversas.click("Maria")
+        conversas.showsUnmerged("Maria")
+        conversas.clickLinha("Maria")
         conversas.shows("Maria Zap")
         val corrigirDialog = roots(conversas).asReversed().flatMap { it.walk().toList() }.first { node ->
             node.config.contains(SemanticsActions.OnClick) &&
@@ -580,14 +580,14 @@ class ScreenDefectsTest : ShellHarness() {
                 db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start, start + 1_800_000L, "CONFIRMED"))
             }
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-            activity.shows("Maria", "Amanhã, 12:00")
+            activity.showsUnmerged("Maria", "Amanhã, 12:00")
 
             controller!!.pause(); settle()
             fakeNow = LocalDateTime.of(day, LocalTime.of(0, 5, 0)).atZone(zone).toInstant().toEpochMilli()
             controller!!.resume(); settle()
 
-            activity.shows("Hoje, 12:00")
-            activity.doesNotShow("Amanhã, 12:00")
+            activity.showsUnmerged("Hoje, 12:00")
+            activity.doesNotShowUnmerged("Amanhã, 12:00")
         } finally {
             clientesNowEpochMs = System::currentTimeMillis
         }

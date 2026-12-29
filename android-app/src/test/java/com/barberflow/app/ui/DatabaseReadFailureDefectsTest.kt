@@ -170,6 +170,16 @@ class DatabaseReadFailureDefectsTest {
         roots(activity).flatMap { it.walk().toList() }
             .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
 
+    @OptIn(InternalComposeUiApi::class)
+    private fun unmergedTexts(activity: DatabaseFailureTestActivity): List<String> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+            .also { check(it.isNotEmpty()) { "Compose não montou" } }
+            .flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+    }
+
     private fun DatabaseFailureTestActivity.shows(vararg expected: String) {
         var on = texts(this)
         var tries = 0
@@ -180,6 +190,19 @@ class DatabaseReadFailureDefectsTest {
         }
         for (text in expected) {
             assertTrue("esperava '$text' na tela; tem: $on", on.any { it.contains(text) })
+        }
+    }
+
+    private fun DatabaseFailureTestActivity.showsUnmerged(vararg expected: String) {
+        var on = unmergedTexts(this)
+        var tries = 0
+        while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+            on = unmergedTexts(this)
+        }
+        for (text in expected) {
+            assertTrue("esperava '$text' na árvore sem mesclar; tem: $on", on.any { it.contains(text) })
         }
     }
 
@@ -345,8 +368,9 @@ class DatabaseReadFailureDefectsTest {
         }
         clientes.shows(
             "Não deu para carregar agora", "Nada foi apagado. Seus clientes continuam guardados.", "Tentar de novo",
-            "Clientes", "André Souza", "Novo cliente",
+            "Clientes", "Novo cliente",
         )
+        clientes.showsUnmerged("André Souza")
         clientes.assertPolite("Não deu para carregar agora")
     }
 

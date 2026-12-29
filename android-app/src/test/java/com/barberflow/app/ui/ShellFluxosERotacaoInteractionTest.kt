@@ -245,8 +245,9 @@ class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
     @Test fun `tapping a client edits that same client and does not create another`() {
         runBlocking { db.dao().saveClient(ClientEntity("c1", "Maria", "34999990000")) }
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        activity.shows("Maria", "1 CADASTRADO")
-        activity.click("Maria")
+        activity.shows("1 CADASTRADO")
+        activity.showsUnmerged("Maria")
+        activity.clickLinha("Maria")
         activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
         activity.click("Salvar cliente")
@@ -278,8 +279,8 @@ class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
             db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start, start + 1_800_000L, "CONFIRMED"))
         }
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        activity.shows("Maria", "(34) 99123-4567", "Hoje, 12:00")
-        activity.click("Maria")
+        activity.showsUnmerged("Maria", "(34) 99123-4567", "Hoje, 12:00")
+        activity.clickLinha("Maria")
         activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
         activity.click("Salvar cliente")
@@ -322,7 +323,7 @@ class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
         // Controle do teste acima: o mesmo mecanismo de espera fecha a mensagem de sucesso sozinho.
         runBlocking { db.dao().saveClient(ClientEntity("c1", "Maria", "34999990000")) }
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        activity.click("Maria")
+        activity.clickLinha("Maria")
         activity.click("Editar")
         activity.click("Salvar cliente")
         activity.shows("Cliente salvo.")
@@ -343,13 +344,13 @@ class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
             db.dao().saveMessagingBinding(com.barberflow.app.data.MessagingBindingEntity(conversa, "Maria", "c1", paused = false, lastSeenAt = 1L))
         }
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        activity.shows("Maria")
-        activity.click("Maria")
+        activity.showsUnmerged("Maria")
+        activity.clickLinha("Maria")
         activity.click("Bloquear")
         activity.click("Bloquear")
         activity.shows("Maria bloqueado.", "Desfazer")
         // Outro aviso geral enquanto a faixa está no ar (aqui, salvar o cliente).
-        activity.click("Maria")
+        activity.clickLinha("Maria")
         activity.click("Editar")
         activity.click("Salvar cliente")
         activity.shows("Cliente salvo.", "Desfazer")

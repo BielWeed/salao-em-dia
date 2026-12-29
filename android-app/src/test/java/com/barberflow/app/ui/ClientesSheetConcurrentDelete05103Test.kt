@@ -82,7 +82,7 @@ class ClientesSheetConcurrentDelete05103Test : ClientesTelaHarness() {
         })
 
         try {
-            clicar("Renato Dias")
+            clicarLinha("Renato Dias")
             mostra(ClientesTextos.BOTAO_EDITAR)
             clicar(ClientesTextos.BOTAO_EDITAR)
             mostra(ClientesTextos.EDITAR_TITULO, ClientesTextos.SALVAR_CLIENTE)
@@ -120,7 +120,7 @@ class ClientesSheetConcurrentDelete05103Test : ClientesTelaHarness() {
         })
 
         try {
-            clicar("Renato Dias")
+            clicarLinha("Renato Dias")
             clicar(ClientesTextos.BOTAO_EDITAR)
             mostra(ClientesTextos.REMOVER_CLIENTE)
             clicar(ClientesTextos.REMOVER_CLIENTE)
@@ -158,7 +158,7 @@ class ClientesSheetConcurrentDelete05103Test : ClientesTelaHarness() {
         })
 
         try {
-            clicar("Bruno Lima")
+            clicarLinha("Bruno Lima")
             mostra(ClientesTextos.SECAO_ROBO, ClientesTextos.BOTAO_DEVOLVER)
             clicar(ClientesTextos.BOTAO_DEVOLVER)
 
@@ -196,7 +196,7 @@ class ClientesSheetConcurrentDelete05103Test : ClientesTelaHarness() {
         })
 
         try {
-            clicar("Bruno Lima")
+            clicarLinha("Bruno Lima")
             mostra(ClientesTextos.SECAO_ROBO, ClientesTextos.BOTAO_BLOQUEAR)
             clicar(ClientesTextos.BOTAO_BLOQUEAR)
             clicar(ClientesTextos.BOTAO_BLOQUEAR)
@@ -227,7 +227,7 @@ class ClientesSheetConcurrentDelete05103Test : ClientesTelaHarness() {
         semear(clientes = listOf(renato, andre))
         abrirTelaControlada(atualizarDadosAposAcao = false)
 
-        clicar("Renato Dias")
+        clicarLinha("Renato Dias")
         clicar(ClientesTextos.BOTAO_EDITAR)
         mostra(ClientesTextos.EDITAR_TITULO, ClientesTextos.SALVAR_CLIENTE)
         digitar(ClientesTextos.CAMPO_NOME, "Renato Editado")
@@ -258,7 +258,7 @@ class ClientesSheetConcurrentDelete05103Test : ClientesTelaHarness() {
         semear(clientes = listOf(renato, andre))
         abrirTelaControlada(atualizarDadosAposAcao = false)
 
-        clicar("Renato Dias")
+        clicarLinha("Renato Dias")
         clicar(ClientesTextos.BOTAO_EDITAR)
         mostra(ClientesTextos.EDITAR_TITULO, ClientesTextos.SALVAR_CLIENTE)
 
@@ -279,7 +279,7 @@ class ClientesSheetConcurrentDelete05103Test : ClientesTelaHarness() {
         settle()
         assertTrue("fechamento manual não pode encaminhar erro ao host", avisosDoTopo.isEmpty())
 
-        clicar("André Souza")
+        clicarLinha("André Souza")
         clicar(ClientesTextos.BOTAO_EDITAR)
         mostra(ClientesTextos.EDITAR_TITULO)
         runBlocking { db.clientesDao().deleteClient(andre.id) }

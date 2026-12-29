@@ -8,7 +8,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
  */
 abstract class ClientesScreenTestBase : ClientesTelaHarness() {
     protected fun bloquearBruno() {
-        clicar("Bruno Lima")
+        clicarLinha("Bruno Lima")
         clicar("Bloquear")
         clicar("Bloquear")
         esperar("o bloqueio foi gravado") { binding(conversaBruno.conversationId)?.blocked == true }

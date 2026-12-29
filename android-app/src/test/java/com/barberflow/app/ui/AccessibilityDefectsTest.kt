@@ -272,7 +272,7 @@ class AccessibilityDefectsTest : ShellHarness() {
         assertEquals(false, chipEscolhido("Bloqueados"))
         check(bloqueadosNode.config[SemanticsActions.OnClick].action!!.invoke()) { "o filtro 'Bloqueados' recusou o toque" }
         settle()
-        conv.shows("Spam Comercial")
+        conv.showsUnmerged("Spam Comercial")
         assertEquals(true, chipEscolhido("Bloqueados"))
         assertEquals(false, chipEscolhido("Todos"))
         conv.assertNoArrowContentDescriptions("Expandir bloqueados", "Recolher bloqueados")
@@ -469,7 +469,7 @@ class AccessibilityDefectsTest : ShellHarness() {
 
             // 1) ClientesScreen -> ClientSearchBar
             val clientes = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-            clientes.shows("Cliente 01")
+            clientes.showsUnmerged("Cliente 01")
             val clientesFieldEmpty = clientes.findEditableByContentDescription(searchContentDescription)
             assertNotNull("ClientSearchBar precisa expor contentDescription vazio", clientesFieldEmpty)
             check(clientesFieldEmpty!!.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Cliente 05")))

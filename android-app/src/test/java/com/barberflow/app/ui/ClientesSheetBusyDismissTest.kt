@@ -161,6 +161,41 @@ class ClientesSheetBusyDismissTest {
         roots(activity).flatMap { it.walk().toList() }
             .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
 
+    @OptIn(InternalComposeUiApi::class)
+    private fun unmergedTexts(activity: ClientesSheetBusyTestActivity): List<String> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+            .also { check(it.isNotEmpty()) { "Compose não montou" } }
+            .flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+    }
+
+    private fun ClientesSheetBusyTestActivity.showsUnmerged(vararg expected: String) {
+        var on = unmergedTexts(this)
+        var tries = 0
+        while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+            on = unmergedTexts(this)
+        }
+        for (text in expected) {
+            assertTrue("esperava '$text' na árvore sem mesclar; tem: $on", on.any { it.contains(text) })
+        }
+    }
+
+    private fun ClientesSheetBusyTestActivity.clickLinha(name: String) {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any {
+                    it == name || it.startsWith("$name, ")
+                }
+        } ?: error("nenhuma linha de cliente '$name' na tela; tem: ${unmergedTexts(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "a linha '$name' recusou o toque" }
+        settle()
+    }
+
     private fun ClientesSheetBusyTestActivity.shows(vararg expected: String) {
         var on = texts(this)
         var tries = 0
@@ -232,8 +267,9 @@ class ClientesSheetBusyDismissTest {
             )
         }
 
-        activity.shows("Maria", "Novo cliente")
-        activity.click("Maria")
+        activity.shows("Novo cliente")
+        activity.showsUnmerged("Maria")
+        activity.clickLinha("Maria")
         activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente", "Cancelar")
 
@@ -296,7 +332,8 @@ class ClientesSheetBusyDismissTest {
             )
         }
 
-        activity.shows("Maria", "Novo cliente")
+        activity.shows("Novo cliente")
+        activity.showsUnmerged("Maria")
         activity.click("Novo cliente")
         activity.shows("Adicionar cliente", "Cancelar")
 
@@ -360,8 +397,8 @@ class ClientesSheetBusyDismissTest {
         }
 
         // O cliente aparece na lista carregada, mas já não existe no banco de dados.
-        activity.shows("Maria")
-        activity.click("Maria")
+        activity.showsUnmerged("Maria")
+        activity.clickLinha("Maria")
         activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
 

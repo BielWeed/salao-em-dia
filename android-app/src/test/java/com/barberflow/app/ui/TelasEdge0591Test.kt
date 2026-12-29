@@ -87,9 +87,9 @@ class TelasEdge0591Test : ClientesTelaHarness() {
         )
         semear(conversas = listOf(desconhecido))
         abrirTela()
-        mostra("Thiago")
+        mostraUnmerged("Thiago")
 
-        clicar("Thiago")
+        clicarLinha("Thiago")
         mostra(ClientesTextos.escreveuNaoECliente("às 12:00"))
 
         dados = requireNotNull(dados).copy(zone = ZoneId.of("America/Manaus"))

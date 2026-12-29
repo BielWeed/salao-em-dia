@@ -276,7 +276,7 @@ class LargeFontNarrowScreenDefectsTest : ShellHarness() {
         activity.shows("1 CADASTRADO")
         activity.scrollUntilVisible("Rafael")
 
-        activity.click("Rafael")
+        activity.clickLinha("Rafael")
         activity.shows("Devolver ao robô", "Bloquear")
 
         val overlayRoot = roots(activity).last()

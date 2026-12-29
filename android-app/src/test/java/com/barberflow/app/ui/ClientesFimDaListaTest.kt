@@ -36,7 +36,7 @@ class ClientesFimDaListaTest : ClientesTelaHarness() {
         semearElenco()
         abrirTela(escala = escala)
         repeat(30) { rolarLista(200f * density) }
-        val ultima = clickableWithText("Rodrigo Alves").boundsInRoot
+        val ultima = linhaWithNome("Rodrigo Alves").boundsInRoot
         val botao = clickableWithText("Novo cliente").boundsInRoot
         assertTrue("a última linha ($ultima) fica sob o botão ($botao)", ultima.bottom <= botao.top + 0.5f && ultima.height > 0f)
     }

@@ -215,6 +215,9 @@ abstract class ClientesHarness {
     protected fun texts(): List<String> =
         allNodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
 
+    protected fun textosUnmerged(): List<String> =
+        allUnmergedNodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+
     protected fun descriptions(): List<String> =
         allNodes().flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
 
@@ -227,6 +230,26 @@ abstract class ClientesHarness {
         val on = texts()
         for (texto in inesperados) assertFalse("não esperava '$texto' na tela; tem: $on", on.any { it == texto })
     }
+
+    protected fun mostraUnmerged(vararg esperados: String) {
+        val on = textosUnmerged()
+        for (texto in esperados) assertTrue("esperava '$texto' na árvore sem mesclar; tem: $on", on.any { it == texto })
+    }
+
+    protected fun naoMostraUnmerged(vararg inesperados: String) {
+        val on = textosUnmerged()
+        for (texto in inesperados) assertFalse("não esperava '$texto' na árvore sem mesclar; tem: $on", on.any { it == texto })
+    }
+
+    protected fun linhaWithNome(nome: String): SemanticsNode =
+        allNodes().firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any {
+                    it == nome || it.startsWith("$nome, ")
+                }
+        } ?: error("nenhuma linha de cliente '$nome' na tela; descrições: ${descriptions()}")
+
+    protected fun clicarLinha(nome: String) = tocar(linhaWithNome(nome), nome)
 
     /** O nó (já com os filhos fundidos) que tem este texto exato, de dentro dele ou dele mesmo. */
     protected fun nodeWithText(texto: String): SemanticsNode =
