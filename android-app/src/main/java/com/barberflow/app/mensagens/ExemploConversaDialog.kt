@@ -48,7 +48,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +72,7 @@ import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.ZoneId
@@ -145,6 +146,7 @@ internal fun ExemploConversaDialog(
     var revealedCount by rememberSaveable { mutableIntStateOf(1) }
     var skippedAnimation by rememberSaveable { mutableStateOf(false) }
     val scrollState = rememberScrollState()
+    var lastScrolledMax by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(skippedAnimation, baloes.size) {
         if (skippedAnimation) {
@@ -152,16 +154,30 @@ internal fun ExemploConversaDialog(
             return@LaunchedEffect
         }
         while (revealedCount < baloes.size) {
+            // AndroidUiDispatcher não implementa Delay; sem Main.immediate o delay cai no
+            // DefaultExecutor e o ShadowLooper.idleFor do Robolectric não avança a animação.
             withContext(Dispatchers.Main.immediate) { delay(BUBBLE_REVEAL_DELAY_MS) }
             revealedCount += 1
         }
     }
 
     LaunchedEffect(revealedCount) {
-        if (!skippedAnimation && revealedCount > 1) {
-            withFrameNanos { }
-            scrollState.animateScrollTo(scrollState.maxValue)
+        if (skippedAnimation) return@LaunchedEffect
+        // No Robolectric, withFrameNanos dispara antes de measureAndLayoutForTest(); aguardar
+        // maxValue sair do Int.MAX_VALUE inicial e crescer via snapshotFlow garante ler o tamanho
+        // real do novo balão (ou seguir direto se o layout já rodou antes).
+        val currentMax = snapshotFlow { scrollState.maxValue }.first { it != Int.MAX_VALUE }
+        if (revealedCount == 1) {
+            lastScrolledMax = currentMax
+            return@LaunchedEffect
         }
+        val targetMax = if (currentMax > lastScrolledMax) {
+            currentMax
+        } else {
+            snapshotFlow { scrollState.maxValue }.first { it > currentMax }
+        }
+        lastScrolledMax = targetMax
+        scrollState.animateScrollTo(targetMax)
     }
 
     val stillAnimating = !skippedAnimation && revealedCount < baloes.size

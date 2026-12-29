@@ -68,6 +68,10 @@ class ContatosTelaCheiaDeitadaTest : ClientesHarness() {
 
     private fun exemplo() {
         mostrar { ExemploConversaDialog(initialStylePresetId = "", busy = false, onUseStyle = {}, onDismiss = {}) }
+        // Em tela baixa (360 dp) o painel inferior rola junto; pula a animação e rola até o fim (como resultado()).
+        clicar("Mostrar tudo")
+        settle()
+        rolarLista(10_000f)
     }
 
     private fun caixasDaLista() = listOf(
@@ -91,11 +95,14 @@ class ContatosTelaCheiaDeitadaTest : ClientesHarness() {
         )
     }
 
-    private fun caixasDoExemplo() = listOf(
-        nodeWithDescription("Voltar").boundsInRoot,
-        clickableWithText("Fechar").boundsInRoot,
-        clickableWithText("Usar este estilo").boundsInRoot,
-    )
+    private fun caixasDoExemplo(): List<Rect> {
+        rolarLista(10_000f)
+        return listOf(
+            nodeWithDescription("Voltar").boundsInRoot,
+            clickableWithText("Fechar").boundsInRoot,
+            clickableWithText("Usar este estilo").boundsInRoot,
+        )
+    }
 
     private fun aplicar(esquerda: Int, direita: Int) {
         val janela = ShadowDialog.getShownDialogs().last { it.isShowing }.window!!.decorView
