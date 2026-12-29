@@ -42,6 +42,7 @@ import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -65,6 +66,7 @@ class OutboxUnclaimAndSuppressed05107Test {
     private val unclaimExecutions = AtomicInteger(0)
     private val onUnclaimExecute = AtomicReference<((Int) -> Unit)?>(null)
     private val afterClaimCommitOnce = AtomicReference<(() -> Unit)?>(null)
+    private val afterUnclaimCommitOnce = AtomicReference<(() -> Unit)?>(null)
     private val afterExclusiveCommitOnce = AtomicReference<(() -> Unit)?>(null)
 
     private lateinit var db: AppDatabase
@@ -124,6 +126,7 @@ class OutboxUnclaimAndSuppressed05107Test {
         val txSuccessStack = ThreadLocal.withInitial { ArrayDeque<Boolean>() }
         val txExclusiveStack = ThreadLocal.withInitial { ArrayDeque<Boolean>() }
         val txHadClaim = ThreadLocal.withInitial { false }
+        val txHadUnclaim = ThreadLocal.withInitial { false }
         return Proxy.newProxyInstance(
             SupportSQLiteDatabase::class.java.classLoader,
             arrayOf(SupportSQLiteDatabase::class.java),
@@ -136,7 +139,7 @@ class OutboxUnclaimAndSuppressed05107Test {
                         sql.contains("UPDATE outbox SET state='PENDING'", ignoreCase = true) &&
                             sql.contains("AND state='UNCERTAIN'", ignoreCase = true) &&
                             !sql.contains("nextAttemptAt", ignoreCase = true) ->
-                            wrapUnclaimStatement(stmt)
+                            wrapUnclaimStatement(stmt, txHadUnclaim)
                         sql.contains("UPDATE outbox SET state='UNCERTAIN'", ignoreCase = true) ->
                             wrapClaimStatement(stmt, txHadClaim)
                         else -> stmt
@@ -180,10 +183,20 @@ class OutboxUnclaimAndSuppressed05107Test {
                     } else {
                         false
                     }
+                    val hadUnclaim = if (isOutermost) {
+                        val value = txHadUnclaim.get() == true
+                        txHadUnclaim.set(false)
+                        value
+                    } else {
+                        false
+                    }
                     delegate.endTransaction()
                     if (isOutermost && wasExclusive && wasSuccessful) {
                         if (hadClaim) {
                             afterClaimCommitOnce.getAndSet(null)?.invoke()
+                        }
+                        if (hadUnclaim) {
+                            afterUnclaimCommitOnce.getAndSet(null)?.invoke()
                         }
                         afterExclusiveCommitOnce.getAndSet(null)?.invoke()
                     }
@@ -197,13 +210,17 @@ class OutboxUnclaimAndSuppressed05107Test {
         } as SupportSQLiteDatabase
     }
 
-    private fun wrapUnclaimStatement(delegate: SupportSQLiteStatement): SupportSQLiteStatement =
+    private fun wrapUnclaimStatement(
+        delegate: SupportSQLiteStatement,
+        txHadUnclaim: ThreadLocal<Boolean>,
+    ): SupportSQLiteStatement =
         Proxy.newProxyInstance(
             SupportSQLiteStatement::class.java.classLoader,
             arrayOf(SupportSQLiteStatement::class.java),
         ) { proxy, method, args ->
             when (method.name) {
                 "executeUpdateDelete" -> {
+                    txHadUnclaim.set(true)
                     val count = unclaimExecutions.incrementAndGet()
                     onUnclaimExecute.get()?.invoke(count)
                     invokeTarget(delegate, method, args)
@@ -317,6 +334,7 @@ class OutboxUnclaimAndSuppressed05107Test {
         unclaimExecutions.set(0)
         onUnclaimExecute.set(null)
         afterClaimCommitOnce.set(null)
+        afterUnclaimCommitOnce.set(null)
         afterExclusiveCommitOnce.set(null)
         db = openHookedDatabase()
     }
@@ -325,6 +343,7 @@ class OutboxUnclaimAndSuppressed05107Test {
     fun tearDown() {
         onUnclaimExecute.set(null)
         afterClaimCommitOnce.set(null)
+        afterUnclaimCommitOnce.set(null)
         afterExclusiveCommitOnce.set(null)
         db.close()
     }
@@ -450,16 +469,18 @@ class OutboxUnclaimAndSuppressed05107Test {
     }
 
     @Test(timeout = 30_000)
-    fun `deferGate pre-send unclaim cancellation on NonCancellable exit does not unclaim twice`() = runBlocking {
+    fun `deferGate pre-send unclaim cancellation after commit does not unclaim twice`() = runBlocking {
         seedHumanGroup("chat-defer-cancel", partnerId = null)
         var deferCalls = 0
-        val cancelCause = CancellationException("cancel during defer unclaim")
+        val cancelCause = CancellationException("cancel after defer unclaim commit")
         val caught = AtomicReference<Throwable?>(null)
         lateinit var dispatchJob: Job
-        onUnclaimExecute.set {
-            // Cancela a corrotina durante o unclaim bem-sucedido: na saída de withContext(NonCancellable)
-            // o cancelamento é relançado para o catch, que não pode disparar um segundo unclaimOutbox.
+        afterUnclaimCommitOnce.set {
+            // Dispara logo após delegate.endTransaction() comitar o unclaim (linha já em PENDING, attempts = 0):
+            // db.withTransaction / unclaimGroup(..., onError = null) propaga cancelCause até o
+            // catch (CancellationException) de OutboxDispatcher, onde !unclaimStarted impede um 2º unclaimOutbox.
             dispatchJob.cancel(cancelCause)
+            throw cancelCause
         }
         val (adapter, calls) = recordingAdapter()
         val dispatcher = OutboxDispatcher(
@@ -482,6 +503,7 @@ class OutboxUnclaimAndSuppressed05107Test {
         dispatchJob.join()
 
         assertTrue(dispatchJob.isCancelled)
+        assertNull("hook pós-commit do unclaim deve ter disparado", afterUnclaimCommitOnce.get())
         assertTrue(caught.get() is CancellationException)
         assertEquals("catch não pode executar unclaimOutbox pela segunda vez", 1, unclaimExecutions.get())
         assertTrue(calls.isEmpty())
