@@ -484,6 +484,7 @@ class RobotToggleTest {
         } finally {
             releaseStarter.countDown()
             executor.shutdownNow()
+            executor.awaitTermination(2, TimeUnit.SECONDS)
             KeepAlive.enabled = originalEnabled
             KeepAlive.starter = originalStarter
             KeepAlive.resetPendingForTest()
@@ -553,6 +554,7 @@ class RobotToggleTest {
         } finally {
             releaseRead.countDown()
             executor.shutdownNow()
+            executor.awaitTermination(2, TimeUnit.SECONDS)
             ActivationRuntime.setForTest(controller)
             KeepAlive.enabled = originalEnabled
             KeepAlive.starter = originalStarter
@@ -714,6 +716,62 @@ class RobotToggleTest {
             assertFalse("stoppedForLicense deve ser limpo", playSnap.stoppedForLicense)
             assertFalse("stoppedForUnconfirmedClock deve ser limpo", playSnap.stoppedForUnconfirmedClock)
             assertFalse("startRefused deve ser limpo", playSnap.startRefused)
+        } finally {
+            KeepAlive.enabled = originalEnabled
+            KeepAlive.resetPendingForTest()
+            RobotWatchdog.cancel(context)
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `ligarRoboDetalhado skips beforeEnable when prerequisites fail and runs it before unpausing even with listener disconnected`() {
+        try {
+            // 1) Sem termo aceito: beforeEnable não executa, permanece pausado e devolve ligou = false.
+            tudoPronto(servicoConectado = true)
+            settings.operationalEnabled = false
+            var hookCalls = 0
+            val denied = runBlocking {
+                ligarRoboDetalhado(context, db = null, beforeEnable = { hookCalls++ })
+            }
+            assertFalse(denied.ligou)
+            assertEquals(0, hookCalls)
+            assertEquals(ResultadoRobo("Termine o passo a passo “Ligar o robô”.", aviso = true), denied.resultado)
+            assertFalse(denied.termo)
+            assertTrue(denied.notificacoes)
+            assertTrue(denied.servico)
+            assertTrue(denied.pausado)
+            assertTrue(denied.licencaAtiva)
+            assertTrue(denied.whatsappBusinessInstalado)
+            assertTrue(settings.paused)
+            assertTrue(alarmes().isEmpty())
+
+            // 2) Com requisitos ok e serviço desconectado: beforeEnable roda antes de paused = false e ligou = true.
+            settings.operationalEnabled = true
+            settings.setListenerConnected(false)
+            KeepAlive.enabled = { false }
+            var pausedDuringHook: Boolean? = null
+            val disconnected = runBlocking {
+                ligarRoboDetalhado(
+                    context,
+                    db = null,
+                    beforeEnable = {
+                        hookCalls++
+                        pausedDuringHook = settings.paused
+                    },
+                )
+            }
+            assertEquals(1, hookCalls)
+            assertEquals(true, pausedDuringHook)
+            assertTrue(disconnected.ligou)
+            assertEquals(ResultadoRobo(LIGAR_ROBO_DESCONECTADO_MESSAGE, aviso = true), disconnected.resultado)
+            assertTrue(disconnected.termo)
+            assertTrue(disconnected.notificacoes)
+            assertFalse(disconnected.servico)
+            assertFalse(disconnected.pausado)
+            assertTrue(disconnected.licencaAtiva)
+            assertTrue(disconnected.whatsappBusinessInstalado)
+            assertFalse(settings.paused)
+            assertEquals(1, alarmes().size)
         } finally {
             KeepAlive.enabled = originalEnabled
             KeepAlive.resetPendingForTest()
