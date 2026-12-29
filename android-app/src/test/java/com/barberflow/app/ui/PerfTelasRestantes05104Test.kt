@@ -27,9 +27,11 @@ import com.barberflow.app.contatos.NumeroContato
 import com.barberflow.app.contatos.rememberContatosListaEstado
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.diagnostics.DiagnosticReport
 import com.barberflow.app.mensagens.textoParaTalkBackExemploConversa
 import com.barberflow.app.screens.AppData
 import com.barberflow.app.screens.ClientesTela
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -86,6 +88,7 @@ class PerfTelasRestantes05104Test : ClientesTelaHarness() {
     @After
     fun fechaBancoPausavel() {
         panelMounted = false
+        DiagnosticReport.beforeSnapshotQueryForTest = null
         if (extraDb != null) {
             runCatching { settle() }
         }
@@ -323,53 +326,58 @@ class PerfTelasRestantes05104Test : ClientesTelaHarness() {
     @Test(timeout = 30_000)
     fun `healthPanel LinearProgressIndicator em carregamento expoe LiveRegionMode Polite e contentDescription`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val backingExecutor = Executors.newSingleThreadExecutor().also { extraExecutor = it }
-        val pausableExecutor = Executor { command ->
-            val queued = synchronized(queueLock) {
-                if (pauseQueries) {
-                    pendingQueries.add(command)
-                    true
-                } else {
-                    false
-                }
-            }
-            if (!queued) {
-                backingExecutor.execute(command)
-            }
-        }
         val openedDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
-            .setQueryExecutor(pausableExecutor)
-            .setTransactionExecutor(pausableExecutor)
             .build()
         extraDb = openedDb
         openedDb.openHelper.writableDatabase
-        synchronized(queueLock) { pauseQueries = true }
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
 
-        mostrar {
-            if (panelMounted) {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    HealthPanel(db = openedDb)
+        try {
+            DiagnosticReport.beforeSnapshotQueryForTest = {
+                if (entered.complete(Unit)) {
+                    release.await()
                 }
             }
-        }
+            mostrar {
+                if (panelMounted) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        HealthPanel(db = openedDb)
+                    }
+                }
+            }
 
-        val progressNode = allUnmergedNodes().firstOrNull { node ->
-            node.config.contains(SemanticsProperties.ProgressBarRangeInfo) &&
-                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
-                    .contains("Carregando diagnóstico…")
-        }
-        assertNotNull(
-            "LinearProgressIndicator do HealthPanel deve expor contentDescription = 'Carregando diagnóstico…'",
-            progressNode,
-        )
-        assertEquals(
-            LiveRegionMode.Polite,
-            progressNode!!.config.getOrNull(SemanticsProperties.LiveRegion),
-        )
+            esperar("HealthPanel deve entrar em DiagnosticReport.capture antes da query") {
+                entered.isCompleted
+            }
+            esperar("LinearProgressIndicator do HealthPanel deve aparecer durante carregamento") {
+                allUnmergedNodes().any { node ->
+                    node.config.contains(SemanticsProperties.ProgressBarRangeInfo) &&
+                        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                            .contains("Carregando diagnóstico…")
+                }
+            }
+            val progressNode = allUnmergedNodes().firstOrNull { node ->
+                node.config.contains(SemanticsProperties.ProgressBarRangeInfo) &&
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                        .contains("Carregando diagnóstico…")
+            }
+            assertNotNull(
+                "LinearProgressIndicator do HealthPanel deve expor contentDescription = 'Carregando diagnóstico…'",
+                progressNode,
+            )
+            assertEquals(
+                LiveRegionMode.Polite,
+                progressNode!!.config.getOrNull(SemanticsProperties.LiveRegion),
+            )
 
-        drainPendingQueries(backingExecutor)
-        esperar("HealthPanel deve concluir carregamento após liberar queries") {
-            texts().any { it.contains("Banco v") }
+            release.complete(Unit)
+            esperar("HealthPanel deve concluir carregamento após liberar DiagnosticReport.capture") {
+                texts().any { it.contains("Banco v") }
+            }
+        } finally {
+            DiagnosticReport.beforeSnapshotQueryForTest = null
+            release.complete(Unit)
         }
     }
 
