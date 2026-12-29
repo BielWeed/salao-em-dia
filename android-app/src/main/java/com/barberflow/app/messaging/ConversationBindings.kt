@@ -172,21 +172,29 @@ class ConversationBindings(
             committedValue as T
         }
         if (ready && needsPostCommit(result)) {
-            if (primaryCancellation != null) {
+            val vmError: VirtualMachineError? = if (primaryCancellation != null) {
                 withContext(NonCancellable) {
                     try {
                         postCommit(result)
+                        null
                     } catch (vm: VirtualMachineError) {
-                        throw vm
+                        vm
                     } catch (postError: Throwable) {
                         addSuppressedToSameClassRoot(primaryCancellation, postError)
+                        null
                     }
                 }
             } else {
                 withContext(NonCancellable) {
-                    postCommit(result)
+                    try {
+                        postCommit(result)
+                        null
+                    } catch (vm: VirtualMachineError) {
+                        vm
+                    }
                 }
             }
+            if (vmError != null) throw vmError
         }
         if (primaryCancellation != null) throw primaryCancellation
         return result
