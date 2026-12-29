@@ -36,7 +36,7 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
 
     override fun writeLastCheckMs(timestampMs: Long) {
         synchronized(STORE_LOCK) {
-            prefs.edit().putLong(KEY_LAST_CHECK_MS, timestampMs).apply()
+            prefs.edit().putLong(KEY_LAST_CHECK_MS, timestampMs).commit()
         }
     }
 
@@ -46,7 +46,7 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         synchronized(STORE_LOCK) {
             val editor = prefs.edit()
             if (timestampMs <= 0L) editor.remove(KEY_LAST_FAILURE_MS) else editor.putLong(KEY_LAST_FAILURE_MS, timestampMs)
-            editor.apply()
+            editor.commit()
         }
     }
 
@@ -169,7 +169,7 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
 
     fun writeLastBackgroundCheckMs(timestampMs: Long) {
         synchronized(STORE_LOCK) {
-            prefs.edit().putLong(KEY_LAST_BACKGROUND_CHECK_MS, timestampMs).apply()
+            prefs.edit().putLong(KEY_LAST_BACKGROUND_CHECK_MS, timestampMs).commit()
         }
     }
 
@@ -178,7 +178,7 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
 
     fun writeLastBackgroundSuccessMs(timestampMs: Long) {
         synchronized(STORE_LOCK) {
-            prefs.edit().putLong(KEY_LAST_BACKGROUND_SUCCESS_MS, timestampMs).apply()
+            prefs.edit().putLong(KEY_LAST_BACKGROUND_SUCCESS_MS, timestampMs).commit()
         }
     }
 

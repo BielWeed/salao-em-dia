@@ -369,12 +369,12 @@ internal class BlindWindowNotice internal constructor(
             .remove(KEY_POSTED_AT)
             .remove(KEY_ENTRIES)
             .remove(KEY_WINDOW_FROM)
-        if (Looper.myLooper() == Looper.getMainLooper()) editor.apply() else editor.commit()
+        editor.commit()
     }
 
     private fun persistClear() {
         val editor = preferences.edit().clear()
-        if (Looper.myLooper() == Looper.getMainLooper()) editor.apply() else editor.commit()
+        editor.commit()
     }
 
     private fun saveEntries(windowFrom: Long, entries: List<Pair<String, String>>): Boolean {
