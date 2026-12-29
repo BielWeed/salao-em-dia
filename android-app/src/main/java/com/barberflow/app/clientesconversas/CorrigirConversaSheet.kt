@@ -167,15 +167,17 @@ internal fun EscolherClienteConteudo(
     onEscolher: (String) -> Unit,
     onVoltar: () -> Unit,
     onConfirmar: () -> Unit,
+    dadosCarregados: Boolean = true,
 ) {
     val cores = MaterialTheme.colorScheme
     val scrollState = rememberScrollState()
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
-    val confirmarHabilitado = remember(ocupado, escolhido, candidatos) {
-        !ocupado && escolhido != null && candidatos.any { it.id == escolhido }
+    val confirmarHabilitado = remember(ocupado, dadosCarregados, escolhido, candidatos) {
+        !ocupado && dadosCarregados && escolhido != null && candidatos.any { it.id == escolhido }
     }
+    val textoAvisoVazio = if (dadosCarregados) SEM_OUTRO_CLIENTE else "Carregando…"
     BoxWithConstraints(Modifier.fillMaxWidth().ladosLivres().navigationBarsPadding()) {
         val alturaDisponivel = maxHeight
         val alturaFinita = alturaDisponivel != Dp.Infinity
@@ -194,6 +196,7 @@ internal fun EscolherClienteConteudo(
             titulo,
             erro,
             candidatosVazios,
+            textoAvisoVazio,
             titleStyle,
             bodyStyle,
         ) {
@@ -234,7 +237,7 @@ internal fun EscolherClienteConteudo(
                     val larguraAvisoPx = with(density) { (maxWidth - 80.dp).coerceAtLeast(0.dp).roundToPx() }
                     val alturaAviso = with(density) {
                         textMeasurer.measure(
-                            text = SEM_OUTRO_CLIENTE,
+                            text = textoAvisoVazio,
                             style = bodyStyle,
                             constraints = Constraints(maxWidth = larguraAvisoPx),
                         ).size.height.toDp()
@@ -266,10 +269,12 @@ internal fun EscolherClienteConteudo(
                     color = cores.surfaceVariant,
                 ) {
                     Text(
-                        text = SEM_OUTRO_CLIENTE,
+                        text = textoAvisoVazio,
                         style = MaterialTheme.typography.bodyMedium,
                         color = cores.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .let { base -> if (!dadosCarregados) base.semantics { liveRegion = LiveRegionMode.Polite } else base },
                     )
                 }
             } else {
@@ -284,10 +289,14 @@ internal fun EscolherClienteConteudo(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp)
-                                .selectable(selected = escolhido == cliente.id, enabled = !ocupado, role = Role.RadioButton) { onEscolher(cliente.id) },
+                                .selectable(
+                                    selected = escolhido == cliente.id,
+                                    enabled = !ocupado && dadosCarregados,
+                                    role = Role.RadioButton,
+                                ) { onEscolher(cliente.id) },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            RadioButton(selected = escolhido == cliente.id, onClick = null, enabled = !ocupado)
+                            RadioButton(selected = escolhido == cliente.id, onClick = null, enabled = !ocupado && dadosCarregados)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(text = cliente.name, style = MaterialTheme.typography.bodyLarge, color = cores.onSurface)

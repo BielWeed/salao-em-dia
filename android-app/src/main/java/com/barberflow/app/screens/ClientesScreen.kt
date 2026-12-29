@@ -90,6 +90,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.AppStartup
+import com.barberflow.app.LocalStoreZoneLoaded
 import com.barberflow.app.barbearia.nameInitials
 import com.barberflow.app.barbearia.normalizeSearchText
 import com.barberflow.app.barbearia.trimUnicodeSpaces
@@ -406,6 +407,7 @@ internal fun ClientesTela(
     SincronizarNomesAoEntrar(db = db, fonte = fonteDeContatos, fluxo = fluxoContatos)
 
     val carregando = !(data.clientsLoaded && data.messagingBindingsLoaded)
+    val storeZoneLoaded = LocalStoreZoneLoaded.current
     val conversasErro = data.conversationsFailed
     val conversasCarregadas = data.conversationsLoaded && !conversasErro
     val conversasCarregando = !carregando && !data.conversationsLoaded && !conversasErro
@@ -863,7 +865,20 @@ internal fun ClientesTela(
 
     if (detalheChave != null && linhaDoDetalhe != null) {
         val linha = linhaDoDetalhe
-        val detalhe = remember(linha, data.clients, data.messagingBindings, data.conversations, data.appointments, nowEpochMs, data.zone, roboAgora, conversasErro, conversasCarregando) {
+        val detalhe = remember(
+            linha,
+            data.clients,
+            data.messagingBindings,
+            data.conversations,
+            data.appointments,
+            nowEpochMs,
+            data.zone,
+            roboAgora,
+            conversasErro,
+            conversasCarregando,
+            data.appointmentsLoaded,
+            storeZoneLoaded,
+        ) {
             montarDetalhe(
                 linha = linha,
                 clients = data.clients,
@@ -875,6 +890,8 @@ internal fun ClientesTela(
                 robo = roboAgora,
                 conversasLidas = !conversasErro,
                 conversasCarregando = conversasCarregando,
+                appointmentsLoaded = data.appointmentsLoaded,
+                storeZoneLoaded = storeZoneLoaded,
             )
         }
         val candidatos = remember(data.clients, data.messagingBindings) { candidatosDeCliente(data.clients, data.messagingBindings) }
@@ -959,6 +976,8 @@ internal fun ClientesTela(
                 },
                 nowEpochMs = nowEpochMs,
                 onErroMudou = { erroNaFolhaEditar = it },
+                clientsLoaded = data.clientsLoaded,
+                remocaoCarregada = data.appointmentsLoaded && data.messagingBindingsLoaded && storeZoneLoaded,
             )
         }
     }

@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.room.withTransaction
 import com.barberflow.app.LocalOperationalExecutionState
 import com.barberflow.app.LocalPendingNotificationNavigation
+import com.barberflow.app.LocalStoreZoneLoaded
 import com.barberflow.app.barbearia.clientPhoneErrorText
 import com.barberflow.app.barbearia.findDuplicateClientByPhone
 import com.barberflow.app.barbearia.formatDuplicatePhoneWarning
@@ -95,16 +96,26 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 private val RECUSA_DIA_MES: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM")
 private val RECUSA_DIA_MES_ANO: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy")
+internal const val REMOVER_RECUSADO_FUTURO_SEM_DATA = "Tem horário marcado. Não dá para remover."
 
 /** O que a folha de editar diz no lugar do link "Remover cliente" quando não dá para remover. Nulo: pode remover. */
-internal fun textoRemocaoRecusada(motivo: PodeRemover, zone: ZoneId, nowEpochMs: Long): String? = when (motivo) {
+internal fun textoRemocaoRecusada(
+    motivo: PodeRemover,
+    zone: ZoneId,
+    nowEpochMs: Long,
+    storeZoneLoaded: Boolean = true,
+): String? = when (motivo) {
     PodeRemover.Pode -> null
     PodeRemover.TemHistorico -> ClientesTextos.REMOVER_RECUSADO_HISTORICO
     is PodeRemover.TemFuturo -> {
-        val dia = Instant.ofEpochMilli(motivo.startsAtEpochMs).atZone(zone).toLocalDate()
-        val hoje = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
-        val data = dia.format(if (dia.year == hoje.year) RECUSA_DIA_MES else RECUSA_DIA_MES_ANO)
-        ClientesTextos.removerRecusadoFuturo(data)
+        if (!storeZoneLoaded) {
+            REMOVER_RECUSADO_FUTURO_SEM_DATA
+        } else {
+            val dia = Instant.ofEpochMilli(motivo.startsAtEpochMs).atZone(zone).toLocalDate()
+            val hoje = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
+            val data = dia.format(if (dia.year == hoje.year) RECUSA_DIA_MES else RECUSA_DIA_MES_ANO)
+            ClientesTextos.removerRecusadoFuturo(data)
+        }
     }
     PodeRemover.NaoExiste -> CLIENT_DELETED_ERROR_MESSAGE
 }
@@ -135,9 +146,13 @@ internal fun ClienteEditarSheet(
     onUsarCliente: (String) -> Unit,
     nowEpochMs: Long = clientesNowEpochMs(),
     onErroMudou: (String?) -> Unit = {},
+    clientsLoaded: Boolean = true,
+    remocaoCarregada: Boolean = true,
 ) {
     val ocupadoAgora by rememberUpdatedState(host.busy)
     val onErroMudouAgora by rememberUpdatedState(onErroMudou)
+    val storeZoneLoaded = LocalStoreZoneLoaded.current
+    val storeZoneLoadedAgora by rememberUpdatedState(storeZoneLoaded)
     val sheetMounted = remember { AtomicBoolean(true) }
     DisposableEffect(sheetMounted) {
         sheetMounted.set(true)
@@ -161,9 +176,10 @@ internal fun ClienteEditarSheet(
     val idNovo = rememberSaveable { UUID.randomUUID().toString() }
     val editando = cliente != null
     val duplicado = duplicadoId?.let { id -> clientes.firstOrNull { it.id == id } }
+    val duplicadoAguardandoCarga = duplicadoId != null && !clientsLoaded
     // A recusa de agora (dentro da transação) vale mais que a que a folha calculou ao abrir.
     var recusaAgora by rememberSaveable { mutableStateOf<String?>(null) }
-    val recusa = recusaAgora ?: textoRemocaoRecusada(remocao, zone, nowEpochMs)
+    val recusa = recusaAgora ?: textoRemocaoRecusada(remocao, zone, nowEpochMs, storeZoneLoaded = storeZoneLoaded)
     LaunchedEffect(cliente?.id, recusa) {
         if (confirmandoRemocao && (cliente == null || recusa != null)) {
             confirmandoRemocao = false
@@ -190,7 +206,9 @@ internal fun ClienteEditarSheet(
                 executionState?.claimFailure()?.let { mensagem ->
                     // Recusa de remoção volta para a faixa própria na folha (não duplica em ErroDaFolha).
                     if (acao == "remover" &&
-                        (mensagem == ClientesTextos.REMOVER_RECUSADO_HISTORICO || mensagem.startsWith("Tem horário em "))
+                        (mensagem == ClientesTextos.REMOVER_RECUSADO_HISTORICO ||
+                            mensagem.startsWith("Tem horário em ") ||
+                            mensagem == REMOVER_RECUSADO_FUTURO_SEM_DATA)
                     ) {
                         recusaAgora = mensagem
                         onErroMudouAgora(mensagem.takeIf { it == CLIENT_DELETED_ERROR_MESSAGE })
@@ -202,10 +220,10 @@ internal fun ClienteEditarSheet(
             }
         }
     }
-    LaunchedEffect(host.busy, salvandoAcao, salvandoAlvoId, clientes, cliente, falhaSeqAoIniciar, executionFailureSeq) {
+    LaunchedEffect(host.busy, clientsLoaded, salvandoAcao, salvandoAlvoId, clientes, cliente, falhaSeqAoIniciar, executionFailureSeq) {
         val acao = salvandoAcao ?: return@LaunchedEffect
         val alvoId = salvandoAlvoId ?: return@LaunchedEffect
-        if (host.busy || executionFailureSeq != falhaSeqAoIniciar) return@LaunchedEffect
+        if (host.busy || !clientsLoaded || executionFailureSeq != falhaSeqAoIniciar) return@LaunchedEffect
         val concluida = when (acao) {
             "novo" -> clientes.any { it.id == alvoId }
             "editar" -> {
@@ -248,6 +266,7 @@ internal fun ClienteEditarSheet(
     }
 
     fun salvar() {
+        if (!clientsLoaded) return
         val (nomeLimpo, telefoneLimpo) = validarEPrepararCampos() ?: return
         val existenteId = cliente?.id
         val alvoId = existenteId ?: idNovo
@@ -295,6 +314,7 @@ internal fun ClienteEditarSheet(
     }
 
     fun salvarConferindoTelefone() {
+        if (!clientsLoaded) return
         val (_, telefoneLimpo) = validarEPrepararCampos() ?: return
         val outro = findDuplicateClientByPhone(
             phone = telefoneLimpo,
@@ -420,13 +440,13 @@ internal fun ClienteEditarSheet(
                             color = cores.onPrimaryContainer,
                         )
                         Button(
-                            enabled = !host.busy,
+                            enabled = !host.busy && clientsLoaded,
                             onClick = { onUsarCliente(duplicado.name) },
                             shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) { Text(ClientesTextos.USAR_ESSE_CLIENTE, style = MaterialTheme.typography.labelLarge) }
                         OutlinedButton(
-                            enabled = !host.busy,
+                            enabled = !host.busy && clientsLoaded,
                             onClick = { salvar() },
                             shape = MaterialTheme.shapes.medium,
                             border = BorderStroke(1.dp, cores.primary),
@@ -436,8 +456,16 @@ internal fun ClienteEditarSheet(
                     }
                 }
             } else {
+                if (duplicadoAguardandoCarga) {
+                    Text(
+                        text = "Carregando…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cores.onSurfaceVariant,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
                 Button(
-                    enabled = !host.busy,
+                    enabled = !host.busy && clientsLoaded && !duplicadoAguardandoCarga,
                     onClick = { salvarConferindoTelefone() },
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
@@ -453,16 +481,17 @@ internal fun ClienteEditarSheet(
                 if (recusa == null) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                         TextButton(
-                            enabled = !host.busy,
-                            onClick = { confirmandoRemocao = true },
+                            enabled = !host.busy && remocaoCarregada,
+                            onClick = { if (remocaoCarregada) confirmandoRemocao = true },
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(ClientesTextos.REMOVER_CLIENTE, style = MaterialTheme.typography.labelLarge, color = cores.error)
                         }
                         Text(
-                            text = ClientesTextos.REMOVER_AVISO,
+                            text = if (remocaoCarregada) ClientesTextos.REMOVER_AVISO else "Carregando…",
                             style = MaterialTheme.typography.bodySmall,
                             color = cores.onSurfaceVariant,
+                            modifier = if (!remocaoCarregada) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
                         )
                     }
                 } else {
@@ -496,9 +525,10 @@ internal fun ClienteEditarSheet(
             ),
             confirmar = ClientesTextos.REMOVER_CONFIRMAR,
             destrutiva = true,
-            ocupado = host.busy,
+            ocupado = host.busy || !remocaoCarregada,
             onCancelar = { confirmandoRemocao = false },
             onConfirmar = {
+                if (!remocaoCarregada) return@ConfirmacaoPilula
                 confirmandoRemocao = false
                 erro = null
                 onErroMudouAgora(null)
@@ -527,7 +557,12 @@ internal fun ClienteEditarSheet(
                                 ClientesTextos.CLIENTE_REMOVIDO
                             }
                             is ResultadoRemocao.Recusado -> {
-                                val texto = textoRemocaoRecusada(r.motivo, zone, agora)
+                                val texto = textoRemocaoRecusada(
+                                    r.motivo,
+                                    zone,
+                                    agora,
+                                    storeZoneLoaded = storeZoneLoadedAgora,
+                                )
                                 val atualizou = updateScreenAfterSave(isActive = sheetMounted::get) {
                                     salvandoAcao = null
                                     salvandoAlvoId = null
