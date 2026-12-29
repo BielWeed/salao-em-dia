@@ -944,21 +944,10 @@ internal fun NovoAgendamentoScreen(
                                     if (nextProfessional == null) {
                                         selectedTimeText = ""
                                     } else if (selectedLocalTime != null) {
-                                        val nextSlots = bookingFreeSlots(
-                                            date = selectedDate,
-                                            service = service,
-                                            professional = nextProfessional,
-                                            nowEpochMs = nowEpochMs,
-                                            zone = zone,
-                                            workingHours = data.workingHours,
-                                            blocks = data.timeBlocks,
-                                            appointments = data.appointments,
-                                            professionalServices = data.professionalServices,
-                                        )
-                                        if (professionalChanged || reconcileSelectedBookingTime(
-                                                currentSelected = selectedLocalTime,
-                                                availableSlots = nextSlots,
-                                                permitirEncaixe = permitirEncaixe,
+                                        if (professionalChanged) {
+                                            selectedTimeText = ""
+                                        } else if (slotsReady) {
+                                            val nextSlots = bookingFreeSlots(
                                                 date = selectedDate,
                                                 service = service,
                                                 professional = nextProfessional,
@@ -968,9 +957,24 @@ internal fun NovoAgendamentoScreen(
                                                 blocks = data.timeBlocks,
                                                 appointments = data.appointments,
                                                 professionalServices = data.professionalServices,
-                                            ) == null
-                                        ) {
-                                            selectedTimeText = ""
+                                            )
+                                            if (reconcileSelectedBookingTime(
+                                                    currentSelected = selectedLocalTime,
+                                                    availableSlots = nextSlots,
+                                                    permitirEncaixe = permitirEncaixe,
+                                                    date = selectedDate,
+                                                    service = service,
+                                                    professional = nextProfessional,
+                                                    nowEpochMs = nowEpochMs,
+                                                    zone = zone,
+                                                    workingHours = data.workingHours,
+                                                    blocks = data.timeBlocks,
+                                                    appointments = data.appointments,
+                                                    professionalServices = data.professionalServices,
+                                                ) == null
+                                            ) {
+                                                selectedTimeText = ""
+                                            }
                                         }
                                     }
                                 },
@@ -1022,7 +1026,7 @@ internal fun NovoAgendamentoScreen(
                                         if (selectedService != null && !performs(professional.id, selectedService.id, data.professionalServices)) {
                                             serviceId = ""
                                             selectedTimeText = ""
-                                        } else if (selectedService != null && selectedLocalTime != null) {
+                                        } else if (slotsReady && selectedService != null && selectedLocalTime != null) {
                                             val nextSlots = bookingFreeSlots(
                                                 date = selectedDate,
                                                 service = selectedService,
@@ -1075,7 +1079,7 @@ internal fun NovoAgendamentoScreen(
                         encaixeError = null
                         reserveError = null
                         savingAppointmentId = null
-                        if (selectedService != null && selectedProfessional != null && selectedLocalTime != null) {
+                        if (slotsReady && selectedService != null && selectedProfessional != null && selectedLocalTime != null) {
                             val nextSlots = bookingFreeSlots(
                                 date = picked,
                                 service = selectedService,
@@ -1180,7 +1184,7 @@ internal fun NovoAgendamentoScreen(
                 encaixeError = null
                 reserveError = null
                 savingAppointmentId = null
-                if (selectedService != null && selectedProfessional != null && selectedLocalTime != null) {
+                if (slotsReady && selectedService != null && selectedProfessional != null && selectedLocalTime != null) {
                     val nextSlots = bookingFreeSlots(
                         date = picked,
                         service = selectedService,
