@@ -905,6 +905,105 @@ class MessagingWnsOutboxSubOndaA05110Test {
     }
 
     @Test(timeout = 30_000)
+    fun `finalizeOperationalAttempt ignores structural failure when maintenance runs during canRetry`() = runBlocking {
+        val keysDir = activateDevice()
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        val service = controller.get()
+        try {
+            val now = System.currentTimeMillis()
+            val sbn3 = replySbn(401, "chat-epoch-finalize", "oi 3", now - 1_000L, "local.test.subonda.a.finalize", 401)
+            val (_, outboxId3) = seedPendingOutbox(
+                sbn = sbn3,
+                clientId = "c-finalize",
+                clientName = "Clara",
+                dedupKey = "reply:finalize-1",
+                body = "Oi Clara!",
+                at = now - 1_000L,
+            )
+            service.databaseProvider = { db }
+            service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            // Semeia 2 falhas prévias: sem maintenanceEpoch em finalizeOperationalAttempt, uma falha estrutural
+            // ("Falha ao ler a notificação") subiria op_failures para 3 e pausaria o robô.
+            settings.diagnostic("Nenhum evento")
+            safetyPrefs.edit().putInt("op_failures", 2).commit()
+            val epochBefore = DataMaintenanceLock.currentMaintenanceEpoch
+
+            val providerCalls = AtomicInteger(0)
+            val uncertainReads = AtomicInteger(0)
+            val structuralFailureThrown = AtomicBoolean(false)
+            val maintRan = AtomicBoolean(false)
+            val finalizeFinished = CompletableDeferred<Unit>()
+
+            // Leituras esperadas de activeNotificationsProvider neste caminho:
+            // #1 initialLookup (WNS:1874)
+            // #2 phaseA snapshotCurrent (OMP:314)
+            // #3 transação snapshotCurrent (OMP:591)
+            // #4 pré-cota snapshotCurrent (OMP:1012)
+            // #5 evaluateDispatchGateLocked (OMP:2516)
+            // #6 OutboxDispatcher deferGate pré-claim (OD:78)
+            // #7 OutboxDispatcher deferGate pós-claim em UNCERTAIN (OD:164 -> uncertainReads = 1)
+            // #8 OperationalAndroidAdapter currentNotification em UNCERTAIN (OAA:64 -> uncertainReads = 2)
+            // #9 finalizeOperationalAttempt -> canRetry -> currentMatches (WNS:2043 -> roda manutenção e devolve vazio)
+            service.profileSerialProvider = {
+                if (uncertainReads.get() == 2 && structuralFailureThrown.compareAndSet(false, true)) {
+                    throw IllegalStateException("falha estrutural simulada")
+                }
+                7L
+            }
+            service.activeNotificationsProvider = {
+                providerCalls.incrementAndGet()
+                when {
+                    structuralFailureThrown.get() -> {
+                        if (maintRan.compareAndSet(false, true)) {
+                            runBlocking { DataMaintenanceLock.withMaintenance { } }
+                        }
+                        emptyArray()
+                    }
+                    outboxStateSync(outboxId3) == "UNCERTAIN" -> {
+                        uncertainReads.incrementAndGet()
+                        arrayOf(sbn3)
+                    }
+                    else -> arrayOf(sbn3)
+                }
+            }
+            service.beforeTakeAlertSignalForTest = {
+                if (maintRan.get()) finalizeFinished.complete(Unit)
+            }
+
+            service.onNotificationPosted(sbn3)
+            withTimeout(10_000L) { finalizeFinished.await() }
+
+            assertTrue("falha estrutural em adapter.send devia ter ocorrido", structuralFailureThrown.get())
+            assertTrue("manutenção durante canRetry devia ter rodado", maintRan.get())
+            assertTrue("manutenção devia ter avançado maintenanceEpoch", DataMaintenanceLock.currentMaintenanceEpoch > epochBefore)
+            assertEquals(2, uncertainReads.get())
+            assertEquals(9, providerCalls.get())
+            assertEquals(
+                "manutenção durante canRetry deve impedir finalizeOperationalAttempt de incrementar op_failures",
+                2,
+                safetyPrefs.getInt("op_failures", 0),
+            )
+            assertEquals("Nenhum evento", settings.lastDiagnostic)
+            assertFalse(settings.paused)
+            assertEquals("PENDING", db.dao().outboxMessage(outboxId3)?.state)
+        } finally {
+            service.beforeTakeAlertSignalForTest = null
+            controller.destroy()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 30_000)
     fun `listenerDisconnectedSeen marks interrupted confirmation redeliverable and completes on reconnect`() = runBlocking {
         val keysDir = activateDevice()
         val settings = MessagingSettings(context).apply {
