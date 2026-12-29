@@ -165,6 +165,7 @@ internal fun RemarcarSheet(
 
     val zone = data.zone
     val executionState = LocalOperationalExecutionState.current
+    val currentExecutionState by rememberUpdatedState(executionState)
     val storeZoneLoaded = LocalStoreZoneLoaded.current
     val effectiveAppointmentsLoaded = appointmentsLoaded && data.appointmentsLoaded
     val rescheduleEligibilityLoaded = effectiveAppointmentsLoaded &&
@@ -444,7 +445,7 @@ internal fun RemarcarSheet(
     fun claimFailureForSheet(): String? {
         if (!isConfirmed || pendingNotificationNavigationNow) return null
         var dismissedForTerminal = false
-        val message = executionState?.claimFailure { candidate ->
+        val message = currentExecutionState?.claimFailure { candidate ->
             if (isTerminalAppointmentNotice(candidate)) {
                 dismissedForTerminal = true
                 false
@@ -540,7 +541,7 @@ internal fun RemarcarSheet(
         sheetState = sheetState,
         podeFechar = canDismissRemarcarSheet(host.busy),
         onFechar = { dispatchRemarcarSheetDismiss(busyNow, onDismiss) },
-        podeFecharAoVivo = { canDismissRemarcarSheet(busyNow || executionState?.busy == true) },
+        podeFecharAoVivo = { canDismissRemarcarSheet(busyNow || currentExecutionState?.busy == true) },
     )
 
     val backFromRescheduleToSummary = {
