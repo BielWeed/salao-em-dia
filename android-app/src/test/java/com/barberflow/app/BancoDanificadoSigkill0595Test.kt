@@ -43,6 +43,7 @@ import com.barberflow.app.messaging.diskBoolean
 import com.barberflow.app.messaging.sharedPrefsDiskText
 import com.barberflow.app.ui.FreshSandboxRunner
 import com.barberflow.app.ui.theme.BarberTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -151,6 +152,21 @@ class BancoDanificadoSigkill0595Test {
         principal.parentFile?.listFiles { f -> f.name.startsWith("barber-flow.db.danificado-") }.orEmpty().map { it.name }.sorted()
 
     private fun clientes(db: AppDatabase) = runBlocking { db.dao().clients().first().map { it.name } }
+
+    private fun garantirDanoNaAbertura(db: AppDatabase) {
+        val erro = try {
+            clientes(db)
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e
+        }
+        assertNotNull(
+            "onCorruption deve popular BancoDanificado; erro=$erro",
+            BancoDanificado.observar(context).value,
+        )
+    }
 
     private fun spyMarcaContext(
         walOrfao: File? = null,
@@ -273,7 +289,9 @@ class BancoDanificadoSigkill0595Test {
     }
 
     private fun BancoDanificadoSigkillTestActivity.mostra(texto: String) =
-        esperar({ "esperava '$texto'; tem: ${textos()}" }) { textos().any { it.contains(texto) } }
+        esperar({ "esperava '$texto'; tem: ${textos()}; dano=${BancoDanificado.observar(context).value}; marca=${marca.all}" }) {
+            textos().any { it.contains(texto) }
+        }
 
     private fun BancoDanificadoSigkillTestActivity.tocar(rotulo: String) {
         fun botao() = nos().asReversed().firstOrNull { no ->
@@ -640,6 +658,7 @@ class BancoDanificadoSigkill0595Test {
         semear()
         estragarCabecalho()
         val db = abrir()
+        garantirDanoNaAbertura(db)
         val tela = montar { OperationalApp(db) }
         tela.mostra(TITULO_DANO)
         val vistaRestore = requireNotNull(BancoDanificado.observar(context).value)
@@ -694,6 +713,7 @@ class BancoDanificadoSigkill0595Test {
         semear()
         estragarCabecalho()
         val db = abrir()
+        garantirDanoNaAbertura(db)
         val tela = montar { OperationalApp(db) }
         tela.mostra(TITULO_DANO)
         val vista = requireNotNull(BancoDanificado.observar(context).value)
