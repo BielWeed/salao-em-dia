@@ -70,7 +70,9 @@ import com.barberflow.app.screens.textoParaTalkBackComDatas
 import com.barberflow.app.ui.TelaCheiaDialog
 import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import com.barberflow.app.ui.theme.BarberColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
@@ -150,7 +152,7 @@ internal fun ExemploConversaDialog(
             return@LaunchedEffect
         }
         while (revealedCount < baloes.size) {
-            delay(BUBBLE_REVEAL_DELAY_MS)
+            withContext(Dispatchers.Main.immediate) { delay(BUBBLE_REVEAL_DELAY_MS) }
             revealedCount += 1
         }
     }
