@@ -153,14 +153,21 @@ internal class UpdateNotification(
      * correu com o vigia, ou um CDN que ainda serve o manifesto ANTIGO por alguns minutos; apagar o aviso por isso o queimaria para
      * sempre (`notifyIfNew` recusa versão <= a avisada). Sem carimbo (leitura ou aviso de versão anterior a ele) não há prova e o aviso
      * fica. Preserva versão e carimbo do aviso (usados pelos fallbacks K4g/K5) e grava [readingIssuedAt] como carimbo de retirada,
-     * para que a mesma versão só volte a avisar se for republicada depois com `issuedAt` mais novo. Repetir é seguro. Nunca lança.
+     * para que a mesma versão só volte a avisar se for republicada depois com `issuedAt` mais novo. Quando informados,
+     * [expectedNotifiedVersionCode] e [expectedNotifiedIssuedAt] aplicam CAS sob [LOCK], evitando cancelar um aviso
+     * mais novo ou republicado entre a leitura sob `scopeLock` e a entrada em [LOCK]. Repetir é seguro. Nunca lança.
      */
     fun clearIfWithdrawn(
         installedVersionCode: Int = UpdateRuntime.installedVersionCodeProvider(),
         readingIssuedAt: Long,
+        expectedNotifiedVersionCode: Int? = null,
+        expectedNotifiedIssuedAt: Long? = null,
     ): Boolean = synchronized(LOCK) {
         try {
             val lastNotified = store.readLastNotifiedVersionCode()
+            if (expectedNotifiedVersionCode != null && lastNotified != expectedNotifiedVersionCode) {
+                return@synchronized false
+            }
             if (lastNotified <= installedVersionCode) {
                 return@synchronized false
             }
@@ -168,6 +175,9 @@ internal class UpdateNotification(
                 return@synchronized false
             }
             val noticeIssuedAt = store.readLastNotifiedManifestIssuedAt()
+            if (expectedNotifiedIssuedAt != null && noticeIssuedAt != expectedNotifiedIssuedAt) {
+                return@synchronized false
+            }
             if (noticeIssuedAt <= ManifestReading.UNKNOWN_ISSUED_AT || readingIssuedAt < noticeIssuedAt) {
                 return@synchronized false
             }

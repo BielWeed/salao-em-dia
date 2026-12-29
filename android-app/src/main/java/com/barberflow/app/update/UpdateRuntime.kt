@@ -338,11 +338,13 @@ object UpdateRuntime {
                 // Só retira o que a leitura PROVA retirado (K3b): a abertura que leu o manifesto velho enquanto o vigia anunciava o novo
                 // não apaga a oferta, o cache nem o APK dele.
                 var shouldClearNotice = false
+                var expectedNotice: NotifiedNoticeSnapshot? = null
                 val abandoned = synchronized(scopeLock) {
                     if (admitReading(appContext, readingStamp)) {
                         shouldClearNotice = true
                         val session = applyNoUpdateAvailable(appContext, nowMs, readingStamp)
                         clearCachedOfferIfWithdrawn(appContext, readingStamp)
+                        expectedNotice = readNotifiedSnapshotLocked(store)
                         session
                     } else {
                         null
@@ -351,7 +353,7 @@ object UpdateRuntime {
                 abandonSessionsOutsideLock(abandoned)
                 // A consulta deu certo e o canal não oferece versão válida: o aviso da versão retirada sai da bandeja, como no
                 // vigia. Sem isto a consulta gravava `last_check`, o vigia pulava a rede e o aviso ficava até 1 h a mais.
-                if (shouldClearNotice) clearWithdrawnNotice(appContext, readingStamp)
+                if (shouldClearNotice) clearWithdrawnNotice(appContext, readingStamp, expectedNotice)
             }
         } else {
             val abandoned = synchronized(scopeLock) {
@@ -365,14 +367,44 @@ object UpdateRuntime {
         }
     }
 
+    internal data class NotifiedNoticeSnapshot(
+        val versionCode: Int,
+        val issuedAt: Long,
+    )
+
+    internal data class BackgroundNoUpdateResult(
+        val admitted: Boolean,
+        val noticeSnapshot: NotifiedNoticeSnapshot? = null,
+    )
+
+    private fun readNotifiedSnapshotLocked(store: SharedPrefsUpdateCheckStore?): NotifiedNoticeSnapshot? =
+        store?.let {
+            NotifiedNoticeSnapshot(
+                versionCode = it.readLastNotifiedVersionCode(),
+                issuedAt = it.readLastNotifiedManifestIssuedAt(),
+            )
+        }
+
     /**
      * Consulta que deu certo e não achou versão válida: tira da bandeja o aviso de uma versão MAIOR que a instalada que o canal
      * já não oferece (ver [UpdateNotification.clearIfWithdrawn]). Só depois de resposta do canal: sem resposta não se sabe. [readingIssuedAt]
-     * é o carimbo do manifesto que a consulta leu: leitura mais velha que o manifesto do aviso (ou sem carimbo) não limpa. Nunca lança.
+     * é o carimbo do manifesto que a consulta leu: leitura mais velha que o manifesto do aviso (ou sem carimbo) não limpa.
+     * [expectedNotice], capturado sob [scopeLock], evita cancelar aviso mais novo ou republicado após soltar a trava. Nunca lança.
      */
-    private fun clearWithdrawnNotice(context: Context?, readingIssuedAt: Long) {
+    private fun clearWithdrawnNotice(
+        context: Context?,
+        readingIssuedAt: Long,
+        expectedNotice: NotifiedNoticeSnapshot? = null,
+    ) {
         val target = context?.let { it.applicationContext ?: it } ?: lastAppContext ?: return
-        runCatching { UpdateNotification(target).clearIfWithdrawn(installedVersionCodeProvider(), readingIssuedAt) }
+        runCatching {
+            UpdateNotification(target).clearIfWithdrawn(
+                installedVersionCode = installedVersionCodeProvider(),
+                readingIssuedAt = readingIssuedAt,
+                expectedNotifiedVersionCode = expectedNotice?.versionCode,
+                expectedNotifiedIssuedAt = expectedNotice?.issuedAt,
+            )
+        }
     }
 
     /**
@@ -701,11 +733,15 @@ object UpdateRuntime {
      * também. Sem isto o aviso ficava até 1 h (a abertura do app não repete a rede dentro da janela de 1 h do vigia).
      * Devolve `false` quando a leitura é velha demais para entrar ([admitReading]) e nada mudou.
      */
-    internal fun publishBackgroundNoUpdate(context: Context, readingIssuedAt: Long = ManifestReading.UNKNOWN_ISSUED_AT): Boolean {
-        if (!selfUpdateEnabled()) return false
+    internal fun publishBackgroundNoUpdateWithNoticeSnapshot(
+        context: Context,
+        readingIssuedAt: Long = ManifestReading.UNKNOWN_ISSUED_AT,
+    ): BackgroundNoUpdateResult {
+        if (!selfUpdateEnabled()) return BackgroundNoUpdateResult(admitted = false)
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
         var admitted = true
+        var noticeSnapshot: NotifiedNoticeSnapshot? = null
         val abandoned = synchronized(scopeLock) {
             if (!admitReading(appContext, readingIssuedAt)) {
                 admitted = false
@@ -713,11 +749,15 @@ object UpdateRuntime {
             }
             val session = applyNoUpdateAvailable(appContext, clockMillis(), readingIssuedAt)
             clearCachedOfferIfWithdrawn(appContext, readingIssuedAt)
+            noticeSnapshot = readNotifiedSnapshotLocked(storeFor(appContext))
             session
         }
         abandonSessionsOutsideLock(abandoned)
-        return admitted
+        return BackgroundNoUpdateResult(admitted = admitted, noticeSnapshot = noticeSnapshot)
     }
+
+    internal fun publishBackgroundNoUpdate(context: Context, readingIssuedAt: Long = ManifestReading.UNKNOWN_ISSUED_AT): Boolean =
+        publishBackgroundNoUpdateWithNoticeSnapshot(context, readingIssuedAt).admitted
 
     /**
      * Limpa banner e transiciona a tela para `UpToDate` quando [withdrawnUpdate] ainda está visível.
@@ -801,6 +841,7 @@ object UpdateRuntime {
     private fun hydrateCachedUpdate(appContext: Context) {
         if (!selfUpdateEnabled() || configProvider() == null) return
         var withdrawnWatermark = ManifestReading.UNKNOWN_ISSUED_AT
+        var expectedNotice: NotifiedNoticeSnapshot? = null
         var abandoned: AbandonedSession? = null
         synchronized(scopeLock) {
             val store = SharedPrefsUpdateCheckStore(appContext)
@@ -820,6 +861,7 @@ object UpdateRuntime {
                                 abandoned = clearWithdrawnOnScreenLocked(appContext, onScreen)
                                 if (shouldClearWithdrawnNoticeInHydrateLocked(store, installedVersion, nowMs, watermark)) {
                                     withdrawnWatermark = watermark
+                                    expectedNotice = readNotifiedSnapshotLocked(store)
                                 }
                             }
                         }
@@ -882,6 +924,7 @@ object UpdateRuntime {
                 }
                 if (shouldClearWithdrawnNoticeInHydrateLocked(store, installedVersion, nowMs, watermark)) {
                     withdrawnWatermark = watermark
+                    expectedNotice = readNotifiedSnapshotLocked(store)
                 }
                 return@synchronized
             }
@@ -911,7 +954,7 @@ object UpdateRuntime {
         // Sessão abandonada e aviso retirado rodam fora de [scopeLock], evitando IPC sob trava.
         abandonSessionsOutsideLock(abandoned)
         if (withdrawnWatermark > ManifestReading.UNKNOWN_ISSUED_AT) {
-            clearWithdrawnNotice(appContext, withdrawnWatermark)
+            clearWithdrawnNotice(appContext, withdrawnWatermark, expectedNotice)
         }
     }
 
@@ -1188,6 +1231,7 @@ object UpdateRuntime {
                     coroutineContext.ensureActive()
                     var withdrawnContext: Context? = null
                     var withdrawn = false
+                    var expectedNotice: NotifiedNoticeSnapshot? = null
                     synchronized(scopeLock) {
                         if (activeJob === self) {
                             activeJob = null
@@ -1215,6 +1259,7 @@ object UpdateRuntime {
                                     clearCachedOfferIfWithdrawn(targetContext, reading.issuedAt)
                                     withdrawn = true
                                     withdrawnContext = targetContext
+                                    expectedNotice = readNotifiedSnapshotLocked(store)
                                 } else {
                                     val kept = newestKnownOfferLocked(store) ?: offer
                                     _availableBannerUpdate.value = kept
@@ -1250,7 +1295,7 @@ object UpdateRuntime {
                         }
                     }
                     // Fora da trava da tela: consulta manual que deu certo e não achou versão tira o aviso da versão retirada (como o vigia).
-                    if (withdrawn) clearWithdrawnNotice(withdrawnContext, reading.issuedAt)
+                    if (withdrawn) clearWithdrawnNotice(withdrawnContext, reading.issuedAt, expectedNotice)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
@@ -1582,6 +1627,7 @@ object UpdateRuntime {
         if (expectedSessionId < 0) return
         val appContext = context.applicationContext ?: context
         var withdrawnWatermark = ManifestReading.UNKNOWN_ISSUED_AT
+        var expectedNotice: NotifiedNoticeSnapshot? = null
         val abandoned = synchronized(scopeLock) {
             if (activeSessionId != expectedSessionId || isOperationRunningLocked()) {
                 return@synchronized null
@@ -1621,7 +1667,10 @@ object UpdateRuntime {
                 val session = abandonActiveSessionLocked(appContext)
                 discardWithdrawnOffer(appContext, update)
                 transitionAfterWithdrawnOfferLocked(store, update.versionCode, otherCached)
-                if (otherCached == null) withdrawnWatermark = watermark
+                if (otherCached == null) {
+                    withdrawnWatermark = watermark
+                    expectedNotice = readNotifiedSnapshotLocked(store)
+                }
                 return@synchronized session
             }
             val newerCached = nonWithdrawnCachedOfferLocked(
@@ -1645,7 +1694,7 @@ object UpdateRuntime {
         }
         abandonSessionsOutsideLock(abandoned)
         if (withdrawnWatermark > ManifestReading.UNKNOWN_ISSUED_AT) {
-            clearWithdrawnNotice(appContext, withdrawnWatermark)
+            clearWithdrawnNotice(appContext, withdrawnWatermark, expectedNotice)
         }
     }
 

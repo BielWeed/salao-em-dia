@@ -270,12 +270,18 @@ internal object UpdateBackgroundCheck {
                     }
                 } else {
                     // Versão retirada do canal: o aviso dela não pode ficar na bandeja, e a tela, o cache e o APK saem em
-                    // `publishBackgroundNoUpdate`. Só com prova de que o manifesto lido é da oferta ou posterior a ela: um CDN atrasado
+                    // `publishBackgroundNoUpdateWithNoticeSnapshot`. Só com prova de que o manifesto lido é da oferta ou posterior a ela: um CDN atrasado
                     // também responde "sem versão nova", com um manifesto mais velho (K3b).
                     val readingStamp = reading?.issuedAt ?: ManifestReading.UNKNOWN_ISSUED_AT
-                    if (UpdateRuntime.publishBackgroundNoUpdate(appContext, readingStamp)) {
+                    val noUpdateResult = UpdateRuntime.publishBackgroundNoUpdateWithNoticeSnapshot(appContext, readingStamp)
+                    if (noUpdateResult.admitted) {
                         backgroundStore.commitSuccess(nowMs)
-                        notifications.clearIfWithdrawn(installedVersion, readingStamp)
+                        notifications.clearIfWithdrawn(
+                            installedVersionCode = installedVersion,
+                            readingIssuedAt = readingStamp,
+                            expectedNotifiedVersionCode = noUpdateResult.noticeSnapshot?.versionCode,
+                            expectedNotifiedIssuedAt = noUpdateResult.noticeSnapshot?.issuedAt,
+                        )
                         runCatching { store.writeLastBackgroundDiagnostic("up_to_date") }
                     }
                     false
