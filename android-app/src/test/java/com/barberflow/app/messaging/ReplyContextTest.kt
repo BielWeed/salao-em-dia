@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Process
 import android.os.UserHandle
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,6 +46,11 @@ class ReplyContextShadow : ShadowPendingIntent() {
 class ReplyContextTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
     private val pending get() = PendingIntent.getBroadcast(context, 41, Intent("local.context.reply"), PendingIntent.FLAG_UPDATE_CURRENT)
+
+    @After fun tearDown() {
+        context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
+    }
     private fun notification(pending: PendingIntent): Notification {
         shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
         return Notification.Builder(context, "test")

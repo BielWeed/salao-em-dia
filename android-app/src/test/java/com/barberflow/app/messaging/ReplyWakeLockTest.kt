@@ -7,6 +7,7 @@ import android.content.Context
 import android.os.PowerManager
 import android.os.Process
 import android.service.notification.StatusBarNotification
+import com.barberflow.app.data.AppDatabase
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -45,6 +46,7 @@ class ReplyWakeLockTest {
 
     @After fun restoreListenerBackground() {
         WhatsAppNotificationService.background = originalListenerBackground
+        AppDatabase.resetForTest()
     }
 
     private fun enabledSettings(): MessagingSettings {

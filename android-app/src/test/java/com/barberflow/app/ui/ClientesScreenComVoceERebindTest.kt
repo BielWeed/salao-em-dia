@@ -97,7 +97,7 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         assertEquals("o rascunho do outro cliente não vaza", "", valorDoCampoNome())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `a second block of the same person with the very same strip text restarts the ten seconds on the screen`() {
         // O relógio do teste: cada espera da faixa vira um portão que o teste abre quando quiser.
         val esperas = mutableListOf<Long>()
@@ -113,31 +113,35 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
                 throw e
             }
         }
-        semearElenco()
-        abrirTela()
-        bloquearBruno()
-        assertEquals("a primeira faixa começou os seus 10 s", 1, esperas.size)
-        assertTrue("a faixa fica pelo menos 10 s: ${esperas[0]}", esperas[0] >= 10_000L)
-        // A tela já releu o banco com o Bruno bloqueado: sem isso a leitura atrasada do host sobrescreveria a minha mais abaixo.
-        esperar("a tela já mostra o Bruno bloqueado") { dados?.messagingBindings?.any { it.conversationId == conversaBruno.conversationId && it.blocked } == true }
-        // Desbloqueia por fora (como outro aparelho ou o botão Desbloquear faria) e bloqueia de novo pela tela: o texto da faixa é o MESMO.
-        runBlocking { db.dao().saveMessagingBinding(binding(conversaBruno.conversationId)!!.copy(blocked = false)) }
-        dados = lerDados()
-        settle()
-        clicar("Bruno Lima")
-        clicar("Bloquear")
-        clicar("Bloquear")
-        esperar("o segundo bloqueio foi gravado") { binding(conversaBruno.conversationId)?.blocked == true }
-        esperar("a segunda faixa pediu o seu relógio") { esperas.size == 2 }
-        assertEquals("o relógio da primeira faixa foi cancelado", 1, canceladas)
-        // O tempo da PRIMEIRA faixa passa: não pode apagar a segunda.
-        portoes[0].complete(Unit)
-        settle()
-        mostra("Bruno Lima bloqueado.", "Desfazer")
-        // O tempo da segunda faixa passa: aí sim ela sai.
-        portoes[1].complete(Unit)
-        settle()
-        naoMostra("Desfazer")
+        try {
+            semearElenco()
+            abrirTela()
+            bloquearBruno()
+            assertEquals("a primeira faixa começou os seus 10 s", 1, esperas.size)
+            assertTrue("a faixa fica pelo menos 10 s: ${esperas[0]}", esperas[0] >= 10_000L)
+            // A tela já releu o banco com o Bruno bloqueado: sem isso a leitura atrasada do host sobrescreveria a minha mais abaixo.
+            esperar("a tela já mostra o Bruno bloqueado") { dados?.messagingBindings?.any { it.conversationId == conversaBruno.conversationId && it.blocked } == true }
+            // Desbloqueia por fora (como outro aparelho ou o botão Desbloquear faria) e bloqueia de novo pela tela: o texto da faixa é o MESMO.
+            runBlocking { db.dao().saveMessagingBinding(binding(conversaBruno.conversationId)!!.copy(blocked = false)) }
+            dados = lerDados()
+            settle()
+            clicar("Bruno Lima")
+            clicar("Bloquear")
+            clicar("Bloquear")
+            esperar("o segundo bloqueio foi gravado") { binding(conversaBruno.conversationId)?.blocked == true }
+            esperar("a segunda faixa pediu o seu relógio") { esperas.size == 2 }
+            assertEquals("o relógio da primeira faixa foi cancelado", 1, canceladas)
+            // O tempo da PRIMEIRA faixa passa: não pode apagar a segunda.
+            portoes[0].complete(Unit)
+            settle()
+            mostra("Bruno Lima bloqueado.", "Desfazer")
+            // O tempo da segunda faixa passa: aí sim ela sai.
+            portoes[1].complete(Unit)
+            settle()
+            naoMostra("Desfazer")
+        } finally {
+            portoes.forEach { it.complete(Unit) }
+        }
     }
 
     // ---- T15: a Hoje pede "abrir em Com você" -------------------------------------------------------------------------------

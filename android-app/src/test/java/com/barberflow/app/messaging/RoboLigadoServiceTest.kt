@@ -15,6 +15,7 @@ import com.barberflow.app.activation.ActivationController
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.ActivationStorageException
 import com.barberflow.app.activation.ActivationStore
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.licensing.LicenseVerifier
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -78,6 +79,7 @@ class RoboLigadoServiceTest {
         RoboLigadoService.setRunningForTest(false)
         RobotWatchdog.cancel(context)
         ActivationRuntime.resetForTest()
+        AppDatabase.resetForTest()
     }
 
     private fun service(): Service = Robolectric.buildService(RoboLigadoService::class.java).create().get()

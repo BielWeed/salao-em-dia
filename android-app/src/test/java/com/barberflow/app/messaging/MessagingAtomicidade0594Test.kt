@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Looper
 import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.data.AppDatabase
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -187,6 +188,7 @@ class MessagingAtomicidade0594Test {
         ActivationRuntime.resetForTest()
         context.getSystemService(NotificationManager::class.java)?.cancelAll()
         MessagingSettings(context).setListenerConnected(false)
+        AppDatabase.resetForTest()
     }
 
     private fun runOnBackgroundThread(block: () -> Unit) {

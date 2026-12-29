@@ -2,6 +2,7 @@ package com.barberflow.app.messaging
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.barberflow.app.data.AppDatabase
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -48,6 +49,7 @@ class CacaK2aTest : BarberWaitingTestBase() {
         KeepAlive.enabled = originalKeepAlive
         WhatsAppNotificationService.activeInstance = null
         watchPrefs.edit().clear().commit()
+        AppDatabase.resetForTest()
     }
 
     private fun watch() = RobotWatchState(context, now = { t })

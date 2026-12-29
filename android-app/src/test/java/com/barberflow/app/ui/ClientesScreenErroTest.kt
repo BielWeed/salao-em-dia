@@ -198,37 +198,41 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         naoMostra(ClientesTextos.BOTAO_DEVOLVER, "Quando ligar, Bruno continua com você até 09:58")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `undo keeps the strip visible when writing to the database fails and works once writes recover`() {
         val segurarFaixa = CompletableDeferred<Unit>()
         relogioDaFaixa = { segurarFaixa.await() }
-        semearElenco()
-        abrirTela()
-        clicar("Bruno Lima")
-        clicar("Bloquear")
-        clicar("Bloquear")
-        esperar("o bloqueio foi gravado") { binding(conversaBruno.conversationId)?.blocked == true }
-        esperar("a faixa apareceu") { texts().contains("Desfazer") }
-
-        val sqlDb = db.openHelper.writableDatabase
         try {
-            sqlDb.execSQL("CREATE TRIGGER fail_mb_insert BEFORE INSERT ON messaging_bindings BEGIN SELECT RAISE(ABORT, 'falha simulada'); END")
-            sqlDb.execSQL("CREATE TRIGGER fail_mb_update BEFORE UPDATE ON messaging_bindings BEGIN SELECT RAISE(ABORT, 'falha simulada'); END")
-            clicar("Desfazer")
-            esperar("o erro da gravação chegou ao topo") { avisosDoTopo.isNotEmpty() }
-            esperar("o botão Desfazer voltou a ficar habilitado sem alternar ocupado") { clickableWithText("Desfazer").isEnabled() }
-            assertEquals("com falha na escrita o bloqueio continua", true, binding(conversaBruno.conversationId)?.blocked)
-            mostra("Bruno Lima bloqueado.", "Desfazer")
-        } finally {
-            sqlDb.execSQL("DROP TRIGGER IF EXISTS fail_mb_insert")
-            sqlDb.execSQL("DROP TRIGGER IF EXISTS fail_mb_update")
-        }
+            semearElenco()
+            abrirTela()
+            clicar("Bruno Lima")
+            clicar("Bloquear")
+            clicar("Bloquear")
+            esperar("o bloqueio foi gravado") { binding(conversaBruno.conversationId)?.blocked == true }
+            esperar("a faixa apareceu") { texts().contains("Desfazer") }
 
-        clicar("Desfazer")
-        esperar("o Bruno voltou depois que a escrita voltou a funcionar") { binding(conversaBruno.conversationId)?.blocked == false }
-        esperar("a faixa saiu após desfazer com sucesso") { !texts().contains("Desfazer") }
-        naoMostra("Bruno Lima bloqueado.")
-        assertTrue("aviso de bloqueio desfeito", mensagens.contains(ClientesTextos.BLOQUEIO_DESFEITO))
+            val sqlDb = db.openHelper.writableDatabase
+            try {
+                sqlDb.execSQL("CREATE TRIGGER fail_mb_insert BEFORE INSERT ON messaging_bindings BEGIN SELECT RAISE(ABORT, 'falha simulada'); END")
+                sqlDb.execSQL("CREATE TRIGGER fail_mb_update BEFORE UPDATE ON messaging_bindings BEGIN SELECT RAISE(ABORT, 'falha simulada'); END")
+                clicar("Desfazer")
+                esperar("o erro da gravação chegou ao topo") { avisosDoTopo.isNotEmpty() }
+                esperar("o botão Desfazer voltou a ficar habilitado sem alternar ocupado") { clickableWithText("Desfazer").isEnabled() }
+                assertEquals("com falha na escrita o bloqueio continua", true, binding(conversaBruno.conversationId)?.blocked)
+                mostra("Bruno Lima bloqueado.", "Desfazer")
+            } finally {
+                sqlDb.execSQL("DROP TRIGGER IF EXISTS fail_mb_insert")
+                sqlDb.execSQL("DROP TRIGGER IF EXISTS fail_mb_update")
+            }
+
+            clicar("Desfazer")
+            esperar("o Bruno voltou depois que a escrita voltou a funcionar") { binding(conversaBruno.conversationId)?.blocked == false }
+            esperar("a faixa saiu após desfazer com sucesso") { !texts().contains("Desfazer") }
+            naoMostra("Bruno Lima bloqueado.")
+            assertTrue("aviso de bloqueio desfeito", mensagens.contains(ClientesTextos.BLOQUEIO_DESFEITO))
+        } finally {
+            segurarFaixa.complete(Unit)
+        }
     }
 
     @Test

@@ -102,6 +102,7 @@ class TrialRobotTest {
         KeepAlive.resetPendingForTest()
         RobotWatchdog.cancel(context)
         MessagingSettings(context).setListenerConnected(false)
+        AppDatabase.resetForTest()
     }
 
     private fun activateTrial(days: Long = 7): Instant {

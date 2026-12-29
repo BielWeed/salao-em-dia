@@ -16,6 +16,7 @@ import android.os.UserHandle
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import androidx.core.os.BundleCompat
+import com.barberflow.app.data.AppDatabase
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -119,6 +120,7 @@ class NotifParserHardening0595Test {
         WhatsAppNotificationService.background = originalListenerBackground
         MessagingSettings(context).setListenerConnected(false)
         preferences.edit().clear().commit()
+        AppDatabase.resetForTest()
     }
 
     private fun operationalNotification(

@@ -45,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1280,7 +1281,7 @@ class ScreenDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `acknowledgeUncertainAndWarnings holds processingMutex while clearing warnings and skips clearing during maintenance`() {
         runBlocking {
             db.dao().enqueue(
@@ -1305,12 +1306,14 @@ class ScreenDefectsTest : ShellHarness() {
             }
         }
         try {
-            runBlocking { enteredMaintenance.await() }
+            runBlocking { withTimeout(5_000L) { enteredMaintenance.await() } }
             val refused = runCatching {
                 runBlocking {
-                    acknowledgeUncertainAndWarnings(db) {
-                        clearCalledInMaintenance.set(true)
-                        1 to Unit
+                    withTimeout(5_000L) {
+                        acknowledgeUncertainAndWarnings(db) {
+                            clearCalledInMaintenance.set(true)
+                            1 to Unit
+                        }
                     }
                 }
             }.exceptionOrNull()
@@ -1320,20 +1323,23 @@ class ScreenDefectsTest : ShellHarness() {
             assertEquals("UNCERTAIN", runBlocking { db.dao().outboxMessage("out-mutex-1")?.state })
         } finally {
             releaseMaintenance.complete(Unit)
-            runBlocking { maintenanceJob.join() }
+            val joined = runCatching { runBlocking { withTimeout(5_000L) { maintenanceJob.join() } } }.isSuccess
+            if (!joined && maintenanceJob.isActive) maintenanceJob.cancel()
         }
 
         // 2) Fora de manutenção: clearAndRead roda com processingMutex ainda travada.
         var mutexLockedDuringClear = false
         var tryLockSucceededDuringClear = true
         val (counts, _) = runBlocking {
-            acknowledgeUncertainAndWarnings(db) {
-                mutexLockedDuringClear = DataMaintenanceLock.processingMutex.isLocked
-                tryLockSucceededDuringClear = DataMaintenanceLock.processingMutex.tryLock()
-                if (tryLockSucceededDuringClear) {
-                    DataMaintenanceLock.processingMutex.unlock()
+            withTimeout(5_000L) {
+                acknowledgeUncertainAndWarnings(db) {
+                    mutexLockedDuringClear = DataMaintenanceLock.processingMutex.isLocked
+                    tryLockSucceededDuringClear = DataMaintenanceLock.processingMutex.tryLock()
+                    if (tryLockSucceededDuringClear) {
+                        DataMaintenanceLock.processingMutex.unlock()
+                    }
+                    1 to Unit
                 }
-                1 to Unit
             }
         }
         assertTrue("limpeza de avisos precisa rodar sob processingMutex", mutexLockedDuringClear)
@@ -1342,7 +1348,7 @@ class ScreenDefectsTest : ShellHarness() {
         assertEquals("FAILED", runBlocking { db.dao().outboxMessage("out-mutex-1")?.state })
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `writeDiagnosticJsonToUri builds payload before opening destination and finishes despite cancellation`() {
         val expected = runBlocking {
             DiagnosticReport.capture(db, DiagnosticSafetySnapshot(true, false, false, true, true, false, 34, 1))
@@ -1380,11 +1386,12 @@ class ScreenDefectsTest : ShellHarness() {
             )
         }
         try {
-            runBlocking { entered.await() }
+            runBlocking { withTimeout(5_000L) { entered.await() } }
             job.cancel()
         } finally {
             release.complete(Unit)
-            runBlocking { job.join() }
+            val joined = runCatching { runBlocking { withTimeout(5_000L) { job.join() } } }.isSuccess
+            if (!joined && job.isActive) job.cancel()
         }
         assertEquals(expected.toJson(), out.toString(Charsets.UTF_8.name()))
     }

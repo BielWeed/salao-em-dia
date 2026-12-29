@@ -95,6 +95,7 @@ class RobotWithoutKeepAliveTest {
         Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
         db.close()
         context.deleteDatabase("nk.db")
+        AppDatabase.resetForTest()
     }
 
     private fun alert(): Notification? = shadowOf(manager).getNotification(RobotAlerts.NOTIFICATION_ID)

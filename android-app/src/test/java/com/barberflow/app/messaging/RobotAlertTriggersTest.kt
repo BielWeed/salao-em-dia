@@ -7,6 +7,7 @@ import android.content.Context
 import android.os.Process
 import android.provider.Settings
 import android.service.notification.StatusBarNotification
+import com.barberflow.app.data.AppDatabase
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -55,6 +56,7 @@ class RobotAlertTriggersTest {
         WhatsAppNotificationService.background = originalListenerBackground
         settings().setListenerConnected(false)
         Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+        AppDatabase.resetForTest()
     }
 
     // ---------- gatilho 1: três falhas de verdade ----------

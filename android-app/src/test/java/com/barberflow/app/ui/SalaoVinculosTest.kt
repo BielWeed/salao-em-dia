@@ -21,109 +21,130 @@ import org.robolectric.annotation.Config
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
 internal class SalaoVinculosTest : SalaoVinculosTestBase() {
-    @Test
+    @Test(timeout = 30_000)
     fun `editing a service before the links load cannot save and keeps who does it`() {
         semear()
         val chegou = CompletableDeferred<Unit>()
-        abrir(vinculosDepoisDe(chegou))
+        try {
+            abrir(vinculosDepoisDe(chegou))
 
-        clicar("Manicure")
-        mostra("Editar serviço", "Quem faz este serviço")
-        assertTrue("salvar antes de carregar apagaria os vínculos", desligado("Salvar serviço"))
-        assertTrue(desligado("Ana"))
-        assertFalse("não pode afirmar que ninguém faz", textos().any { it.startsWith("Ninguém faz este serviço") })
+            clicar("Manicure")
+            mostra("Editar serviço", "Quem faz este serviço")
+            assertTrue("salvar antes de carregar apagaria os vínculos", desligado("Salvar serviço"))
+            assertTrue(desligado("Ana"))
+            assertFalse("não pode afirmar que ninguém faz", textos().any { it.startsWith("Ninguém faz este serviço") })
 
-        chegou.complete(Unit)
-        espera("a folha precisa liberar quando os vínculos chegam") { !desligado("Salvar serviço") }
-        assertEquals(ToggleableState.On, caixa("Ana"))
-        assertEquals(ToggleableState.Off, caixa("Bia"))
-        clicar("Salvar serviço")
-        mostra("Serviço salvo.")
-        assertEquals(listOf("p1"), quemFaz("s1"))
+            chegou.complete(Unit)
+            espera("a folha precisa liberar quando os vínculos chegam") { !desligado("Salvar serviço") }
+            assertEquals(ToggleableState.On, caixa("Ana"))
+            assertEquals(ToggleableState.Off, caixa("Bia"))
+            clicar("Salvar serviço")
+            mostra("Serviço salvo.")
+            assertEquals(listOf("p1"), quemFaz("s1"))
+        } finally {
+            chegou.complete(Unit)
+        }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `professional services cannot be saved before the links load`() {
         semear()
         val chegou = CompletableDeferred<Unit>()
-        abrir(vinculosDepoisDe(chegou))
+        try {
+            abrir(vinculosDepoisDe(chegou))
 
-        clicar("Ana")
-        mostra("Serviços que faz", "Salvar serviços")
-        assertTrue("salvar antes de carregar apagaria os vínculos", desligado("Salvar serviços"))
-        assertTrue(desligado("Manicure"))
-        assertFalse(textos().any { it == "Não faz nenhum serviço ainda" })
+            clicar("Ana")
+            mostra("Serviços que faz", "Salvar serviços")
+            assertTrue("salvar antes de carregar apagaria os vínculos", desligado("Salvar serviços"))
+            assertTrue(desligado("Manicure"))
+            assertFalse(textos().any { it == "Não faz nenhum serviço ainda" })
 
-        chegou.complete(Unit)
-        espera("a tela precisa liberar quando os vínculos chegam") { !desligado("Salvar serviços") }
-        assertEquals(ToggleableState.On, caixa("Manicure"))
-        clicar("Salvar serviços")
-        mostra("Serviços do profissional salvos.")
-        assertEquals(listOf("p1"), quemFaz("s1"))
+            chegou.complete(Unit)
+            espera("a tela precisa liberar quando os vínculos chegam") { !desligado("Salvar serviços") }
+            assertEquals(ToggleableState.On, caixa("Manicure"))
+            clicar("Salvar serviços")
+            mostra("Serviços do profissional salvos.")
+            assertEquals(listOf("p1"), quemFaz("s1"))
+        } finally {
+            chegou.complete(Unit)
+        }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `new service does not wait for the links`() {
         semear()
-        abrir(vinculosDepoisDe(CompletableDeferred()))
-        clicar("+ Adicionar")
-        mostra("Novo serviço", "Quem faz este serviço")
-        assertFalse(desligado("Adicionar serviço"))
-        assertEquals(ToggleableState.On, caixa("Ana"))
+        val naoChegou = CompletableDeferred<Unit>()
+        try {
+            abrir(vinculosDepoisDe(naoChegou))
+            clicar("+ Adicionar")
+            mostra("Novo serviço", "Quem faz este serviço")
+            assertFalse(desligado("Adicionar serviço"))
+            assertEquals(ToggleableState.On, caixa("Ana"))
+        } finally {
+            naoChegou.complete(Unit)
+        }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `new service waits for professionals to load before allowing save`() {
         semear()
         val chegou = CompletableDeferred<Unit>()
-        abrir(
-            vinculos = { db.dao().professionalServices() },
-            profissionais = {
-                flow {
-                    chegou.await()
-                    emitAll(db.dao().professionals())
-                }
-            },
-        )
-        clicar("+ Adicionar")
-        mostra("Novo serviço", "Quem faz este serviço")
-        assertTrue("sem a equipe carregada não pode salvar serviço novo com zero vínculos", desligado("Adicionar serviço"))
+        try {
+            abrir(
+                vinculos = { db.dao().professionalServices() },
+                profissionais = {
+                    flow {
+                        chegou.await()
+                        emitAll(db.dao().professionals())
+                    }
+                },
+            )
+            clicar("+ Adicionar")
+            mostra("Novo serviço", "Quem faz este serviço")
+            assertTrue("sem a equipe carregada não pode salvar serviço novo com zero vínculos", desligado("Adicionar serviço"))
 
-        chegou.complete(Unit)
-        mostra("Ana")
-        espera("a folha precisa liberar quando a equipe chega") { !desligado("Adicionar serviço") }
-        espera("a equipe precisa vir marcada") { caixa("Ana") == ToggleableState.On }
-        clicar("Cancelar")
+            chegou.complete(Unit)
+            mostra("Ana")
+            espera("a folha precisa liberar quando a equipe chega") { !desligado("Adicionar serviço") }
+            espera("a equipe precisa vir marcada") { caixa("Ana") == ToggleableState.On }
+            clicar("Cancelar")
+        } finally {
+            chegou.complete(Unit)
+        }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `new professional waits for services to load before allowing save and fills all services when loaded`() {
         semear()
         val chegou = CompletableDeferred<Unit>()
-        abrir(
-            vinculos = { db.dao().professionalServices() },
-            servicos = {
-                flow {
-                    chegou.await()
-                    emitAll(db.dao().services())
-                }
-            },
-            esperarManicure = false,
-        )
-        mostra("Ana")
-        clicarUltimo("+ Adicionar")
-        mostra("Novo profissional", "Serviços que faz")
-        assertTrue("sem os serviços carregados não pode salvar profissional novo com zero vínculos", desligado("Adicionar profissional"))
-        assertFalse("não pode avisar que não faz serviços antes de carregar", textos().any { it == "Não faz nenhum serviço ainda" })
+        try {
+            abrir(
+                vinculos = { db.dao().professionalServices() },
+                servicos = {
+                    flow {
+                        chegou.await()
+                        emitAll(db.dao().services())
+                    }
+                },
+                esperarManicure = false,
+            )
+            mostra("Ana")
+            clicarUltimo("+ Adicionar")
+            mostra("Novo profissional", "Serviços que faz")
+            assertTrue("sem os serviços carregados não pode salvar profissional novo com zero vínculos", desligado("Adicionar profissional"))
+            assertFalse("não pode avisar que não faz serviços antes de carregar", textos().any { it == "Não faz nenhum serviço ainda" })
 
-        chegou.complete(Unit)
-        mostra("Manicure")
-        espera("a folha precisa liberar quando os serviços chegam") { !desligado("Adicionar profissional") }
-        espera("o serviço precisa vir marcado") { caixa("Manicure") == ToggleableState.On }
-        clicar("Cancelar")
+            chegou.complete(Unit)
+            mostra("Manicure")
+            espera("a folha precisa liberar quando os serviços chegam") { !desligado("Adicionar profissional") }
+            espera("o serviço precisa vir marcado") { caixa("Manicure") == ToggleableState.On }
+            clicar("Cancelar")
+        } finally {
+            chegou.complete(Unit)
+        }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `professional linked only to inactive service shows warning in list detail and new professional sheet`() {
         runBlocking {
             db.dao().saveService(ServiceEntity("s-inativo", "Tintura antiga", 60, 9_000L, active = false))
@@ -131,31 +152,35 @@ internal class SalaoVinculosTest : SalaoVinculosTestBase() {
             db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s-inativo"))
         }
         val servicosChegou = CompletableDeferred<Unit>()
-        abrir(
-            vinculos = { db.dao().professionalServices() },
-            servicos = {
-                flow {
-                    servicosChegou.await()
-                    emitAll(db.dao().services())
-                }
-            },
-            esperarManicure = false,
-        )
-        mostra("Ana")
-        assertFalse(
-            "enquanto serviços não chegam, não pode acusar falta de serviço ativo",
-            textos().any { it == "Não faz nenhum serviço ainda" },
-        )
+        try {
+            abrir(
+                vinculos = { db.dao().professionalServices() },
+                servicos = {
+                    flow {
+                        servicosChegou.await()
+                        emitAll(db.dao().services())
+                    }
+                },
+                esperarManicure = false,
+            )
+            mostra("Ana")
+            assertFalse(
+                "enquanto serviços não chegam, não pode acusar falta de serviço ativo",
+                textos().any { it == "Não faz nenhum serviço ainda" },
+            )
 
-        servicosChegou.complete(Unit)
-        mostra("Tintura antiga", "Não faz nenhum serviço ainda")
+            servicosChegou.complete(Unit)
+            mostra("Tintura antiga", "Não faz nenhum serviço ainda")
 
-        clicar("Ana")
-        mostra("Serviços que faz", "Tintura antiga", "Não faz nenhum serviço ainda")
+            clicar("Ana")
+            mostra("Serviços que faz", "Tintura antiga", "Não faz nenhum serviço ainda")
 
-        voltar()
-        clicarUltimo("+ Adicionar")
-        mostra("Novo profissional", "Tintura antiga", "Não faz nenhum serviço ainda")
+            voltar()
+            clicarUltimo("+ Adicionar")
+            mostra("Novo profissional", "Tintura antiga", "Não faz nenhum serviço ainda")
+        } finally {
+            servicosChegou.complete(Unit)
+        }
     }
 
     @Test
@@ -278,7 +303,7 @@ internal class SalaoVinculosTest : SalaoVinculosTestBase() {
         naoMostra("Sair sem salvar?", "Novo profissional")
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `unticking every box survives rotation and still asks before leaving while the links reload`() {
         semear()
         var vinculos: () -> Flow<List<ProfessionalServiceEntity>> = { db.dao().professionalServices() }
@@ -289,24 +314,28 @@ internal class SalaoVinculosTest : SalaoVinculosTestBase() {
         clicar("Manicure")
         // Ao girar, os vínculos demoram: "nenhuma caixa marcada" não pode ser confundido com "nada mudou".
         val chegou = CompletableDeferred<Unit>()
-        vinculos = vinculosDepoisDe(chegou)
-        tela!!.recreate()
-        assenta()
-        mostra("Serviços que faz")
-        assertTrue("os vínculos ainda não podem ter chegado", desligado("Manicure"))
-        voltar()
-        mostra("Sair sem salvar?")
-        clicar("Continuar editando")
+        try {
+            vinculos = vinculosDepoisDe(chegou)
+            tela!!.recreate()
+            assenta()
+            mostra("Serviços que faz")
+            assertTrue("os vínculos ainda não podem ter chegado", desligado("Manicure"))
+            voltar()
+            mostra("Sair sem salvar?")
+            clicar("Continuar editando")
 
-        chegou.complete(Unit)
-        espera("a tela precisa liberar quando os vínculos chegam") { !desligado("Manicure") }
-        assertEquals("a escolha não pode sumir ao girar", ToggleableState.Off, caixa("Manicure"))
-        voltar()
-        mostra("Sair sem salvar?")
-        clicar("Continuar editando")
-        clicar("Salvar serviços")
-        mostra("Serviços do profissional salvos.")
-        assertEquals(emptyList<String>(), quemFaz("s1"))
+            chegou.complete(Unit)
+            espera("a tela precisa liberar quando os vínculos chegam") { !desligado("Manicure") }
+            assertEquals("a escolha não pode sumir ao girar", ToggleableState.Off, caixa("Manicure"))
+            voltar()
+            mostra("Sair sem salvar?")
+            clicar("Continuar editando")
+            clicar("Salvar serviços")
+            mostra("Serviços do profissional salvos.")
+            assertEquals(emptyList<String>(), quemFaz("s1"))
+        } finally {
+            chegou.complete(Unit)
+        }
     }
 
     @Test
@@ -347,27 +376,31 @@ internal class SalaoVinculosTest : SalaoVinculosTestBase() {
         assertEquals(setOf("p1", "p2"), quemFaz("s1").toSet())
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `new service opened before the team loads still starts with everyone`() {
         semear()
         val chegou = CompletableDeferred<Unit>()
-        abrir(
-            vinculos = { db.dao().professionalServices() },
-            profissionais = {
-                flow {
-                    chegou.await()
-                    emitAll(db.dao().professionals())
-                }
-            },
-        )
-        clicar("+ Adicionar")
-        mostra("Novo serviço", "Carregando…")
-        chegou.complete(Unit)
-        mostra("Bia")
-        espera("a equipe precisa vir marcada") { caixa("Ana") == ToggleableState.On }
-        assertEquals(ToggleableState.On, caixa("Bia"))
-        clicar("Cancelar")
-        naoMostra("Sair sem salvar?", "Novo serviço")
+        try {
+            abrir(
+                vinculos = { db.dao().professionalServices() },
+                profissionais = {
+                    flow {
+                        chegou.await()
+                        emitAll(db.dao().professionals())
+                    }
+                },
+            )
+            clicar("+ Adicionar")
+            mostra("Novo serviço", "Carregando…")
+            chegou.complete(Unit)
+            mostra("Bia")
+            espera("a equipe precisa vir marcada") { caixa("Ana") == ToggleableState.On }
+            assertEquals(ToggleableState.On, caixa("Bia"))
+            clicar("Cancelar")
+            naoMostra("Sair sem salvar?", "Novo serviço")
+        } finally {
+            chegou.complete(Unit)
+        }
     }
 
     @Test

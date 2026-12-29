@@ -13,6 +13,7 @@ import com.barberflow.app.AppStartup
 import com.barberflow.app.BuildConfig
 import com.barberflow.app.MainActivity
 import com.barberflow.app.R
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.messaging.KeepAlive
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RoboLigadoService
@@ -181,6 +182,7 @@ class UpdateBackgroundCheckTest {
         RobotWatchdog.background = originalWatchdogBackground
         MessagingSettings(context).setListenerConnected(false)
         grantListener(false)
+        AppDatabase.resetForTest()
     }
 
     // ---------- notificação: uma vez por versão, sobe para versão maior ----------

@@ -17,6 +17,7 @@ import com.barberflow.app.activation.ActivationView
 import com.barberflow.app.activation.MemoryActivationStore
 import com.barberflow.app.activation.MemoryClockStore
 import com.barberflow.app.activation.TestKeys
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.update.ManifestReading
 import com.barberflow.app.update.SharedPrefsUpdateCheckStore
 import com.barberflow.app.update.UpdateBackgroundCheck
@@ -100,6 +101,7 @@ class RobotWatchdogBordasTest {
         RobotWatchdog.cancel(context)
         MessagingSettings(context).setListenerConnected(false)
         grantListener(false)
+        AppDatabase.resetForTest()
     }
 
     // ---------- celular reiniciado: a bandeja nasce vazia, o "já avisei" não pode sobreviver ----------

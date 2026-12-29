@@ -5,6 +5,7 @@ import android.app.Person
 import android.os.PowerManager
 import android.os.Process
 import android.service.notification.StatusBarNotification
+import com.barberflow.app.data.AppDatabase
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,6 +38,7 @@ class ListenerReconnectTest {
 
     @After fun restoreListenerBackground() {
         WhatsAppNotificationService.background = originalListenerBackground
+        AppDatabase.resetForTest()
     }
 
     private fun operationalNotification(

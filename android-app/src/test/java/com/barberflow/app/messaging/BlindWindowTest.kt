@@ -225,6 +225,7 @@ class BlindWindowTest {
         manager.deleteNotificationChannel(BlindWindowNotice.CHANNEL_ID)
         db.close()
         context.deleteDatabase("bw.db")
+        AppDatabase.resetForTest()
     }
 
     // ---------- (1) restauração com notificações na bandeja não responde ----------

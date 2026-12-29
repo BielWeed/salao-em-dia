@@ -21,6 +21,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -773,6 +775,8 @@ class UpdateRuntimeRace0599Test {
             }
             UpdateRuntime.startUpdate(app, v6)
             assertTrue(job1Entered.await(5, TimeUnit.SECONDS))
+            val activeJobField = UpdateRuntime::class.java.getDeclaredField("activeJob").apply { isAccessible = true }
+            val job1 = checkNotNull(activeJobField.get(UpdateRuntime) as Job?) { "job1 ativo não encontrado" }
 
             UpdateRuntime.resetForTest()
             UpdateRuntime.selfUpdateEnabled = { true }
@@ -797,7 +801,7 @@ class UpdateRuntimeRace0599Test {
             assertTrue("novo 6.apk deve existir", apk6.exists())
 
             releaseJob1.countDown()
-            Thread.sleep(150L)
+            runBlocking { withTimeout(5_000L) { job1.join() } }
 
             assertTrue("job1 stale não pode apagar 6.apk do job2", apk6.exists())
             assertEquals(v6, store.readCachedUpdate())

@@ -1,6 +1,7 @@
 package com.barberflow.app.messaging
 
 import com.barberflow.app.AppStartup
+import com.barberflow.app.data.AppDatabase
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -54,6 +55,7 @@ class CacaK4hTest : BarberWaitingTestBase() {
         KeepAlive.starter = originalKeepAliveStarter
         AppStartup.listenerRebinder = originalRebinder
         context.getSharedPreferences("robot_watch", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        AppDatabase.resetForTest()
     }
 
     private fun watch() = RobotWatchState(context, now = { t })

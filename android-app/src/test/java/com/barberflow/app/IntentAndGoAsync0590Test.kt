@@ -11,6 +11,7 @@ import android.os.BadParcelableException
 import android.provider.Settings
 import android.util.Log
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.messaging.KeepAlive
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.ReturnToRobotReceiver
@@ -155,6 +156,7 @@ class IntentAndGoAsync0590Test {
         notifications.cancelAll()
         grantListener(false)
         ShadowLog.clear()
+        AppDatabase.resetForTest()
     }
 
     // ---------- MainActivity: Intent externa malformada ----------

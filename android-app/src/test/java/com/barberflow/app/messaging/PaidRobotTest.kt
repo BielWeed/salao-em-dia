@@ -114,6 +114,7 @@ class PaidRobotTest {
         RobotWatchdog.cancel(context)
         MessagingSettings(context).setListenerConnected(false)
         Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+        AppDatabase.resetForTest()
     }
 
     private fun activatePaid(months: Int = 1): Instant {

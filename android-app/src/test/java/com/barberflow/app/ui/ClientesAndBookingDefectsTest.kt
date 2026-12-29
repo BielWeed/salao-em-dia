@@ -2344,7 +2344,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `rotating while linking a stranger to a client does not close the next client sheet`() {
         val context = iniciarTravaDeAnimacao()
         val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
@@ -2541,7 +2541,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `prefilled time is cleared once workingHoursLoaded becomes true with no working hours for the selected professional`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val monday = LocalDate.of(2031, 2, 3)
@@ -2617,6 +2617,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             }
             assertNull("slot '14:45' não pode ficar selecionado após ter sido limpo", selected1445)
         } finally {
+            releaseWorkingHours.complete(Unit)
             agendaNowEpochMs = System::currentTimeMillis
         }
     }

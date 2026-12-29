@@ -18,6 +18,7 @@ import com.barberflow.app.activation.ActivationPlan
 import com.barberflow.app.activation.ActivationProblem
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.ActivationView
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.update.ManifestReading
 import com.barberflow.app.update.SharedPrefsUpdateCheckStore
 import com.barberflow.app.update.UpdateBackgroundCheck
@@ -241,6 +242,7 @@ class AlarmAndReminderHardening0588Test {
         UpdateBackgroundCheck.resetForTest()
         MessagingSettings(context).setListenerConnected(false)
         grantListener(false)
+        AppDatabase.resetForTest()
     }
 
     // ---------- Achado #1: maxTimeoutMs em UpdateBackgroundCheck e RobotWatchdog ----------

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import com.barberflow.app.BuildConfig
+import com.barberflow.app.data.AppDatabase
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -51,6 +52,7 @@ class StoppedWithoutWarningTest {
         StoppedWithoutWarning.bootCountProvider = originalBoot
         KeepAlive.enabled = originalEnabled
         MessagingSettings(context).setListenerConnected(false)
+        AppDatabase.resetForTest()
     }
 
     /** O processo morre sem avisar: a marca "estava conectado" fica no disco e o processo seguinte começa do zero. */

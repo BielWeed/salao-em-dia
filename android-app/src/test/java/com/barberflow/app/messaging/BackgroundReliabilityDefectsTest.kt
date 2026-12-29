@@ -21,6 +21,7 @@ import com.barberflow.app.activation.ActivationView
 import com.barberflow.app.activation.MemoryActivationStore
 import com.barberflow.app.activation.MemoryClockStore
 import com.barberflow.app.activation.TestKeys
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.licensing.DeviceCode
 import java.io.File
 import java.time.Duration
@@ -145,6 +146,7 @@ class BackgroundReliabilityDefectsTest {
         RobotAlerts.resetBootAlertClearedForTest()
         MessagingSettings(context).setListenerConnected(false)
         grantListener(false)
+        AppDatabase.resetForTest()
     }
 
     // ---------- Bug 1: BlindWindowNotice commit(), WakeLock em thread de fundo e retryPending ----------

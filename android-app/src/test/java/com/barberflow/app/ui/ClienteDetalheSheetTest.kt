@@ -26,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -125,7 +126,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         assertTrue("nada foi dito no topo como se desse certo", mensagens.all { it.isEmpty() })
     }
 
-    @Test
+    @Test(timeout = 30_000)
     fun `devolver during data maintenance keeps the sheet open and asks to wait`() {
         val conversaBruno = conversa("b1", "Bruno Lima", bruno, paused = true, pausedAt = at("08:58"))
         semear(listOf(bruno), listOf(conversaBruno))
@@ -140,7 +141,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
             }
         }
         try {
-            runBlocking { enteredMaintenance.await() }
+            runBlocking { withTimeout(5_000L) { enteredMaintenance.await() } }
             assertTrue(DataMaintenanceLock.isMaintenanceActive)
 
             clicar("Devolver ao robô")
@@ -155,7 +156,8 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
             assertTrue("nada foi dito no topo como se desse certo", mensagens.all { it.isEmpty() })
         } finally {
             releaseMaintenance.complete(Unit)
-            runBlocking { maintenanceJob.join() }
+            val joined = runCatching { runBlocking { withTimeout(5_000L) { maintenanceJob.join() } } }.isSuccess
+            if (!joined && maintenanceJob.isActive) maintenanceJob.cancel()
         }
     }
 

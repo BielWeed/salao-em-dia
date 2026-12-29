@@ -11,6 +11,7 @@ import android.provider.Settings
 import com.barberflow.app.AppStartup
 import com.barberflow.app.activation.ActivationPlan
 import com.barberflow.app.activation.ActivationView
+import com.barberflow.app.data.AppDatabase
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -161,6 +162,7 @@ class ReminderBancoLockOrder05100Test {
         RobotWatchdog.cancel(context)
         MessagingSettings(context).setListenerConnected(false)
         manager.cancelAll()
+        AppDatabase.resetForTest()
     }
 
     @Test(timeout = 30_000)

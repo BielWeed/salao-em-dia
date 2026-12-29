@@ -15,6 +15,7 @@ import com.barberflow.app.activation.ActivationView
 import com.barberflow.app.activation.MemoryActivationStore
 import com.barberflow.app.activation.MemoryClockStore
 import com.barberflow.app.activation.TestKeys
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.licensing.DeviceCode
 import java.time.Instant
 import java.time.ZoneId
@@ -224,6 +225,7 @@ class PlanReminderRace05100Test {
         RobotWatchdog.cancel(context)
         MessagingSettings(context).setListenerConnected(false)
         manager.cancelAll()
+        AppDatabase.resetForTest()
     }
 
     @Test

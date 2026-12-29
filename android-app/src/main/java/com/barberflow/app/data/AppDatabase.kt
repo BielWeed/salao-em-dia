@@ -484,6 +484,15 @@ abstract class AppDatabase : RoomDatabase() {
         internal fun appContextFor(db: AppDatabase): Context? =
             if (instance === db) instanceAppContext else null
 
+        internal fun resetForTest() {
+            synchronized(this) {
+                val current = instance
+                instance = null
+                instanceAppContext = null
+                runCatching { current?.close() }
+            }
+        }
+
         fun open(context: Context): AppDatabase = instance ?: synchronized(this) {
             val appContext = context.applicationContext ?: context
             instance ?: Room.databaseBuilder(appContext, AppDatabase::class.java, "barber-flow.db")

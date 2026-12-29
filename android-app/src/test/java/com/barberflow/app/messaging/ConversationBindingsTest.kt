@@ -21,9 +21,12 @@ import com.barberflow.app.instalacao.FuncionamentoStatusTone
 import com.barberflow.app.instalacao.buildFuncionamentoStatusLines
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.*
@@ -1601,7 +1604,8 @@ class ConversationBindingsTest {
         assertTrue(warned.isEmpty())
     }
 
-    @Test fun `returnToRobot waits for processingMutex before running transaction`() = runBlocking {
+    @Test(timeout = 30_000)
+    fun `returnToRobot waits for processingMutex before running transaction`() = runBlocking {
         bindings.observe(id, "Maria", 10)
         assertTrue(bindings.link(id, "c1"))
         val lockAcquired = CompletableDeferred<Unit>()
@@ -1613,22 +1617,37 @@ class ConversationBindingsTest {
                 releaseLock.await()
             }
         }
-        withTimeout(5_000L) { lockAcquired.await() }
-
-        val attempt = async(Dispatchers.Default) {
-            bindings.returnToRobot(id, requireWaitingForBarber = false, now = 20)
-        }
+        var attempt: Deferred<ReturnToRobotResult>? = null
         try {
+            withTimeout(5_000L) { lockAcquired.await() }
+
+            val pendingAttempt = async(Dispatchers.Default) {
+                bindings.returnToRobot(id, requireWaitingForBarber = false, now = 20)
+            }
+            attempt = pendingAttempt
             // Dá tempo de a corrotina entrar na espera do processingMutex.
             kotlinx.coroutines.delay(100L)
-            assertFalse("returnToRobot não pode concluir com processingMutex ocupado", attempt.isCompleted)
+            assertFalse("returnToRobot não pode concluir com processingMutex ocupado", pendingAttempt.isCompleted)
             assertTrue("vínculo não pode mudar enquanto processingMutex está preso", requireNotNull(bindings.get(id)).paused)
-        } finally {
-            releaseLock.complete(Unit)
-        }
 
-        withTimeout(5_000L) { holder.await() }
-        assertEquals(ReturnToRobotResult.RETURNED, withTimeout(5_000L) { attempt.await() })
-        assertFalse(requireNotNull(bindings.get(id)).paused)
+            releaseLock.complete(Unit)
+            withTimeout(5_000L) { holder.await() }
+            assertEquals(ReturnToRobotResult.RETURNED, withTimeout(5_000L) { pendingAttempt.await() })
+            assertFalse(requireNotNull(bindings.get(id)).paused)
+        } finally {
+            withContext(NonCancellable) {
+                releaseLock.complete(Unit)
+                runCatching {
+                    withTimeout(5_000L) {
+                        if (holder.isActive) holder.cancel()
+                        runCatching { holder.join() }
+                        attempt?.let {
+                            if (it.isActive) it.cancel()
+                            runCatching { it.join() }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -25,6 +25,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -532,6 +534,8 @@ class UpdateSessionSafety0592Test {
             UpdateRuntime.setAvailableUpdateForTest(v6)
             UpdateRuntime.startUpdate(app, v6)
             assertTrue(job1Entered.await(5, TimeUnit.SECONDS))
+            val activeJobField = UpdateRuntime::class.java.getDeclaredField("activeJob").apply { isAccessible = true }
+            val job1 = checkNotNull(activeJobField.get(UpdateRuntime) as Job?) { "job1 ativo não encontrado" }
 
             // resetForTest cancela job1 sem aguardar idle e prepara uma nova execução (job2).
             UpdateRuntime.resetForTest()
@@ -559,7 +563,7 @@ class UpdateSessionSafety0592Test {
 
             // Solta job1 para atravessar catch/finally enquanto job2 ainda está ativo.
             releaseJob1.countDown()
-            Thread.sleep(150)
+            runBlocking { withTimeout(5_000L) { job1.join() } }
 
             assertTrue("finally de job1 não pode limpar downloadActive de job2", UpdateRuntime.isDownloadActiveForTest())
             UpdateRuntime.startUpdate(app, v8)

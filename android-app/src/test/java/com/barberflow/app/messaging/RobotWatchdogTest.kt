@@ -22,6 +22,7 @@ import com.barberflow.app.activation.FileActivationStore
 import com.barberflow.app.activation.MemoryActivationStore
 import com.barberflow.app.activation.MemoryClockStore
 import com.barberflow.app.activation.TestKeys
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.licensing.DeviceCode
 import com.barberflow.app.licensing.LicenseVerifier
 import java.io.File
@@ -91,6 +92,7 @@ class RobotWatchdogTest {
         RoboLigadoService.setRunningForTest(false)
         MessagingSettings(context).setListenerConnected(false)
         grantListener(false)
+        AppDatabase.resetForTest()
     }
 
     // ---------- o alarme ----------

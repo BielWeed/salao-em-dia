@@ -149,12 +149,16 @@ class AppStartupRecoveryTest {
         val previousOperational = settings.operationalEnabled
         val previousPaused = settings.paused
         val starts = java.util.concurrent.CopyOnWriteArrayList<android.content.Intent>()
+        val startLatch = AtomicReference<CountDownLatch?>(CountDownLatch(1))
         val controller = Robolectric.buildActivity(MainActivity::class.java)
         var openedDb: AppDatabase? = null
         try {
             AppStartup.listenerRebinder = { }
             KeepAlive.enabled = { true }
-            KeepAlive.starter = { _, intent -> starts += intent }
+            KeepAlive.starter = { _, intent ->
+                starts += intent
+                startLatch.get()?.countDown()
+            }
             robotLicenseProvider = { true }
             settings.operationalEnabled = true
             settings.paused = false
@@ -164,25 +168,39 @@ class AppStartupRecoveryTest {
                 "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
             )
             settings.setListenerConnected(true)
+            fun alarms() = shadowOf(context.getSystemService(android.app.AlarmManager::class.java)).scheduledAlarms
             controller.setup()
             openedDb = controller.get().database
             idleMain()
-            Thread.sleep(200)
-            idleMain()
+            assertTrue(
+                "abertura inicial deve pedir o modo robô ligado",
+                requireNotNull(startLatch.get()).await(5, TimeUnit.SECONDS),
+            )
+            val setupDeadline = System.currentTimeMillis() + 5_000L
+            while (alarms().isEmpty() && System.currentTimeMillis() < setupDeadline) {
+                java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10))
+                idleMain()
+            }
+            assertTrue("abertura inicial deve armar o vigia", alarms().isNotEmpty())
 
             // Uma abertura anterior já tinha feito tudo isto; aqui o Android matou o serviço e o alarme sumiu.
             RobotWatchdog.cancel(context)
             KeepAlive.resetPendingForTest()
             starts.clear()
+            val resumeLatch = CountDownLatch(1)
+            startLatch.set(resumeLatch)
             controller.pause()
             idleMain()
             controller.resume()
             idleMain()
 
-            fun alarms() = shadowOf(context.getSystemService(android.app.AlarmManager::class.java)).scheduledAlarms
+            assertTrue(
+                "voltar ao app deve pedir o modo robô ligado de novo",
+                resumeLatch.await(5, TimeUnit.SECONDS),
+            )
             val deadline = System.currentTimeMillis() + 5_000L
             while ((alarms().isEmpty() || starts.isEmpty()) && System.currentTimeMillis() < deadline) {
-                Thread.sleep(25)
+                java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(25))
                 idleMain()
             }
             assertEquals("voltar ao app arma o vigia de novo", 1, alarms().size)
