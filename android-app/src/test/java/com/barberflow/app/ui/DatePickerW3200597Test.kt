@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import com.barberflow.app.TeamSchedulePanel
+import com.barberflow.app.agenda.AGENDA_MAX_DATE
 import com.barberflow.app.agenda.AgendaDatePickerDialog
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.ClientEntity
@@ -665,8 +666,19 @@ class DatePickerW3200597Test : ShellHarness() {
 
             initial.value = LocalDate.of(2100, 12, 15)
             settleView(decor)
+            val nextAt2100 = findByContentDescription(mergedRoot(dialogDecorView()), "Próximo mês")
+            assertFalse(
+                "Dez/2100 deve manter Proximo mes habilitado",
+                nextAt2100.config.contains(SemanticsProperties.Disabled),
+            )
+
+            initial.value = AGENDA_MAX_DATE.withDayOfMonth(15)
+            settleView(decor)
             val nextAtMax = findByContentDescription(mergedRoot(dialogDecorView()), "Próximo mês")
-            assertTrue("Dez/2100 deve desabilitar Proximo mes", nextAtMax.config.contains(SemanticsProperties.Disabled))
+            assertTrue(
+                "Dez/${AGENDA_MAX_DATE.year} deve desabilitar Proximo mes",
+                nextAtMax.config.contains(SemanticsProperties.Disabled),
+            )
         } finally {
             runCatching { localController.pause().stop().destroy() }
         }
