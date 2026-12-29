@@ -1700,7 +1700,7 @@ internal class ContatosImportacao(
             fun aoDesbloquearFotos(fotos: List<FotoBloqueio>) {
                 for (foto in fotos) {
                     val id = foto.binding.conversationId
-                    val anterior = (if (carregado) porId[id] else null) ?: conversasPorIdPrecarregadas[id] ?: continue
+                    val anterior = (if (carregado) porId[id] else conversasPorIdPrecarregadas[id]) ?: continue
                     val restaurada = anterior.copy(
                         blocked = false,
                         paused = foto.binding.paused,

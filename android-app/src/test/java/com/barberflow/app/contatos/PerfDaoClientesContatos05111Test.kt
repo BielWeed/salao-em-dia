@@ -245,6 +245,8 @@ class PerfDaoClientesContatos05111Test {
         val sessionsTableScan = Regex("""\bSCAN (?:TABLE )?conversation_sessions\b(?!\s+USING\s+COVERING\s+INDEX)""")
         val clientsTableScan = Regex("""\bSCAN (?:TABLE )?clients\b""")
         val blockedIndexSeek = Regex("""\bSEARCH (?:TABLE )?messaging_bindings USING INDEX index_messaging_bindings_blocked_lastSeenAt\b.*\bblocked=\?""")
+        val blockedLtIndexSeek = Regex("""\bSEARCH (?:TABLE )?messaging_bindings USING INDEX index_messaging_bindings_blocked_lastSeenAt \(blocked<(?:0|\?)\)""")
+        val blockedGtIndexSeek = Regex("""\bSEARCH (?:TABLE )?messaging_bindings USING INDEX index_messaging_bindings_blocked_lastSeenAt \(blocked>(?:0|\?)\)""")
         val bindingsPkSeek = Regex("""\bSEARCH (?:TABLE )?messaging_bindings USING (?:COVERING )?(?:INDEX|PRIMARY KEY)\b.*\bconversationId=\?""")
         val clientBlockedCoveringSeek = Regex("""\bSEARCH (?:TABLE )?messaging_bindings USING COVERING INDEX index_messaging_bindings_clientId_blocked\b.*\bclientId=\?""")
         val clientBlockedIndexSeek = Regex("""\bSEARCH (?:TABLE )?messaging_bindings USING INDEX index_messaging_bindings_clientId_blocked\b.*\bclientId=\?.*\bblocked=\?""")
@@ -263,7 +265,9 @@ class PerfDaoClientesContatos05111Test {
             }
             assertEquals("blockedMessagingBindings ($phase)", 60, blockedRows.size)
             val blockedPlan = explainQueryPlan(readable, blockedCaptured)
-            assertTrue("blockedMessagingBindings ($phase): $blockedPlan", blockedIndexSeek.containsMatchIn(blockedPlan))
+            assertTrue("blockedMessagingBindings ($phase) UNION ALL: $blockedPlan", blockedPlan.contains("UNION ALL"))
+            assertEquals("blockedMessagingBindings ($phase) blocked < 0: $blockedPlan", 1, blockedLtIndexSeek.findAll(blockedPlan).count())
+            assertEquals("blockedMessagingBindings ($phase) blocked > 0: $blockedPlan", 1, blockedGtIndexSeek.findAll(blockedPlan).count())
             assertFalse("blockedMessagingBindings ($phase) sem SCAN: $blockedPlan", bindingsTableScan.containsMatchIn(blockedPlan))
 
             var activeRows: List<MessagingBindingEntity> = emptyList()
@@ -401,8 +405,39 @@ class PerfDaoClientesContatos05111Test {
         assertTrue(sqlDesf.none { norm(it.sql).startsWith("select * from conversation_sessions order by") })
         assertNull("marcador apagado nao deve ter marca restaurada", dao.messagingBinding(idMarcadorApagado))
         assertNull("aoApagarMarcador impede restauracao de marcado: em marcador apagado", dao.inboundEventAt(marcadoEventKey(idMarcadorApagado)))
+        assertTrue(
+            "aoApagarMarcador evita SELECT em inbound_events para marcador apagado",
+            sqlDesf.none {
+                norm(it.sql).startsWith("select ") && it.bindArgs.contains(marcadoEventKey(idMarcadorApagado))
+            },
+        )
         assertEquals("marcador renovado vivo restaura antesEm", 4_000L, dao.inboundEventAt(marcadoEventKey(idMarcadorRenovado)))
         assertFalse(requireNotNull(dao.messagingBinding(chatFoto)).blocked)
+    }
+
+    @Test(timeout = 30_000)
+    fun `Desfazimento deduplicates same marcador id across distinct case labels and removes it once`() = runBlocking {
+        val idMarcadorMesmoId = preBlockId("k-dup-mesmo-id")
+        dao.saveMessagingBinding(marcador(idMarcadorMesmoId, "Marcador Mesma Chave"))
+        val reciboMarcadorMesmoId = ReciboImportacao(
+            linhas = listOf(
+                LinhaImportacao.Bloqueado("Marcador Mesma Chave", jaEstava = false),
+                LinhaImportacao.Bloqueado("marcador mesma chave", jaEstava = false),
+            ),
+            marcadores = listOf(
+                MarcadorGravado(idMarcadorMesmoId, "Marcador Mesma Chave", umNumeroSo = true),
+                MarcadorGravado(idMarcadorMesmoId, "marcador mesma chave", umNumeroSo = true),
+            ),
+        )
+
+        capturedQueries.clear()
+        val desfeito = (importacao.desfazer(reciboMarcadorMesmoId) as ResultadoDesfazer.Desfeito).efeito
+        val sqlDesf = capturedQueries.toList()
+        val byIdsDesf = sqlDesf.filter { norm(it.sql).startsWith("select * from messaging_bindings where conversationid in") }
+        assertEquals(1, byIdsDesf.size)
+        assertEquals(listOf(idMarcadorMesmoId), byIdsDesf.single().bindArgs)
+        assertNull(dao.messagingBinding(idMarcadorMesmoId))
+        assertEquals(listOf("Marcador Mesma Chave"), desfeito.desbloqueados)
     }
 
     @Test(timeout = 30_000)
@@ -527,7 +562,8 @@ class PerfDaoClientesContatos05111Test {
             decodeOrigem(requireNotNull(dao.client("c-emoji")).source),
         )
 
-        // 2) marcadoresComOutroBloqueado: usa blockedMessagingBindings (blocked = 1); homonimo ativo nao protege marcador.
+        // 2) marcadoresComOutroBloqueado: usa blockedMessagingBindings (blocked < 0 UNION ALL blocked > 0);
+        // homonimo ativo nao protege marcador e valores crus nao-1 (2 e -1) tambem contam como bloqueados.
         val conv1 = chatId(2_001)
         val outraAtiva = chatId(2_002)
         val outraBloq = chatId(2_003)
@@ -543,7 +579,12 @@ class PerfDaoClientesContatos05111Test {
         capturedQueries.clear()
         assertEquals(1, acoes.desbloquearDoDesfazer(listOf(conv1, marc1), agora))
         assertNotNull("outra conversa bloqueada protege marcador", dao.messagingBinding(marc1))
-        assertEquals(1, capturedQueries.count { norm(it.sql) == "select * from messaging_bindings where blocked = 1" })
+        assertEquals(
+            1,
+            capturedQueries.count {
+                norm(it.sql) == "select * from messaging_bindings where blocked < 0 union all select * from messaging_bindings where blocked > 0"
+            },
+        )
         assertEquals(0, capturedQueries.count { norm(it.sql) == "select * from messaging_bindings" })
 
         dao.saveMessagingBindings(
@@ -554,6 +595,41 @@ class PerfDaoClientesContatos05111Test {
         )
         assertEquals(2, acoes.desbloquearDoDesfazer(listOf(conv1, marc1), agora + 10L))
         assertNull("com homonimos apenas ativos, marcador e removido", dao.messagingBinding(marc1))
+
+        // Valores crus nao-1 (2 e -1) em blocked: blockedMessagingBindings() os retorna e protege o marcador.
+        val convRaw = chatId(2_010)
+        val outraRawDois = chatId(2_011)
+        val outraRawNeg = chatId(2_012)
+        val marcRaw = preBlockId("k-marc-raw")
+        dao.saveMessagingBindings(
+            listOf(
+                binding(convRaw, "A".repeat(119) + "C", blocked = true),
+                binding(outraRawDois, "A".repeat(119) + "C Raw2", blocked = true),
+                binding(outraRawNeg, "A".repeat(119) + "C RawNeg", blocked = true),
+                marcador(marcRaw, "A".repeat(119) + "\u2063C Extra"),
+            ),
+        )
+        val writable = db.openHelper.writableDatabase
+        writable.execSQL("UPDATE messaging_bindings SET blocked = 2 WHERE conversationId = ?", arrayOf<Any>(outraRawDois))
+        writable.execSQL("UPDATE messaging_bindings SET blocked = -1 WHERE conversationId = ?", arrayOf<Any>(outraRawNeg))
+        val idsBloqueados = clientesDao.blockedMessagingBindings().map { it.conversationId }.toSet()
+        assertTrue("blockedMessagingBindings retorna blocked = 2", outraRawDois in idsBloqueados)
+        assertTrue("blockedMessagingBindings retorna blocked = -1", outraRawNeg in idsBloqueados)
+
+        writable.execSQL("UPDATE messaging_bindings SET blocked = 0 WHERE conversationId = ?", arrayOf<Any>(outraRawNeg))
+        assertEquals(1, acoes.desbloquearDoDesfazer(listOf(convRaw, marcRaw), agora + 20L))
+        assertNotNull("homonimo com blocked = 2 protege marcador", dao.messagingBinding(marcRaw))
+
+        dao.saveMessagingBinding(binding(convRaw, "A".repeat(119) + "C", blocked = true))
+        writable.execSQL("UPDATE messaging_bindings SET blocked = 0 WHERE conversationId = ?", arrayOf<Any>(outraRawDois))
+        writable.execSQL("UPDATE messaging_bindings SET blocked = -1 WHERE conversationId = ?", arrayOf<Any>(outraRawNeg))
+        assertEquals(1, acoes.desbloquearDoDesfazer(listOf(convRaw, marcRaw), agora + 30L))
+        assertNotNull("homonimo com blocked = -1 protege marcador", dao.messagingBinding(marcRaw))
+
+        dao.saveMessagingBinding(binding(convRaw, "A".repeat(119) + "C", blocked = true))
+        writable.execSQL("UPDATE messaging_bindings SET blocked = 0 WHERE conversationId = ?", arrayOf<Any>(outraRawNeg))
+        assertEquals(2, acoes.desbloquearDoDesfazer(listOf(convRaw, marcRaw), agora + 40L))
+        assertNull("sem homonimo bloqueado (nem valor cru), marcador e removido", dao.messagingBinding(marcRaw))
 
         // 3) acaoConfirmadaNoBanco("devolver"): usa activeMessagingBindings (blocked = 0) para sharedClientIds.
         val devConv = chatId(3_001)
