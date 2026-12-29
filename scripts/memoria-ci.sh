@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # So o CI usa (roda em segundo plano durante os testes): a cada minuto, a memoria do runner e os 3 processos que mais
 # ocupam RAM, para saber QUEM comeu a memoria se o runner cair de novo (21/12/2026: caiu duas vezes sem log).
-# Se um Gradle Test Executor ficar vivo com RSS estavel (<= 2 MB) por >= 5 min, captura threads/jstack 1x por PID.
+# Se um Gradle Test Executor ficar vivo com RSS estavel (<= 2 MB) por >= 4-5 min (5 checagens consecutivas), captura threads/jstack 1x por PID.
 # Uso: ./scripts/memoria-ci.sh &
 INTERVAL_SECS="${MEMORIA_CI_INTERVAL:-60}"
 STALL_CHECKS="${MEMORIA_CI_STALL_CHECKS:-5}"
@@ -23,7 +23,7 @@ capturar_stall_pid() {
   ps_threads="$(ps -L -p "$pid" -o tid,stat,comm 2>/dev/null || true)"
   if command -v jstack >/dev/null 2>&1; then
     if command -v timeout >/dev/null 2>&1; then
-      jstack_out="$(timeout 15 jstack -l "$pid" 2>/dev/null || true)"
+      jstack_out="$(timeout -k 5 15 jstack -l "$pid" 2>/dev/null || true)"
     else
       jstack_out="$(jstack -l "$pid" 2>/dev/null || true)"
     fi
@@ -47,7 +47,7 @@ while true; do
   SLEEP_PID=""
 
   free -m 2>/dev/null | awk 'NR==2{print "MEM usado="$3"MB disponivel="$7"MB"}' || true
-  ps_out="$(ps -eo pid=,rss=,args= --sort=-rss 2>/dev/null || true)"
+  ps_out="$(ps -eo pid=,rss=,args= -ww --sort=-rss 2>/dev/null || true)"
   printf '%s\n' "$ps_out" | head -3 | awk 'NF >= 3 {
     nome = $3
     if ($0 ~ /Gradle Test Executor/) nome = "java(processo de teste)"
@@ -77,11 +77,12 @@ while true; do
       fi
     fi
 
+    # Dispara uma unica vez apos >= 4-5 min (5 checagens consecutivas) com RSS estavel.
     if (( STALL_COUNT["$pid"] >= STALL_CHECKS )) && [[ -z "${STALL_DUMPED[$pid]:-}" ]]; then
       STALL_DUMPED["$pid"]=1
       capturar_stall_pid "$pid" "$(( rss_kb / 1024 ))" "${STALL_COUNT[$pid]}"
     fi
-  done < <(printf '%s\n' "$ps_out" | awk '/Gradle Test Executor/ && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { print $1, $2 }')
+  done < <(printf '%s\n' "$ps_out" | awk '($3 ~ /(^|\/)java$/ || $0 ~ /org\.gradle\.process\.internal\.worker\.GradleWorkerMain/) && /Gradle Test Executor/ && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { print $1, $2 }')
 
   for pid in "${!RSS_BASE[@]}"; do
     if [[ -z "${seen_pids[$pid]:-}" ]]; then
