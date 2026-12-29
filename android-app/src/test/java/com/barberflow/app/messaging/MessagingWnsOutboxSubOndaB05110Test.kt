@@ -14,6 +14,7 @@ import com.barberflow.app.conversation.OutboxDispatcher
 import com.barberflow.app.conversation.OutboxSend
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
+import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
@@ -623,7 +624,7 @@ class MessagingWnsOutboxSubOndaB05110Test {
 
     @Test(timeout = 30_000)
     fun `hasPendingConfirmationFrom triggers NeedsDismissedCheck only when a confirmation remains pending`() = runBlocking {
-        // Caso A: [confirm1 (CANCELLED durante pacing), confirm2 (PENDING)] com !snapshotCurrent() -> chama notificationDismissed().
+        // Caso A: [confirm1 (CANCELLED com apt-h1 cancelado durante pacing), confirm2 (PENDING)] com !snapshotCurrent() -> chama notificationDismissed().
         seedShop(step = "COMPLETE", lastProcessedAt = baseTime + 1L)
         seedAppointment("apt-h1", 3_600_000L)
         seedAppointment("apt-h2", 7_200_000L)
@@ -660,6 +661,7 @@ class MessagingWnsOutboxSubOndaB05110Test {
             settings = settings,
             replyPacing = ReplyPacing {
                 dao.cancelOutboxById("reply:h-c1")
+                assertTrue(BookingStore(db, now = { baseTime + 1L }).cancel("apt-h1"))
                 validA.set(false)
             },
             snapshotCurrent = { validA.get() },
@@ -670,12 +672,27 @@ class MessagingWnsOutboxSubOndaB05110Test {
         )
         assertNull(procA.process(batch(event("h-c1", "1", baseTime), event("h-c2", "1", baseTime + 1L))))
         assertEquals("confirm2 ainda PENDING deve acionar notificationDismissed()", 1, dismissedA.get())
+        assertEquals("CANCELLED", dao.outboxMessage("reply:h-c1")?.state)
+        assertEquals("PENDING", dao.outboxMessage("reply:h-c2")?.state)
 
-        // Caso B: [confirm1 (CANCELLED durante pacing), prompt2] com !snapshotCurrent() -> NÃO chama notificationDismissed().
+        // Caso B: aviso combinado em HUMAN (notice permanece PENDING com confirmationIds = [reply:hb-c1],
+        // reply:hb-c1 CANCELLED durante pacing) com !snapshotCurrent() -> NÃO chama notificationDismissed().
         val chatB = "wa:" + "c".repeat(64)
-        seedShop(chatId = chatB, clientId = "client-b", step = "SERVICE", lastProcessedAt = baseTime)
+        seedShop(chatId = chatB, clientId = "client-b", step = "HUMAN", lastProcessedAt = baseTime)
         seedAppointment("apt-hb1", 3_600_000L, clientId = "client-b")
-        dao.insertEvent(InboundEventEntity("hb-c1", baseTime))
+        dao.insertEvent(InboundEventEntity("hb-c1", baseTime - 1L))
+        dao.insertEvent(InboundEventEntity("hb-n", baseTime))
+        dao.enqueue(
+            OutboxEntity(
+                id = "reply:hb-n",
+                conversationId = chatB,
+                body = "Já avisei a equipe.",
+                deduplicationKey = HumanWaiting.handoffKey(chatB, baseTime - 1_000L, "hb-n"),
+                state = "PENDING",
+                attempts = 0,
+                nextAttemptAt = 0L,
+            ),
+        )
         dao.enqueue(
             OutboxEntity(
                 id = "reply:hb-c1",
@@ -684,6 +701,7 @@ class MessagingWnsOutboxSubOndaB05110Test {
                 deduplicationKey = "confirm:hb-c1|a:apt-hb1",
                 state = "PENDING",
                 attempts = 0,
+                nextAttemptAt = 0L,
             ),
         )
         val validB = AtomicBoolean(true)
@@ -704,8 +722,18 @@ class MessagingWnsOutboxSubOndaB05110Test {
                 true
             },
         )
-        assertNull(procB.process(batch(event("hb-c1", "1", baseTime), event("hb-p2", "oi", baseTime + 1_000L), chatId = chatB)))
+        assertNull(
+            procB.process(
+                batch(
+                    event("hb-c1", "1", baseTime - 1L),
+                    event("hb-n", "atendente", baseTime),
+                    chatId = chatB,
+                ),
+            ),
+        )
         assertEquals("sem confirmação PENDING restante, notificationDismissed() não deve rodar", 0, dismissedB.get())
+        assertEquals("PENDING", dao.outboxMessage("reply:hb-n")?.state)
+        assertEquals("CANCELLED", dao.outboxMessage("reply:hb-c1")?.state)
     }
 
     // ---------- 5a. Resets nextAttemptAt != 0L em lote novo ----------
