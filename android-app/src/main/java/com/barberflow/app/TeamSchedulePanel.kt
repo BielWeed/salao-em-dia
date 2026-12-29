@@ -1026,7 +1026,7 @@ fun TeamSchedulePanel(
                         ScheduleRemove(
                             label = "Remover bloqueio",
                             detail = "Este período ficará disponível conforme a jornada do profissional.",
-                            enabled = !busy,
+                            enabled = !busy && executionState?.busy != true,
                             contentDescription = block.removeContentDescription,
                             isBusyNow = { isBusyNow() },
                         ) { executeTracked { finishDespiteRotation { db.dao().deleteTimeBlock(block.id) }; "Bloqueio removido." } }
@@ -1063,7 +1063,10 @@ fun TeamSchedulePanel(
                     },
                     confirmButton = {
                         TextButton(
-                            enabled = !busy && storeZoneLoaded && hoursLoaded,
+                            enabled = !busy &&
+                                executionState?.busy != true &&
+                                storeZoneLoaded &&
+                                hoursLoaded,
                             modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
                                 if (isBusyNow() || !storeZoneLoaded || !hoursLoaded) return@TextButton
@@ -1099,6 +1102,7 @@ fun TeamSchedulePanel(
                     },
                     dismissButton = {
                         TextButton(
+                            enabled = !busy && executionState?.busy != true,
                             modifier = Modifier.heightIn(min = 48.dp),
                             onClick = { if (!isBusyNow()) pendingAction = PendingScheduleAction.None },
                         ) { ScheduleDialogButtonText("Cancelar") }
@@ -1116,7 +1120,10 @@ fun TeamSchedulePanel(
                     },
                     confirmButton = {
                         TextButton(
-                            enabled = !busy && storeZoneLoaded && hoursLoaded,
+                            enabled = !busy &&
+                                executionState?.busy != true &&
+                                storeZoneLoaded &&
+                                hoursLoaded,
                             modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
                                 if (isBusyNow() || !storeZoneLoaded || !hoursLoaded) return@TextButton
@@ -1142,6 +1149,7 @@ fun TeamSchedulePanel(
                     },
                     dismissButton = {
                         TextButton(
+                            enabled = !busy && executionState?.busy != true,
                             modifier = Modifier.heightIn(min = 48.dp),
                             onClick = { if (!isBusyNow()) pendingAction = PendingScheduleAction.None },
                         ) { ScheduleDialogButtonText("Voltar") }
@@ -1160,7 +1168,10 @@ fun TeamSchedulePanel(
                 },
                 confirmButton = {
                     TextButton(
-                        enabled = !busy && storeZoneLoaded && hoursLoaded,
+                        enabled = !busy &&
+                            executionState?.busy != true &&
+                            storeZoneLoaded &&
+                            hoursLoaded,
                         modifier = Modifier.heightIn(min = 48.dp),
                         onClick = {
                             if (isBusyNow() || !storeZoneLoaded || !hoursLoaded) return@TextButton
@@ -1228,6 +1239,7 @@ fun TeamSchedulePanel(
                 },
                 dismissButton = {
                     TextButton(
+                        enabled = !busy && executionState?.busy != true,
                         modifier = Modifier.heightIn(min = 48.dp),
                         onClick = { if (!isBusyNow()) pendingAction = PendingScheduleAction.None },
                     ) { ScheduleDialogButtonText("Voltar") }
@@ -1245,7 +1257,10 @@ fun TeamSchedulePanel(
                 },
                 confirmButton = {
                     TextButton(
-                        enabled = !busy && storeZoneLoaded && blocksLoaded,
+                        enabled = !busy &&
+                            executionState?.busy != true &&
+                            storeZoneLoaded &&
+                            blocksLoaded,
                         modifier = Modifier.heightIn(min = 48.dp),
                         onClick = {
                             if (isBusyNow() || !storeZoneLoaded || !blocksLoaded) return@TextButton
@@ -1290,6 +1305,7 @@ fun TeamSchedulePanel(
                 },
                 dismissButton = {
                     TextButton(
+                        enabled = !busy && executionState?.busy != true,
                         modifier = Modifier.heightIn(min = 48.dp),
                         onClick = { if (!isBusyNow()) pendingAction = PendingScheduleAction.None },
                     ) { ScheduleDialogButtonText("Voltar") }
@@ -1447,6 +1463,7 @@ private fun ScheduleRemove(
         },
         dismissButton = {
             TextButton(
+                enabled = enabled,
                 modifier = Modifier.heightIn(min = 48.dp),
                 onClick = { if (!isBusyNow()) ask = false },
             ) { ScheduleDialogButtonText("Cancelar") }

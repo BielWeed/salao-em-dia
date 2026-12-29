@@ -332,18 +332,17 @@ internal fun ClienteEditarSheet(
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = { alvo ->
-            alvo != SheetValue.Hidden ||
-                canDismissClientesSheet(ocupadoAgora || currentExecutionState?.busy == true)
+            alvo != SheetValue.Hidden || canDismissClientesSheet(isBusyNow())
         },
     )
     val fechamento = rememberFechamentoDaFolha(
         sheetState = sheetState,
-        podeFechar = canDismissClientesSheet(host.busy || executionState?.busy == true),
+        podeFechar = canDismissClientesSheet(host.busy || currentExecutionState?.busy == true),
         onFechar = {
-            if (canDismissClientesSheet(ocupadoAgora || currentExecutionState?.busy == true)) onFechar()
+            if (canDismissClientesSheet(isBusyNow())) onFechar()
         },
         podeFecharAoVivo = {
-            canDismissClientesSheet(ocupadoAgora || currentExecutionState?.busy == true)
+            canDismissClientesSheet(isBusyNow())
         },
     )
     ModalBottomSheet(

@@ -999,22 +999,26 @@ internal fun OperationalApp(
                     )
                     MainTab.BARBEARIA -> BarbeariaScreen(db, data, host, nav.barbeariaSection, barbeariaSectionRequest)
                 } }
-                is Destination.NovoAgendamento -> NovoAgendamentoScreen(
-                    db,
-                    data,
-                    host,
-                    destination,
-                    onBack = {
-                        novoAgendamentoBackTarget(nav)?.let { target ->
-                            // Ao fechar sozinho depois de girar durante a gravação, "Agendamento salvo." já chegou e não pode sumir.
-                            if (feedbackKindName == FeedbackKind.SUCCESS.name && feedback == "Agendamento salvo.") {
-                                nav = target
-                            } else {
-                                go(target)
+                is Destination.NovoAgendamento -> key(destination) {
+                    NovoAgendamentoScreen(
+                        db,
+                        data,
+                        host,
+                        destination,
+                        onBack = {
+                            novoAgendamentoBackTarget(nav)?.let { target ->
+                                // Ao fechar sozinho depois de girar durante a gravação,
+                                // "Agendamento salvo." já chegou e não pode sumir.
+                                val savedMsg = feedback == "Agendamento salvo."
+                                if (feedbackKindName == FeedbackKind.SUCCESS.name && savedMsg) {
+                                    nav = target
+                                } else {
+                                    go(target)
+                                }
                             }
-                        }
-                    },
-                )
+                        },
+                    )
+                }
                 Destination.Bateria -> {
                     val etapasPendentes = rememberEtapasPendentes()
                     BateriaScreen(

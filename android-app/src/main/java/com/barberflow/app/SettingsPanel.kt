@@ -1194,7 +1194,7 @@ fun SettingsPanel(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !busy,
+                    enabled = !busy && executionState?.busy != true,
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
                         if (!confirmRevoke || isBusyNow()) return@TextButton
@@ -1210,7 +1210,7 @@ fun SettingsPanel(
             },
             dismissButton = {
                 TextButton(
-                    enabled = !busy,
+                    enabled = !busy && executionState?.busy != true,
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = { if (!isBusyNow()) confirmRevoke = false },
                 ) {
@@ -1232,7 +1232,7 @@ fun SettingsPanel(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !busy,
+                    enabled = !busy && executionState?.busy != true,
                     modifier = Modifier.heightIn(min = 48.dp),
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     onClick = {
@@ -1248,7 +1248,7 @@ fun SettingsPanel(
             },
             dismissButton = {
                 TextButton(
-                    enabled = !busy,
+                    enabled = !busy && executionState?.busy != true,
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = { if (!isBusyNow()) confirmDiscardExit = false },
                 ) {
