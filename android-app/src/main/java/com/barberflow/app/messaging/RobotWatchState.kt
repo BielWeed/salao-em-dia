@@ -556,19 +556,22 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
 
     /**
      * Limpa a janela se já passou mais de 60 min desde `blindUntil` ou se o fim ficou no futuro além da tolerância, e
-     * puxa `lastAliveAt` para [at] se ficou no futuro além da tolerância (num único `apply()`). Devolve `true` se limpou a janela.
+     * puxa `lastAliveAt` para o instante lido sob a trava se ficou no futuro além da tolerância (num único `apply()`).
+     * Sem [at], o relógio é lido DENTRO da trava (como [recordAlive] na caça K2a). Devolve `true` se limpou a janela.
      */
-    fun clearBlindWindowIfExpired(at: Long = now()): Boolean = synchronized(BLIND_LOCK) {
+    fun clearBlindWindowIfExpired(at: Long? = null): Boolean = synchronized(BLIND_LOCK) {
+        val stamp = at ?: now()
+        if (stamp <= 0L) return@synchronized false
         val until = blindUntil
-        val staleWindow = isBlindWindowStale(until, at)
-        val staleAlive = isFutureBeyondTolerance(lastAliveAt, at)
+        val staleWindow = isBlindWindowStale(until, stamp)
+        val staleAlive = isFutureBeyondTolerance(lastAliveAt, stamp)
         if (!staleWindow && !staleAlive) return@synchronized false
         val editor = preferences.edit()
         if (staleWindow) {
             editor.putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L)
         }
         if (staleAlive) {
-            editor.putLong(KEY_LAST_ALIVE_AT, at)
+            editor.putLong(KEY_LAST_ALIVE_AT, stamp)
         }
         editor.apply()
         staleWindow

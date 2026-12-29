@@ -1279,7 +1279,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
             val state = watchState()
             // Sem horário: o relógio é lido dentro da trava do sinal de vida (ver [RobotWatchState.recordAlive]).
             state.recordAlive(force = force)
-            state.clearBlindWindowIfExpired(clock())
+            // Sem horário: o relógio é lido dentro da trava do sinal de vida (ver [RobotWatchState.clearBlindWindowIfExpired]).
+            state.clearBlindWindowIfExpired()
         } catch (error: RuntimeException) {
             Log.w("BarberFlow", "não consegui gravar sinal de vida do ouvinte: ${error.javaClass.simpleName}")
         }
