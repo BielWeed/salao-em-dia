@@ -72,6 +72,8 @@ internal object RegisterCsvReader {
             } catch (_: Exception) {
                 try {
                     opened.channel.close()
+                } catch (closeError: VirtualMachineError) {
+                    throw closeError
                 } catch (_: Throwable) {
                     // Falha ao fechar não deve esconder o retorno Unreadable.
                 }

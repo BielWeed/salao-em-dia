@@ -345,7 +345,9 @@ class VaultSymlinkRead05115Test {
         assertTrue(opened is RegularFileOpenResult.Opened)
         val buf = ByteBuffer.allocate(16)
         (opened as RegularFileOpenResult.Opened).channel.use { ch ->
-            ch.read(buf)
+            while (buf.hasRemaining() && ch.read(buf) != -1) {
+                // Lê até EOF para não depender de leitura única.
+            }
         }
         buf.flip()
         val readBytes = ByteArray(buf.remaining())
@@ -381,6 +383,7 @@ class VaultSymlinkRead05115Test {
         try {
             val err = assertThrows(IllegalStateException::class.java) { KeyVault(kidJuncDir).load() }
             assertTrue("erro inesperado para junction em .kid: ${err.message}", err.message!!.contains("vazio ou inválido"))
+            assertFalse("erro não deve vazar alvo da junction: ${err.message}", err.message!!.contains("junction-alvo"))
         } finally {
             Files.deleteIfExists(kidJunction)
         }
@@ -392,6 +395,7 @@ class VaultSymlinkRead05115Test {
         try {
             val err = assertThrows(IllegalStateException::class.java) { KeyVault(pkJuncDir).load() }
             assertTrue("erro inesperado para junction em .pk8: ${err.message}", err.message!!.contains("Não foi possível ler a chave de venda"))
+            assertFalse("erro não deve vazar alvo da junction: ${err.message}", err.message!!.contains("junction-alvo"))
         } finally {
             Files.deleteIfExists(pkJunction)
         }
@@ -404,6 +408,7 @@ class VaultSymlinkRead05115Test {
         try {
             val err = assertThrows(IllegalStateException::class.java) { UpdateKeyVault(updPkJuncDir).loadPrivateKey() }
             assertTrue("erro inesperado para junction em upd .pk8: ${err.message}", err.message!!.contains("Não foi possível ler a chave de atualização"))
+            assertFalse("erro não deve vazar alvo da junction: ${err.message}", err.message!!.contains("junction-alvo"))
         } finally {
             Files.deleteIfExists(updPkJunction)
         }
@@ -419,6 +424,7 @@ class VaultSymlinkRead05115Test {
             val vault = UpdateKeyVault(updPubJuncDir)
             val err = assertThrows(IllegalStateException::class.java) { vault.loadPublicKey(vault.loadPrivateKey()) }
             assertTrue("erro inesperado para junction em upd .pub: ${err.message}", err.message!!.contains("Não foi possível ler a chave pública de atualização"))
+            assertFalse("erro não deve vazar alvo da junction: ${err.message}", err.message!!.contains("junction-alvo"))
         } finally {
             Files.deleteIfExists(updPubJunction)
         }

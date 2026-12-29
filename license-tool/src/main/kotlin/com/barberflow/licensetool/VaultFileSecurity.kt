@@ -254,7 +254,8 @@ internal object VaultFileSecurity {
      * (diretório, junction NTFS, FIFO/device) ou tamanho acima de [maxBytes].
      *
      * Em POSIX/Linux, [LinkOption.NOFOLLOW_LINKS] envia `O_NOFOLLOW` ao `open()` (atômico).
-     * Em Windows NTFS, evita seguir reparse points e reconfere `isSymbolicLink` após a abertura.
+     * Em Windows NTFS, o `WindowsChannelFactory` usa `FILE_FLAG_OPEN_REPARSE_POINT` e este
+     * método faz reconferência explícita via `safeIsSymbolicLink(path)` após a abertura.
      */
     fun openRegularFileNoFollow(path: Path, maxBytes: Long): RegularFileOpenResult {
         require(maxBytes >= 0L) { "Limite de leitura inválido." }
@@ -324,19 +325,23 @@ internal object VaultFileSecurity {
             RegularFileOpenResult.TooLarge -> RegularFileReadResult.TooLarge
             RegularFileOpenResult.Unreadable -> RegularFileReadResult.Unreadable
             is RegularFileOpenResult.Opened -> {
-                val scratch = ByteArray(maxBytes.toInt() + 1)
                 try {
                     opened.channel.use { channel ->
-                        val buffer = ByteBuffer.wrap(scratch)
-                        while (buffer.hasRemaining()) {
-                            val read = channel.read(buffer)
-                            if (read == -1) break
-                        }
-                        val totalRead = buffer.position()
-                        if (totalRead > maxBytes.toInt()) {
-                            RegularFileReadResult.TooLarge
-                        } else {
-                            RegularFileReadResult.Ok(scratch.copyOf(totalRead))
+                        val scratch = ByteArray(maxBytes.toInt() + 1)
+                        try {
+                            val buffer = ByteBuffer.wrap(scratch)
+                            while (buffer.hasRemaining()) {
+                                val read = channel.read(buffer)
+                                if (read == -1) break
+                            }
+                            val totalRead = buffer.position()
+                            if (totalRead > maxBytes.toInt()) {
+                                RegularFileReadResult.TooLarge
+                            } else {
+                                RegularFileReadResult.Ok(scratch.copyOf(totalRead))
+                            }
+                        } finally {
+                            scratch.fill(0.toByte())
                         }
                     }
                 } catch (_: Exception) {
@@ -345,8 +350,6 @@ internal object VaultFileSecurity {
                     } else {
                         RegularFileReadResult.Unreadable
                     }
-                } finally {
-                    scratch.fill(0.toByte())
                 }
             }
         }
@@ -361,6 +364,12 @@ internal object VaultFileSecurity {
     private fun closeQuietly(channel: SeekableByteChannel, primary: Throwable? = null) {
         try {
             channel.close()
+        } catch (closeError: VirtualMachineError) {
+            if (primary != null) {
+                primary.addSuppressed(closeError)
+            } else {
+                throw closeError
+            }
         } catch (closeError: Throwable) {
             primary?.addSuppressed(closeError)
         }
