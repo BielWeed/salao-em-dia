@@ -106,6 +106,7 @@ class WhatsAppNotificationReliability0587Test {
         File(context.noBackupFilesDir, "activation.v1").delete()
         safetyPrefs.edit().clear().commit()
         watchPrefs.edit().clear().commit()
+        AppDatabase.resetForTest()
     }
 
     private fun activateDevice(): File {

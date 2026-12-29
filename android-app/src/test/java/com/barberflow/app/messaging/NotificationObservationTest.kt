@@ -43,6 +43,7 @@ class NotificationObservationTest {
 
     @After fun restoreListenerBackground() {
         WhatsAppNotificationService.background = originalListenerBackground
+        AppDatabase.resetForTest()
     }
 
     /**

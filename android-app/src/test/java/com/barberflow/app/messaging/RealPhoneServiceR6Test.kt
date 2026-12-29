@@ -73,6 +73,7 @@ class RealPhoneServiceR6Test {
 
     @After fun restoreListenerBackground() {
         WhatsAppNotificationService.background = originalListenerBackground
+        AppDatabase.resetForTest()
     }
 
     // ---------- J4: reconexao rapida entre duas instancias do servico ----------

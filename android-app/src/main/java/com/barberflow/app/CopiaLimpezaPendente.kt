@@ -104,6 +104,9 @@ internal object CopiaLimpezaPendente {
 
     internal fun hasKnownSentinel(keys: List<String>): Boolean = keys.any { it in CHAVES_CONHECIDAS_SET }
 
+    internal fun hasRoboOrPendenteSentinel(keys: List<String>): Boolean =
+        keys.any { it == CHAVE_SENTINELA || it == CHAVE_ROBO }
+
     internal fun limitePrefixo(): String = LIMITE_PREFIXO_SENTINELA
 
     /**
@@ -283,6 +286,17 @@ internal object CopiaLimpezaPendente {
     }
 }
 
+private data class ResultadoReconciliacaoCopia(
+    val reconciliou: Boolean,
+    val pendenciaRoboRestante: Boolean,
+)
+
+private data class ResultadoInternoReconciliacao(
+    val reconciliou: Boolean,
+    val ranDanificados: Boolean,
+    val pendenciaRoboRestante: Boolean,
+)
+
 /**
  * Conclui uma limpeza pós-commit da tela Cópia interrompida por SIGKILL ou por falha parcial de preferências.
  * No caminho normal (sem sentinelas conhecidas) sai rápido fora de qualquer trava e não zera a memória do robô.
@@ -291,23 +305,55 @@ internal suspend fun reconciliarLimpezaPendenteCopia(
     context: Context,
     db: AppDatabase,
     now: () -> Long = System::currentTimeMillis,
-): Boolean = withContext(Dispatchers.IO) {
+): Boolean = reconciliarLimpezaPendenteCopiaInterno(context, db, now).reconciliou
+
+/**
+ * Reconcilia pendências da Cópia (1 query no fast-path) e devolve `true` quando `copia_limpeza:robo`
+ * ou `copia_limpeza:pendente` segue presente ao final (ex.: falha transitória ao limpar `messaging_safety`),
+ * para impedir que o robô volte a agir ou grave fala velha antes da limpeza.
+ */
+internal suspend fun reconciliarLimpezaPendenteCopiaBloqueandoRobo(
+    context: Context,
+    db: AppDatabase,
+    now: () -> Long = System::currentTimeMillis,
+): Boolean = reconciliarLimpezaPendenteCopiaInterno(context, db, now).pendenciaRoboRestante
+
+private suspend fun reconciliarLimpezaPendenteCopiaInterno(
+    context: Context,
+    db: AppDatabase,
+    now: () -> Long = System::currentTimeMillis,
+): ResultadoReconciliacaoCopia = withContext(Dispatchers.IO) {
     val appContext = context.applicationContext ?: context
-    if (BancoDanificado.observar(appContext).value != null) return@withContext false
-    if (DataMaintenanceLock.isMaintenanceActive) return@withContext false
+    if (BancoDanificado.observar(appContext).value != null) {
+        return@withContext ResultadoReconciliacaoCopia(reconciliou = false, pendenciaRoboRestante = false)
+    }
+    if (DataMaintenanceLock.isMaintenanceActive) {
+        return@withContext ResultadoReconciliacaoCopia(reconciliou = false, pendenciaRoboRestante = false)
+    }
     // Fast-path fora de mutex/withMaintenance: sem sentinela conhecida não bloqueia boot nem zera a memória do robô.
     val chavesFastPath = db.dao().chavesDeEventos(
         CopiaLimpezaPendente.PREFIXO_SENTINELA,
         CopiaLimpezaPendente.limitePrefixo(),
     )
-    if (!CopiaLimpezaPendente.hasKnownSentinel(chavesFastPath)) return@withContext false
+    if (!CopiaLimpezaPendente.hasKnownSentinel(chavesFastPath)) {
+        return@withContext ResultadoReconciliacaoCopia(reconciliou = false, pendenciaRoboRestante = false)
+    }
+    val bloqueiaSeInterrompido = CopiaLimpezaPendente.hasRoboOrPendenteSentinel(chavesFastPath)
     reconcileMutex.withLock {
-        if (BancoDanificado.observar(appContext).value != null) return@withLock false
-        if (DataMaintenanceLock.isMaintenanceActive) return@withLock false
-        val reconciledDanificados = DataMaintenanceLock.withMaintenance {
+        if (BancoDanificado.observar(appContext).value != null) {
+            return@withLock ResultadoReconciliacaoCopia(reconciliou = false, pendenciaRoboRestante = bloqueiaSeInterrompido)
+        }
+        if (DataMaintenanceLock.isMaintenanceActive) {
+            return@withLock ResultadoReconciliacaoCopia(reconciliou = false, pendenciaRoboRestante = bloqueiaSeInterrompido)
+        }
+        val resultadoInterno = DataMaintenanceLock.withMaintenance {
             if (BancoDanificado.observar(appContext).value != null) {
                 DataMaintenanceLock.markDatabaseUntouched()
-                return@withMaintenance null
+                return@withMaintenance ResultadoInternoReconciliacao(
+                    reconciliou = false,
+                    ranDanificados = false,
+                    pendenciaRoboRestante = bloqueiaSeInterrompido,
+                )
             }
             val mapa = db.dao().inboundEventsByKeys(CopiaLimpezaPendente.CHAVES_CONHECIDAS)
                 .associate { it.eventKey to it.receivedAt }
@@ -400,6 +446,7 @@ internal suspend fun reconciliarLimpezaPendenteCopia(
             var executouAlgo = false
             var ranDanificados = false
             var algumPassoFalhou = false
+            var roboAindaPendente = false
 
             if (codigoDanificados != null) {
                 executouAlgo = true
@@ -410,7 +457,11 @@ internal suspend fun reconciliarLimpezaPendenteCopia(
                 if (file != null) runCatching { if (!file.inTransaction()) file.execSQL("VACUUM") }
                 if (file != null) runCatching { file.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
                 if (BancoDanificado.observar(appContext).value != null) {
-                    return@withMaintenance null
+                    return@withMaintenance ResultadoInternoReconciliacao(
+                        reconciliou = false,
+                        ranDanificados = false,
+                        pendenciaRoboRestante = codigoRobo != null || fallbackPendente != null,
+                    )
                 }
                 val sobrouGuardado = guardados.count { !it.delete() && it.exists() } > 0
                 // Apaga copia_limpeza:danificados mesmo se um diretório ficar preso, evitando VACUUM em loop.
@@ -490,6 +541,7 @@ internal suspend fun reconciliarLimpezaPendenteCopia(
                         CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_ROBO)
                     } else {
                         algumPassoFalhou = true
+                        roboAindaPendente = true
                     }
                 }
             }
@@ -499,8 +551,12 @@ internal suspend fun reconciliarLimpezaPendenteCopia(
                 return@withMaintenance null
             }
 
-            if (fallbackPendente != null && !algumPassoFalhou) {
-                CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_SENTINELA)
+            if (fallbackPendente != null) {
+                if (!algumPassoFalhou) {
+                    CopiaLimpezaPendente.apagarChaveBestEffort(db, CopiaLimpezaPendente.CHAVE_SENTINELA)
+                } else {
+                    roboAindaPendente = true
+                }
             }
 
             if (algumPassoFalhou) {
@@ -509,10 +565,19 @@ internal suspend fun reconciliarLimpezaPendenteCopia(
             } else {
                 AvisoLimpezaPosDano.limpar(appContext)
             }
-            ranDanificados
+            ResultadoInternoReconciliacao(
+                reconciliou = true,
+                ranDanificados = ranDanificados,
+                pendenciaRoboRestante = roboAindaPendente,
+            )
         }
-        if (reconciledDanificados == null) return@withLock false
-        if (reconciledDanificados && BancoDanificado.observar(appContext).value == null) {
+        if (resultadoInterno == null) {
+            return@withLock ResultadoReconciliacaoCopia(reconciliou = false, pendenciaRoboRestante = false)
+        }
+        if (resultadoInterno.reconciliou &&
+            resultadoInterno.ranDanificados &&
+            BancoDanificado.observar(appContext).value == null
+        ) {
             // Fora da trava de manutenção (a adoção do fuso exige estar livre).
             try {
                 initializeStoreTimezoneIfEmpty(db)
@@ -522,6 +587,9 @@ internal suspend fun reconciliarLimpezaPendenteCopia(
                 Log.w(TAG, "initializeStoreTimezoneIfEmpty falhou na reconciliação: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
             }
         }
-        true
+        ResultadoReconciliacaoCopia(
+            reconciliou = resultadoInterno.reconciliou,
+            pendenciaRoboRestante = resultadoInterno.pendenciaRoboRestante,
+        )
     }
 }

@@ -2,12 +2,16 @@ package com.barberflow.app
 
 import android.app.Activity
 import android.app.AlarmManager
+import android.app.Notification
+import android.app.Person
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.net.Uri
+import android.os.Process
 import android.provider.Settings
+import android.service.notification.StatusBarNotification
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
@@ -41,15 +45,20 @@ import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.DanoNoBanco
 import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.InboundEventEntity
+import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.messaging.BrokenDisk
+import com.barberflow.app.messaging.FileDispatcherCacheStore
 import com.barberflow.app.messaging.KeepAlive
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.OperationalNotificationParser
 import com.barberflow.app.messaging.ResultadoRobo
 import com.barberflow.app.messaging.RobotWatchState
 import com.barberflow.app.messaging.RobotWatchdog
 import com.barberflow.app.messaging.WHATSAPP_BUSINESS_PACKAGE
+import com.barberflow.app.messaging.WhatsAppNotificationService
+import com.barberflow.app.messaging.diskBoolean
 import com.barberflow.app.messaging.ligarRobo
 import com.barberflow.app.messaging.robotLicenseProvider
 import com.barberflow.app.messaging.sharedPrefsDiskText
@@ -82,8 +91,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import java.io.File
 import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArrayList
@@ -91,9 +102,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Regressões do lote 0.5.109 (Cópia de segurança: SIGKILL pós-commit, reconciliação no boot,
- * descarte de URI ao sair da tela e bloqueio de Voltar enquanto o seletor de arquivos está aberto).
- * O gancho em `WhatsAppNotificationService` entra na integração do trem junto com o Lote 1.
+ * Regressões do lote 0.5.109 (Cópia de segurança: SIGKILL pós-commit, reconciliação no boot e no
+ * ouvinte/processador, descarte de URI ao sair da tela e bloqueio de Voltar com seletor aberto).
  */
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
@@ -979,5 +989,361 @@ class CopiaSigkillAndUri05109Test : ClientesHarness() {
         clicar("Cópia de segurança")
         awaitCondition("esperava Cópia de segurança") { texts().contains("Restaurar cópia") }
         naoMostra("Restaurar substitui a agenda atual. Continuar?")
+    }
+
+    // 10. WhatsAppNotificationService reconcilia copia_limpeza:pendente antes de robotIsBack() e de recordOwnerSpeechOfStaleWork().
+    @Test(timeout = 30_000)
+    fun `WhatsAppNotificationService reconcilia copia_limpeza pendente sem marcador de manutencao antes de religar ou gravar fala velha`() {
+        val database = openInMemoryDb()
+        val previousBackground = WhatsAppNotificationService.background
+        val previousEnabled = KeepAlive.enabled
+        val previousStarter = KeepAlive.starter
+        val previousLicense = robotLicenseProvider
+        val previousListeners = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+        val watchPrefs = context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE)
+        val starts = CopyOnWriteArrayList<Intent>()
+        fun alarms() = shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms
+        fun waitUntil(what: String, condition: () -> Boolean) {
+            val deadline = System.currentTimeMillis() + 10_000L
+            while (!condition()) {
+                check(System.currentTimeMillis() < deadline) { "tempo esgotado esperando: $what" }
+                Thread.sleep(10)
+            }
+        }
+
+        WhatsAppNotificationService.background = { it.run() }
+        KeepAlive.enabled = { true }
+        KeepAlive.starter = { _, intent -> starts += intent }
+        robotLicenseProvider = { true }
+        Settings.Secure.putString(
+            context.contentResolver,
+            "enabled_notification_listeners",
+            "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+        )
+
+        var controllerA: org.robolectric.android.controller.ServiceController<WhatsAppNotificationService>? = null
+        var controllerB: org.robolectric.android.controller.ServiceController<WhatsAppNotificationService>? = null
+        try {
+            val settings = MessagingSettings(context)
+            // Parte A: onListenerConnected() reconcilia antes de robotIsBack() mesmo com hasMaintenancePauseMarker == false.
+            watchPrefs.edit().clear().commit()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            settings.operationalEnabled = true
+            settings.paused = false
+            assertFalse("pre-condicao: hasMaintenancePauseMarker deve ser false", settings.hasMaintenancePauseMarker)
+            salvarPermitirEncaixe(context, false)
+            RobotWatchdog.cancel(context)
+            KeepAlive.resetPendingForTest()
+            val fixedNowA = 1_700_000_800_000L
+            runBlocking {
+                database.dao().insertEvent(
+                    InboundEventEntity(CopiaLimpezaPendente.CHAVE_SENTINELA, CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE),
+                )
+            }
+
+            controllerA = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+            val serviceA = controllerA!!.get().apply {
+                databaseProvider = { database }
+                clock = { fixedNowA }
+                activeNotificationsProvider = { emptyArray() }
+                rebindRequester = {}
+                listenerAccessReader = { true }
+            }
+            serviceA.onListenerConnected()
+
+            assertNull(runBlocking { database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA) })
+            assertFalse(settings.operationalEnabled)
+            assertFalse("hasMaintenancePauseMarker segue false apos clearLocalData", settings.hasMaintenancePauseMarker)
+            assertTrue("sentinela restore true deve restaurar permitir_encaixe", permitirEncaixe(context))
+            assertEquals(fixedNowA, RobotWatchState(context).activeOwnSpeechCutoff(fixedNowA))
+            assertTrue("onListenerConnected deve reconciliar antes de robotIsBack (zero KeepAlive.starter)", starts.isEmpty())
+            assertTrue("onListenerConnected deve reconciliar antes de robotIsBack (zero alarme RobotWatchdog)", alarms().isEmpty())
+
+            controllerA!!.destroy()
+            controllerA = null
+
+            // Parte B: processOperationalAttemptCore() reconcilia antes de recordOwnerSpeechOfStaleWork() com ouvinte caido.
+            watchPrefs.edit().clear().commit()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            settings.operationalEnabled = true
+            settings.paused = false
+            assertFalse("pre-condicao parte B: hasMaintenancePauseMarker deve ser false", settings.hasMaintenancePauseMarker)
+            salvarPermitirEncaixe(context, true)
+            val fixedNowB = 1_700_000_900_000L
+            assertEquals(0L, RobotWatchState(context).activeOwnSpeechCutoff(fixedNowB))
+            val at = fixedNowB - 1_000L
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Cliente").setKey("peer-copia-10").build()
+            val style = Notification.MessagingStyle(self)
+                .setGroupConversation(false)
+                .addMessage(Notification.MessagingStyle.Message("Quero 15h", at - 2_000L, peer))
+                .addMessage(Notification.MessagingStyle.Message("Pode vir", at, self))
+            val notification = Notification.Builder(context, "test")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setShortcutId("chat-copia-10")
+                .setStyle(style)
+                .build()
+            val sbn = StatusBarNotification(
+                "com.whatsapp.w4b",
+                "com.whatsapp.w4b",
+                1,
+                null,
+                0,
+                0,
+                0,
+                notification,
+                Process.myUserHandle(),
+                at,
+            )
+            val batch = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbn.notification))
+            val ownEvent = requireNotNull(batch.events.firstOrNull { it.own })
+
+            runBlocking {
+                database.dao().saveMessagingBinding(
+                    MessagingBindingEntity(
+                        conversationId = batch.identityHash,
+                        displayLabel = "Cliente",
+                        clientId = null,
+                        paused = false,
+                        lastSeenAt = fixedNowB - 10_000L,
+                        automationSince = fixedNowB - 20_000L,
+                    ),
+                )
+                database.dao().insertEvent(
+                    InboundEventEntity(CopiaLimpezaPendente.CHAVE_SENTINELA, CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_FALSE),
+                )
+            }
+
+            controllerB = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+            val serviceB = controllerB!!.get().apply {
+                databaseProvider = { database }
+                clock = { fixedNowB }
+                profileSerialProvider = { 7L }
+                activeNotificationsProvider = { arrayOf(sbn) }
+            }
+            serviceB.onNotificationPosted(sbn)
+
+            waitUntil("processOperationalAttemptCore reconciliar copia_limpeza:pendente") {
+                runBlocking { database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA) } == null &&
+                    !MessagingSettings(context).operationalEnabled &&
+                    !DataMaintenanceLock.isMaintenanceActive
+            }
+            Thread.sleep(200)
+
+            assertFalse(MessagingSettings(context).operationalEnabled)
+            assertFalse(MessagingSettings(context).hasMaintenancePauseMarker)
+            assertFalse(MessagingSettings(context).listenerConnected)
+            assertFalse("sentinela restore false deve gravar permitir_encaixe = false", permitirEncaixe(context))
+            assertEquals(fixedNowB, RobotWatchState(context).activeOwnSpeechCutoff(fixedNowB))
+            assertFalse(serviceB.operationalDispatcherFatalHandled)
+            val bindingAfter = requireNotNull(runBlocking { database.dao().messagingBinding(batch.identityHash) })
+            assertFalse("fala velha nao pode pausar binding quando reconciliacao roda antes", bindingAfter.paused)
+            assertNull(
+                "fala velha nao pode ser gravada em inbound_events quando reconciliacao roda antes",
+                runBlocking { database.dao().inboundEventAt(ownEvent.eventKey) },
+            )
+        } finally {
+            controllerA?.destroy()
+            controllerB?.destroy()
+            WhatsAppNotificationService.background = previousBackground
+            KeepAlive.enabled = previousEnabled
+            KeepAlive.starter = previousStarter
+            robotLicenseProvider = previousLicense
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", previousListeners ?: "")
+            RobotWatchdog.cancel(context)
+            KeepAlive.resetPendingForTest()
+            MessagingSettings(context).setListenerConnected(false)
+            MessagingSettings(context).clearLocalData()
+            watchPrefs.edit().clear().commit()
+            FileDispatcherCacheStore.clear(context)
+        }
+    }
+
+    // 11. Falha transitória em messaging_safety (BrokenDisk) mantém copia_limpeza:robo e bloqueia ouvinte/processador.
+    @Test(timeout = 30_000)
+    fun `WhatsAppNotificationService aborta ouvinte e processador quando copia_limpeza robo falha ao limpar messaging_safety`() {
+        val database = openInMemoryDb()
+        val previousBackground = WhatsAppNotificationService.background
+        val previousEnabled = KeepAlive.enabled
+        val previousStarter = KeepAlive.starter
+        val previousLicense = robotLicenseProvider
+        val previousListeners = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+        val watchPrefs = context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE)
+        val discoRobot = BrokenDisk(robotPrefs)
+        val starts = CopyOnWriteArrayList<Intent>()
+        fun alarms() = shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms
+        fun waitUntil(what: String, condition: () -> Boolean) {
+            val deadline = System.currentTimeMillis() + 10_000L
+            while (!condition()) {
+                check(System.currentTimeMillis() < deadline) { "tempo esgotado esperando: $what" }
+                Thread.sleep(10)
+            }
+        }
+
+        WhatsAppNotificationService.background = { it.run() }
+        KeepAlive.enabled = { true }
+        KeepAlive.starter = { _, intent -> starts += intent }
+        robotLicenseProvider = { true }
+        Settings.Secure.putString(
+            context.contentResolver,
+            "enabled_notification_listeners",
+            "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+        )
+
+        var controllerA: org.robolectric.android.controller.ServiceController<WhatsAppNotificationService>? = null
+        var controllerB: org.robolectric.android.controller.ServiceController<WhatsAppNotificationService>? = null
+        try {
+            val settings = MessagingSettings(context)
+            // Parte A: onListenerConnected() aborta antes de robotIsBack() quando clearLocalData() falha.
+            watchPrefs.edit().clear().commit()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            settings.operationalEnabled = true
+            settings.paused = false
+            assertFalse(settings.hasMaintenancePauseMarker)
+            RobotWatchdog.cancel(context)
+            KeepAlive.resetPendingForTest()
+            ShadowLog.clear()
+            val fixedNowA = 1_700_001_000_000L
+            runBlocking {
+                database.dao().insertEvent(
+                    InboundEventEntity(CopiaLimpezaPendente.CHAVE_ROBO, CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE),
+                )
+            }
+
+            controllerA = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+            val serviceA = controllerA!!.get().apply {
+                databaseProvider = { database }
+                clock = { fixedNowA }
+                activeNotificationsProvider = { emptyArray() }
+                rebindRequester = {}
+                listenerAccessReader = { true }
+            }
+            discoRobot.breakIt()
+            try {
+                serviceA.onListenerConnected()
+            } finally {
+                discoRobot.heal()
+            }
+
+            assertTrue(
+                "onListenerConnected deve registrar aborto por copia_limpeza:robo pendente",
+                ShadowLog.getLogsForTag("BarberFlow").any {
+                    it.msg.orEmpty().contains("Limpeza pendente do robô não concluída; ouvinte em espera.")
+                },
+            )
+            assertEquals(
+                CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE,
+                runBlocking { database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ROBO) },
+            )
+            // SharedPreferencesImpl real limpa mMap na memoria antes de falhar no disco; no disco operational segue true.
+            assertEquals(true, diskBoolean(discoRobot.diskText(), "operational"))
+            assertTrue("onListenerConnected abortado nao pode chamar KeepAlive.starter", starts.isEmpty())
+            assertTrue("onListenerConnected abortado nao pode armar alarme RobotWatchdog", alarms().isEmpty())
+
+            controllerA!!.destroy()
+            controllerA = null
+
+            // Parte B: processOperationalAttemptCore() aborta antes de recordOwnerSpeechOfStaleWork().
+            watchPrefs.edit().clear().commit()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            settings.operationalEnabled = true
+            settings.paused = false
+            assertFalse(settings.hasMaintenancePauseMarker)
+            val fixedNowB = 1_700_001_100_000L
+            assertEquals(0L, RobotWatchState(context).activeOwnSpeechCutoff(fixedNowB))
+            val at = fixedNowB - 1_000L
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Cliente").setKey("peer-copia-11").build()
+            val style = Notification.MessagingStyle(self)
+                .setGroupConversation(false)
+                .addMessage(Notification.MessagingStyle.Message("Quero 15h", at - 2_000L, peer))
+                .addMessage(Notification.MessagingStyle.Message("Pode vir", at, self))
+            val notification = Notification.Builder(context, "test")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setShortcutId("chat-copia-11")
+                .setStyle(style)
+                .build()
+            val sbn = StatusBarNotification(
+                "com.whatsapp.w4b",
+                "com.whatsapp.w4b",
+                1,
+                null,
+                0,
+                0,
+                0,
+                notification,
+                Process.myUserHandle(),
+                at,
+            )
+            val batch = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbn.notification))
+            val ownEvent = requireNotNull(batch.events.firstOrNull { it.own })
+
+            runBlocking {
+                database.dao().saveMessagingBinding(
+                    MessagingBindingEntity(
+                        conversationId = batch.identityHash,
+                        displayLabel = "Cliente",
+                        clientId = null,
+                        paused = false,
+                        lastSeenAt = fixedNowB - 10_000L,
+                        automationSince = fixedNowB - 20_000L,
+                    ),
+                )
+            }
+            ShadowLog.clear()
+
+            controllerB = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+            val serviceB = controllerB!!.get().apply {
+                databaseProvider = { database }
+                clock = { fixedNowB }
+                profileSerialProvider = { 7L }
+                activeNotificationsProvider = { arrayOf(sbn) }
+            }
+            discoRobot.breakIt()
+            try {
+                serviceB.onNotificationPosted(sbn)
+                waitUntil("processOperationalAttemptCore abortar por copia_limpeza:robo pendente") {
+                    ShadowLog.getLogsForTag("BarberFlow").any {
+                        it.msg.orEmpty().contains("Limpeza pendente do robô não concluída; tentativa ignorada.")
+                    } && !DataMaintenanceLock.isMaintenanceActive
+                }
+                Thread.sleep(200)
+            } finally {
+                discoRobot.heal()
+            }
+
+            assertEquals(
+                CopiaLimpezaPendente.SENTINELA_RESTORE_ENCAIXE_TRUE,
+                runBlocking { database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_ROBO) },
+            )
+            assertEquals(true, diskBoolean(discoRobot.diskText(), "operational"))
+            assertFalse(serviceB.operationalDispatcherFatalHandled)
+            val bindingAfter = requireNotNull(runBlocking { database.dao().messagingBinding(batch.identityHash) })
+            assertFalse("fala velha nao pode pausar binding quando copia_limpeza:robo segue pendente", bindingAfter.paused)
+            assertNull(
+                "fala velha nao pode entrar em inbound_events quando copia_limpeza:robo segue pendente",
+                runBlocking { database.dao().inboundEventAt(ownEvent.eventKey) },
+            )
+        } finally {
+            discoRobot.heal()
+            controllerA?.destroy()
+            controllerB?.destroy()
+            WhatsAppNotificationService.background = previousBackground
+            KeepAlive.enabled = previousEnabled
+            KeepAlive.starter = previousStarter
+            robotLicenseProvider = previousLicense
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", previousListeners ?: "")
+            RobotWatchdog.cancel(context)
+            KeepAlive.resetPendingForTest()
+            MessagingSettings(context).setListenerConnected(false)
+            MessagingSettings(context).clearLocalData()
+            AvisoLimpezaPosDano.limpar(context)
+            watchPrefs.edit().clear().commit()
+            FileDispatcherCacheStore.clear(context)
+        }
     }
 }

@@ -13,6 +13,7 @@ import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.BuildConfig
+import com.barberflow.app.reconciliarLimpezaPendenteCopiaBloqueandoRobo
 import com.barberflow.app.activation.ActivationController
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.conversation.HumanWaiting
@@ -35,6 +36,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
 import java.util.concurrent.Executors
@@ -1569,6 +1571,21 @@ class WhatsAppNotificationService : NotificationListenerService() {
     }
 
     private suspend fun processOperationalAttemptCore(work: QueuedOperationalWork): RetryDirective? {
+        val roboAindaPendente = try {
+            reconciliarLimpezaPendenteCopiaBloqueandoRobo(applicationContext, db) { clock() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (!settings.operationalEnabled) {
+                Log.w("BarberFlow", "Reconciliação da cópia falhou com robô desligado: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
+                return null
+            }
+            throw error
+        }
+        if (roboAindaPendente) {
+            Log.w("BarberFlow", "Limpeza pendente do robô não concluída; tentativa ignorada.")
+            return null
+        }
         if (!settings.operationalEnabled) return null
         val currentDispatcher = synchronized(dispatcherLock) { operationalDispatcher }
         // Android unbound the listener (rebind, service teardown): the tray is not readable, so recording the message as
@@ -2058,6 +2075,25 @@ class WhatsAppNotificationService : NotificationListenerService() {
         markListenerConnected()
         background(
             Runnable {
+                if (serviceDestroyed || !isCurrentConnectedInstance()) return@Runnable
+                val roboAindaPendente = try {
+                    runBlocking {
+                        reconciliarLimpezaPendenteCopiaBloqueandoRobo(applicationContext, db) { clock() }
+                    }
+                } catch (cancelled: CancellationException) {
+                    Log.w("BarberFlow", "Reconciliação da cópia cancelada no ouvinte: ${cancelled.javaClass.simpleName.ifBlank { "CancellationException" }}")
+                    return@Runnable
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return@Runnable
+                } catch (error: Exception) {
+                    Log.w("BarberFlow", "Não consegui reconciliar limpeza pendente da cópia: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
+                    false
+                }
+                if (roboAindaPendente) {
+                    Log.w("BarberFlow", "Limpeza pendente do robô não concluída; ouvinte em espera.")
+                    return@Runnable
+                }
                 if (serviceDestroyed || !isCurrentConnectedInstance()) return@Runnable
                 try {
                     val state = watchState()
