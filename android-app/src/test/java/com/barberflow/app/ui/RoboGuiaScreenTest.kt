@@ -12,11 +12,14 @@ import android.content.pm.PackageInfo
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.AppStartup
 import com.barberflow.app.activation.ActivationController
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
@@ -68,6 +71,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34])
@@ -939,6 +943,70 @@ class RoboGuiaScreenTest : ShellHarness() {
             RobotWatchdog.background = originalWatchdogBackground
             KeepAlive.resetPendingForTest()
             RobotWatchdog.cancel(context)
+            settings.setListenerConnected(false)
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", null)
+            context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+            context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
+            ActivationRuntime.resetForTest()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
+    @Test
+    fun `step 3 waits REBIND_WAIT_MS on main looper before showing Como religar o servico`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        val originalRebinder = AppStartup.listenerRebinder
+        val keysDir = File(context.cacheDir, "test-keys-${System.nanoTime()}").apply { mkdirs() }
+        val rebindDone = CountDownLatch(1)
+        try {
+            prepareReadyToEnableGuide(context, settings, keysDir)
+            settings.setListenerConnected(false)
+            AppStartup.listenerRebinder = { rebindDone.countDown() }
+
+            val activity = launch(AppNavigationState().navigate(Destination.RoboGuia))
+            assertTrue("rebindListener deve rodar ao entrar no passo 3", rebindDone.await(5, TimeUnit.SECONDS))
+
+            var virtualMs = 0L
+            fun advance(ms: Long) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+                val windows = listOf(activity.window.decorView) +
+                    ShadowDialog.getShownDialogs()
+                        .filter { it.isShowing }
+                        .mapNotNull { it.window?.decorView }
+                windows.filter { it.isAttachedToWindow }.mapNotNull { findRoot(it) }.forEach { it.measureAndLayoutForTest() }
+                virtualMs += ms
+            }
+
+            // Antes de REBIND_WAIT_MS (5 s, já contando os 300 ms do launch), o aviso de demora não aparece.
+            advance(3_500L)
+            assertTrue(
+                "deve seguir conferindo a conexão antes de 5 s; tem: ${texts(activity)}",
+                texts(activity).any { it == "Conferindo a conexão…" },
+            )
+            assertFalse(
+                "não deve mostrar 'Como religar o serviço' antes de 5 s; tem: ${texts(activity)}",
+                texts(activity).any { it == "Como religar o serviço" },
+            )
+
+            // Avançar o Looper principal além de REBIND_WAIT_MS dispara o delay em Main.immediate (sem Thread.sleep).
+            advance(1_700L)
+            // Tolera eventual atraso raro da thread de IO devolvendo ao Looper após advance(3_500L), só em tempo virtual.
+            var extraSteps = 0
+            while (texts(activity).none { it == "Como religar o serviço" } && extraSteps++ < 10) {
+                advance(500L)
+            }
+            assertTrue(
+                "esperava 'Como religar o serviço' após ${virtualMs}ms no ShadowLooper; tem: ${texts(activity)}",
+                texts(activity).any { it == "Como religar o serviço" },
+            )
+            assertTrue(
+                "esperava 'Abrir acesso a notificações' junto do guia de demora; tem: ${texts(activity)}",
+                texts(activity).any { it == "Abrir acesso a notificações" },
+            )
+        } finally {
+            AppStartup.listenerRebinder = originalRebinder
             settings.setListenerConnected(false)
             Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", null)
             context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()

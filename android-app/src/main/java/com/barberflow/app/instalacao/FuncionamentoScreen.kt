@@ -200,7 +200,7 @@ internal fun FuncionamentoPanel(
                         if (cause !is Exception) throw cause
                         Log.w("FuncionamentoScreen", "não consegui observar outbox: ${cause.javaClass.simpleName}")
                         refreshSignal.trySend(Unit)
-                        delay(1_000L)
+                        withContext(Dispatchers.Main.immediate) { delay(1_000L) }
                         true
                     }
                     .collect {

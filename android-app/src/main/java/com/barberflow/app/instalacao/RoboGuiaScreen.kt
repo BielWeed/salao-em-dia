@@ -345,7 +345,7 @@ fun RoboGuiaScreen(
         if (androidSuportado && progresso.passoAtual == 3) {
             if (!demorandoConectar) {
                 withContext(Dispatchers.IO) { AppStartup.rebindListener(appContext) }
-                delay(REBIND_WAIT_MS)
+                withContext(Dispatchers.Main.immediate) { delay(REBIND_WAIT_MS) }
                 demorandoConectar = true
             }
         } else {

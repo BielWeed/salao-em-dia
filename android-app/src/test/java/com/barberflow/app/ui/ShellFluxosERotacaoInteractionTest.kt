@@ -308,9 +308,9 @@ class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
                 node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == expected } }
         }
         assertTrue("o aviso precisa anunciar com liveRegion Polite", politeWarning != null)
-        // O delay do LaunchedEffect roda no DefaultExecutor (tempo REAL): o relógio do Robolectric não o
-        // move, então a espera é real e passa dos 4 s em que um SUCESSO já teria sumido.
-        Thread.sleep(4_500)
+        // O delay do LaunchedEffect usa Dispatchers.Main.immediate (Looper principal): avança além dos 4 s
+        // em que um SUCESSO já teria sumido, sem Thread.sleep.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(FEEDBACK_SUCCESS_DURATION_MS + 500L))
         settle()
         activity.shows(expected)
         activity.click(expected)
@@ -325,13 +325,15 @@ class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
         activity.click("Editar")
         activity.click("Salvar cliente")
         activity.shows("Cliente salvo.")
-        Thread.sleep(4_500)
+        // Antes dos 4 s o aviso de sucesso segue visível; passando dos 4 s no Looper principal some sozinho.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(FEEDBACK_SUCCESS_DURATION_MS - 1_500L))
         settle()
-        var tries = 0
-        while (texts(activity).any { it == "Cliente salvo." } && tries++ < 120) {
-            Thread.sleep(25)
-            settle()
-        }
+        assertTrue(
+            "aviso de sucesso deve continuar visível antes de ${FEEDBACK_SUCCESS_DURATION_MS}ms; tem: ${texts(activity)}",
+            texts(activity).any { it == "Cliente salvo." },
+        )
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1_500L))
+        settle()
         activity.doesNotShow("Cliente salvo.")
     }
 

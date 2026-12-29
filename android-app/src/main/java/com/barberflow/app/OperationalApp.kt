@@ -423,7 +423,7 @@ internal fun OperationalApp(
     fun isRetryingConversations(): Boolean = minOf(retryAnswered, retryShown) < retrySeq
     LaunchedEffect(db, dataFlows, retrySeq) {
         val seq = retrySeq
-        delay(CONVERSATIONS_RETRY_MIN_MS)
+        withContext(Dispatchers.Main.immediate) { delay(CONVERSATIONS_RETRY_MIN_MS) }
         retryShown = seq
     }
     val conversationsOrNull: List<ConversationSessionEntity>? by remember(dataFlows, dbRetry) {
@@ -515,7 +515,7 @@ internal fun OperationalApp(
             val expectedSeq = feedbackSeq
             val dismissMs = feedbackAutoDismissMs(feedbackKind)
             if (dismissMs != null) {
-                delay(dismissMs)
+                withContext(Dispatchers.Main.immediate) { delay(dismissMs) }
                 if (feedbackSeq == expectedSeq) {
                     clearFeedback()
                 }

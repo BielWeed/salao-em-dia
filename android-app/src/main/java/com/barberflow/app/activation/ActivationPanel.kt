@@ -297,7 +297,7 @@ fun ActivationPanel(
                 } else {
                     view = active.view()
                 }
-                delay(if (pendingAttemptId > 0L) 100 else 1000)
+                withContext(Dispatchers.Main.immediate) { delay(if (pendingAttemptId > 0L) 100 else 1000) }
             }
         }
     }

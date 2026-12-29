@@ -3,6 +3,7 @@ package com.barberflow.app.instalacao
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
@@ -24,6 +25,7 @@ import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.licensing.DeviceCode
 import java.io.File
+import java.time.Duration
 import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +36,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
@@ -241,13 +242,13 @@ class InstalacaoReativaTest : ShellHarness() {
             assertEquals(1, failures)
             assertTrue(received.isEmpty())
 
-            advanceTimeBy(999L)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(999L))
             runCurrent()
             assertEquals(1, attempts)
             assertEquals(1, failures)
             assertTrue(received.isEmpty())
 
-            advanceTimeBy(1L)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1L))
             runCurrent()
             assertEquals(2, attempts)
             assertEquals(1, failures)

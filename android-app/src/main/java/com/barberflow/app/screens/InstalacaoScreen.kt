@@ -206,7 +206,7 @@ internal fun <T> outboxCountsResilientFlow(
         if (cause is CancellationException) throw cause
         if (cause !is Exception) throw cause
         onFailure()
-        delay(retryDelayMs)
+        withContext(Dispatchers.Main.immediate) { delay(retryDelayMs) }
         true
     }
 

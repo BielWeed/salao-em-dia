@@ -206,7 +206,7 @@ internal fun NovoAgendamentoScreen(
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 nowEpochMs = agendaNowEpochMs()
-                delay(CLOCK_REFRESH_MS)
+                withContext(Dispatchers.Main.immediate) { delay(CLOCK_REFRESH_MS) }
             }
         }
     }
