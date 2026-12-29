@@ -72,6 +72,7 @@ import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 /**
  * Testes de regressão em Robolectric/Compose para rotação, validação de telefone e acessibilidade.
