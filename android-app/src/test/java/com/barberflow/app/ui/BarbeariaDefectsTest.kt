@@ -55,19 +55,6 @@ import kotlin.concurrent.thread
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
 class BarbeariaDefectsTest : BarbeariaDefectsBase() {
 
-    private fun ShellTestActivity.awaitContentDescription(description: String) {
-        fun present() = roots(this).asReversed().flatMap { it.walk().toList() }.any { node ->
-            node.config.contains(SemanticsActions.OnClick) &&
-                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == description }
-        }
-        var tries = 0
-        while (!present() && tries++ < 200) {
-            Thread.sleep(25)
-            settle()
-        }
-        assertTrue("esperava descrição '$description' na tela; textos: ${texts(this)}", present())
-    }
-
     private fun ShellTestActivity.awaitEnabledByContentDescription(description: String) {
         var tries = 0
         while (tries++ < 40) {
