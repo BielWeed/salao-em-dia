@@ -227,6 +227,11 @@ class KeyVault internal constructor(
         val mutex = REGISTER_LOCKS.computeIfAbsent(registerPath) { Any() }
 
         synchronized(mutex) {
+            if (Files.isSymbolicLink(registerPath)) {
+                throw IllegalStateException(
+                    "O arquivo $REGISTER_FILE não pode ser um link simbólico. Nada foi gravado.",
+                )
+            }
             if (!Files.exists(registerPath, LinkOption.NOFOLLOW_LINKS)) {
                 try {
                     VaultFileSecurity.writeRestrictedNewFile(registerPath, ByteArray(0))

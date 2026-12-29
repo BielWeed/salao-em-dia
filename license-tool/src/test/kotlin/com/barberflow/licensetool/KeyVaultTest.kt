@@ -7,6 +7,7 @@ import java.io.IOException
 import java.io.PrintStream
 import com.sun.nio.file.ExtendedOpenOption
 import java.nio.file.FileAlreadyExistsException
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.AclEntryPermission
@@ -609,6 +610,60 @@ class KeyVaultTest {
         assertEquals(1, code)
         assertEquals("", out.toString(Charsets.UTF_8))
         assertEquals(registerLockedMessage, err.toString(Charsets.UTF_8).trim())
+    }
+
+    @Test
+    fun vault_recordAndCliRefuseSymbolicLinkRegisterWithoutModifyingTarget() {
+        val dir = File(tempFolder.root, "cofre-reg-symlink")
+        KeyVault(dir).create("bf-symlink-test")
+        val targetDir = File(tempFolder.root, "alvo-symlink-externo").apply { mkdirs() }
+        val target = File(targetDir, "alvo.csv")
+        val initialBytes = "\uFEFF${KeyVault.CSV_HEADER}\n2026-12-27T12:00:00Z,Alvo,COD-0,lic-0,tok.0.sig,permanente,\n"
+            .toByteArray(Charsets.UTF_8)
+        target.writeBytes(initialBytes)
+
+        val registerPath = File(dir, KeyVault.REGISTER_FILE).toPath()
+        val created = try {
+            Files.createSymbolicLink(registerPath, target.toPath())
+            true
+        } catch (_: UnsupportedOperationException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: FileSystemException) {
+            false
+        }
+        Assume.assumeTrue("Ambiente não permite criar symlink", created)
+        try {
+            val formatted = DeviceCode.format(UUID(1L, 3L))
+            val directErr = assertThrows(IllegalStateException::class.java) {
+                KeyVault(dir).record(formatted, "lic-1", "tok.1.sig", emitidoEm = Instant.parse("2026-12-28T12:00:00Z"))
+            }
+            assertTrue("erro deve citar link simbólico: ${directErr.message}", directErr.message!!.contains("link simbólico"))
+            assertFalse("erro não pode vazar nome do alvo: ${directErr.message}", directErr.message!!.contains("alvo.csv"))
+            assertFalse("erro não pode vazar pasta do cofre: ${directErr.message}", directErr.message!!.contains("cofre-reg-symlink"))
+            assertArrayEquals(initialBytes, target.readBytes())
+
+            val out = ByteArrayOutputStream()
+            val err = ByteArrayOutputStream()
+            val code = runCli(
+                args = arrayOf("gerar", formatted, "--pasta", dir.absolutePath),
+                out = PrintStream(out, true, Charsets.UTF_8),
+                err = PrintStream(err, true, Charsets.UTF_8),
+            )
+            val errText = err.toString(Charsets.UTF_8)
+            assertEquals(1, code)
+            assertEquals("", out.toString(Charsets.UTF_8))
+            assertTrue("CLI deve citar link simbólico: $errText", errText.contains("link simbólico"))
+            assertFalse("CLI não deve culpar Excel: $errText", errText.contains("Excel"))
+            assertFalse("CLI não deve culpar registro aberto: $errText", errText.contains("está aberto em outro programa"))
+            assertFalse("CLI não deve vazar alvo: $errText", errText.contains("alvo.csv"))
+            assertFalse("CLI não deve vazar pasta: $errText", errText.contains("cofre-reg-symlink"))
+            assertTrue(Files.isSymbolicLink(registerPath))
+            assertArrayEquals(initialBytes, target.readBytes())
+        } finally {
+            Files.deleteIfExists(registerPath)
+        }
     }
 
     @Test

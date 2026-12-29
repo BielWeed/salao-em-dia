@@ -34,23 +34,46 @@ if [[ ! "$PORT" =~ ^(0|[1-9][0-9]*)$ ]] || (( ${#PORT} > 5 )) || (( PORT > 65535
 fi
 [[ ${#OPS[@]} -ge 1 ]] || { echo "ERRO: informe ao menos uma opção." >&2; exit 1; }
 PS="C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
-DIR="$_ROOT/.adb/painel"; mkdir -p "$DIR"; rm -f "$DIR/decisao.json"
+DIR="$_ROOT/.adb/painel"
+ADB_DIRW="$(cygpath -w "$_ROOT/.adb")"
+DIRW="$(cygpath -w "$DIR")"
+PAINEL_CHECK_ADB="$ADB_DIRW" PAINEL_CHECK_DIR="$DIRW" "$PS" -NoProfile -Command '
+  $ErrorActionPreference = "Stop"
+  foreach ($raw in @($env:PAINEL_CHECK_ADB, $env:PAINEL_CHECK_DIR)) {
+    if ([string]::IsNullOrEmpty($raw)) { continue }
+    $p = [System.IO.Path]::GetFullPath($raw)
+    if ([System.IO.File]::Exists($p) -or [System.IO.Directory]::Exists($p)) {
+      $attrs = [System.IO.File]::GetAttributes($p)
+      if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) {
+        throw "Pasta do painel nao pode ser reparse point."
+      }
+      if (-not ($attrs -band [System.IO.FileAttributes]::Directory)) {
+        throw "Caminho do painel nao e uma pasta."
+      }
+    }
+  }
+'
+mkdir -p "$DIR"; rm -f "$DIR/decisao.json" "$DIR/painel.html"
+PS1W="$(cygpath -w "$_ROOT/scripts/painel/servir-painel-tcp.ps1")"
 TOKEN_FILE="$DIR/session.token"
 PORT_FILE="$DIR/session.port"
 ABRIR_HTML="$DIR/abrir.html"
+SERVER_OUT_FILE="$DIR/server.stdout"
 SERVER_ERR_FILE="$DIR/server.stderr"
+SERVER_PID_FILE="$DIR/server.pid"
 LAUNCHER_ERR_FILE="$DIR/launcher.stderr"
 SERVER_PID=""
-rm -f "$TOKEN_FILE" "${TOKEN_FILE}.tmp" "$PORT_FILE" "${PORT_FILE}.tmp" "$ABRIR_HTML" "${ABRIR_HTML}.tmp" "$SERVER_ERR_FILE" "$LAUNCHER_ERR_FILE"
+rm -f "$TOKEN_FILE" "${TOKEN_FILE}.tmp" "$PORT_FILE" "${PORT_FILE}.tmp" "$ABRIR_HTML" "${ABRIR_HTML}.tmp" "$SERVER_OUT_FILE" "$SERVER_ERR_FILE" "$SERVER_PID_FILE" "$LAUNCHER_ERR_FILE"
 cleanup() {
   if [[ -n "$SERVER_PID" && ! -f "$DIR/decisao.json" ]]; then
-    PAINEL_SERVER_PID="$SERVER_PID" "$PS" -NoProfile -Command '
+    PAINEL_SERVER_PID="$SERVER_PID" PAINEL_PS1W="$PS1W" "$PS" -NoProfile -Command '
       $ErrorActionPreference = "SilentlyContinue"
       [int]$targetPid = 0
-      if ([int]::TryParse($env:PAINEL_SERVER_PID, [ref]$targetPid) -and $targetPid -gt 0) {
+      if ([int]::TryParse($env:PAINEL_SERVER_PID, [ref]$targetPid) -and $targetPid -gt 0 -and
+          -not [string]::IsNullOrEmpty($env:PAINEL_PS1W)) {
         $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $targetPid"
         if ($null -ne $proc -and -not [string]::IsNullOrEmpty($proc.CommandLine) -and
-            $proc.CommandLine.IndexOf("servir-painel-tcp.ps1", [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            $proc.CommandLine.IndexOf($env:PAINEL_PS1W, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
           Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
           Wait-Process -Id $targetPid -Timeout 2 -ErrorAction SilentlyContinue
         }
@@ -58,7 +81,7 @@ cleanup() {
     ' >/dev/null 2>&1 || true
   fi
   SERVER_PID=""
-  rm -f "$TOKEN_FILE" "${TOKEN_FILE}.tmp" "$PORT_FILE" "${PORT_FILE}.tmp" "$ABRIR_HTML" "${ABRIR_HTML}.tmp" "$SERVER_ERR_FILE" "$LAUNCHER_ERR_FILE" 2>/dev/null || true
+  rm -f "$TOKEN_FILE" "${TOKEN_FILE}.tmp" "$PORT_FILE" "${PORT_FILE}.tmp" "$ABRIR_HTML" "${ABRIR_HTML}.tmp" "$SERVER_OUT_FILE" "$SERVER_ERR_FILE" "$SERVER_PID_FILE" "$LAUNCHER_ERR_FILE" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'cleanup; trap - INT; kill -INT $$' INT
@@ -77,12 +100,13 @@ esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/
   echo '</div><div id="st"></div></div><script>var token=(document.querySelector('\''meta[name="painel-token"]'\'')||{}).content||"";if(token==="__PAINEL_TOKEN__"){token="";}function decidir(t){fetch("/decidir?op="+encodeURIComponent(t),{headers:{"X-Painel-Token":token}}).then(function(r){if(!r.ok){throw new Error("HTTP "+r.status);}document.getElementById("st").textContent="Decisão registrada: "+t+" — pode fechar esta aba."}).catch(function(err){console.error(err);var msg=(err&&err.message)?err.message:String(err);document.getElementById("st").textContent="Falha ao registrar decisão ("+msg+") — tente de novo."})}</script></body></html>'
 } > "$DIR/painel.html"
 # Servidor DETACHED apenas em loopback (127.0.0.1) com porta dinâmica (-Port 0) e token por sessão.
-PS1W="$(cygpath -w "$_ROOT/scripts/painel/servir-painel-tcp.ps1")"
 HTMLW="$(cygpath -w "$DIR/painel.html")"
 JSONW="$(cygpath -w "$DIR/decisao.json")"
 TOKENW="$(cygpath -w "$TOKEN_FILE")"
 PORTW="$(cygpath -w "$PORT_FILE")"
+SERVER_OUTW="$(cygpath -w "$SERVER_OUT_FILE")"
 SERVER_ERRW="$(cygpath -w "$SERVER_ERR_FILE")"
+SERVER_PIDW="$(cygpath -w "$SERVER_PID_FILE")"
 PS_CMD="$(cat <<'PSEOF'
 $ErrorActionPreference = 'Stop'
 function q([string]$s) {
@@ -101,24 +125,25 @@ $argString = @(
   '-Port', (q $env:PAINEL_PORT),
   '-TimeoutMin', (q $env:PAINEL_TIMEOUT_MIN)
 ) -join ' '
-$p = Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -ArgumentList $argString -RedirectStandardError $env:PAINEL_ERRW -PassThru
-$p.Id
+$p = Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -ArgumentList $argString -RedirectStandardOutput $env:PAINEL_OUTW -RedirectStandardError $env:PAINEL_ERRW -PassThru
+[System.IO.File]::WriteAllText($env:PAINEL_PIDW, [string]$p.Id, [System.Text.Encoding]::ASCII)
 PSEOF
 )"
 start_rc=0
-SERVER_PID="$(
-  PAINEL_PS1W="$PS1W" \
-  PAINEL_HTMLW="$HTMLW" \
-  PAINEL_JSONW="$JSONW" \
-  PAINEL_TOKENW="$TOKENW" \
-  PAINEL_PORTW="$PORTW" \
-  PAINEL_PORT="$PORT" \
-  PAINEL_TIMEOUT_MIN="$TIMEOUT_MIN" \
-  PAINEL_ERRW="$SERVER_ERRW" \
-  "$PS" -NoProfile -Command "$PS_CMD" 2>"$LAUNCHER_ERR_FILE"
-)" || start_rc=$?
-SERVER_PID="${SERVER_PID//$'\r'/}"
-SERVER_PID="${SERVER_PID//$'\n'/}"
+PAINEL_PS1W="$PS1W" \
+PAINEL_HTMLW="$HTMLW" \
+PAINEL_JSONW="$JSONW" \
+PAINEL_TOKENW="$TOKENW" \
+PAINEL_PORTW="$PORTW" \
+PAINEL_PORT="$PORT" \
+PAINEL_TIMEOUT_MIN="$TIMEOUT_MIN" \
+PAINEL_OUTW="$SERVER_OUTW" \
+PAINEL_ERRW="$SERVER_ERRW" \
+PAINEL_PIDW="$SERVER_PIDW" \
+"$PS" -NoProfile -Command "$PS_CMD" >/dev/null 2>"$LAUNCHER_ERR_FILE" || start_rc=$?
+if [[ -s "$SERVER_PID_FILE" ]]; then
+  SERVER_PID="$(tr -d '\r\n' < "$SERVER_PID_FILE")"
+fi
 if (( start_rc != 0 )) || [[ ! "$SERVER_PID" =~ ^[1-9][0-9]*$ ]]; then
   echo "ERRO: falha ao iniciar servidor do painel." >&2
   [[ -s "$LAUNCHER_ERR_FILE" ]] && cat "$LAUNCHER_ERR_FILE" >&2

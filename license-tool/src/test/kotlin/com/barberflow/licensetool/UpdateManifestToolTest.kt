@@ -1945,8 +1945,11 @@ class UpdateManifestToolTest {
     fun cli_atualizacaoManifesto_verifiesReferenceSignatureBeforeVersionIssuedAtAndApkHash() {
         val dir = File(tempFolder.root, "cofre-sig-antes")
         UpdateKeyVault(dir).create()
-        val missingApk = File(tempFolder.root, "android-app-release.apk")
-        assertFalse(missingApk.exists())
+        val emptyApk = File(tempFolder.root, "android-app-release.apk").apply {
+            writeBytes(ByteArray(0))
+        }
+        assertTrue(emptyApk.isFile)
+        assertEquals(0L, emptyApk.length())
         val meta7 = writeAgpMetadata(File(tempFolder.root, "meta-sig-antes.json"), versionCode = 7, versionName = "0.6.0")
         val futureIssuedAt = fixedNow.plusSeconds(86_400).toEpochMilli()
         val forgedPrevious = File(tempFolder.root, "anterior-v999-invalido.json").apply {
@@ -1963,7 +1966,7 @@ class UpdateManifestToolTest {
         val codePrev = runCli(
             args = arrayOf(
                 "atualizacao-manifesto",
-                "--apk", missingApk.absolutePath,
+                "--apk", emptyApk.absolutePath,
                 "--metadata", meta7.absolutePath,
                 "--url", releaseUrl,
                 "--anterior", forgedPrevious.absolutePath,
@@ -1979,14 +1982,14 @@ class UpdateManifestToolTest {
         assertTrue("erro deve citar Assinatura ECDSA do manifesto anterior: $prevMsg", prevMsg.contains("Assinatura ECDSA do manifesto anterior"))
         assertFalse("não deve comparar versionCode antes da assinatura: $prevMsg", prevMsg.contains("999"))
         assertFalse("não deve comparar versionCode antes da assinatura: $prevMsg", prevMsg.contains("precisa ser maior"))
-        assertFalse("não deve calcular hash do APK antes da assinatura: $prevMsg", prevMsg.contains("não encontrado"))
+        assertFalse("não deve calcular hash do APK antes da assinatura: $prevMsg", prevMsg.contains("está vazio"))
         assertFalse(outFile.exists())
 
         val errCanal = ByteArrayOutputStream()
         val codeCanal = runCli(
             args = arrayOf(
                 "atualizacao-manifesto",
-                "--apk", missingApk.absolutePath,
+                "--apk", emptyApk.absolutePath,
                 "--metadata", meta7.absolutePath,
                 "--url", releaseUrl,
                 "--canal", forgedPrevious.absolutePath,
@@ -2001,7 +2004,7 @@ class UpdateManifestToolTest {
         assertEquals(1, codeCanal)
         assertTrue("erro deve citar Assinatura ECDSA do manifesto do canal: $canalMsg", canalMsg.contains("Assinatura ECDSA do manifesto do canal"))
         assertFalse("não deve comparar issuedAt antes da assinatura: $canalMsg", canalMsg.contains("issuedAt"))
-        assertFalse("não deve calcular hash do APK antes da assinatura: $canalMsg", canalMsg.contains("não encontrado"))
+        assertFalse("não deve calcular hash do APK antes da assinatura: $canalMsg", canalMsg.contains("está vazio"))
         assertFalse(outFile.exists())
     }
 
