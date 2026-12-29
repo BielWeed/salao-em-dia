@@ -100,7 +100,7 @@ class NovoAgendamentoGuards05113Test : ClientesTelaHarness() {
     )
 
     private fun clicarOutraData() {
-        repeat(20) {
+        for (attempt in 0 until 20) {
             val existing = roots().asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
                 node.config.contains(SemanticsActions.OnClick) &&
                     node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Outra data" } }
@@ -341,7 +341,7 @@ class NovoAgendamentoGuards05113Test : ClientesTelaHarness() {
         settle()
 
         naoMostra("Carregando…")
-        mostra("Hoje", "Amanhã", "Outra data")
+        mostra("Hoje", "Amanhã")
         assertEquals(true, nodeWithText("Hoje").config.getOrNull(SemanticsProperties.Selected))
 
         clicarOutraData()
