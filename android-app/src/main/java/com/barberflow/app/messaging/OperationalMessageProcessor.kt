@@ -338,8 +338,10 @@ class OperationalMessageProcessor(
         settings?.releaseExpiredHourlyLimitPauseIfNeeded()
         val wasEnabled = enabled()
         // Ouvinte caiu entre a checagem do serviço e aqui: a bandeja não está legível, então "robô desligado" seria falso e
-        // queimaria a mensagem em inbound_events. Nada é gravado; a releitura da bandeja na reconexão traz a mensagem de volta.
+        // queimaria a mensagem do cliente em inbound_events. A mensagem do cliente não é gravada (a releitura da bandeja na
+        // reconexão a traz de volta), mas a fala do dono no lote é fato e precisa pausar a conversa.
         if (!wasEnabled && listenerDroppedWhileOn()) {
+            pauseForOwnerSpeechOfStaleBatch(batch.identityHash, batch.displayLabel, eventsAndCarried.filter { it.own }, currentTime)
             return@phaseALock PhaseAResult.Step(DispatchStep.Finished(null))
         }
         // Só cria vínculo novo quando o cliente mandou texto: contatos que enviam só mídia/reação não podem ocupar o teto de 100 desconhecidos.
@@ -412,6 +414,12 @@ class OperationalMessageProcessor(
                         settings?.releaseExpiredHourlyLimitPauseIfNeeded()
                         val recheckedEnabled = enabled()
                         if (!recheckedEnabled && listenerDroppedWhileOn()) {
+                            pauseForOwnerSpeechOfStaleBatch(
+                                batch.identityHash,
+                                batch.displayLabel,
+                                phaseA.eventsAndCarried.filter { it.own },
+                                phaseA.currentTime,
+                            )
                             return@withProcessingSameEpoch DispatchStep.Finished(null)
                         }
                         val recheckedNeedsObserve = recheckedEnabled && (
@@ -625,6 +633,7 @@ class OperationalMessageProcessor(
             val expiredPause = loadedBinding != null &&
                 pauseExpired(loadedBinding, currentTime, dao.conversation(batch.identityHash))
             val canAutoResume = expiredPause && wasEnabled && enabledInTx()
+            var suppressedExpiredOwnExpiry: Long? = null
             val afterResumeBinding = if (canAutoResume) {
                 val ownerSpeechCutoff = maxOf(
                     effectiveOwnClockMark(loadedBinding!!.pausedAt, currentTime),
@@ -644,9 +653,38 @@ class OperationalMessageProcessor(
                 } else {
                     loadInboundReceivedAtByKeys(db, ownSpeechCandidates.map { it.eventKey }).keys
                 }
-                val hasNewOwnerSpeech = ownSpeechCandidates.any { event ->
-                    event.eventKey !in seenOwnKeys &&
-                        isHumanOwnSpeech(batch.identityHash, event)
+                val unseenCandidateOwn = ownSpeechCandidates.filter { it.eventKey !in seenOwnKeys }
+                val newOwnSpeech = unseenCandidateOwn.filter { isHumanOwnSpeech(batch.identityHash, it) }
+                val maxNewOwnAt = newOwnSpeech.maxOfOrNull { it.timestamp }
+                val expiredOwnExpiry = if (
+                    maxNewOwnAt != null &&
+                    currentTime - maxNewOwnAt >= PAUSE_AUTO_RESUME_MS
+                ) {
+                    if (maxNewOwnAt <= Long.MAX_VALUE - PAUSE_AUTO_RESUME_MS) {
+                        maxNewOwnAt + PAUSE_AUTO_RESUME_MS
+                    } else {
+                        Long.MAX_VALUE
+                    }
+                } else {
+                    null
+                }
+                val resumeFloor = if (
+                    currentTime <= Long.MAX_VALUE - FUTURE_GENERATION_TOLERANCE_MS &&
+                    loadedBinding.automationSince > currentTime + FUTURE_GENERATION_TOLERANCE_MS
+                ) {
+                    0L
+                } else {
+                    loadedBinding.automationSince
+                }
+                val hasClientAfterExpiredOwn = expiredOwnExpiry != null &&
+                    events.any { !it.own && !it.media && it.timestamp > resumeFloor && it.timestamp >= expiredOwnExpiry }
+                val hasNewOwnerSpeech = newOwnSpeech.isNotEmpty() && !hasClientAfterExpiredOwn
+                if (hasClientAfterExpiredOwn) {
+                    if (!snapshotCurrent()) throw StaleBatchException()
+                    for (event in unseenCandidateOwn) {
+                        dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
+                    }
+                    suppressedExpiredOwnExpiry = expiredOwnExpiry
                 }
                 // A volta cancela a fila: confirmação de horário que sobrou nela avisa o dono antes de sumir.
                 if (!hasNewOwnerSpeech) cancelAllPending()
@@ -745,12 +783,54 @@ class OperationalMessageProcessor(
                 }
             }
             if (unseenOwn) {
+                val withinPause = currentTime - unseenOwnAt < PAUSE_AUTO_RESUME_MS
+                val ownExpiry = if (unseenOwnAt <= Long.MAX_VALUE - PAUSE_AUTO_RESUME_MS) {
+                    unseenOwnAt + PAUSE_AUTO_RESUME_MS
+                } else {
+                    Long.MAX_VALUE
+                }
+                val hasClientAfterOwn = !withinPause &&
+                    events.any { !it.own && !it.media && it.timestamp > initialBinding.automationSince && it.timestamp >= ownExpiry }
+                if (withinPause || !hasClientAfterOwn) {
+                    if (!snapshotCurrent()) throw StaleBatchException()
+                    cancelAllPending()
+                    bindings.pause(batch.identityHash, now = ownPauseAt(unseenOwnAt, currentTime, afterResumeBinding?.pausedAt ?: 0L))
+                    return@withTransaction TransactionOutcome.Silent(
+                        "Você respondeu nesta conversa; o robô volta nela 1 hora depois da sua última mensagem",
+                    )
+                }
+                suppressedExpiredOwnExpiry = maxOf(suppressedExpiredOwnExpiry ?: Long.MIN_VALUE, ownExpiry)
+            }
+            // Se uma fala humana expirada (>= 60 min) veio junto de cliente pós-expiração, consome apenas os textos
+            // cobertos pela pausa dela (e cancela só eventual confirmação deles), deixando o cliente pós-expiração seguir.
+            val suppressedByExpiredOwnEvents = suppressedExpiredOwnExpiry?.let { expiry ->
+                events.filter { !it.own && !it.media && it.timestamp < expiry }
+            }.orEmpty()
+            val suppressedByExpiredOwnKeys = suppressedByExpiredOwnEvents.mapTo(HashSet()) { it.eventKey }
+            if (suppressedByExpiredOwnKeys.isNotEmpty()) {
                 if (!snapshotCurrent()) throw StaleBatchException()
-                cancelAllPending()
-                bindings.pause(batch.identityHash, now = ownPauseAt(unseenOwnAt, currentTime, afterResumeBinding?.pausedAt ?: 0L))
-                return@withTransaction TransactionOutcome.Silent(
-                    "Você respondeu nesta conversa; o robô volta nela 1 hora depois da sua última mensagem",
-                )
+                // Persiste E1 na mesma transação que own: mesmo se a cota rejeitar (REJECTED) depois, E1 não volta no próximo turno.
+                for (event in suppressedByExpiredOwnEvents) {
+                    dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
+                }
+                val suppressedOutboxIds = suppressedByExpiredOwnKeys.mapTo(HashSet()) { "reply:$it" }
+                val pendingToCancel = dao.pendingConfirmations(batch.identityHash)
+                    .filter { it.id in suppressedOutboxIds }
+                if (pendingToCancel.isNotEmpty()) {
+                    val cancelledIds = mutableListOf<String>()
+                    for (row in pendingToCancel) {
+                        if (dao.cancelOutboxById(row.id) == 1 &&
+                            settings?.isConfirmationWarningRecorded(row.id) != true
+                        ) {
+                            cancelledIds += row.id
+                        }
+                    }
+                    if (cancelledIds.isNotEmpty()) {
+                        unsentConfirmationIds += cancelledIds
+                        unsentConfirmationClientId = initialBinding.clientId
+                            ?: dao.conversation(batch.identityHash)?.clientId ?: ""
+                    }
+                }
             }
             // Same-timestamp messages (WhatsApp may truncate timestamps to whole seconds) stay eligible only when
             // another already-seen inbound event with the same timestamp is still in the batch; otherwise a new key
@@ -758,7 +838,9 @@ class OperationalMessageProcessor(
             // An inbound text repeating the immediately previous customer text without a robot reply in between
             // (no own echo between them, and previous was either unseen in this batch or still PENDING in outbox)
             // is also recorded as seen and ignored so duplicate taps never trigger a second reply.
-            val inboundInWindow = events.filter { !it.own && it.timestamp > initialBinding.automationSince }
+            val inboundInWindow = events.filter {
+                !it.own && it.eventKey !in suppressedByExpiredOwnKeys && it.timestamp > initialBinding.automationSince
+            }
             val seenInboundKeys = loadInboundReceivedAtByKeys(db, inboundInWindow.map { it.eventKey }).keys
             val seenOutboxById = loadOutboxByIds(
                 db,
@@ -789,19 +871,19 @@ class OperationalMessageProcessor(
                             (own.timestamp == curr.timestamp && curr.eventKey !in preceded)
                         afterPrev && beforeCurr
                     } else {
-                        // Fallback legado (cache restaurado ou chamador sem metadado): exige intervalo estrito entre timestamps.
+                        // Fallback legado (cache restaurado ou chamador sem metadado): exige segundos distintos e eco no intervalo inclusivo prev..curr; ver OwnInCarriedRepeat05100Test.
                         prev.timestamp < curr.timestamp && own.timestamp in prev.timestamp..curr.timestamp
                     }
                 }
             }
-            val ignoredInbound = mutableListOf<OperationalEvent>()
+            val ignoredInbound = suppressedByExpiredOwnEvents.toMutableList()
             val repeatedInbound = mutableListOf<OperationalEvent>()
             val eligibleInbound = mutableListOf<OperationalEvent>()
             var prevCustomer: OperationalEvent? = null
             var prevCustomerIdx = -1
             var prevAwaitingReply = false
             for ((eventIdx, event) in events.withIndex()) {
-                if (event.own || event.timestamp <= initialBinding.automationSince) continue
+                if (event.own || event.eventKey in suppressedByExpiredOwnKeys || event.timestamp <= initialBinding.automationSince) continue
                 val normalizedBody = if (event.media) "" else normalizeRepeatBody(event.body)
                 if (event.eventKey in seenInboundKeys) {
                     if (event.media || normalizedBody.isEmpty()) {
@@ -894,7 +976,26 @@ class OperationalMessageProcessor(
                     recordIgnoredInbound(ignoredInbound, currentTime, advancedBinding)
                     // Balão de confirmação apagado (vira mídia/placeholder no mesmo segundo) ou substituído só por mídia.
                     val latestSeenTimestamp = inboundInWindow.lastOrNull()?.timestamp
-                    if (latestSeenTimestamp != null && latestSeenTimestamp >= effectiveBinding.lastProcessedAt) {
+                    val withinWatermark = latestSeenTimestamp != null && latestSeenTimestamp >= effectiveBinding.lastProcessedAt
+                    // Caminho frio: quando a mensagem regular posterior que avançou lastProcessedAt já expirou aos 30 min
+                    // mas segue no lote e em inbound_events, permite reenviar somente confirmação pendente nascida no escuro
+                    // (nunca habilita survivorRetry de prompt antigo).
+                    val hasExpiredSeenAfterWatermark = if (latestSeenTimestamp != null && latestSeenTimestamp < effectiveBinding.lastProcessedAt) {
+                        val expiredCandidateKeys = batch.events.asSequence()
+                            .filter {
+                                !it.own &&
+                                    it.eventKey !in answerableKeys &&
+                                    it.timestamp >= effectiveBinding.lastProcessedAt &&
+                                    it.timestamp > initialBinding.automationSince
+                            }
+                            .map { it.eventKey }
+                            .toList()
+                        expiredCandidateKeys.isNotEmpty() &&
+                            loadInboundReceivedAtByKeys(db, expiredCandidateKeys).isNotEmpty()
+                    } else {
+                        false
+                    }
+                    if (withinWatermark || hasExpiredSeenAfterWatermark) {
                         val confirmationResult = eligiblePendingConfirmations(batch.identityHash, batchOutboxIds)
                         if (confirmationResult.cancelledUnwarnedIds.isNotEmpty()) {
                             if (!snapshotCurrent()) throw StaleBatchException()
@@ -902,7 +1003,7 @@ class OperationalMessageProcessor(
                             droppedConfirmationClientId = existingClient
                         }
                         confirmationsOnly = confirmationResult.eligible.isNotEmpty()
-                        if (!confirmationsOnly && latestInbound != null) {
+                        if (withinWatermark && !confirmationsOnly && latestInbound != null) {
                             val latestOutbox = dao.outboxMessage("reply:${latestInbound.eventKey}")
                                 ?.takeIf { it.conversationId == batch.identityHash }
                             survivorRetry = if (latestOutbox != null) {
@@ -1224,7 +1325,7 @@ class OperationalMessageProcessor(
             dao.saveMessagingBinding(savedBinding)
             val finalSession = dao.conversation(batch.identityHash)
             val batchOutboxIds = events.asSequence()
-                .filter { !it.own && !it.media && it.timestamp > generation }
+                .filter { !it.own && !it.media && it.eventKey !in suppressedByExpiredOwnKeys && it.timestamp > generation }
                 .map { "reply:${it.eventKey}" }
                 .toSet()
             if (savedBinding.paused || finalSession?.paused == true || finalSession?.step == "HUMAN") {
