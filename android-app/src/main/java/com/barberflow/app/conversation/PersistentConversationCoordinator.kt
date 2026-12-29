@@ -918,7 +918,7 @@ class PersistentConversationCoordinator(
                         menusOnly,
                         page = professionalSnapshot.page,
                         excludedProfessionalIds = excludedProfessionalIds,
-                    ).let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
+                    ).let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL && !it.menuRendered) }
                 }
                 val canSelectFromMenu = !menuUndelivered
                 if (professionalSnapshot != null && canSelectFromMenu) {
@@ -932,7 +932,7 @@ class PersistentConversationCoordinator(
                             excludedProfessionalIds = excludedProfessionalIds,
                             afterItems = professionalSnapshot.items,
                             fallbackPage = professionalSnapshot.page + 1,
-                        ).let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
+                        ).let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL && !it.menuRendered) }
                     }
                     if (professionalSnapshot.hasPrevious && professionalSnapshot.isPreviousChoice(text)) {
                         return professionalsMenu(
@@ -944,12 +944,14 @@ class PersistentConversationCoordinator(
                             excludedProfessionalIds = excludedProfessionalIds,
                             beforeItems = professionalSnapshot.items,
                             fallbackPage = (professionalSnapshot.page - 1).coerceAtLeast(0),
-                        ).let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
+                        ).let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL && !it.menuRendered) }
                     }
                 }
                 val serviceId = current.service ?: menu?.service?.id.orEmpty()
-                val excludedSet = excludedProfessionalIds.toSet()
-                val professionals = eligibleProfessionalsForService(serviceId).filterNot { it.id in excludedSet }
+                val resolution = resolveEligibleProfessionals(serviceId, current, now, excludedProfessionalIds)
+                val availableResolution = resolution as? EligibleProfessionalsResolution.Available
+                val professionals = availableResolution?.professionals.orEmpty()
+                val effectiveExcludedIds = availableResolution?.excludedProfessionalIds ?: excludedProfessionalIds
                 val selected = if (menuOptionNumber(text) != null) {
                     if (professionalSnapshot != null && canSelectFromMenu) professionalSnapshot.choice(text) else null
                 } else if (menusOnly) null
@@ -959,7 +961,8 @@ class PersistentConversationCoordinator(
                     selected == null -> {
                         val selectedService = professionalSnapshot?.service ?: menu?.service ?: current.service?.let { db.dao().service(it) }?.let(::serviceChoice)
                         val professionalsById = professionals.associateBy { it.id }
-                        val displayedStillValid = professionalSnapshot != null &&
+                        val displayedStillValid = availableResolution?.reopened != true &&
+                            professionalSnapshot != null &&
                             professionalSnapshot.items.isNotEmpty() &&
                             professionalSnapshot.service == selectedService &&
                             professionalSnapshot.items.all { item ->
@@ -987,21 +990,14 @@ class PersistentConversationCoordinator(
                         val effectiveMenu = if (paginationStillValid && professionalSnapshot != null) {
                             professionalSnapshot
                         } else {
-                            val page = professionalSnapshot?.page ?: 0
+                            val page = if (availableResolution?.reopened == true) 0 else professionalSnapshot?.page ?: 0
                             val rebuilt = buildProfessionalsSnapshot(
                                 professionals,
                                 selectedService,
                                 page,
                                 withBack = menusOnly,
-                                excludedProfessionalIds = excludedProfessionalIds,
-                            ) ?: return professionalsMenu(
-                                conversationId,
-                                now,
-                                current,
-                                selectedService,
-                                menusOnly,
-                                excludedProfessionalIds = excludedProfessionalIds,
-                            )
+                                excludedProfessionalIds = effectiveExcludedIds,
+                            ) ?: return unavailableProfessionalsTransition(conversationId, current, resolution, menusOnly)
                             if (professionalSnapshot == null || !menuSnapshotsIdentical(professionalSnapshot, rebuilt)) {
                                 saveMenu(conversationId, now, rebuilt)
                                 rebuiltChanged = true
@@ -1016,19 +1012,29 @@ class PersistentConversationCoordinator(
                         ).copy(menuRebuilt = rebuiltChanged || !canSelectFromMenu)
                     }
                     (selected.id == "qualquer" && professionals.isEmpty()) || (selected.id != "qualquer" && professionals.none { professionalChoice(it) == selected }) ->
-                        professionalsMenu(
-                            conversationId,
-                            now,
-                            current,
-                            menu?.service,
-                            menusOnly,
-                            excludedProfessionalIds = excludedProfessionalIds,
-                        ).let {
-                            it.copy(
-                                reply = joinBlocks("Esse profissional mudou ou não está disponível.", it.reply),
-                                messageKey = null,
-                                menuRebuilt = it.session.step == Step.PROFESSIONAL,
-                            )
+                        if (selected.id == "qualquer" && resolution == EligibleProfessionalsResolution.NoDaysInNext7Days) {
+                            unavailableProfessionalsTransition(conversationId, current, resolution, menusOnly)
+                        } else {
+                            professionalsMenu(
+                                conversationId,
+                                now,
+                                current,
+                                menu?.service,
+                                menusOnly,
+                                excludedProfessionalIds = excludedProfessionalIds,
+                                precomputedResolution = resolution,
+                            ).let {
+                                val reply = if (resolution == EligibleProfessionalsResolution.TimezoneUnavailable) {
+                                    it.reply
+                                } else {
+                                    joinBlocks("Esse profissional mudou ou não está disponível.", it.reply)
+                                }
+                                it.copy(
+                                    reply = reply,
+                                    messageKey = null,
+                                    menuRebuilt = it.session.step == Step.PROFESSIONAL && !it.menuRendered,
+                                )
+                            }
                         }
                     else -> {
                         saveMenu(
@@ -1038,7 +1044,7 @@ class PersistentConversationCoordinator(
                                 "ACTIVE",
                                 service = menu?.service,
                                 professional = selected,
-                                excludedProfessionalIds = excludedProfessionalIds,
+                                excludedProfessionalIds = effectiveExcludedIds,
                             ),
                         )
                         engine.handle(current, selected.id)
@@ -2292,6 +2298,98 @@ class PersistentConversationCoordinator(
         val body = joinBlocks(text("service_question"), lines, instruction)
         return Transition(Session(step = Step.SERVICE), body, messageKey = "choose_service")
     }
+    private sealed interface EligibleProfessionalsResolution {
+        data class Available(
+            val professionals: List<ProfessionalEntity>,
+            val excludedProfessionalIds: List<String>,
+            val reopened: Boolean = false,
+        ) : EligibleProfessionalsResolution
+
+        data object NoDaysInNext7Days : EligibleProfessionalsResolution
+        data object NoEligibleProfessionals : EligibleProfessionalsResolution
+        data object TimezoneUnavailable : EligibleProfessionalsResolution
+    }
+
+    private suspend fun resolveEligibleProfessionals(
+        serviceId: String,
+        current: Session,
+        now: Long,
+        excludedProfessionalIds: List<String>,
+    ): EligibleProfessionalsResolution {
+        val allEligible = eligibleProfessionalsForService(serviceId)
+        if (allEligible.isEmpty()) return EligibleProfessionalsResolution.NoEligibleProfessionals
+        val normalizedExcluded = excludedProfessionalIds.distinct()
+        if (normalizedExcluded.isEmpty()) {
+            return EligibleProfessionalsResolution.Available(allEligible, emptyList())
+        }
+        val excludedSet = normalizedExcluded.toSet()
+        val remaining = allEligible.filterNot { it.id in excludedSet }
+        if (remaining.isNotEmpty()) {
+            return EligibleProfessionalsResolution.Available(remaining, normalizedExcluded)
+        }
+        // Quando todos os não excluídos sumiram (desativados/desvinculados), reavalia excluídos nos próximos 7 dias.
+        val zone = businessZone() ?: return EligibleProfessionalsResolution.TimezoneUnavailable
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val week = (0..6L).map { today.plusDays(it) }
+        val probeSession = current.copy(service = serviceId, professional = "qualquer")
+        val durationMs = sessionDurationMs(probeSession)
+        val enforceLink = probeSession.mode == ConversationMode.BOOK
+        val candidateSnapshot = if (durationMs > 0L) {
+            slotSnapshot(probeSession, week.first(), week.last(), zone, enforceLink)
+        } else {
+            null
+        }
+        suspend fun hasFreeDay(pid: String): Boolean = if (candidateSnapshot != null) {
+            week.any { day -> candidateSnapshot.hasAnySlotForProfessional(pid, day, durationMs, now, zone) }
+        } else {
+            week.any { day -> dayHasHours(pid, serviceId, day, enforceLink) }
+        }
+        val reopenedIds = allEligible
+            .filter { hasFreeDay(it.id) }
+            .map { it.id }
+            .toSet()
+        if (reopenedIds.isEmpty()) {
+            return EligibleProfessionalsResolution.NoDaysInNext7Days
+        }
+        val effectiveExcluded = normalizedExcluded.filterNot { it in reopenedIds }
+        val effectiveExcludedSet = effectiveExcluded.toSet()
+        val reopenedProfessionals = allEligible.filterNot { it.id in effectiveExcludedSet }
+        return EligibleProfessionalsResolution.Available(
+            professionals = reopenedProfessionals,
+            excludedProfessionalIds = effectiveExcluded,
+            reopened = true,
+        )
+    }
+
+    private suspend fun unavailableProfessionalsTransition(
+        id: String,
+        current: Session,
+        resolution: EligibleProfessionalsResolution,
+        menusOnly: Boolean,
+    ): Transition = when (resolution) {
+        EligibleProfessionalsResolution.NoDaysInNext7Days -> {
+            db.menus().delete(id)
+            Transition(
+                Session(step = Step.START),
+                "Nenhum dia disponível nos próximos 7 dias. ${MenuCopy.helpHint(menusOnly)}" + menusFooter(menusOnly),
+            )
+        }
+        EligibleProfessionalsResolution.NoEligibleProfessionals -> {
+            db.menus().delete(id)
+            Transition(
+                Session(step = Step.START),
+                "Nenhum profissional disponível no momento. ${MenuCopy.helpHint(menusOnly)}" + menusFooter(menusOnly),
+            )
+        }
+        EligibleProfessionalsResolution.TimezoneUnavailable -> Transition(
+            current,
+            "Não consegui consultar os horários agora. ${MenuCopy.helpHint(menusOnly)}" + menusFooter(menusOnly),
+            menuRendered = true,
+        )
+        is EligibleProfessionalsResolution.Available ->
+            error("Expected unavailable professionals resolution")
+    }
+
     private suspend fun professionalsMenu(
         id: String,
         now: Long,
@@ -2304,22 +2402,28 @@ class PersistentConversationCoordinator(
         afterItems: List<MenuChoice> = emptyList(),
         beforeItems: List<MenuChoice> = emptyList(),
         fallbackPage: Int = page,
+        precomputedResolution: EligibleProfessionalsResolution? = null,
     ): Transition {
         // Salão: só entra quem faz o serviço escolhido.
         val serviceId = current.service ?: service?.id.orEmpty()
-        val normalizedExcluded = excludedProfessionalIds.distinct()
-        val excludedSet = normalizedExcluded.toSet()
-        val eligible = eligibleProfessionalsForService(serviceId)
-            .filterNot { it.id in excludedSet }
+        val resolution = precomputedResolution
+            ?: resolveEligibleProfessionals(serviceId, current, now, excludedProfessionalIds)
+        if (resolution !is EligibleProfessionalsResolution.Available) {
+            return unavailableProfessionalsTransition(id, current, resolution, menusOnly)
+        }
+        val effectivePage = if (resolution.reopened) 0 else page
+        val effectiveAfter = if (resolution.reopened) emptyList() else afterItems
+        val effectiveBefore = if (resolution.reopened) emptyList() else beforeItems
+        val effectiveFallbackPage = if (resolution.reopened) 0 else fallbackPage
         val menu = buildProfessionalsSnapshot(
-            eligible,
+            resolution.professionals,
             service,
-            page = page,
+            page = effectivePage,
             withBack = menusOnly,
-            excludedProfessionalIds = normalizedExcluded,
-            afterItems = afterItems,
-            beforeItems = beforeItems,
-            fallbackPage = fallbackPage,
+            excludedProfessionalIds = resolution.excludedProfessionalIds,
+            afterItems = effectiveAfter,
+            beforeItems = effectiveBefore,
+            fallbackPage = effectiveFallbackPage,
         )
         if (menu == null) {
             db.menus().delete(id)
