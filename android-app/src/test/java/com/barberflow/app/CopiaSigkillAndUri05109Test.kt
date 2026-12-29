@@ -491,6 +491,16 @@ class CopiaSigkillAndUri05109Test : ClientesHarness() {
         val hook: () -> Unit = { resets.incrementAndGet() }
         DataMaintenanceLock.addMaintenanceHook(hook)
         try {
+            // BancoDanificado ativo (antes da 1a chamada a observar(), que faz cache em memoria): nao atua nem apaga a sentinela.
+            val dano = DanoNoBanco(1234L, "barber-flow.db.danificado-1234")
+            database.dao().insertEvent(InboundEventEntity(CopiaLimpezaPendente.CHAVE_SENTINELA, CopiaLimpezaPendente.SENTINELA_ERASE))
+            assertTrue(marcaPrefs.edit().clear().putLong("hora", dano.hora).putString("arquivo", dano.arquivo).commit())
+            assertEquals(dano, BancoDanificado.observar(context).value)
+            assertFalse(reconciliarLimpezaPendenteCopia(context, database))
+            assertEquals(CopiaLimpezaPendente.SENTINELA_ERASE, database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA))
+            assertTrue(BancoDanificado.tirar(context, dano))
+            database.dao().deleteInboundEvent(CopiaLimpezaPendente.CHAVE_SENTINELA)
+
             // Fast-path sem sentinela: nao dispara maintenance hook.
             assertFalse(reconciliarLimpezaPendenteCopia(context, database))
             assertEquals(0, resets.get())
@@ -510,14 +520,6 @@ class CopiaSigkillAndUri05109Test : ClientesHarness() {
             release.complete(Unit)
             holder.await()
             assertEquals(CopiaLimpezaPendente.SENTINELA_ERASE, database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA))
-
-            // BancoDanificado ativo: nao atua nem apaga a sentinela.
-            val dano = DanoNoBanco(1234L, "barber-flow.db.danificado-1234")
-            assertTrue(marcaPrefs.edit().clear().putLong("hora", dano.hora).putString("arquivo", dano.arquivo).commit())
-            assertEquals(dano, BancoDanificado.observar(context).value)
-            assertFalse(reconciliarLimpezaPendenteCopia(context, database))
-            assertEquals(CopiaLimpezaPendente.SENTINELA_ERASE, database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_SENTINELA))
-            assertTrue(BancoDanificado.tirar(context, dano))
 
             // Codigo desconhecido: remove a sentinela sem limpar preferencias do robo nem disparar maintenanceReset.
             resets.set(0)
