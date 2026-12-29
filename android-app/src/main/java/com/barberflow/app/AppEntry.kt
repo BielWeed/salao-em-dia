@@ -45,6 +45,9 @@ internal suspend fun runAppBootSteps(appContext: Context, db: AppDatabase? = nul
         runBootStep("reconciliarLimpezaPendenteCopia") {
             reconciliarLimpezaPendenteCopia(appContext, db)
         }
+        runBootStep("devolverRoboDeManutencaoInterrompida") {
+            devolverRoboDeManutencaoInterrompida(appContext, db)
+        }
     }
     runBootStep("ActivationRuntime.initialize") {
         // Primeiro uso do processo: lê o código guardado e limpa restos da conta antiga.

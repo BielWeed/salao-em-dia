@@ -17,6 +17,7 @@ import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.OutboxEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -722,9 +723,10 @@ class MessagingSettings internal constructor(
         val unwarned = cleanIds.filter { it !in recorded }
         if (unwarned.isEmpty()) return@synchronized false
         val message = unsentConfirmationWarningMessage(clientName)
-        if (!storeDismissedConfirmationWarningLocked(message, atEpochMs, unwarned)) return@synchronized false
+        val stored = storeDismissedConfirmationWarningLocked(message, atEpochMs, unwarned)
+        // Sem conseguir gravar o aviso (cofre do aparelho ocupado), a dona ainda precisa saber: a confirmação já saiu da fila.
         diagnostic(UNSENT_CONFIRMATION_DIAGNOSTIC)
-        true
+        stored
     }
 
     fun clearDismissedConfirmationWarnings(): Int = synchronized(operationalLock) {
@@ -955,6 +957,7 @@ class MessagingSettings internal constructor(
      * Só vale dentro da trava de manutenção, que impede o robô de mexer nestas chaves enquanto isso.
      */
     internal fun pauseForMaintenance(): () -> Unit = synchronized(operationalLock) {
+        val wasRunning = !preferences.getBoolean("paused", true) || isPausedForGlobalHourlyLimit()
         // Lê as chaves cruas: o getter de `paused` pode soltar uma pausa da hora vencida e mexer no que se quer guardar.
         val before = MaintenanceSnapshot(
             paused = preferences.getBoolean("paused", true),
@@ -969,7 +972,12 @@ class MessagingSettings internal constructor(
         try {
             paused = true
             // Depois do setter (que apaga a marca): a pausa agora e a da manutencao e so ela pode ser desfeita.
-            check(preferences.edit().putBoolean(KEY_MAINTENANCE_PAUSE, true).commit())
+            check(
+                preferences.edit()
+                    .putBoolean(KEY_MAINTENANCE_PAUSE, true)
+                    .putBoolean(KEY_MAINTENANCE_WAS_RUNNING, wasRunning)
+                    .commit(),
+            )
         } catch (failure: Throwable) {
             // A pausa falhou no MEIO (o robo ja pode estar pausado, sem a marca): ninguem recebe o "desfazer", entao devolve aqui,
             // sem depender da marca. Estamos dentro da trava de manutencao, ninguem mais mexe nestas chaves.
@@ -981,6 +989,17 @@ class MessagingSettings internal constructor(
             throw failure
         }
         return@synchronized { synchronized(operationalLock) { restoreAfterFailedMaintenance(before) } }
+    }
+
+    /**
+     * O processo morreu no meio de restaurar/apagar e a foto de [pauseForMaintenance] foi junto: religa o robô se era a
+     * manutenção (e não a dona nem uma parada de segurança) que o mantinha pausado. Quem chama já provou que o banco não mudou.
+     */
+    internal fun releaseInterruptedMaintenancePause(): Boolean = synchronized(operationalLock) {
+        if (!preferences.getBoolean(KEY_MAINTENANCE_PAUSE, false)) return@synchronized false
+        if (!preferences.getBoolean(KEY_MAINTENANCE_WAS_RUNNING, false)) return@synchronized false
+        writePaused(false, safetyStop = false)
+        true
     }
 
     private class MaintenanceSnapshot(
@@ -1224,6 +1243,11 @@ class MessagingSettings internal constructor(
             DismissedReadResult.TemporarilyUnavailable -> emptyList()
         }
 
+    /** `true` quando há avisos gravados, mas o cofre do aparelho está ocupado agora (ver [waitWhileSecretStoreBusy]). */
+    internal fun dismissedWarningsTemporarilyUnavailable(): Boolean = synchronized(operationalLock) {
+        readDismissedConfirmationWarningsResult() == DismissedReadResult.TemporarilyUnavailable
+    }
+
     private fun readDismissedConfirmationWarningsResult(): DismissedReadResult {
         val raw = preferences.getString(KEY_DISMISSED_CONFIRMATIONS, null)
             ?: return DismissedReadResult.Loaded(emptyList())
@@ -1384,6 +1408,7 @@ class MessagingSettings internal constructor(
         private const val KEY_SAFETY_STOPPED = "op_safety_stopped"
         /** Marca "esta pausa e a da manutencao" (restaurar/apagar): qualquer outra escrita de `paused` a apaga. */
         private const val KEY_MAINTENANCE_PAUSE = "op_maintenance_pause"
+        private const val KEY_MAINTENANCE_WAS_RUNNING = "op_maintenance_was_running"
         private const val SIGNAL_CLEAR = "clear"
         private const val SIGNAL_FAILURES = "failures"
         private const val SIGNAL_HOURLY_PREFIX = "hourly:"
@@ -1532,6 +1557,16 @@ internal fun unsentConfirmationWarningMessage(clientName: String?): String {
     return "A resposta para $resolved já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
 }
 
+private val SECRET_STORE_BUSY_WAITS_MS = longArrayOf(100L, 300L, 800L)
+
+/** Espera curta, fora de qualquer trava, enquanto o cofre do aparelho responde "ocupado". Desiste depois de 3 esperas. */
+internal suspend fun waitWhileSecretStoreBusy(isBusy: () -> Boolean) {
+    for (waitMs in SECRET_STORE_BUSY_WAITS_MS) {
+        if (!isBusy()) return
+        delay(waitMs)
+    }
+}
+
 internal suspend fun recordUnsentConfirmationWarning(
     db: AppDatabase,
     settings: MessagingSettings,
@@ -1544,6 +1579,7 @@ internal suspend fun recordUnsentConfirmationWarning(
             val ids = confirmations.map { it.id }.distinct()
             if (ids.all { settings.isConfirmationWarningRecorded(it) }) return@withContext
             val clientName = clientId?.takeIf { it.isNotBlank() }?.let { db.dao().client(it)?.name }
+            waitWhileSecretStoreBusy { settings.dismissedWarningsTemporarilyUnavailable() }
             settings.recordUnsentConfirmationWarningIfNew(clientName, ids)
         } catch (cancelled: CancellationException) {
             throw cancelled

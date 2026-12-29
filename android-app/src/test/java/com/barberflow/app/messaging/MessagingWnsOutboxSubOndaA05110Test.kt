@@ -796,7 +796,7 @@ class MessagingWnsOutboxSubOndaA05110Test {
             maintJob.await()
         }
 
-        // SendResult.Sent + backoffRetryAt != null: agenda RetryDirective(preserveAttempt = true) sem registrar Sent terminal.
+        // SendResult.Sent + backoffRetryAt != null: agenda RetryDirective(preserveAttempt = true) e o envio que saiu zera as falhas (como na 0.5.106).
         val freshEpoch = DataMaintenanceLock.currentMaintenanceEpoch
         val retryFromSent = finalizeOperationalAttempt(
             result = SendResult.Sent,
@@ -811,7 +811,7 @@ class MessagingWnsOutboxSubOndaA05110Test {
         assertEquals(9_500L, retryFromSent!!.nextAttemptAt)
         assertTrue(retryFromSent.preserveAttempt)
         assertFalse(retryFromSent.futureSkew)
-        assertEquals("não deve zerar op_failures enquanto ainda há retry pendente", 2, safetyPrefs.getInt("op_failures", 0))
+        assertEquals("envio que saiu zera a contagem mesmo com outra linha pendente", 0, safetyPrefs.getInt("op_failures", 0))
 
         // Esgotado MAX_SKEW_RETRIES com Sent + backoffRetryAt: devolve null.
         val exhaustedSentBackoff = finalizeOperationalAttempt(

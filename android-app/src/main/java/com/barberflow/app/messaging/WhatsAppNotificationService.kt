@@ -13,6 +13,7 @@ import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.BuildConfig
+import com.barberflow.app.devolverRoboDeManutencaoInterrompida
 import com.barberflow.app.reconciliarLimpezaPendenteCopiaBloqueandoRobo
 import com.barberflow.app.activation.ActivationController
 import com.barberflow.app.activation.ActivationRuntime
@@ -1323,6 +1324,8 @@ internal suspend fun finalizeOperationalAttempt(
         return null
     }
     if ((result == null || result == SendResult.Sent) && backoffRetryAt != null) {
+        // O envio que saiu zera a contagem de falhas mesmo com outra linha ainda esperando a vez.
+        if (result == SendResult.Sent) settings.recordOperationalResult(result)
         return if (work.skewAttempt < OperationalEventDispatcher.MAX_SKEW_RETRIES && canRetry()) {
             if (maintenanceChanged()) return null
             RetryDirective(backoffRetryAt, preserveAttempt = true)
@@ -2239,8 +2242,9 @@ class WhatsAppNotificationService : NotificationListenerService() {
             blindWindow = { at -> state.activeBlindWindow(at) },
             blindResumeAt = { at -> state.activeBlindResumeAt(at) },
             onBlindOverdue = { conversationId, displayName, windowFrom ->
-                BlindWindowNotice(applicationContext, now = { clock() })
-                    .record(windowFrom, conversationId, displayName)
+                val notice = BlindWindowNotice(applicationContext, now = { clock() })
+                waitWhileSecretStoreBusy { notice.entriesTemporarilyUnavailable() }
+                notice.record(windowFrom, conversationId, displayName)
             },
         )
         // Inicializa licença e libera eventual pausa horária vencida FORA de qualquer transação SQLite.
@@ -2547,6 +2551,16 @@ class WhatsAppNotificationService : NotificationListenerService() {
                     if (roboAindaPendente) {
                         Log.w("BarberFlow", "Limpeza pendente do robô não concluída; ouvinte em espera.")
                         return@Runnable
+                    }
+                    try {
+                        runBlocking { devolverRoboDeManutencaoInterrompida(applicationContext, db) }
+                    } catch (cancelled: CancellationException) {
+                        return@Runnable
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return@Runnable
+                    } catch (error: Exception) {
+                        Log.w("BarberFlow", "Não consegui conferir manutenção interrompida: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
                     }
                     if (serviceDestroyed || !isCurrentConnectedInstance()) return@Runnable
                     try {

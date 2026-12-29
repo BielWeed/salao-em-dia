@@ -435,6 +435,39 @@ private suspend fun lerCodigoPendenteAtual(
     }
 }
 
+/**
+ * Restaurar/apagar interrompido ANTES do commit (processo morto): o banco voltou atrás, mas a pausa da manutenção ficou no
+ * disco e ninguém avisaria. Religa o robô só com prova de que nada mudou: sem sentinela `copia_limpeza:*` e sem banco danificado.
+ * Chamar depois de [reconciliarLimpezaPendenteCopia].
+ */
+internal suspend fun devolverRoboDeManutencaoInterrompida(context: Context, db: AppDatabase): Boolean =
+    withContextExactVm(Dispatchers.IO) {
+        val appContext = context.applicationContext ?: context
+        val settings = MessagingSettings(appContext)
+        if (!settings.hasMaintenancePauseMarker || DataMaintenanceLock.isMaintenanceActive) {
+            return@withContextExactVm false
+        }
+        // Dentro da trava: uma manutenção que comece agora não tem a própria pausa desfeita.
+        DataMaintenanceLock.withMaintenance {
+            DataMaintenanceLock.markDatabaseUntouched()
+            val chaves = db.dao().chavesDeEventos(
+                CopiaLimpezaPendente.PREFIXO_SENTINELA,
+                CopiaLimpezaPendente.limitePrefixo(),
+            )
+            // Recuperação de banco danificado usa outra marca: com ela no banco, os dados foram trocados.
+            val recuperacao = db.dao().chavesDeEventos(
+                BancoDanificado.PREFIXO_SENTINELA_RECUPERACAO,
+                BancoDanificado.PREFIXO_SENTINELA_RECUPERACAO.dropLast(1) + ";",
+            )
+            val dadosTrocados = CopiaLimpezaPendente.hasKnownSentinel(chaves) || recuperacao.isNotEmpty()
+            if (dadosTrocados || BancoDanificado.observar(appContext).value != null) {
+                false
+            } else {
+                settings.releaseInterruptedMaintenancePause()
+            }
+        }
+    }
+
 private suspend fun reconciliarLimpezaPendenteCopiaInterno(
     context: Context,
     db: AppDatabase,
@@ -729,6 +762,8 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
             } else {
                 AvisoLimpezaPosDano.limpar(appContext)
             }
+            // Só encaixe/arquivos guardados: o robô pode já estar atendendo de novo, e a fila dele em memória continua valendo.
+            if (codigoCutoff == null && codigoRobo == null) DataMaintenanceLock.markDatabaseUntouched()
             ResultadoInternoReconciliacao(
                 reconciliou = true,
                 ranDanificados = ranDanificados,

@@ -421,6 +421,22 @@ class ContatosReconhecimentoTest {
     }
 
     @Test
+    fun `orphan marker found only by name does not hide a contact whose conversation is still attended`() {
+        val orfao = conversa(preBlockId("cliente:c-removido"), "Thiago", visto = 0, bloqueada = true)
+        val thiago = contato("k-thiago", "Thiago", "(34) 99102-7744")
+
+        val atendida = reconhecer(thiago, conversas = conversas + orfao).single()
+        assertEquals("a conversa dele segue atendida: não pode dizer que já está bloqueado", null, atendida.marcadorId)
+
+        val bloqueada = conversas.filter { it.conversationId != "wa:thiago" } +
+            conversa("wa:thiago", "Thiago", bloqueada = true) + orfao
+        assertEquals(orfao.conversationId, reconhecer(thiago, conversas = bloqueada).single().marcadorId)
+
+        val semConversa = conversas.filter { it.conversationId != "wa:thiago" } + orfao
+        assertEquals(orfao.conversationId, reconhecer(thiago, conversas = semConversa).single().marcadorId)
+    }
+
+    @Test
     fun `a provisional robot client with two conversations has null provisorioId`() {
         val provisorio = clientes.map { if (it.id == "c-gustavo") it.copy(nameConfirmed = false) else it }
         val eu = contato("k-gustavo", "Gustavo Reis", "(34) 99555-0001")

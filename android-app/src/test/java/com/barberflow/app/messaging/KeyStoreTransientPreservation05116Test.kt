@@ -315,7 +315,7 @@ class KeyStoreTransientPreservation05116Test {
         assertFalse(settings.isConfirmationWarningRecorded("outbox-b"))
         assertFalse(settings.isConfirmationWarningRecorded("outbox-c"))
         assertEquals(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC, settings.lastDiagnostic)
-        assertEquals(baseClock, settings.lastDiagnosticAt)
+        assertEquals("o diagnóstico avisa a dona mesmo sem gravar o aviso", clock, settings.lastDiagnosticAt)
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
 
         val logs = ShadowLog.getLogsForTag("MessagingSettings")

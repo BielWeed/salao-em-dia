@@ -2190,13 +2190,12 @@ class LocalDataTransfer(
             // Rebuild the file and then fold the write-ahead log into it, so deleted client data does not
             // linger in old pages. The rows are already gone at this point: a failure here (database busy)
             // must not surface as "your data was preserved", so it is best effort.
+            // Nem falta de memória (Error) sobe daqui: o banco já foi apagado, o app fecharia e a parada do robô seria pulada.
             // Must not be called from inside a caller's transaction (VACUUM would wait on its connection).
             val file = try {
                 db.openHelper.writableDatabase
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (vm: VirtualMachineError) {
-                throw vm
             } catch (_: Throwable) {
                 null
             }
@@ -2205,8 +2204,6 @@ class LocalDataTransfer(
                     if (!file.inTransaction()) file.execSQL("VACUUM")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (vm: VirtualMachineError) {
-                    throw vm
                 } catch (_: Throwable) {
                     // Melhor esforço após o commit do DELETE.
                 }
@@ -2216,8 +2213,6 @@ class LocalDataTransfer(
                     file.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (vm: VirtualMachineError) {
-                    throw vm
                 } catch (_: Throwable) {
                     // Melhor esforço após o commit do DELETE.
                 }

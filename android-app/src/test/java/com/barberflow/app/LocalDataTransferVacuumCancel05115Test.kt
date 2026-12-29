@@ -24,7 +24,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -273,22 +272,15 @@ class LocalDataTransferVacuumCancel05115Test {
     }
 
     @Test
-    fun `erase rethrows VirtualMachineError thrown by VACUUM`() = withHookedDatabase { db, state ->
+    fun `erase keeps best effort when VACUUM runs out of memory after commit`() = withHookedDatabase { db, state ->
         state.onVacuum.set { throw OutOfMemoryError("oom-vacuum") }
 
-        try {
-            LocalDataTransfer(db).erase()
-            fail("erase deveria relançar VirtualMachineError de VACUUM")
-        } catch (oom: OutOfMemoryError) {
-            assertTrue(
-                "mensagem esperada na cadeia: ${oom.message}",
-                oom.hasMessageInChain("oom-vacuum"),
-            )
-        }
+        val completion = LocalDataTransfer(db).erase()
 
+        assertEquals(RestoreCompletion.COMPLETE, completion)
         assertEquals(1, state.vacuumCalls.get())
-        assertEquals(0, state.checkpointCalls.get())
-        assertNull("o DELETE já havia sido confirmado antes do VACUUM", db.dao().client("client"))
+        assertEquals(1, state.checkpointCalls.get())
+        assertNull(db.dao().client("client"))
     }
 
     @Test
@@ -303,8 +295,7 @@ class LocalDataTransferVacuumCancel05115Test {
         assertNull(db.dao().client("client"))
     }
 
-    private fun assertPostCommitVmeKeepsPausedAndResets(
-        message: String,
+    private fun assertPostCommitOomFinishesErase(
         configure: (HookState) -> Unit,
         assertCounts: (HookState) -> Unit,
     ) = withHookedDatabase { db, state ->
@@ -321,30 +312,24 @@ class LocalDataTransferVacuumCancel05115Test {
             val pause = MaintenancePause(messaging)
             var undoCalls = 0
             var clearCalls = 0
-            try {
-                eraseAllLocalData(
-                    pauseBeforeWrite = pause::pause,
-                    undoPauseOnFailure = {
-                        undoCalls++
-                        pause.undo()
-                    },
-                    erase = { LocalDataTransfer(db).erase(context) },
-                    clearPreferences = {
-                        clearCalls++
-                        messaging.clearLocalData()
-                    },
-                )
-                fail("eraseAllLocalData deveria propagar OutOfMemoryError pós-commit")
-            } catch (oom: OutOfMemoryError) {
-                assertTrue(
-                    "mensagem esperada na cadeia: ${oom.message}",
-                    oom.hasMessageInChain(message),
-                )
-            }
+            val completion = eraseAllLocalData(
+                pauseBeforeWrite = pause::pause,
+                undoPauseOnFailure = {
+                    undoCalls++
+                    pause.undo()
+                },
+                erase = { LocalDataTransfer(db).erase(context) },
+                clearPreferences = {
+                    clearCalls++
+                    messaging.clearLocalData()
+                },
+            )
 
-            assertTrue("robô deve permanecer pausado após VirtualMachineError pós-commit", messaging.paused)
-            assertEquals("undoPause não pode rodar em VirtualMachineError", 0, undoCalls)
-            assertEquals("clearPreferences não roda quando VirtualMachineError aborta erase", 0, clearCalls)
+            assertEquals(RestoreCompletion.COMPLETE, completion)
+            assertTrue("robô fica desligado depois de apagar tudo", messaging.paused)
+            assertFalse("consentimento sai com os dados", messaging.operationalEnabled)
+            assertEquals("a pausa não pode ser desfeita com o banco já apagado", 0, undoCalls)
+            assertEquals("a parada do robô não pode ser pulada", 1, clearCalls)
             assertTrue(
                 "markDatabaseUntouched não pode ser chamado (maintenanceEpoch deve avançar)",
                 DataMaintenanceLock.currentMaintenanceEpoch > epochBefore,
@@ -360,20 +345,18 @@ class LocalDataTransferVacuumCancel05115Test {
     }
 
     @Test
-    fun `eraseAllLocalData keeps robot paused and resets memory on post-commit VirtualMachineError in VACUUM`() =
-        assertPostCommitVmeKeepsPausedAndResets(
-            message = "oom-after-commit-vacuum",
+    fun `eraseAllLocalData finishes and stops the robot when memory runs out after commit in VACUUM`() =
+        assertPostCommitOomFinishesErase(
             configure = { state -> state.onVacuum.set { throw OutOfMemoryError("oom-after-commit-vacuum") } },
             assertCounts = { state ->
                 assertEquals(1, state.vacuumCalls.get())
-                assertEquals(0, state.checkpointCalls.get())
+                assertEquals(1, state.checkpointCalls.get())
             },
         )
 
     @Test
-    fun `eraseAllLocalData keeps robot paused and resets memory on post-commit VirtualMachineError in writableDatabase`() =
-        assertPostCommitVmeKeepsPausedAndResets(
-            message = "oom-after-commit-writable",
+    fun `eraseAllLocalData finishes and stops the robot when memory runs out after commit in writableDatabase`() =
+        assertPostCommitOomFinishesErase(
             configure = { state -> state.onPostCommitWritable.set { throw OutOfMemoryError("oom-after-commit-writable") } },
             assertCounts = { state ->
                 assertEquals(1, state.postCommitWritableCalls.get())
@@ -383,9 +366,8 @@ class LocalDataTransferVacuumCancel05115Test {
         )
 
     @Test
-    fun `eraseAllLocalData keeps robot paused and resets memory on post-commit VirtualMachineError in wal_checkpoint`() =
-        assertPostCommitVmeKeepsPausedAndResets(
-            message = "oom-after-commit-checkpoint",
+    fun `eraseAllLocalData finishes and stops the robot when memory runs out after commit in wal_checkpoint`() =
+        assertPostCommitOomFinishesErase(
             configure = { state -> state.onCheckpoint.set { throw OutOfMemoryError("oom-after-commit-checkpoint") } },
             assertCounts = { state ->
                 assertEquals(1, state.vacuumCalls.get())

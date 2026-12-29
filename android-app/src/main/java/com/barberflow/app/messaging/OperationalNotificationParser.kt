@@ -309,11 +309,22 @@ object OperationalNotificationParser {
         return OperationalParseOutcome.Parsed(OperationalBatch(conversation, source, label, events))
     }
 
+    /** Por code point: letra estilizada ("𝗛𝗼𝗷𝗲") ocupa dois `Char`, e nenhum dos dois sozinho conta como letra. */
+    private fun hasLetterOrDigitCodePoint(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val cp = Character.codePointAt(text, i)
+            if (Character.isLetterOrDigit(cp)) return true
+            i += Character.charCount(cp)
+        }
+        return false
+    }
+
     /** "🚫 hoje não consigo ir" é recado do cliente. Só é mensagem apagada o 🚫 sozinho ou com uma frase que fala de apagar mensagem. */
     private fun isTypedForbiddenSign(trimmed: String): Boolean {
         if (!trimmed.startsWith(DELETED_PREFIX)) return false
         val rest = trimmed.removePrefix(DELETED_PREFIX).trim(::isBlankOrVariation).lowercase(Locale.ROOT)
-        return rest.any { it.isLetterOrDigit() } && !(SPEAKS_OF_DELETING.containsMatchIn(rest) && SPEAKS_OF_MESSAGE.containsMatchIn(rest))
+        return hasLetterOrDigitCodePoint(rest) && !(SPEAKS_OF_DELETING.containsMatchIn(rest) && SPEAKS_OF_MESSAGE.containsMatchIn(rest))
     }
 
     /** Identificadores de grupo, lista de transmissão ou canal não podem ser tratados como conversa 1:1. */

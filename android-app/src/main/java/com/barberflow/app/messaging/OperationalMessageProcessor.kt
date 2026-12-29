@@ -742,14 +742,14 @@ class OperationalMessageProcessor(
         }
         val classified = classifyInboundEventsInTx(
             ctx = ctx,
-            initialBinding = initialBinding,
+            initialBinding = ownState.binding,
             suppressedByExpiredOwnEvents = ownState.suppressedByExpiredOwnEvents,
             suppressedByExpiredOwnKeys = ownState.suppressedByExpiredOwnKeys,
         )
         if (classified.eligibleInbound.isEmpty()) {
             return resolveNoEligibleInboundInTx(
                 ctx = ctx,
-                initialBinding = initialBinding,
+                initialBinding = ownState.binding,
                 classified = classified,
                 newOwnEcho = ownState.newOwnEcho,
                 collectors = collectors,
@@ -757,7 +757,7 @@ class OperationalMessageProcessor(
         }
         return resolveEligibleInboundInTx(
             ctx = ctx,
-            initialBinding = initialBinding,
+            initialBinding = ownState.binding,
             classified = classified,
             collectors = collectors,
         )
@@ -951,6 +951,7 @@ class OperationalMessageProcessor(
         val conversationId = ctx.batch.identityHash
         val currentTime = ctx.currentTime
         var suppressedExpiredOwnExpiry = initialSuppressedExpiredOwnExpiry
+        var binding = initialBinding
         // Check the entire batch before any provisional client or booking transition, even when a confirmation precedes the own message.
         // An own event may only become visible after a newer inbound event; the inbound watermark must not hide it.
         var unseenOwn = false
@@ -986,6 +987,24 @@ class OperationalMessageProcessor(
                 )
             }
             suppressedExpiredOwnExpiry = maxOf(suppressedExpiredOwnExpiry ?: Long.MIN_VALUE, ownExpiry)
+            // O cliente esperava atendente e a dona já respondeu (e a hora dela já passou): a espera acabou. Faz a pausa e a
+            // volta de uma vez, senão a sessão HUMAN ficaria presa, prometendo uma resposta que o cliente já teve.
+            if (dao.conversation(conversationId)?.step == "HUMAN") {
+                if (!snapshotCurrent()) throw StaleBatchException()
+                cancelAllPendingInTx(conversationId, collectors)
+                ctx.bindings.pause(conversationId, now = ownPauseAt(unseenOwnAt, currentTime, afterResumePausedAt))
+                val resumed = ctx.bindings.autoResumeIfExpired(conversationId, currentTime)
+                val current = ctx.bindings.get(conversationId)
+                if (!resumed || current == null) {
+                    return OwnAndSuppressedResult.Stop(
+                        TransactionOutcome.Silent(
+                            "Você respondeu nesta conversa; o robô volta nela 1 hora depois da sua última mensagem",
+                        ),
+                    )
+                }
+                collectors.ownerNotices += OwnerNotice.LeftWaiting(conversationId, resetThrottle = true)
+                binding = current
+            }
         }
         // Se uma fala humana expirada (>= 60 min) veio junto de cliente pós-expiração, consome apenas os textos
         // cobertos pela pausa dela (e cancela só eventual confirmação deles), deixando o cliente pós-expiração seguir.
@@ -1019,6 +1038,7 @@ class OperationalMessageProcessor(
             }
         }
         return OwnAndSuppressedResult.Continue(
+            binding = binding,
             newOwnEcho = newOwnEcho,
             suppressedByExpiredOwnEvents = suppressedByExpiredOwnEvents,
             suppressedByExpiredOwnKeys = suppressedByExpiredOwnKeys,
@@ -1905,6 +1925,7 @@ class OperationalMessageProcessor(
     private sealed interface OwnAndSuppressedResult {
         data class Stop(val outcome: TransactionOutcome) : OwnAndSuppressedResult
         data class Continue(
+            val binding: ConversationBinding,
             val newOwnEcho: Boolean,
             val suppressedByExpiredOwnEvents: List<OperationalEvent>,
             val suppressedByExpiredOwnKeys: Set<String>,
@@ -3002,6 +3023,7 @@ class OperationalMessageProcessor(
         val currentSettings = settings ?: return
         withContext(NonCancellable) {
             val clientName = clientId?.let { db.dao().client(it)?.name?.trim()?.takeIf { name -> name.isNotBlank() } }
+            waitWhileSecretStoreBusy { currentSettings.dismissedWarningsTemporarilyUnavailable() }
             if (warnedOutboxIds.isNotEmpty()) {
                 currentSettings.recordUnsentConfirmationWarningIfNew(clientName, warnedOutboxIds, now())
             } else {

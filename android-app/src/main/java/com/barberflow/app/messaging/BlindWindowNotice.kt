@@ -347,6 +347,11 @@ internal class BlindWindowNotice internal constructor(
             ReadEntriesResult.UnreadableOrCorrupt -> emptyList()
         }
 
+    /** `true` quando a lista gravada existe, mas o cofre do aparelho está ocupado agora (ver [waitWhileSecretStoreBusy]). */
+    internal fun entriesTemporarilyUnavailable(): Boolean = synchronized(LOCK) {
+        readEntriesState() == ReadEntriesResult.TransientUnavailable
+    }
+
     private fun readEntriesState(): ReadEntriesResult {
         val raw = preferences.getString(KEY_ENTRIES, null) ?: return ReadEntriesResult.Loaded(emptyList())
         if (raw.isBlank()) return ReadEntriesResult.Loaded(emptyList())
