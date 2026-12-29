@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,6 +41,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import com.barberflow.app.LocalOperationalExecutionState
 import com.barberflow.app.screens.CopiaActions
 import com.barberflow.app.ui.estiloSemPartirPalavra
 
@@ -49,6 +51,13 @@ import com.barberflow.app.ui.estiloSemPartirPalavra
  */
 @Composable
 internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
+    val executionState = LocalOperationalExecutionState.current
+    val currentExecutionState by rememberUpdatedState(executionState)
+    val busyNow by rememberUpdatedState(busy)
+    val busyEffective = busy || executionState?.busy == true
+    fun isBusyNow(): Boolean = busyNow ||
+        currentExecutionState?.busy == true ||
+        currentExecutionState?.inFlight?.get() == true
     val restoreUri = actions.restoreUri
     var eraseDialog by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(restoreUri) {
@@ -82,8 +91,12 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
             )
             GuiaPrimaryStepButton(
                 label = "Fazer cópia agora",
-                enabled = !busy,
-                onClick = { if (!busy && restoreUri == null && !eraseDialog) actions.onExport() },
+                enabled = !busyEffective,
+                onClick = {
+                    if (!isBusyNow() && restoreUri == null && !eraseDialog) {
+                        actions.onExport()
+                    }
+                },
             )
         }
     }
@@ -129,7 +142,7 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
                 }
             }
             OutlinedButton(
-                enabled = !busy,
+                enabled = !busyEffective,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp),
@@ -139,7 +152,11 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
                     containerColor = MaterialTheme.colorScheme.surface,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                 ),
-                onClick = { if (!busy && restoreUri == null && !eraseDialog) actions.onPickBackup() },
+                onClick = {
+                    if (!isBusyNow() && restoreUri == null && !eraseDialog) {
+                        actions.onPickBackup()
+                    }
+                },
             ) {
                 Text(
                     text = "Restaurar cópia",
@@ -151,7 +168,7 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
 
     if (restoreUri != null) {
         AlertDialog(
-            onDismissRequest = { if (!busy) actions.onRestoreDismiss() },
+            onDismissRequest = { if (!isBusyNow()) actions.onRestoreDismiss() },
             title = { CopiaDialogTitle("Restaurar substitui a agenda atual. Continuar?") },
             text = {
                 Text(
@@ -163,18 +180,18 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
             },
             confirmButton = {
                 TextButton(
-                    enabled = !busy,
+                    enabled = !busyEffective,
                     modifier = Modifier.heightIn(min = 48.dp),
-                    onClick = { actions.onRestoreConfirm(restoreUri) },
+                    onClick = { if (!isBusyNow()) actions.onRestoreConfirm(restoreUri) },
                 ) {
                     Text("Restaurar")
                 }
             },
             dismissButton = {
                 TextButton(
-                    enabled = !busy,
+                    enabled = !busyEffective,
                     modifier = Modifier.heightIn(min = 48.dp),
-                    onClick = actions.onRestoreDismiss,
+                    onClick = { if (!isBusyNow()) actions.onRestoreDismiss() },
                 ) {
                     Text("Cancelar")
                 }
@@ -201,13 +218,13 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             TextButton(
-                enabled = !busy,
+                enabled = !busyEffective,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp),
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                 onClick = {
-                    if (!busy && restoreUri == null && !actions.isFilePickerInFlight()) {
+                    if (!isBusyNow() && restoreUri == null && !actions.isFilePickerInFlight()) {
                         eraseDialog = true
                     }
                 },
@@ -222,7 +239,7 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
 
     if (eraseDialog && restoreUri == null) {
         AlertDialog(
-            onDismissRequest = { if (!busy) eraseDialog = false },
+            onDismissRequest = { if (!isBusyNow()) eraseDialog = false },
             title = { CopiaDialogTitle("Apagar todos os dados?") },
             text = {
                 Text(
@@ -232,10 +249,11 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
             },
             confirmButton = {
                 TextButton(
-                    enabled = !busy,
+                    enabled = !busyEffective,
                     modifier = Modifier.heightIn(min = 48.dp),
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     onClick = {
+                        if (!eraseDialog || isBusyNow()) return@TextButton
                         eraseDialog = false
                         actions.onEraseConfirmed()
                     },
@@ -243,9 +261,9 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
             },
             dismissButton = {
                 TextButton(
-                    enabled = !busy,
+                    enabled = !busyEffective,
                     modifier = Modifier.heightIn(min = 48.dp),
-                    onClick = { eraseDialog = false },
+                    onClick = { if (!isBusyNow()) eraseDialog = false },
                 ) {
                     Text("Cancelar")
                 }

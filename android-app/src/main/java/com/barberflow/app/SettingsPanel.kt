@@ -461,7 +461,7 @@ fun SettingsPanel(
     }
 
     val timeoutValid = timeout.trim().toIntOrNull() in 1..120
-    val canEdit = !loading && !readError && !busy
+    val canEdit = !loading && !readError && !busy && executionState?.busy != true
     // Enquanto relê o banco depois do giro, o que foi digitado continua contando como não salvo (o Voltar tem de perguntar).
     val showContent = (!loading || alreadyLoaded) && !readError
     val savedStylePresetId = presetSelectionFor(preferences.stylePresetId).stylePresetId
@@ -514,7 +514,7 @@ fun SettingsPanel(
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
-        } else if (busy) {
+        } else if (busy || executionState?.busy == true) {
             LinearProgressIndicator(
                 modifier = Modifier
                     .fillMaxWidth()

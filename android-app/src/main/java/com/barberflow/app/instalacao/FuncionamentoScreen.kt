@@ -3,6 +3,7 @@ package com.barberflow.app.instalacao
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -45,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,6 +69,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.room.invalidationTrackerFlow
 import androidx.room.withTransaction
 import com.barberflow.app.HealthPanel
+import com.barberflow.app.LocalOperationalExecutionState
 import com.barberflow.app.LocalStoreZoneLoaded
 import com.barberflow.app.acknowledgeUncertainAndWarnings
 import com.barberflow.app.data.AppDatabase
@@ -121,6 +124,14 @@ internal fun FuncionamentoPanel(
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val storeZoneLoaded = LocalStoreZoneLoaded.current
+    val executionState = LocalOperationalExecutionState.current
+    val currentExecutionState by rememberUpdatedState(executionState)
+    val busyNow by rememberUpdatedState(busy)
+    val busyEffective = busy || executionState?.busy == true
+    fun isBusyNow(): Boolean = busyNow ||
+        currentExecutionState?.busy == true ||
+        currentExecutionState?.inFlight?.get() == true
+    BackHandler(enabled = busyEffective) {}
     val settings = remember(context) { MessagingSettings(context) }
 
     val robot by rememberRobotStatus(db)
@@ -369,9 +380,10 @@ internal fun FuncionamentoPanel(
                             }
                         }
                         OutlinedButton(
-                            enabled = !busy,
+                            enabled = !busyEffective,
                             modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
+                                if (isBusyNow()) return@OutlinedButton
                                 execute {
                                     // Sob a mesma trava do envio: não marca como falha uma resposta ainda em envio
                                     // nem limpa avisos durante restauração, exclusão ou novo aviso.
@@ -514,8 +526,9 @@ internal fun FuncionamentoPanel(
                     TimezoneOptionCard(
                         option = option,
                         selected = (storeZoneLoaded || timezoneTouched) && selectedZoneId == option.id,
-                        enabled = !busy,
+                        enabled = !busyEffective,
                         onSelect = {
+                            if (isBusyNow()) return@TimezoneOptionCard
                             timezoneTouched = true
                             selectedZoneId = option.id
                         },
@@ -526,8 +539,9 @@ internal fun FuncionamentoPanel(
             GuiaPrimaryStepButton(
                 label = "Salvar horário",
                 // Antes de o banco responder, o fuso na tela é o padrão, não o da agenda.
-                enabled = !busy && storeZoneLoaded && selectedZoneId.isNotBlank(),
+                enabled = !busyEffective && storeZoneLoaded && selectedZoneId.isNotBlank(),
                 onClick = {
+                    if (isBusyNow()) return@GuiaPrimaryStepButton
                     val chosenZoneId = selectedZoneId.trim()
                     execute {
                         val validZone = ZoneId.of(chosenZoneId)
@@ -586,8 +600,8 @@ internal fun FuncionamentoPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 56.dp)
-                    .clickable(enabled = !busy, role = Role.Button) {
-                        if (!busy) supportToolsOpen = !supportToolsOpen
+                    .clickable(enabled = !busyEffective, role = Role.Button) {
+                        if (!isBusyNow()) supportToolsOpen = !supportToolsOpen
                     }
                     .semantics { stateDescription = if (supportToolsOpen) "Expandido" else "Recolhido" }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -636,7 +650,7 @@ internal fun FuncionamentoPanel(
                             dismissedWarnings = emptyList()
                             refreshTick++
                         },
-                        hostBusy = busy,
+                        hostBusy = busyEffective,
                         hostExecute = execute,
                     )
                 }
@@ -653,7 +667,7 @@ internal fun FuncionamentoPanel(
             affectedPartialBlocks = pendingAffectedPartialBlocks,
         )
         AlertDialog(
-            onDismissRequest = { if (!busy) pendingTimezoneId = null },
+            onDismissRequest = { if (!isBusyNow()) pendingTimezoneId = null },
             title = {
                 BoxWithConstraints {
                     val density = LocalDensity.current
@@ -679,9 +693,10 @@ internal fun FuncionamentoPanel(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !busy,
+                    enabled = !busyEffective,
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
+                        if (pendingTimezoneId == null || isBusyNow()) return@TextButton
                         pendingTimezoneId = null
                         execute {
                             val validZone = ZoneId.of(targetZoneId)
@@ -699,9 +714,9 @@ internal fun FuncionamentoPanel(
             },
             dismissButton = {
                 TextButton(
-                    enabled = !busy,
+                    enabled = !busyEffective,
                     modifier = Modifier.heightIn(min = 48.dp),
-                    onClick = { pendingTimezoneId = null },
+                    onClick = { if (!isBusyNow()) pendingTimezoneId = null },
                 ) { Text("Voltar") }
             },
         )

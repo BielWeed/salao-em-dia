@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,6 +75,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.BuildConfig
+import com.barberflow.app.LocalOperationalExecutionState
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.activation.TRIAL_EXPIRED_MESSAGE
 import com.barberflow.app.activation.paidBannerText
@@ -137,6 +139,13 @@ internal var hojeNowEpochMs: () -> Long = System::currentTimeMillis
 @Composable
 internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     val storeZoneLoaded = LocalStoreZoneLoaded.current
+    val executionState = LocalOperationalExecutionState.current
+    val currentExecutionState by rememberUpdatedState(executionState)
+    val busyNow by rememberUpdatedState(host.busy)
+    val controlsEnabled = !host.busy && executionState?.busy != true
+    fun isBusyNow(): Boolean = busyNow ||
+        currentExecutionState?.busy == true ||
+        currentExecutionState?.inFlight?.get() == true
     val appointmentsLoaded = data.appointmentsLoaded && storeZoneLoaded
     val upcomingLoaded = appointmentsLoaded &&
         data.clientsLoaded &&
@@ -203,15 +212,19 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     LaunchedEffect(currentRobot != null, showAlertsOff) {
         if (currentRobot != null && !showAlertsOff) alertsSettingsUnavailable = false
     }
-    val openAtivacao = { if (!host.busy) host.navigate(Destination.InstalacaoItem(InstallItem.ATIVACAO)) }
+    val openAtivacao = {
+        if (!isBusyNow()) host.navigate(Destination.InstalacaoItem(InstallItem.ATIVACAO))
+    }
     // As conversas moraram na Instalação; agora ficam em Clientes. O cartão "Conversas esperando você" abre o filtro "Com você" (o
     // número que ele anuncia). O banner do robô desligado abre a lista inteira: em "Com você" estaria vazio, com "o robô está
     // cuidando de tudo" logo abaixo do aviso de que ele está desligado.
-    val openClientesComVoce = { if (!host.busy) host.openClientesComVoce() }
-    val openClientes = { if (!host.busy) host.navigate(Destination.Tab(MainTab.CLIENTES)) }
-    val openBarbearia = { if (!host.busy) host.navigate(Destination.Tab(MainTab.BARBEARIA)) }
-    val openRoboGuia = { if (!host.busy) host.navigate(Destination.RoboGuia) }
-    val openAtualizacoes = { if (!host.busy) host.navigate(Destination.InstalacaoItem(InstallItem.ATUALIZACOES)) }
+    val openClientesComVoce = { if (!isBusyNow()) host.openClientesComVoce() }
+    val openClientes = { if (!isBusyNow()) host.navigate(Destination.Tab(MainTab.CLIENTES)) }
+    val openBarbearia = { if (!isBusyNow()) host.navigate(Destination.Tab(MainTab.BARBEARIA)) }
+    val openRoboGuia = { if (!isBusyNow()) host.navigate(Destination.RoboGuia) }
+    val openAtualizacoes = {
+        if (!isBusyNow()) host.navigate(Destination.InstalacaoItem(InstallItem.ATUALIZACOES))
+    }
     val attention = buildConversationsAttention(robot)
     // Só avalia falta de cadastro depois de serviços, equipe e jornadas chegarem do banco (evita piscar aviso falso).
     val bookingGapMessage = remember(
@@ -264,8 +277,8 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 TabHeader(
                     overline = if (storeZoneLoaded) view.dateHeader else "—",
                     title = if (storeZoneLoaded) view.greeting else "Hoje",
-                    onOpenInstalacao = host::openInstalacao,
-                    instalacaoEnabled = !host.busy,
+                    onOpenInstalacao = { if (!isBusyNow()) host.openInstalacao() },
+                    instalacaoEnabled = controlsEnabled,
                 )
             }
 
@@ -280,8 +293,9 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     onOpenConversas = openClientes,
                     onOpenRoboGuia = openRoboGuia,
                     alertsSettingsUnavailable = alertsSettingsUnavailable,
-                    onEnableAlerts = { if (!host.busy) enableAlerts() },
-                    enabled = !host.busy,
+                    onEnableAlerts = { if (!isBusyNow()) enableAlerts() },
+                    enabled = controlsEnabled,
+                    isBusyNow = { isBusyNow() },
                 )
             }
 
@@ -292,7 +306,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                         TrialBanner(
                             model = banner,
                             onClick = openAtivacao,
-                            enabled = !host.busy,
+                            enabled = controlsEnabled,
                         )
                     }
                 }
@@ -302,7 +316,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 item(key = "update-available") {
                     UpdateAvailableBanner(
                         onClick = openAtualizacoes,
-                        enabled = !host.busy,
+                        enabled = controlsEnabled,
                     )
                 }
             }
@@ -315,7 +329,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                             is ConversationsAttentionModel.Pending -> openClientesComVoce
                             ConversationsAttentionModel.Unchecked -> openClientes
                         },
-                        enabled = !host.busy,
+                        enabled = controlsEnabled,
                     )
                 }
             }
@@ -334,8 +348,10 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             item(key = "upcoming-header") {
                 Spacer(Modifier.height(8.dp))
                 UpcomingSectionHeader(
-                    onOpenAgenda = { if (!host.busy) host.navigate(Destination.Tab(MainTab.AGENDA)) },
-                    enabled = !host.busy,
+                    onOpenAgenda = {
+                        if (!isBusyNow()) host.navigate(Destination.Tab(MainTab.AGENDA))
+                    },
+                    enabled = controlsEnabled,
                 )
             }
 
@@ -348,8 +364,12 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     items(items = view.upcoming, key = { it.appointmentId }) { appointment ->
                         UpcomingAppointmentCard(
                             item = appointment,
-                            enabled = !host.busy,
-                            onClick = { if (!host.busy) host.onOpenAppointment(appointment.appointmentId) },
+                            enabled = controlsEnabled,
+                            onClick = {
+                                if (!isBusyNow()) {
+                                    host.onOpenAppointment(appointment.appointmentId)
+                                }
+                            },
                         )
                     }
                 }
@@ -357,11 +377,11 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         }
 
         NovoAgendamentoFab(
-            onClick = { if (!host.busy) host.navigate(Destination.NovoAgendamento()) },
+            onClick = { if (!isBusyNow()) host.navigate(Destination.NovoAgendamento()) },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .onSizeChanged { fabHeightPx = it.height },
-            enabled = !host.busy,
+            enabled = controlsEnabled,
         )
     }
 }
@@ -525,6 +545,7 @@ private fun RobotStatusBanner(
     alertsSettingsUnavailable: Boolean,
     onEnableAlerts: () -> Unit,
     enabled: Boolean,
+    isBusyNow: () -> Boolean = { false },
 ) {
     val model = buildRobotBannerModel(
         status = status,
@@ -733,7 +754,7 @@ private fun RobotStatusBanner(
             }
             Surface(
                 onClick = {
-                    if (!enabled) return@Surface
+                    if (!enabled || isBusyNow()) return@Surface
                     val code = status?.deviceCode
                     // Sem aplicativo para enviar, cai na tela de Ativação, que tem o botão Copiar.
                     if (model.sharesDeviceCode && code != null) {
