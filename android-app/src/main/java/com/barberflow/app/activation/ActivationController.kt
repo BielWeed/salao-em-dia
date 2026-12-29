@@ -79,6 +79,15 @@ private const val JUMP_DRIFT_MS = 2 * 60 * 1000L
 internal fun isWithinClockJumpLimit(wallMs: Long, knownMs: Long): Boolean =
     wallMs <= knownMs || knownMs > Long.MAX_VALUE - JUMP_LIMIT_MS || wallMs <= knownMs + JUMP_LIMIT_MS
 
+/** Verifica se |(wallMs - anchorWallMs) - upDelta| <= [JUMP_DRIFT_MS] sem underflow nem overflow assinado em [Long]. */
+private fun isWithinJumpDrift(wallMs: Long, anchorWallMs: Long, upDelta: Long): Boolean = try {
+    val wallDelta = Math.subtractExact(wallMs, anchorWallMs)
+    val drift = Math.subtractExact(wallDelta, upDelta)
+    drift != Long.MIN_VALUE && abs(drift) <= JUMP_DRIFT_MS
+} catch (_: ArithmeticException) {
+    false
+}
+
 private const val MAX_RAW_INPUT_CHARS = 65_536
 
 /** Uma assinatura ES256 (64 bytes) em base64url sem padding tem sempre 86 caracteres. */
@@ -599,7 +608,7 @@ class ActivationController internal constructor(
         }
         val upDelta = up - start.uptimeMs
         // Mudou de novo no meio da espera: conta do começo.
-        if (abs((wallMs - start.wallMs) - upDelta) > JUMP_DRIFT_MS) {
+        if (!isWithinJumpDrift(wallMs, start.wallMs, upDelta)) {
             jump = PendingClockJump(wallMs, up, 0L, currentBoot ?: start.bootCount)
             return false
         }
@@ -681,7 +690,7 @@ class ActivationController internal constructor(
                     val snapshot = if (sameBoot && up != null && up > currentJump.uptimeMs) {
                         val wallNow = clock().toEpochMilli()
                         val upDelta = up - currentJump.uptimeMs
-                        if (abs((wallNow - currentJump.wallMs) - upDelta) <= JUMP_DRIFT_MS) {
+                        if (isWithinJumpDrift(wallNow, currentJump.wallMs, upDelta)) {
                             val nextAcc = if (upDelta >= Long.MAX_VALUE - currentJump.accumulatedUptimeMs) {
                                 JUMP_CONFIRM_MS
                             } else {
