@@ -26,7 +26,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -131,7 +130,7 @@ internal class OperationalEventDispatcher(
     /** Events whose first sighting is remembered (tests only look at it). */
     internal val trackedReceipts: Int get() {
         while (true) {
-            awaitClosingFlushesBeforeLoad()
+            if (awaitClosingFlushesBeforeLoad()) return synchronized(lock) { firstSeenAt.size }
             val count = synchronized(lock) {
                 val store = cacheStore
                 if (!cacheLoaded && !closed.get() && store != null && closingFlushesFor(store, instanceOrder).isNotEmpty()) {
@@ -434,21 +433,22 @@ internal class OperationalEventDispatcher(
         )
     }
 
-    private fun awaitClosingFlushesBeforeLoad() {
-        val store = cacheStore ?: return
+    private fun awaitClosingFlushesBeforeLoad(): Boolean {
+        val store = cacheStore ?: return false
         while (true) {
             val flushes = synchronized(lock) {
-                if (cacheLoaded || closed.get()) return
+                if (cacheLoaded || closed.get()) return false
                 closingFlushesFor(store, instanceOrder)
             }
-            if (flushes.isEmpty()) return
-            waitForFlushesOrAbort(flushes)
+            if (flushes.isEmpty()) return false
+            if (waitForFlushesOrAbort(flushes)) return true
         }
     }
 
-    private fun waitForFlushesOrAbort(flushes: List<ClosingFlush>) {
+    private fun waitForFlushesOrAbort(flushes: List<ClosingFlush>): Boolean {
         for (flush in flushes) {
-            if (flush.job.isCompleted || synchronized(lock) { cacheLoaded || closed.get() }) return
+            if (flush.job.isCompleted || synchronized(lock) { cacheLoaded || closed.get() }) return false
+            if (Thread.currentThread().isInterrupted) return true
             val perFlush = CountDownLatch(1)
             val handle = flush.job.invokeOnCompletion { perFlush.countDown() }
             try {
@@ -465,12 +465,13 @@ internal class OperationalEventDispatcher(
                 }
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
-                return
+                return true
             } finally {
                 synchronized(lock) { waitLatches.remove(perFlush) }
                 handle.dispose()
             }
         }
+        return false
     }
 
     private suspend fun flushPersistSnapshot() {
@@ -503,7 +504,7 @@ internal class OperationalEventDispatcher(
      */
     internal fun takeRestoredOwnToFlush(seenConversationIds: Set<String>): List<QueuedOperationalWork> {
         while (true) {
-            awaitClosingFlushesBeforeLoad()
+            if (awaitClosingFlushesBeforeLoad()) return emptyList()
             val pending = synchronized(lock) {
                 val store = cacheStore
                 if (!cacheLoaded && !closed.get() && store != null && closingFlushesFor(store, instanceOrder).isNotEmpty()) {
@@ -555,7 +556,7 @@ internal class OperationalEventDispatcher(
 
     fun enqueue(batch: OperationalBatch, notificationKey: String): Boolean {
         while (true) {
-            awaitClosingFlushesBeforeLoad()
+            if (awaitClosingFlushesBeforeLoad()) return false
             var cancelledRetry: Job? = null
             var shouldWakePersist = false
             var retryAfterFlushWait = false
@@ -1888,6 +1889,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             }
             // Notificação dispensada ou trocada antes do robô chegar: não responde, mas a fala do dono nela precisa pausar a
             // conversa NO BANCO (a memória da fila some se o serviço for recriado).
+            if (maintenanceChanged()) return null
             currentDispatcher?.setInFlightRedeliverable(work, true)
             recordOwnerSpeechOfStaleWork(work)
             // Notificação sumiu da bandeja ou ficou estruturalmente ilegível (ex.: >25 mensagens) sem outra parseável
@@ -2071,6 +2073,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         if (directive == null && !skewBlocked && trayUnreadableSeen.get()) {
             val canScheduleRetry = work.trayAttempt < OperationalEventDispatcher.MAX_TRAY_RETRIES && authorized(markListenerDisconnected)
             val needsRetry = result == null || (result == SendResult.Sent && hasPendingConfirmationForBatch(batch)) || unreadableInSend
+            if (maintenanceChanged()) return null
             if (needsRetry && canScheduleRetry) {
                 return RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS, trayRetry = true)
             }
@@ -2498,8 +2501,9 @@ class WhatsAppNotificationService : NotificationListenerService() {
             }
             val dispatcher = ensureOperationalDispatcher()
             if (dispatcher == null || !dispatcher.enqueue(batch, value.key)) {
-                // Destruído no meio do caminho: teardown normal, não é falha da fila.
-                if (serviceDestroyed) return null
+                // Destruído no meio do caminho ou thread interrompida aguardando flush de encerramento:
+                // teardown/interrupção normal, não é fila cheia nem falha que justifique pausar a automação.
+                if (serviceDestroyed || Thread.currentThread().isInterrupted) return null
                 if (dispatcher == null || dispatcher.isClosed) {
                     // Se o dispatcher está fechado e o robô já está pausado (manual ou erro fatal), não agenda pausa
                     // assíncrona atrasada que poderia repausar o robô logo após a dona religá-lo.

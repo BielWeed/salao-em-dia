@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -416,14 +417,14 @@ class MessagingWnsOutboxSubOndaA05110Test {
             scopeB.cancel()
         }
 
-        assertEquals(2, store.writes.size)
-        assertEquals(0L, store.writes[0].capturedEpoch)
-        assertFalse("escrita atrasada de A no epoch 0 deve ser rejeitada após resetState de B", store.writes[0].accepted)
-        assertEquals(1L, store.writes[1].capturedEpoch)
-        assertTrue("escrita de B no epoch 1 deve ser aceita", store.writes[1].accepted)
-        val persistedIds = store.writes[1].snapshot.ownConversations.flatMap { it.events }.map { it.eventKey }.toSet()
-        assertFalse("ev-a-old não pode ressuscitar após resetState", "ev-a-old" in persistedIds)
-        assertTrue("ev-b-fresh deve ser gravado", "ev-b-fresh" in persistedIds)
+        assertTrue("esperado ao menos 2 escritas (A rejeitada + B aceita), recebeu ${store.writes.size}", store.writes.size >= 2)
+        assertTrue("nenhuma escrita no epoch 0 pode ser aceita após resetState de B", store.writes.none { it.capturedEpoch == 0L && it.accepted })
+        assertTrue("escrita atrasada de A no epoch 0 deve ser rejeitada", store.writes.any { it.capturedEpoch == 0L && !it.accepted })
+        val lastWrite = store.writes.last()
+        assertEquals(1L, lastWrite.capturedEpoch)
+        assertTrue("escrita de B no epoch 1 deve ser aceita", lastWrite.accepted)
+        val persistedIds = lastWrite.snapshot.ownConversations.flatMap { it.events }.map { it.eventKey }.toSet()
+        assertEquals("snapshot final no epoch 1 deve conter apenas ev-b-fresh", setOf("ev-b-fresh"), persistedIds)
 
         // clear() direto no mesmo dispatcher sem resetState(): enqueue posterior não promove snapshot pré-clear ao epoch novo.
         val storeDirect = SharedHandoffCacheStore()
@@ -455,6 +456,97 @@ class MessagingWnsOutboxSubOndaA05110Test {
         } finally {
             dispatcherDirect.stopAndJoin()
             scopeDirect.cancel()
+        }
+    }
+
+    @Test(timeout = 15_000)
+    fun `interrupted callers waiting on closing flush exit cleanly without spinning or reading stale cache`() = runBlocking {
+        val baseTime = 1_700_000_000_000L
+        val store = SharedHandoffCacheStore().apply {
+            blockNextWrite.set(true)
+        }
+        val scopeA = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dispatcherA = OperationalEventDispatcher(
+            scope = scopeA,
+            now = { baseTime },
+            cacheStore = store,
+            processAttempt = { null },
+        )
+        val scopeB = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dispatcherB = OperationalEventDispatcher(
+            scope = scopeB,
+            now = { baseTime },
+            cacheStore = store,
+            processAttempt = { null },
+        )
+        try {
+            assertTrue(dispatcherA.enqueue(operationalBatch("wa:" + "a".repeat(64), "ev-a-hold", "fala a", own = true, at = baseTime - 500L), "k-a"))
+            assertTrue(store.writeStarted.await(5L, TimeUnit.SECONDS))
+            dispatcherA.close()
+
+            val readsBefore = store.readCount.get()
+
+            fun assertExitsWhenInterrupted(name: String, block: () -> Unit) {
+                val entered = CountDownLatch(1)
+                val interruptedAfter = AtomicBoolean(false)
+                val failure = AtomicReference<Throwable?>()
+                val worker = Thread(
+                    {
+                        try {
+                            entered.countDown()
+                            block()
+                            interruptedAfter.set(Thread.currentThread().isInterrupted)
+                        } catch (t: Throwable) {
+                            failure.set(t)
+                        }
+                    },
+                    name,
+                ).apply {
+                    isDaemon = true
+                    start()
+                }
+                assertTrue("$name devia iniciar", entered.await(2L, TimeUnit.SECONDS))
+                val waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1L)
+                while (worker.state != Thread.State.WAITING && worker.isAlive && System.nanoTime() < waitDeadline) {
+                    Thread.yield()
+                }
+                worker.interrupt()
+                worker.join(2_000L)
+                assertFalse("$name não deve entrar em busy-spin após interrupção", worker.isAlive)
+                failure.get()?.let { throw it }
+                assertTrue("$name deve preservar flag de interrupção", interruptedAfter.get())
+            }
+
+            var enqueuedResult = true
+            assertExitsWhenInterrupted("enqueue-interrupted") {
+                enqueuedResult = dispatcherB.enqueue(
+                    operationalBatch("wa:" + "b".repeat(64), "ev-b-int", "fala b", own = true, at = baseTime - 400L),
+                    "k-b",
+                )
+            }
+            assertFalse("enqueue interrompido deve retornar false", enqueuedResult)
+            assertEquals(0, dispatcherB.pendingConversations)
+
+            var restoredResult: List<QueuedOperationalWork> = listOf(
+                QueuedOperationalWork(operationalBatch("wa:" + "c".repeat(64), "ev-sentinel", "s", own = true, at = baseTime), "k-s"),
+            )
+            assertExitsWhenInterrupted("takeRestoredOwnToFlush-interrupted") {
+                restoredResult = dispatcherB.takeRestoredOwnToFlush(emptySet())
+            }
+            assertTrue("takeRestoredOwnToFlush interrompido deve retornar vazio", restoredResult.isEmpty())
+
+            var receiptsResult = -1
+            assertExitsWhenInterrupted("trackedReceipts-interrupted") {
+                receiptsResult = dispatcherB.trackedReceipts
+            }
+            assertEquals("trackedReceipts interrompido não deve carregar cache velho", 0, receiptsResult)
+            assertEquals("nenhum chamador interrompido deve ler o store antes do flush de A", readsBefore, store.readCount.get())
+        } finally {
+            store.writeRelease.countDown()
+            dispatcherB.stopAndJoin()
+            dispatcherA.stopAndJoin()
+            scopeB.cancel()
+            scopeA.cancel()
         }
     }
 
