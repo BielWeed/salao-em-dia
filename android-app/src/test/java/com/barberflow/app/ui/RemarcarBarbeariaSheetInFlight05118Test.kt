@@ -168,6 +168,32 @@ class RemarcarBarbeariaSheetInFlight05118Test : ClientesSheetHarness() {
         assertTrue(message, condition())
     }
 
+    private fun scrollDayStripToOutraData(root: SemanticsNode = roots().last()) {
+        val rootBounds = root.boundsInRoot
+        for (i in 0 until 20) {
+            val outraData = root.walk().firstOrNull { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.walk().any { child ->
+                        child.config.getOrNull(SemanticsProperties.Text).orEmpty()
+                            .any { it.text == "Outra data" }
+                    }
+            }
+            if (outraData != null) {
+                val b = outraData.boundsInRoot
+                if (b.width > 0f && b.left >= 0f && b.right <= rootBounds.right + 1f) break
+            }
+            val row = root.walk().firstOrNull { node ->
+                node.config.contains(SemanticsProperties.HorizontalScrollAxisRange) &&
+                    node.config.contains(SemanticsActions.ScrollBy)
+            } ?: break
+            val axis = row.config[SemanticsProperties.HorizontalScrollAxisRange]
+            if (axis.maxValue() - axis.value() <= 0.01f) break
+            val ok = row.config[SemanticsActions.ScrollBy].action!!.invoke(360f, 0f)
+            if (!ok) break
+            repeat(3) { settle() }
+        }
+    }
+
     @Test(timeout = 30_000)
     fun `BarbeariaServiceEditorSheet blocks Cancelar and dismiss during inFlight and busy`() {
         val exec = OperationalExecutionState()
@@ -420,7 +446,7 @@ class RemarcarBarbeariaSheetInFlight05118Test : ClientesSheetHarness() {
         // Passo RESCHEDULE: botao Voltar e voltar do sistema.
         mostra("Confirmado", "Remarcar horário")
         clicar("Remarcar horário")
-        mostra("Novo dia", "Novo horário")
+        mostra("NOVO DIA", "NOVO HORÁRIO")
         val sheetDialog = activeDialog()
 
         exec.inFlight.set(true)
@@ -428,7 +454,7 @@ class RemarcarBarbeariaSheetInFlight05118Test : ClientesSheetHarness() {
         invokeOnClickDirectly(buttonByDescIn(roots().last(), "Voltar"))
         sheetDialog.onBackPressedDispatcher.onBackPressed()
         settle()
-        mostra("Novo dia", "Novo horário")
+        mostra("NOVO DIA", "NOVO HORÁRIO")
 
         tick++
         Snapshot.sendApplyNotifications()
@@ -443,7 +469,7 @@ class RemarcarBarbeariaSheetInFlight05118Test : ClientesSheetHarness() {
         invokeOnClickDirectly(buttonByDescIn(roots().last(), "Voltar"))
         sheetDialog.onBackPressedDispatcher.onBackPressed()
         settle()
-        mostra("Novo dia", "Novo horário")
+        mostra("NOVO DIA", "NOVO HORÁRIO")
 
         exec.onBusyChange(false)
         Snapshot.sendApplyNotifications()
@@ -554,6 +580,7 @@ class RemarcarBarbeariaSheetInFlight05118Test : ClientesSheetHarness() {
 
         mostra("Confirmado", "Remarcar horário")
         clicar("Remarcar horário")
+        scrollDayStripToOutraData(roots().last())
         mostra("Outra data", "Outro horário")
 
         // DatePicker: onSelect bloqueado em inFlight e busy; onDismiss livre mesmo em busy.
@@ -651,6 +678,7 @@ class RemarcarBarbeariaSheetInFlight05118Test : ClientesSheetHarness() {
         }
         val summaryBefore = texts().first { it.contains("10:00 às 10:30") }
 
+        scrollDayStripToOutraData(roots().last())
         clicar("Outra data")
         mostra("Selecione a data", "Cancelar")
         assertEquals(2, roots().size)

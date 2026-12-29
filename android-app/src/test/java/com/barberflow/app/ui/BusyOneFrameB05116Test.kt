@@ -35,6 +35,9 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -493,7 +496,20 @@ class BusyOneFrameB05116Test : ClientesSheetHarness() {
                         busy = false,
                         execute = { bloco ->
                             executeCalls++
-                            hostAgora().execute(bloco)
+                            exec.inFlight.set(true)
+                            exec.onBusyChange(true)
+                            hostAgora().execute {
+                                try {
+                                    val result = bloco()
+                                    exec.markCommitted()
+                                    result
+                                } finally {
+                                    withContext(NonCancellable + Dispatchers.Main.immediate) {
+                                        exec.inFlight.set(false)
+                                        exec.onBusyChange(false)
+                                    }
+                                }
+                            }
                         },
                         navigate = { navigated += it },
                         onOpenAppointment = {},
@@ -530,7 +546,10 @@ class BusyOneFrameB05116Test : ClientesSheetHarness() {
         assertEquals(2, showingDialogsCount())
         clicar(ClientesTextos.BOTAO_BLOQUEAR)
         esperar("esperava faixa Desfazer apos bloquear Bruno") {
-            showingDialogsCount() == 0 && nodeWithTextOrNull(ClientesTextos.DESFAZER) != null
+            showingDialogsCount() == 0 &&
+                nodeWithTextOrNull(ClientesTextos.DESFAZER) != null &&
+                !exec.inFlight.get() &&
+                !exec.busy
         }
 
         executeCalls = 0
@@ -544,7 +563,9 @@ class BusyOneFrameB05116Test : ClientesSheetHarness() {
         clicar(ClientesTextos.DESFAZER)
         assertEquals("Desfazer deve voltar a funcionar apos inFlight limpar", 1, executeCalls)
         esperar("esperava desbloqueio concluir no banco") {
-            binding(conversaBruno.conversationId)?.blocked == false
+            binding(conversaBruno.conversationId)?.blocked == false &&
+                !exec.inFlight.get() &&
+                !exec.busy
         }
     }
 }
