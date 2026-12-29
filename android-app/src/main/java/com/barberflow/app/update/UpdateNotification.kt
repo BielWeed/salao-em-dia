@@ -147,8 +147,9 @@ internal class UpdateNotification(
      * e falha nunca limpa o aviso. (Só a corrida de milissegundos em que o verificador aceita o manifesto e, logo depois, o relógio
      * passa do vencimento da versão cai neste caminho, e ainda assim só com a prova de carimbo abaixo.)
      *
-     * Só limpa com PROVA de que a leitura é do manifesto do aviso ou de um posterior: [readingIssuedAt] (o `issuedAt` do manifesto que
-     * a consulta leu, que deu certo) >= o `issuedAt` guardado com o aviso. "Nenhuma versão nova" também é o que lê uma consulta que
+     * Só limpa com PROVA de que a leitura é do manifesto do aviso ou de um posterior e não está abaixo da marca d'água K5:
+     * [readingIssuedAt] (o `issuedAt` do manifesto que a consulta leu, que deu certo) >= o `issuedAt` guardado com o aviso e
+     * >= `max_manifest_issued_at`. "Nenhuma versão nova" também é o que lê uma consulta que
      * correu com o vigia, ou um CDN que ainda serve o manifesto ANTIGO por alguns minutos; apagar o aviso por isso o queimaria para
      * sempre (`notifyIfNew` recusa versão <= a avisada). Sem carimbo (leitura ou aviso de versão anterior a ele) não há prova e o aviso
      * fica. Preserva versão e carimbo do aviso (usados pelos fallbacks K4g/K5) e grava [readingIssuedAt] como carimbo de retirada,
@@ -168,6 +169,9 @@ internal class UpdateNotification(
             }
             val noticeIssuedAt = store.readLastNotifiedManifestIssuedAt()
             if (noticeIssuedAt <= ManifestReading.UNKNOWN_ISSUED_AT || readingIssuedAt < noticeIssuedAt) {
+                return@synchronized false
+            }
+            if (readingIssuedAt < store.readMaxManifestIssuedAt()) {
                 return@synchronized false
             }
             context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)

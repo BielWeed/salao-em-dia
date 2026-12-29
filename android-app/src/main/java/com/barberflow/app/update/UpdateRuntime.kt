@@ -337,8 +337,10 @@ object UpdateRuntime {
             } else {
                 // Só retira o que a leitura PROVA retirado (K3b): a abertura que leu o manifesto velho enquanto o vigia anunciava o novo
                 // não apaga a oferta, o cache nem o APK dele.
+                var shouldClearNotice = false
                 val abandoned = synchronized(scopeLock) {
                     if (admitReading(appContext, readingStamp)) {
+                        shouldClearNotice = true
                         val session = applyNoUpdateAvailable(appContext, nowMs, readingStamp)
                         clearCachedOfferIfWithdrawn(appContext, readingStamp)
                         session
@@ -349,7 +351,7 @@ object UpdateRuntime {
                 abandonSessionsOutsideLock(abandoned)
                 // A consulta deu certo e o canal não oferece versão válida: o aviso da versão retirada sai da bandeja, como no
                 // vigia. Sem isto a consulta gravava `last_check`, o vigia pulava a rede e o aviso ficava até 1 h a mais.
-                clearWithdrawnNotice(appContext, readingStamp)
+                if (shouldClearNotice) clearWithdrawnNotice(appContext, readingStamp)
             }
         } else {
             val abandoned = synchronized(scopeLock) {
