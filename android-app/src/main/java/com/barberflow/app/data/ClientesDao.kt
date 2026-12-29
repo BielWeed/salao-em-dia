@@ -49,6 +49,20 @@ data class RobotStatusAttentionRow(
     /** Clientes trazidos dos contatos: `source` é exatamente "contatos" ou começa com "contatos" + separador invisível (U+2063). */
     @Query("SELECT * FROM clients WHERE source = 'contatos' OR (source >= 'contatos\u2063' AND source < 'contatos\u2064') ORDER BY name, id")
     suspend fun clientsFromContacts(): List<ClientEntity>
+    /**
+     * Apenas o `source` de clientes trazidos dos contatos que ainda têm `nomeNoWhatsApp` ou `apelido` preenchido:
+     * usa o índice de cobertura `index_clients_source` (exclui `'contatos'` puro e `'contatos\u2063\u2063\u2063...'`,
+     * sem filtrar por `messaging_bindings` para preservar a detecção de ambiguidade entre homônimos).
+     */
+    @Query(
+        "SELECT source FROM clients " +
+            "WHERE source > 'contatos\u2063' AND source < 'contatos\u2064' " +
+            "AND NOT (source >= 'contatos\u2063\u2063\u2063' AND source < 'contatos\u2063\u2063\u2064')",
+    )
+    suspend fun contactSourcesWithNames(): List<String>
+    /** Busca clientes pelo `source` exato via `index_clients_source` após localizar um candidato único. */
+    @Query("SELECT * FROM clients WHERE source = :source")
+    suspend fun clientsBySource(source: String): List<ClientEntity>
     /** Todos os clientes e todas as linhas de conversa (marcadores inclusive), para checar se um nome já é de outra pessoa. */
     @Query("SELECT * FROM clients") suspend fun allClients(): List<ClientEntity>
     @Query("SELECT * FROM messaging_bindings") suspend fun allMessagingBindings(): List<MessagingBindingEntity>

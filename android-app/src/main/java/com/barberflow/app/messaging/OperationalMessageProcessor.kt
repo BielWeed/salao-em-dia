@@ -4,7 +4,6 @@ import android.os.Build
 import android.util.Log
 import com.barberflow.app.data.DataMaintenanceLock
 import androidx.room.withTransaction
-import androidx.sqlite.db.SimpleSQLiteQuery
 import com.barberflow.app.contatos.contactDisplayName
 import com.barberflow.app.contatos.isReadableDisplayName
 import com.barberflow.app.conversas.safeConversationName
@@ -116,7 +115,7 @@ class OperationalMessageProcessor(
                 } else {
                     maxFutureTimestamp + FUTURE_SKEW_BUFFER_MS
                 }
-            } else if (settings != null && batch.events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
+            } else if (settings != null && hasUnseenClientTextEvent(db, batch.events)) {
                 val reason = if (hasFutureTimestamp) {
                     FUTURE_TIMESTAMP_SILENCE_REASON
                 } else {
@@ -135,12 +134,31 @@ class OperationalMessageProcessor(
         val blindActive = OperationalEventAge.blindWindowActive(blindFrom, blindUntil, currentTime)
         val effectiveReceivedAt = resolveOperationalReceivedAt(db, batch.events + carriedOwnEvents, receivedAt)
         val blindOverdueEvents = mutableListOf<OperationalEvent>()
+        val blindClientTextEvents = if (blindActive) {
+            batch.events.filter { !it.own && !it.media }
+        } else {
+            emptyList()
+        }
         // Nova tentativa de um lote da janela de cegueira: basta UMA mensagem do lote ainda ter a resposta PENDING para o lote
         // todo ser tratado como a tentativa que concluiu o envio. As outras já estão em inbound_events e entram como repetidas
         // ("1" duas vezes não gera 2ª linha), mas precisam estar no lote: sem elas a última mensagem deixa de ser a que o
         // vínculo já processou e a confirmação do horário gravado fica PENDING para sempre.
-        val blindRetryInProgress = blindActive && batch.events.any {
-            !it.own && !it.media && hasPendingReplyOutbox(batch.identityHash, "reply:${it.eventKey}")
+        val blindRetryInProgress = if (blindClientTextEvents.isEmpty()) {
+            false
+        } else {
+            loadOutboxByIds(db, blindClientTextEvents.map { "reply:${it.eventKey}" })
+                .values
+                .any { it.conversationId == batch.identityHash && it.state == "PENDING" && it.attempts < 3 }
+        }
+        // Carrega em lote os receivedAt gravados em inbound_events apenas para mensagens não-regulares sob janela de cegueira:
+        // não confundir com effectiveReceivedAt (que também contém horários só em RAM — seenInDb exige storedAt != null).
+        val blindStoredAtByKey = if (blindClientTextEvents.isEmpty()) {
+            emptyMap()
+        } else {
+            val nonRegularKeys = blindClientTextEvents
+                .filter { !OperationalEventAge.answerable(it.timestamp, effectiveReceivedAt[it.eventKey], currentTime) }
+                .map { it.eventKey }
+            loadInboundReceivedAtByKeys(db, nonRegularKeys)
         }
         val answerableEvents = batch.events
             .filter { event ->
@@ -153,7 +171,7 @@ class OperationalMessageProcessor(
                     if (regular) {
                         true
                     } else {
-                        val storedAt = storedInboundReceivedAt(db, event.eventKey)
+                        val storedAt = blindStoredAtByKey[event.eventKey]
                         val bornInDark = OperationalEventAge.bornInBlindWindow(
                             timestamp = event.timestamp,
                             receivedAt = effectiveReceivedAt[event.eventKey],
@@ -271,7 +289,7 @@ class OperationalMessageProcessor(
                 blindFrom = blindFrom,
                 blindUntil = blindUntil,
             )
-            if (expiredOutcome == null && !collectedBlindOverdue && settings != null && batch.events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
+            if (expiredOutcome == null && !collectedBlindOverdue && settings != null && hasUnseenClientTextEvent(db, batch.events)) {
                 recordSilence("Mensagem com mais de 5 minutos; o robô não responde mensagens antigas")
             }
             return@withLock null
@@ -282,7 +300,7 @@ class OperationalMessageProcessor(
             return@withLock null
         }
         if (!isAndroidSupportedForRobot(sdkInt)) {
-            if (settings != null && events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
+            if (settings != null && hasUnseenClientTextEvent(db, events)) {
                 recordSilence(UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
             }
             return@withLock null
@@ -389,14 +407,21 @@ class OperationalMessageProcessor(
                     effectiveOwnClockMark(loadedBinding.automationSince, currentTime),
                     outboxOwnCutoff,
                 )
-                val hasNewOwnerSpeech = eventsAndCarried.any { event ->
+                val ownSpeechCandidates = eventsAndCarried.filter { event ->
                     event.own &&
                         event.timestamp > ownerSpeechCutoff &&
                         (currentTime - event.timestamp < PAUSE_AUTO_RESUME_MS ||
                             (oldestAnsweredClient != null &&
                                 event.timestamp <= blindUntil &&
-                                oldestAnsweredClient - event.timestamp < PAUSE_AUTO_RESUME_MS)) &&
-                        !isEventSeen(event.eventKey) &&
+                                oldestAnsweredClient - event.timestamp < PAUSE_AUTO_RESUME_MS))
+                }
+                val seenOwnKeys = if (ownSpeechCandidates.isEmpty()) {
+                    emptySet()
+                } else {
+                    loadInboundReceivedAtByKeys(db, ownSpeechCandidates.map { it.eventKey }).keys
+                }
+                val hasNewOwnerSpeech = ownSpeechCandidates.any { event ->
+                    event.eventKey !in seenOwnKeys &&
                         isHumanOwnSpeech(batch.identityHash, event)
                 }
                 // A volta cancela a fila: confirmação de horário que sobrou nela avisa o dono antes de sumir.
@@ -510,7 +535,14 @@ class OperationalMessageProcessor(
             // (no own echo between them, and previous was either unseen in this batch or still PENDING in outbox)
             // is also recorded as seen and ignored so duplicate taps never trigger a second reply.
             val inboundInWindow = events.filter { !it.own && it.timestamp > initialBinding.automationSince }
-            val seenInboundKeys = inboundInWindow.asSequence().map { it.eventKey }.filter { isEventSeen(it) }.toSet()
+            val seenInboundKeys = loadInboundReceivedAtByKeys(db, inboundInWindow.map { it.eventKey }).keys
+            val seenOutboxById = loadOutboxByIds(
+                db,
+                inboundInWindow.asSequence()
+                    .filter { it.eventKey in seenInboundKeys && !it.media && normalizeRepeatBody(it.body).isNotEmpty() }
+                    .map { "reply:${it.eventKey}" }
+                    .toList(),
+            )
             val seenInboundTimestamps = inboundInWindow.asSequence()
                 .filter { it.eventKey in seenInboundKeys }
                 .map { it.timestamp }
@@ -553,7 +585,7 @@ class OperationalMessageProcessor(
                         prevCustomerIdx = -1
                         prevAwaitingReply = false
                     } else {
-                        val outbox = dao.outboxMessage("reply:${event.eventKey}")
+                        val outbox = seenOutboxById["reply:${event.eventKey}"]
                             ?.takeIf { it.conversationId == batch.identityHash }
                         val prior = prevCustomer
                         val continuedPendingRepeat = outbox == null &&
@@ -1811,10 +1843,6 @@ class OperationalMessageProcessor(
         )
     }
 
-    private suspend fun hasPendingReplyOutbox(conversationId: String, outboxId: String): Boolean =
-        db.dao().outboxMessage(outboxId)
-            ?.let { it.conversationId == conversationId && it.state == "PENDING" && it.attempts < 3 } == true
-
     /**
      * Coleta para o aviso único à dona uma conversa cujas mensagens nascidas no escuro passaram de 60 min.
      * Respeita todas as travas do robô: snapshot atual, Android suportado, robô ligado sem pausa geral, licença,
@@ -1972,8 +2000,8 @@ class OperationalMessageProcessor(
         settings?.diagnostic(reason)
     }
 
-    internal fun recordFutureSkewSilence(batch: OperationalBatch) {
-        if (settings != null && batch.events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
+    internal suspend fun recordFutureSkewSilence(batch: OperationalBatch) {
+        if (settings != null && hasUnseenClientTextEvent(db, batch.events)) {
             recordSilence(FUTURE_TIMESTAMP_SILENCE_REASON)
         }
     }
@@ -2052,11 +2080,6 @@ class OperationalMessageProcessor(
         val clientId = binding?.clientId ?: dao.conversation(conversationId)?.clientId ?: ""
         CancelledConfirmations(clientId, cancelledIds)
     }
-
-    private fun isEventSeen(eventKey: String): Boolean =
-        db.openHelper.writableDatabase.query(
-            SimpleSQLiteQuery("SELECT 1 FROM inbound_events WHERE eventKey = ? LIMIT 1", arrayOf<Any>(eventKey)),
-        ).use { cursor -> cursor.moveToFirst() }
 
     /**
      * O dono falou de verdade nesta fala própria? Anexo REAL dele (a notificação traz mime/uri) sempre vale: o robô nunca
@@ -2334,28 +2357,86 @@ class OperationalMessageProcessor(
     }
 }
 
-internal fun resolveOperationalReceivedAt(
+private const val SQLITE_IN_CHUNK_SIZE = 500
+
+private suspend fun loadInboundReceivedAtByKeys(
+    db: AppDatabase,
+    keys: Collection<String>,
+): Map<String, Long> {
+    if (keys.isEmpty()) return emptyMap()
+    val distinctKeys = keys.distinct()
+    val dao = db.dao()
+    val result = HashMap<String, Long>(distinctKeys.size)
+    if (distinctKeys.size <= SQLITE_IN_CHUNK_SIZE) {
+        for (row in dao.inboundEventsByKeys(distinctKeys)) {
+            result[row.eventKey] = row.receivedAt
+        }
+        return result
+    }
+    for (chunk in distinctKeys.chunked(SQLITE_IN_CHUNK_SIZE)) {
+        for (row in dao.inboundEventsByKeys(chunk)) {
+            result[row.eventKey] = row.receivedAt
+        }
+    }
+    return result
+}
+
+private suspend fun loadOutboxByIds(
+    db: AppDatabase,
+    ids: Collection<String>,
+): Map<String, OutboxEntity> {
+    if (ids.isEmpty()) return emptyMap()
+    val distinctIds = ids.distinct()
+    val dao = db.dao()
+    val result = HashMap<String, OutboxEntity>(distinctIds.size)
+    if (distinctIds.size <= SQLITE_IN_CHUNK_SIZE) {
+        for (row in dao.outboxMessagesByIds(distinctIds)) {
+            result[row.id] = row
+        }
+        return result
+    }
+    for (chunk in distinctIds.chunked(SQLITE_IN_CHUNK_SIZE)) {
+        for (row in dao.outboxMessagesByIds(chunk)) {
+            result[row.id] = row
+        }
+    }
+    return result
+}
+
+private suspend fun hasUnseenClientTextEvent(
+    db: AppDatabase,
+    events: List<OperationalEvent>,
+): Boolean {
+    val candidateKeys = events.asSequence()
+        .filter { !it.own && !it.media }
+        .map { it.eventKey }
+        .distinct()
+        .toList()
+    if (candidateKeys.isEmpty()) return false
+    val seen = loadInboundReceivedAtByKeys(db, candidateKeys)
+    return candidateKeys.any { it !in seen }
+}
+
+internal suspend fun resolveOperationalReceivedAt(
     db: AppDatabase,
     events: List<OperationalEvent>,
     inMemory: Map<String, Long>,
 ): Map<String, Long> {
-    var resolved: HashMap<String, Long>? = null
+    val keysToLoad = mutableListOf<String>()
     for (event in events) {
         if (event.eventKey.isBlank()) continue
         val existing = inMemory[event.eventKey]
         // Se já chegou fresco na memória, o prazo de 30 min já está ativo: não precisa consultar o banco.
         if (existing != null && existing - event.timestamp <= OperationalEventAge.ARRIVAL_LIMIT_MS) continue
-        val stored = storedInboundReceivedAt(db, event.eventKey) ?: continue
-        val effective = if (existing == null) stored else minOf(existing, stored)
-        if (resolved == null) {
-            resolved = HashMap<String, Long>(inMemory.size + events.size).apply { putAll(inMemory) }
-        }
-        resolved[event.eventKey] = effective
+        keysToLoad += event.eventKey
     }
-    return resolved ?: inMemory
+    if (keysToLoad.isEmpty()) return inMemory
+    val storedByKey = loadInboundReceivedAtByKeys(db, keysToLoad)
+    if (storedByKey.isEmpty()) return inMemory
+    val resolved = HashMap<String, Long>(inMemory.size + storedByKey.size).apply { putAll(inMemory) }
+    for ((key, stored) in storedByKey) {
+        val existing = inMemory[key]
+        resolved[key] = if (existing == null) stored else minOf(existing, stored)
+    }
+    return resolved
 }
-
-private fun storedInboundReceivedAt(db: AppDatabase, eventKey: String): Long? =
-    db.openHelper.writableDatabase.query(
-        SimpleSQLiteQuery("SELECT receivedAt FROM inbound_events WHERE eventKey = ? LIMIT 1", arrayOf<Any>(eventKey)),
-    ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }

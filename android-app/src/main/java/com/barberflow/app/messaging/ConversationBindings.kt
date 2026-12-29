@@ -225,8 +225,9 @@ class ConversationBindings(
         }
         // Conversa que o app ainda não conhece (ou a que só a fala do dono criou, mesmo após Devolver ao robô): reconhece quem o dono já
         // trouxe ou bloqueou pelo nome. Antes da cota, porque quem nasce ligado ou bloqueado não é um desconhecido e não ocupa vaga.
-        if ((current == null || ehConversaReconhecivel(db, current)) &&
-            reconhecerNaPrimeiraMensagem(db, id, label, vistoEm, current, agenda)
+        val reconhecivel = current == null || ehConversaReconhecivel(db, current)
+        if (reconhecivel &&
+            reconhecerNaPrimeiraMensagem(db, id, label, vistoEm, current, agenda, jaVerificadaReconhecivel = true)
         ) return ObserveOutcome(ranHeavyPrunes = ranHeavyPrunes)
         if (current == null && dao.unknownBindingCount() >= 100) return ObserveOutcome(ranHeavyPrunes = ranHeavyPrunes)
         val rawIncomingLabel = safeTake(label, 120)
@@ -239,7 +240,7 @@ class ConversationBindings(
             cleanCurrentLabel != "Conversa"
         val preservedLabel = if (keepCurrentLabel) current.displayLabel else incomingLabel
         val labelForBlocking = if (keepCurrentLabel) current.displayLabel else label
-        if (current != null && !current.blocked) {
+        if (current != null && !current.blocked && !reconhecivel) {
             var blockedClientId: String? = null
             var cancelledConfirmations: List<OutboxEntity> = emptyList()
             val blocked = bloquearAoMudarRotulo(db, current, labelForBlocking, vistoEm, agenda) { clientId, confirmations ->

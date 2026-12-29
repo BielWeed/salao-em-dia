@@ -11,6 +11,8 @@ import com.barberflow.app.messaging.safeTake
 import java.util.concurrent.CancellationException
 
 private const val ROTULO_MAX = 120
+private const val SEPARADOR_ORIGEM = '\u2063'
+private const val PREFIXO_ORIGEM_CONTATOS = "contatos\u2063"
 
 /**
  * Chave de comparação com o mesmo corte em 120 caracteres após limpar marcas invisíveis e espaços
@@ -243,8 +245,9 @@ internal suspend fun reconhecerNaPrimeiraMensagem(
     now: Long,
     atual: MessagingBindingEntity?,
     agenda: LeituraContatos?,
+    jaVerificadaReconhecivel: Boolean = false,
 ): Boolean {
-    if (atual != null && !ehConversaReconhecivel(db, atual)) return false
+    if (atual != null && !jaVerificadaReconhecivel && !ehConversaReconhecivel(db, atual)) return false
     val mostrado = safeTake(label, ROTULO_MAX)
     if (!isMatchableLabel(mostrado)) return false
     val chave = chaveDe(label)
@@ -344,9 +347,15 @@ internal suspend fun reconhecerNaPrimeiraMensagem(
         }
     }
 
-    val (cliente, origem) = candidatoDosContatos(db, chave) ?: return false
+    // A agenda do celular precisa confirmar que há contato único (ou mesma pessoa) com este nome antes de consultar `clients`:
+    // desconhecidos novos chegam aqui com `agenda == null` (evitando qualquer leitura de `clients` dentro da transação), e
+    // quando a agenda foi lida fora da transação, `candidatoDosContatos` revalida o banco ao vivo dentro dela.
+    val lidos = agenda as? LeituraContatos.Lidos ?: return false
+    val contatosDaChave = lidos.contatos.filter { chaveDe(it.nome) == chave }
+    if (!saoMesmaPessoa(contatosDaChave)) return false
     if (dao.inboundEventCount(separadaEventKey(id)) > 0) return false
-    if (!agendaConfirma(agenda, chave, cliente)) return false
+    val (cliente, origem) = candidatoDosContatos(db, chave) ?: return false
+    if (!contatosDaChave.all { contatoTemOTelefone(it, cliente.phone) }) return false
 
     // Só o nome pendente some: o apelido e a CHAVE do contato ficam (é por ela que a T14 aprende o nome novo), e o resto do
     // cliente (confirmação do nome, telefone...) não se toca. Montar um Contatos novo aqui perdia a chave.
@@ -529,40 +538,56 @@ private suspend fun mesmoTelefoneDeOutroMarcador(
 }
 
 /**
+ * Confere se o `source` de `clients` (no formato `"contatos\u2063nome\u2063apelido\u2063hash"`) casa [chave] em
+ * `nomeNoWhatsApp` (`partes[1]`) ou `apelido` (`partes[2]`), reproduzindo exatamente `split('\u2063', limit = 4)`
+ * de [decodeOrigem] sem alocar lista intermediária.
+ */
+private fun sourceMatchesContactKey(source: String, chave: String): Boolean {
+    if (!source.startsWith(PREFIXO_ORIGEM_CONTATOS)) return false
+    val inicioNome = PREFIXO_ORIGEM_CONTATOS.length
+    val sep2 = source.indexOf(SEPARADOR_ORIGEM, startIndex = inicioNome)
+    val fimNome = if (sep2 < 0) source.length else sep2
+    if (fimNome > inicioNome) {
+        val nome = source.substring(inicioNome, fimNome)
+        if (nome.isNotBlank() && chaveDe(nome) == chave) return true
+    }
+    if (sep2 < 0) return false
+    val inicioApelido = sep2 + 1
+    val sep3 = source.indexOf(SEPARADOR_ORIGEM, startIndex = inicioApelido)
+    val fimApelido = if (sep3 < 0) source.length else sep3
+    if (fimApelido <= inicioApelido) return false
+    val apelido = source.substring(inicioApelido, fimApelido)
+    return apelido.isNotBlank() && chaveDe(apelido) == chave
+}
+
+/**
  * O único cliente trazido dos contatos cujo nome no WhatsApp ou apelido tem a [chave], desde que ainda não tenha conversa
  * nenhuma (ativa, bloqueada ou marcador de bloqueio: quem já tem não é "primeira mensagem"). Dois clientes com o mesmo nome (ou o
  * nome de um igual ao apelido do outro): nenhum, porque ligar errado mostraria o horário de um ao outro.
  */
 private suspend fun candidatoDosContatos(db: AppDatabase, chave: String): Pair<ClientEntity, OrigemCliente.Contatos>? {
     val clientes = db.clientesDao()
-    val candidatos = clientes.clientsFromContacts().mapNotNull { cliente ->
-        val origem = decodeOrigem(cliente.source) as? OrigemCliente.Contatos ?: return@mapNotNull null
-        if (listOfNotNull(origem.nomeNoWhatsApp, origem.apelido).none { chaveDe(it) == chave }) return@mapNotNull null
-        cliente to origem
+    var matchedSource: String? = null
+    for (source in clientes.contactSourcesWithNames()) {
+        if (!sourceMatchesContactKey(source, chave)) continue
+        if (matchedSource != null) return null
+        matchedSource = source
     }
-    val unico = candidatos.singleOrNull() ?: return null
-    if (clientes.bindingsOfClientAll(unico.first.id).isNotEmpty()) return null
-    return unico
+    val source = matchedSource ?: return null
+    val unico = clientes.clientsBySource(source).singleOrNull() ?: return null
+    val origem = decodeOrigem(unico.source) as? OrigemCliente.Contatos ?: return null
+    if (listOfNotNull(origem.nomeNoWhatsApp, origem.apelido).none { chaveDe(it) == chave }) return null
+    if (clientes.bindingsOfClientAll(unico.id).isNotEmpty()) return null
+    return unico to origem
 }
 
 /**
- * A agenda do celular diz que é ele: leitura bem-sucedida, há contato com este nome de exibição, e o telefone dele é o do cliente.
- * Um contato: basta um dos números. Dois ou mais: só se TODOS têm um número só e ele é o telefone do cliente (a mesma pessoa salva mais
- * de uma vez). O estranho de mesmo nome (outra "Maria") deixa um contato com outro telefone, e recusa.
+ * Um contato da agenda confirma o cliente quando algum dos números dele bate com o telefone do cliente.
+ * (Para dois ou mais contatos com o mesmo nome, [saoMesmaPessoa] já garantiu que todos têm exatamente um número e é o mesmo.)
  *
  * Contato RENOMEADO que ainda chega com o nome antigo não é ligado, de propósito: com o nome antigo fora da agenda, nada prova quem
  * escreveu (pode ser um homônimo salvo só no WhatsApp), e ligar errado mostra o horário de um ao outro. Custa um cadastro a mais.
  */
-private fun agendaConfirma(agenda: LeituraContatos?, chave: String, cliente: ClientEntity): Boolean {
-    val lidos = agenda as? LeituraContatos.Lidos ?: return false
-    return contatosConfirmamCliente(lidos.contatos.filter { chaveDe(it.nome) == chave }, cliente.phone)
-}
-
-private fun contatosConfirmamCliente(contatos: List<ContatoCelular>, telefoneCliente: String): Boolean {
-    if (!saoMesmaPessoa(contatos)) return false
-    return contatos.all { contatoTemOTelefone(it, telefoneCliente) }
-}
-
 private fun contatoTemOTelefone(contato: ContatoCelular, telefoneCliente: String): Boolean =
     contato.numeros.any { numeroConfirmaCliente(it, telefoneCliente) }
 
@@ -587,10 +612,10 @@ internal suspend fun lerAgendaParaReconhecer(db: AppDatabase, id: String, label:
         val comEsteNome = db.clientesDao().contactPreBlocks().filter { chaveDe(it.displayLabel) == chave }
         val validos = if (comEsteNome.isEmpty()) emptyList() else marcadoresQueValem(db.dao(), id, comEsteNome)
         if (validos.isNotEmpty()) {
-            if (atual == null || !precisaDaAgendaAoMudarRotulo(db, atual, chave)) return null
+            if (atual == null || !precisaDaAgendaAoMudarRotulo(db, atual, chave, marcadoresValidos = validos)) return null
         } else {
-            candidatoDosContatos(db, chave) ?: return null
             if (db.dao().inboundEventCount(separadaEventKey(id)) > 0) return null
+            candidatoDosContatos(db, chave) ?: return null
         }
     } else if (!precisaDaAgendaAoMudarRotulo(db, atual, chave)) {
         return null
@@ -608,13 +633,17 @@ private suspend fun precisaDaAgendaAoMudarRotulo(
     db: AppDatabase,
     atual: MessagingBindingEntity,
     keyNova: String,
+    marcadoresValidos: List<MessagingBindingEntity>? = null,
 ): Boolean {
     if (atual.blocked) return false
     if (keyNova == chaveDe(atual.displayLabel)) return false
-    val comEsteNome = db.clientesDao().contactPreBlocks().filter { chaveDe(it.displayLabel) == keyNova }
-    if (comEsteNome.none { it.clientId == null }) return false
+    if (atual.clientId == null && telefonesComDddDaConversa(atual.displayLabel, null).isEmpty()) return false
     val dao = db.dao()
-    val marcadores = marcadoresQueValem(dao, atual.conversationId, comEsteNome)
+    val marcadores = marcadoresValidos ?: run {
+        val comEsteNome = db.clientesDao().contactPreBlocks().filter { chaveDe(it.displayLabel) == keyNova }
+        if (comEsteNome.none { it.clientId == null }) return false
+        marcadoresQueValem(dao, atual.conversationId, comEsteNome)
+    }
     if (marcadores.none { it.clientId == null }) return false
     if (atual.clientId != null && marcadores.any { it.clientId == atual.clientId }) return false
     val clienteDaConversa = atual.clientId?.let { dao.client(it) }
