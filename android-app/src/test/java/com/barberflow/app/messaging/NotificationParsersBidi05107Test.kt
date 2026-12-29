@@ -612,6 +612,22 @@ class NotificationParsersBidi05107Test {
     }
 
     @Test(timeout = 30_000)
+    fun `NotificationParser refuses name fallback when self has only uri and sender has only key`() {
+        val selfUriOnly = person("Maria", uri = "tel:+5534999990001")
+        val senderKeyOnly = person("Maria", key = "peer-maria")
+        val crossUriKey = notification(
+            messages = listOf(message("teste salão em dia", 1_000L, senderKeyOnly)),
+            user = selfUriOnly,
+        )
+        val outcome = NotificationParser.parseOutcome("com.whatsapp.w4b", "k-cross-uri-key", crossUriKey, 1_000L)
+        assertTrue("Remetente só com key e mesmo nome não pode virar próprio contra self só com uri", outcome is LegacyParseOutcome.Parsed)
+        val parsed = (outcome as LegacyParseOutcome.Parsed).message
+        assertEquals("Maria", parsed.sender)
+        assertEquals("teste salão em dia", parsed.body)
+        assertTrue(NotificationParser.observation(crossUriKey, parsed).contains("próprio: não"))
+    }
+
+    @Test(timeout = 30_000)
     @Config(sdk = [34])
     fun `NotificationParser on API 34 matches self key via EXTRA_MESSAGING_PERSON and ignores wrong parcelable type`() {
         val sameKeyOwn = notification(

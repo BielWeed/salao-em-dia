@@ -149,6 +149,7 @@ internal sealed interface LegacyParseOutcome {
 
 object NotificationParser {
     internal const val INCOMPATIBLE_OBSERVATION = "Metadados de notificação incompatíveis; conteúdo omitido."
+    private const val MAX_IDENTITY = 1024
 
     private data class SelfProfile(
         val keys: Set<String>,
@@ -195,11 +196,12 @@ object NotificationParser {
         }
 
     private fun validIdentityKey(key: String?): String? =
-        key?.takeIf { it.isNotBlank() && !OperationalNotificationParser.isNonPersonalJid(it) }
+        key?.takeIf { it.isNotBlank() && it.length <= MAX_IDENTITY && !OperationalNotificationParser.isNonPersonalJid(it) }
 
     private fun validIdentityUri(uri: String?): String? =
         uri?.takeIf {
             it.isNotBlank() &&
+                it.length <= MAX_IDENTITY &&
                 !it.startsWith("name:", ignoreCase = true) &&
                 !OperationalNotificationParser.isNonPersonalJid(it)
         }
@@ -222,13 +224,20 @@ object NotificationParser {
     }
 
     private fun isOwnPerson(person: Person, self: SelfProfile): Boolean {
-        val key = validIdentityKey(person.key)
-        if (key != null && key in self.keys) return true
-        val uri = validIdentityUri(person.uri)
-        if (uri != null && uri in self.uris) return true
-        if ((key != null && self.keys.isNotEmpty()) || (uri != null && self.uris.isNotEmpty())) {
+        val key = person.key
+        val uri = person.uri
+        val validKey = validIdentityKey(key)
+        val validUri = validIdentityUri(uri)
+        if ((key != null && validKey == null) ||
+            (uri != null && validUri == null && (uri.length > MAX_IDENTITY || !uri.startsWith("name:", ignoreCase = true)))
+        ) {
             return false
         }
+        if (validKey != null && self.keys.isNotEmpty() && validKey !in self.keys) return false
+        if (validUri != null && self.uris.isNotEmpty() && validUri !in self.uris) return false
+        if (validKey != null && validKey in self.keys) return true
+        if (validUri != null && validUri in self.uris) return true
+        if (validKey != null || validUri != null) return false
         val name = normalizedVisibleName(person.name)
         return self.displayName != null && name == self.displayName
     }
