@@ -146,7 +146,8 @@ class ClienteLinhaTest : ClientesHarness() {
     @Test
     fun `avatar shows the initials and a person without them`() {
         mostrarLinhas(andre, novo)
-        mostra("AS")
+        textoSolto("AS")
+        naoMostra("AS")
         val caixaNovo = caixaDa("+55 34 99877-1203")
         val textosDentro = allUnmergedNodes().filter { no ->
             no.config.getOrNull(SemanticsProperties.Text).orEmpty().isNotEmpty() &&

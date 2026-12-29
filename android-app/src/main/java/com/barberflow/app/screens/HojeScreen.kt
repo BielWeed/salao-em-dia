@@ -1218,19 +1218,23 @@ private fun SummaryDarkCard(
                                     if (!appointmentsLoaded) contentDescription = "$appointmentsLabel, Carregando"
                                 },
                         ) {
-                            Text(
-                                text = appointmentsLabel,
-                                style = labelStyle,
-                                color = BarberColors.DarkCardLabel,
-                            )
+                            SummaryMetricText(loading = !appointmentsLoaded) {
+                                Text(
+                                    text = appointmentsLabel,
+                                    style = labelStyle,
+                                    color = BarberColors.DarkCardLabel,
+                                )
+                            }
                             Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = appointmentsText,
-                                style = appointmentsStyle,
-                                color = Color.White,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            SummaryMetricText(loading = !appointmentsLoaded) {
+                                Text(
+                                    text = appointmentsText,
+                                    style = appointmentsStyle,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                         Box(
                             Modifier
@@ -1248,17 +1252,21 @@ private fun SummaryDarkCard(
                                 },
                             verticalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(
-                                text = revenueLabel,
-                                style = labelStyle,
-                                color = BarberColors.DarkCardLabel,
-                            )
-                            Text(
-                                text = revenueText,
-                                style = revenueStyle,
-                                color = Color.White,
-                                modifier = Modifier.padding(bottom = 4.dp),
-                            )
+                            SummaryMetricText(loading = !revenueLoaded) {
+                                Text(
+                                    text = revenueLabel,
+                                    style = labelStyle,
+                                    color = BarberColors.DarkCardLabel,
+                                )
+                            }
+                            SummaryMetricText(loading = !revenueLoaded) {
+                                Text(
+                                    text = revenueText,
+                                    style = revenueStyle,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(bottom = 4.dp),
+                                )
+                            }
                         }
                     }
                 } else {
@@ -1302,17 +1310,21 @@ private fun SummaryDarkCard(
                                     if (!appointmentsLoaded) contentDescription = "$appointmentsLabel, Carregando"
                                 },
                         ) {
-                            Text(
-                                text = appointmentsLabel,
-                                style = labelStyle,
-                                color = BarberColors.DarkCardLabel,
-                            )
+                            SummaryMetricText(loading = !appointmentsLoaded) {
+                                Text(
+                                    text = appointmentsLabel,
+                                    style = labelStyle,
+                                    color = BarberColors.DarkCardLabel,
+                                )
+                            }
                             Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = appointmentsText,
-                                style = fittedAppointmentsStyle,
-                                color = Color.White,
-                            )
+                            SummaryMetricText(loading = !appointmentsLoaded) {
+                                Text(
+                                    text = appointmentsText,
+                                    style = fittedAppointmentsStyle,
+                                    color = Color.White,
+                                )
+                            }
                         }
                         Box(
                             Modifier
@@ -1328,18 +1340,22 @@ private fun SummaryDarkCard(
                                     if (!revenueLoaded) contentDescription = "$revenueLabel, Carregando"
                                 },
                         ) {
-                            Text(
-                                text = revenueLabel,
-                                style = labelStyle,
-                                color = BarberColors.DarkCardLabel,
-                            )
+                            SummaryMetricText(loading = !revenueLoaded) {
+                                Text(
+                                    text = revenueLabel,
+                                    style = labelStyle,
+                                    color = BarberColors.DarkCardLabel,
+                                )
+                            }
                             Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = revenueText,
-                                style = fittedRevenueStyle,
-                                color = Color.White,
-                                modifier = Modifier.padding(bottom = 4.dp),
-                            )
+                            SummaryMetricText(loading = !revenueLoaded) {
+                                Text(
+                                    text = revenueText,
+                                    style = fittedRevenueStyle,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(bottom = 4.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -1370,6 +1386,20 @@ private fun SummaryDarkCard(
                 modifier = if (!appointmentsLoaded) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
             )
         }
+    }
+}
+
+@Composable
+private fun SummaryMetricText(
+    loading: Boolean,
+    content: @Composable () -> Unit,
+) {
+    if (loading) {
+        Box(Modifier.clearAndSetSemantics {}) {
+            content()
+        }
+    } else {
+        content()
     }
 }
 

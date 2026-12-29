@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextMeasurer
@@ -268,13 +269,15 @@ private fun Avatar(linha: ClienteLinhaModelo, medidor: TextMeasurer) {
                 diametro = 40.dp,
                 medidor = medidor,
             )
-            Text(
-                text = linha.iniciais,
-                style = estilo,
-                color = tom,
-                maxLines = 1,
-                softWrap = false,
-            )
+            Box(Modifier.clearAndSetSemantics {}) {
+                Text(
+                    text = linha.iniciais,
+                    style = estilo,
+                    color = tom,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         } else {
             Icon(imageVector = Icons.Outlined.PersonOutline, contentDescription = null, tint = tom, modifier = Modifier.size(20.dp))
         }

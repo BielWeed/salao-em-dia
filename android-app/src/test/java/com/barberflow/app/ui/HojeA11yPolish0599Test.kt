@@ -315,7 +315,17 @@ class HojeA11yPolish0599Test : ClientesHarness() {
             HojeScreen(db = openedDb, data = dataState, host = hostIdle())
         }
 
-        mostra("ATENDIMENTOS", "PREVISTO NO DIA", "—", "Carregando…")
+        mostra("Carregando…")
+        naoMostra("ATENDIMENTOS", "PREVISTO NO DIA", "—")
+        textoSolto("ATENDIMENTOS")
+        textoSolto("PREVISTO NO DIA")
+        assertEquals(
+            "os dois placeholders visuais '—' devem permanecer na árvore sem mesclar",
+            2,
+            allUnmergedNodes().count { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == "—"
+            },
+        )
         val initialDescs = descriptions()
         assertTrue(
             "ATENDIMENTOS em carregamento deve anunciar Carregando; descrições=$initialDescs",
@@ -325,11 +335,21 @@ class HojeA11yPolish0599Test : ClientesHarness() {
             "PREVISTO NO DIA em carregamento deve anunciar Carregando; descrições=$initialDescs",
             initialDescs.any { it == "PREVISTO NO DIA, Carregando" },
         )
+        val appointmentsLoadingNode = nodeWithDescription("ATENDIMENTOS, Carregando")
         assertTrue(
-            "bloco mesclado de ATENDIMENTOS deve preservar '—' em Text",
-            allNodes().any { node ->
+            "bloco mesclado de ATENDIMENTOS em carregamento não deve duplicar Text; textos=${appointmentsLoadingNode.config.getOrNull(SemanticsProperties.Text)}",
+            appointmentsLoadingNode.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
+        )
+        val revenueLoadingNode = nodeWithDescription("PREVISTO NO DIA, Carregando")
+        assertTrue(
+            "bloco mesclado de PREVISTO NO DIA em carregamento não deve duplicar Text; textos=${revenueLoadingNode.config.getOrNull(SemanticsProperties.Text)}",
+            revenueLoadingNode.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
+        )
+        assertTrue(
+            "árvore mesclada não deve duplicar ATENDIMENTOS, PREVISTO NO DIA nem '—' durante carregamento",
+            allNodes().none { node ->
                 val list = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-                "ATENDIMENTOS" in list && "—" in list
+                "ATENDIMENTOS" in list || "PREVISTO NO DIA" in list || "—" in list
             },
         )
 
@@ -337,11 +357,18 @@ class HojeA11yPolish0599Test : ClientesHarness() {
         Snapshot.sendApplyNotifications()
         settle()
 
+        mostra("ATENDIMENTOS")
+        naoMostra("PREVISTO NO DIA", "—")
         val partialDescs = descriptions()
         assertFalse(partialDescs.any { it == "ATENDIMENTOS, Carregando" })
         assertTrue(
             "PREVISTO NO DIA deve continuar anunciando Carregando enquanto servicesLoaded=false; descrições=$partialDescs",
             partialDescs.any { it == "PREVISTO NO DIA, Carregando" },
+        )
+        assertTrue(
+            "PREVISTO NO DIA em carregamento parcial não deve duplicar Text na árvore mesclada",
+            nodeWithDescription("PREVISTO NO DIA, Carregando")
+                .config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
         )
 
         dataState = dataState.copy(appointmentsLoaded = true, servicesLoaded = true)
@@ -351,6 +378,7 @@ class HojeA11yPolish0599Test : ClientesHarness() {
         val loadedDescs = descriptions()
         assertFalse(loadedDescs.any { it == "ATENDIMENTOS, Carregando" })
         assertFalse(loadedDescs.any { it == "PREVISTO NO DIA, Carregando" })
+        mostra("ATENDIMENTOS", "PREVISTO NO DIA")
         naoMostra("—", "Carregando…")
     }
 
