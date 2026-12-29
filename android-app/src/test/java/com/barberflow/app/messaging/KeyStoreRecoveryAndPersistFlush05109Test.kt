@@ -898,7 +898,6 @@ class KeyStoreRecoveryAndPersistFlush05109Test {
 
     @Test(timeout = 15_000)
     @Config(sdk = [33])
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     fun `api 33 blocks deleteEntry and generateKey for direct UserNotAuthenticatedException`() {
         val directGetBridge = FakeKeyStoreBridge(initialKey = newAesKey()).apply {
             onGetKey = { throw UserNotAuthenticatedException("api33-get-direct") }
