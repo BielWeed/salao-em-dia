@@ -6,6 +6,7 @@ import java.nio.channels.FileChannel
 import java.nio.channels.SeekableByteChannel
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileSystem
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
@@ -68,53 +69,116 @@ internal object VaultFileSecurity {
      */
     fun createRestrictedDirectory(dir: Path) {
         val normalized = dir.toAbsolutePath().normalize()
-        if (Files.isDirectory(normalized)) return
-        if (Files.exists(normalized)) {
-            Files.createDirectories(normalized)
+        val existingAttrs = readAttributesNoFollowOrNull(normalized)
+        if (existingAttrs != null) {
+            if (!isRealDirectory(existingAttrs)) {
+                throw FileAlreadyExistsException(normalized.toString())
+            }
             return
         }
-        normalized.parent?.let { Files.createDirectories(it) }
+
+        // Sobe apenas até o ancestral existente mais profundo para não alterar permissões de
+        // pastas pré-existentes nem falhar em symlinks de sistema acima dele (ex.: /var -> /private/var).
+        val missingSegments = mutableListOf(normalized)
+        var current: Path? = normalized.parent
+        var baseAttrs: BasicFileAttributes? = null
+        while (current != null) {
+            val attrs = readAttributesNoFollowOrNull(current)
+            if (attrs != null) {
+                baseAttrs = attrs
+                break
+            }
+            missingSegments.add(current)
+            current = current.parent
+        }
+
+        val base = current ?: throw FileSystemException(normalized.toString())
+        val resolvedBaseAttrs = baseAttrs ?: throw FileSystemException(normalized.toString())
+        if (!isRealDirectory(resolvedBaseAttrs)) {
+            throw FileAlreadyExistsException(base.toString())
+        }
+
         val views = normalized.fileSystem.supportedFileAttributeViews()
+        val currentUser = if ("posix" !in views && "acl" in views) {
+            lookupCurrentUser(normalized.fileSystem)
+        } else {
+            null
+        }
+        val createdByThisCall = mutableListOf<Path>()
+        try {
+            for (segment in missingSegments.asReversed()) {
+                if (createSingleRestrictedDirectory(segment, views, currentUser)) {
+                    createdByThisCall.add(segment)
+                }
+            }
+        } catch (e: Throwable) {
+            for (created in createdByThisCall.asReversed()) {
+                try {
+                    Files.deleteIfExists(created)
+                } catch (cleanupError: Throwable) {
+                    e.addSuppressed(cleanupError)
+                }
+            }
+            throw e
+        }
+    }
+
+    private fun readAttributesNoFollowOrNull(path: Path): BasicFileAttributes? = try {
+        Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    } catch (_: NoSuchFileException) {
+        null
+    }
+
+    private fun isRealDirectory(attrs: BasicFileAttributes): Boolean =
+        attrs.isDirectory && !attrs.isSymbolicLink && !attrs.isOther
+
+    private fun createSingleRestrictedDirectory(
+        segment: Path,
+        views: Set<String>,
+        currentUser: UserPrincipal?,
+    ): Boolean {
         var created = false
         try {
             when {
                 "posix" in views -> {
                     val attr = PosixFilePermissions.asFileAttribute(DIR_POSIX_PERMISSIONS)
                     try {
-                        Files.createDirectory(normalized, attr)
+                        Files.createDirectory(segment, attr)
                     } catch (_: UnsupportedOperationException) {
-                        Files.createDirectory(normalized)
+                        Files.createDirectory(segment)
                     }
                     created = true
                 }
                 "acl" in views -> {
-                    val current = lookupCurrentUser(normalized.fileSystem)
-                    if (current != null) {
-                        val attr = aclFileAttribute(listOf(buildAllowEntry(current, isDirectory = true)))
+                    if (currentUser != null) {
+                        val attr = aclFileAttribute(listOf(buildAllowEntry(currentUser, isDirectory = true)))
                         try {
-                            Files.createDirectory(normalized, attr)
+                            Files.createDirectory(segment, attr)
                         } catch (_: UnsupportedOperationException) {
-                            Files.createDirectory(normalized)
+                            Files.createDirectory(segment)
                         }
                     } else {
-                        Files.createDirectory(normalized)
+                        Files.createDirectory(segment)
                     }
                     created = true
-                    ensureOwnerIncludedInAcl(normalized, current, isDirectory = true)
+                    ensureOwnerIncludedInAcl(segment, currentUser, isDirectory = true)
                 }
                 else -> {
-                    Files.createDirectory(normalized)
+                    Files.createDirectory(segment)
                     created = true
                 }
             }
-        } catch (_: FileAlreadyExistsException) {
-            if (!Files.isDirectory(normalized)) {
-                throw FileAlreadyExistsException(normalized.toString())
+            return true
+        } catch (exists: FileAlreadyExistsException) {
+            val existing = readAttributesNoFollowOrNull(segment)
+            if (existing == null || !isRealDirectory(existing)) {
+                throw exists
             }
+            return false
         } catch (e: Throwable) {
             if (created) {
                 try {
-                    Files.deleteIfExists(normalized)
+                    Files.deleteIfExists(segment)
                 } catch (cleanupError: Throwable) {
                     e.addSuppressed(cleanupError)
                 }

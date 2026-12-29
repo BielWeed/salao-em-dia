@@ -227,7 +227,44 @@ class VaultFileSecurityTest {
     }
 
     @Test
-    fun createRestrictedDirectory_symlinkToExistingDirReturnsWithoutModifyingTarget() {
+    fun createRestrictedDirectory_restrictsEveryNewlyCreatedIntermediateSegment() {
+        withTempDir { root ->
+            val views = root.fileSystem.supportedFileAttributeViews()
+            Assume.assumeTrue("posix" in views || (isWindows() && "acl" in views))
+
+            val base = Files.createDirectory(root.resolve("base-aberta"))
+            val posixBefore = if ("posix" in views) {
+                Files.setPosixFilePermissions(base, PosixFilePermissions.fromString("rwxr-xr-x"))
+                posixPermissionsOf(base)
+            } else {
+                null
+            }
+            val aclBefore = if ("posix" !in views && isWindows() && "acl" in views) {
+                grantEveryoneRead(base)
+                aclViewOf(base).acl.toList()
+            } else {
+                null
+            }
+
+            val level1 = base.resolve("nivel1")
+            val level2 = level1.resolve("nivel2")
+            val vaultDir = level2.resolve("cofre")
+            VaultFileSecurity.createRestrictedDirectory(vaultDir)
+
+            assertRestrictedDirectoryIfSupported(level1)
+            assertRestrictedDirectoryIfSupported(level2)
+            assertRestrictedDirectoryIfSupported(vaultDir)
+            if (posixBefore != null) {
+                assertEquals("base pré-existente não pode mudar permissão", posixBefore, posixPermissionsOf(base))
+            }
+            if (aclBefore != null) {
+                assertEquals("base pré-existente não pode mudar ACL", aclBefore, aclViewOf(base).acl)
+            }
+        }
+    }
+
+    @Test
+    fun createRestrictedDirectory_symlinkToExistingDirRefusesWithoutModifyingTarget() {
         withTempDir { root ->
             val views = root.fileSystem.supportedFileAttributeViews()
             val target = Files.createDirectory(root.resolve("alvo-real"))
@@ -248,7 +285,9 @@ class VaultFileSecurityTest {
             val link = root.resolve("link-para-dir")
             Assume.assumeTrue("Ambiente não permite criar symlink", tryCreateSymbolicLink(link, target))
             try {
-                VaultFileSecurity.createRestrictedDirectory(link)
+                assertThrows(FileAlreadyExistsException::class.java) {
+                    VaultFileSecurity.createRestrictedDirectory(link)
+                }
 
                 assertTrue(Files.isSymbolicLink(link))
                 assertTrue(Files.isDirectory(target))
@@ -260,6 +299,90 @@ class VaultFileSecurityTest {
                 }
             } finally {
                 Files.deleteIfExists(link)
+            }
+        }
+    }
+
+    @Test
+    fun createRestrictedDirectory_symlinkAncestorToExistingDirRefusesWithoutModifyingTarget() {
+        withTempDir { root ->
+            val views = root.fileSystem.supportedFileAttributeViews()
+            val target = Files.createDirectory(root.resolve("alvo-ancestral"))
+            val posixBefore = if ("posix" in views) {
+                val open = PosixFilePermissions.fromString("rwxr-xr-x")
+                Files.setPosixFilePermissions(target, open)
+                posixPermissionsOf(target)
+            } else {
+                null
+            }
+            val aclBefore = if (isWindows() && "posix" !in views && "acl" in views) {
+                grantEveryoneRead(target)
+                aclViewOf(target).acl.toList()
+            } else {
+                null
+            }
+
+            val link = root.resolve("link-ancestral")
+            Assume.assumeTrue("Ambiente não permite criar symlink", tryCreateSymbolicLink(link, target))
+            try {
+                assertThrows(FileAlreadyExistsException::class.java) {
+                    VaultFileSecurity.createRestrictedDirectory(link.resolve("cofre"))
+                }
+                assertThrows(FileAlreadyExistsException::class.java) {
+                    VaultFileSecurity.createRestrictedDirectory(link.resolve("meio").resolve("cofre"))
+                }
+
+                assertTrue(Files.isSymbolicLink(link))
+                assertFalse(Files.exists(target.resolve("cofre"), LinkOption.NOFOLLOW_LINKS))
+                assertFalse(Files.exists(target.resolve("meio"), LinkOption.NOFOLLOW_LINKS))
+                if (posixBefore != null) {
+                    assertEquals(posixBefore, posixPermissionsOf(target))
+                }
+                if (aclBefore != null) {
+                    assertEquals(aclBefore, aclViewOf(target).acl)
+                }
+            } finally {
+                Files.deleteIfExists(link)
+            }
+        }
+    }
+
+    @Test
+    fun createRestrictedDirectory_windowsJunctionToExistingDirAndAncestorRefuseWithoutModifyingTarget() {
+        Assume.assumeTrue(isWindows())
+        withTempDir { root ->
+            val views = root.fileSystem.supportedFileAttributeViews()
+            val target = Files.createDirectory(root.resolve("alvo-junction-viva"))
+            val aclBefore = if ("posix" !in views && "acl" in views) {
+                grantEveryoneRead(target)
+                aclViewOf(target).acl.toList()
+            } else {
+                null
+            }
+            val junction = root.resolve("junction-viva")
+            createNtfsJunction(junction, target)
+            try {
+                assertThrows(FileAlreadyExistsException::class.java) {
+                    VaultFileSecurity.createRestrictedDirectory(junction)
+                }
+                assertThrows(FileAlreadyExistsException::class.java) {
+                    VaultFileSecurity.createRestrictedDirectory(junction.resolve("cofre"))
+                }
+                assertThrows(FileAlreadyExistsException::class.java) {
+                    VaultFileSecurity.createRestrictedDirectory(junction.resolve("meio").resolve("cofre"))
+                }
+
+                assertTrue(
+                    "junction viva não pode ser apagada",
+                    Files.exists(junction, LinkOption.NOFOLLOW_LINKS),
+                )
+                assertFalse(Files.exists(target.resolve("cofre"), LinkOption.NOFOLLOW_LINKS))
+                assertFalse(Files.exists(target.resolve("meio"), LinkOption.NOFOLLOW_LINKS))
+                if (aclBefore != null) {
+                    assertEquals("ACL do alvo não pode mudar", aclBefore, aclViewOf(target).acl)
+                }
+            } finally {
+                Files.deleteIfExists(junction)
             }
         }
     }

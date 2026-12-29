@@ -9,6 +9,8 @@ import com.sun.nio.file.ExtendedOpenOption
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileSystemException
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.AclEntryPermission
 import java.nio.file.attribute.AclEntryType
@@ -667,6 +669,131 @@ class KeyVaultTest {
     }
 
     @Test
+    fun vault_recordWithWriterRefusesSymlinkAndDanglingSymlinkWithoutCallingWriter() {
+        val dir = File(tempFolder.root, "cofre-writer-sym").apply { mkdirs() }
+        val targetDir = File(tempFolder.root, "alvo-writer-sym").apply { mkdirs() }
+        val target = File(targetDir, "alvo-writer.csv")
+        val initialBytes = "\uFEFF${KeyVault.CSV_HEADER}\n2026-12-27T12:00:00Z,Alvo,COD-0,lic-0,tok.0.sig,permanente,\n"
+            .toByteArray(Charsets.UTF_8)
+        target.writeBytes(initialBytes)
+
+        val registerPath = File(dir, KeyVault.REGISTER_FILE).toPath()
+        val created = try {
+            Files.createSymbolicLink(registerPath, target.toPath())
+            true
+        } catch (_: UnsupportedOperationException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: FileSystemException) {
+            false
+        }
+        Assume.assumeTrue("Ambiente não permite criar symlink", created)
+        try {
+            var writerCalled = false
+            val err = assertThrows(IllegalStateException::class.java) {
+                KeyVault(dir).recordWithWriter(
+                    deviceCode = "COD-1",
+                    licenseId = "lic-1",
+                    token = "tok.1.sig",
+                    emitidoEm = Instant.parse("2026-12-28T12:00:00Z"),
+                ) { _, _ ->
+                    writerCalled = true
+                }
+            }
+            assertFalse("writeBuffer não pode ser chamado para symlink", writerCalled)
+            assertTrue("erro deve citar link simbólico: ${err.message}", err.message!!.contains("link simbólico"))
+            assertFalse("erro não pode vazar nome do alvo: ${err.message}", err.message!!.contains("alvo-writer.csv"))
+            assertFalse("erro não pode vazar pasta do cofre: ${err.message}", err.message!!.contains("cofre-writer-sym"))
+            assertTrue(Files.isSymbolicLink(registerPath))
+            assertArrayEquals(initialBytes, target.readBytes())
+        } finally {
+            Files.deleteIfExists(registerPath)
+        }
+
+        val missingTarget = File(targetDir, "inexistente-writer.csv").toPath()
+        Files.createSymbolicLink(registerPath, missingTarget)
+        try {
+            var writerCalled = false
+            val err = assertThrows(IllegalStateException::class.java) {
+                KeyVault(dir).recordWithWriter(
+                    deviceCode = "COD-2",
+                    licenseId = "lic-2",
+                    token = "tok.2.sig",
+                    emitidoEm = Instant.parse("2026-12-28T12:00:00Z"),
+                ) { _, _ ->
+                    writerCalled = true
+                }
+            }
+            assertFalse("writeBuffer não pode ser chamado para symlink quebrado", writerCalled)
+            assertTrue("erro deve citar link simbólico: ${err.message}", err.message!!.contains("link simbólico"))
+            assertTrue(Files.isSymbolicLink(registerPath))
+            assertFalse("alvo inexistente não pode ser criado", Files.exists(missingTarget, LinkOption.NOFOLLOW_LINKS))
+        } finally {
+            Files.deleteIfExists(registerPath)
+        }
+    }
+
+    @Test
+    fun vault_recordWithWriterRefusesDirectoryAndWindowsJunctionWithoutCallingWriter() {
+        val dirAsReg = File(tempFolder.root, "cofre-writer-dir").apply { mkdirs() }
+        val regDir = File(dirAsReg, KeyVault.REGISTER_FILE).apply { mkdirs() }
+        var dirWriterCalled = false
+        assertThrows(FileSystemException::class.java) {
+            KeyVault(dirAsReg).recordWithWriter(
+                deviceCode = "COD-DIR",
+                licenseId = "lic-dir",
+                token = "tok.dir.sig",
+                emitidoEm = Instant.parse("2026-12-28T12:00:00Z"),
+            ) { _, _ ->
+                dirWriterCalled = true
+            }
+        }
+        assertFalse("writeBuffer não pode ser chamado para diretório", dirWriterCalled)
+        assertTrue(Files.isDirectory(regDir.toPath(), LinkOption.NOFOLLOW_LINKS))
+
+        Assume.assumeTrue(System.getProperty("os.name").startsWith("Windows"))
+        val juncDir = File(tempFolder.root, "cofre-writer-junc")
+        KeyVault(juncDir).create("bf-junc-writer")
+        val targetDir = File(tempFolder.root, "alvo-writer-junc").apply { mkdirs() }
+        val sentinel = File(targetDir, "intacto.txt").apply { writeText("ok", Charsets.UTF_8) }
+        val registerPath = File(juncDir, KeyVault.REGISTER_FILE).toPath()
+        createNtfsJunction(registerPath, targetDir.toPath())
+        try {
+            var writerCalled = false
+            assertThrows(FileSystemException::class.java) {
+                KeyVault(juncDir).recordWithWriter(
+                    deviceCode = "COD-JUNC",
+                    licenseId = "lic-junc",
+                    token = "tok.junc.sig",
+                    emitidoEm = Instant.parse("2026-12-28T12:00:00Z"),
+                ) { _, _ ->
+                    writerCalled = true
+                }
+            }
+            assertFalse("writeBuffer não pode ser chamado para junction NTFS", writerCalled)
+            assertTrue(Files.exists(registerPath, LinkOption.NOFOLLOW_LINKS))
+            assertEquals("ok", sentinel.readText(Charsets.UTF_8))
+            assertEquals(listOf("intacto.txt"), targetDir.list()?.toList())
+
+            val formatted = DeviceCode.format(UUID(1L, 4L))
+            val out = ByteArrayOutputStream()
+            val err = ByteArrayOutputStream()
+            val code = runCli(
+                args = arrayOf("gerar", formatted, "--pasta", juncDir.absolutePath),
+                out = PrintStream(out, true, Charsets.UTF_8),
+                err = PrintStream(err, true, Charsets.UTF_8),
+            )
+            assertEquals(1, code)
+            assertEquals("", out.toString(Charsets.UTF_8))
+            assertEquals("ok", sentinel.readText(Charsets.UTF_8))
+            assertEquals(listOf("intacto.txt"), targetDir.list()?.toList())
+        } finally {
+            Files.deleteIfExists(registerPath)
+        }
+    }
+
+    @Test
     fun vault_createSetsRestrictedPermissionsOnNewDirAndPrivateKey() {
         val dir = File(tempFolder.root, "cofre-permissoes")
         KeyVault(dir).create("bf-perm-test")
@@ -942,6 +1069,14 @@ class KeyVaultTest {
         assertFalse(output.contains(pkBytes.joinToString("") { "%02x".format(it) }, ignoreCase = true))
         assertFalse(output.contains(scalarHex, ignoreCase = true))
         assertFalse(output.contains(String(pkBytes, Charsets.ISO_8859_1)))
+    }
+
+    private fun createNtfsJunction(junction: Path, target: Path) {
+        val process = ProcessBuilder("cmd", "/c", "mklink", "/J", junction.toString(), target.toString())
+            .redirectErrorStream(true)
+            .start()
+        val output = process.inputStream.readBytes().toString(Charsets.UTF_8)
+        assertEquals("mklink /J falhou ($junction -> $target): $output", 0, process.waitFor())
     }
 
     private fun sha256(bytes: ByteArray): ByteArray =

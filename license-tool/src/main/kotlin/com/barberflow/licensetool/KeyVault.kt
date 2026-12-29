@@ -5,11 +5,13 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.charset.Charset
+import java.nio.file.AccessDeniedException
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.interfaces.ECPrivateKey
@@ -256,11 +258,42 @@ class KeyVault internal constructor(
                     // Outro processo criou registro.csv entre a checagem e a abertura: segue para abri-lo.
                 }
             }
-            FileChannel.open(
-                registerPath,
-                StandardOpenOption.READ,
-                StandardOpenOption.WRITE,
-            ).use { channel ->
+            val openedChannel = try {
+                FileChannel.open(
+                    registerPath,
+                    StandardOpenOption.READ,
+                    StandardOpenOption.WRITE,
+                    LinkOption.NOFOLLOW_LINKS,
+                )
+            } catch (e: IOException) {
+                if (Files.isSymbolicLink(registerPath)) {
+                    throw IllegalStateException(
+                        "O arquivo $REGISTER_FILE não pode ser um link simbólico. Nada foi gravado.",
+                        e,
+                    )
+                }
+                throw e
+            }
+            openedChannel.use { channel ->
+                val attrs = try {
+                    Files.readAttributes(registerPath, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                } catch (e: IOException) {
+                    if (Files.isSymbolicLink(registerPath)) {
+                        throw IllegalStateException(
+                            "O arquivo $REGISTER_FILE não pode ser um link simbólico. Nada foi gravado.",
+                            e,
+                        )
+                    }
+                    throw e
+                }
+                if (attrs.isSymbolicLink || Files.isSymbolicLink(registerPath)) {
+                    throw IllegalStateException(
+                        "O arquivo $REGISTER_FILE não pode ser um link simbólico. Nada foi gravado.",
+                    )
+                }
+                if (!attrs.isRegularFile || attrs.isOther) {
+                    throw AccessDeniedException(registerPath.toString())
+                }
                 channel.lock().use {
                     val size = channel.size()
                     val encoding: RegisterEncoding
