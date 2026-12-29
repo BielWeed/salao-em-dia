@@ -4,11 +4,9 @@ import android.app.Notification
 import android.app.Person
 import android.content.Context
 import android.content.SharedPreferences
-import android.os.Build
 import android.os.Process
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.service.notification.StatusBarNotification
-import androidx.annotation.RequiresApi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -284,7 +282,6 @@ class KeyStoreRecoveryAndPersistFlush05109Test {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun instantiateApi33KeyStoreException(
         errorCode: Int,
         message: String = "segredo_keystore",
@@ -310,7 +307,6 @@ class KeyStoreRecoveryAndPersistFlush05109Test {
         return threeArg.newInstance(errorCode, message, 0) as android.security.KeyStoreException
     }
 
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun findApi33KeyStoreException(
         predicate: (android.security.KeyStoreException) -> Boolean,
         description: String,
@@ -618,7 +614,6 @@ class KeyStoreRecoveryAndPersistFlush05109Test {
 
     @Test(timeout = 15_000)
     @Config(sdk = [33])
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     fun `api 33 never deletes or regenerates on transient or user-auth failures and recovers on permanent failure`() {
         val transientEx = findApi33KeyStoreException({ it.isTransientFailure }, "isTransientFailure")
         val authEx = findApi33KeyStoreException({ it.requiresUserAuthentication() }, "requiresUserAuthentication")
