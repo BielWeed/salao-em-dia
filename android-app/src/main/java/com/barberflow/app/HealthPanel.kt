@@ -439,8 +439,9 @@ fun HealthPanel(
             modifier = Modifier.heightIn(min = 48.dp),
         ) { Text("Atualizar diagnóstico") }
         OutlinedButton(
+            enabled = !loading && !hostBusy,
             onClick = {
-                if (tryAcquireTapWindow(batteryTapGuard, SystemClock.elapsedRealtime())) {
+                if (!loading && !hostBusy && tryAcquireTapWindow(batteryTapGuard, SystemClock.elapsedRealtime())) {
                     if (openBatterySettingsFromHealth(context)) {
                         clearFeedback()
                     } else {

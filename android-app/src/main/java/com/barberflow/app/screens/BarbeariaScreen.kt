@@ -2311,16 +2311,17 @@ private fun BarbeariaServiceEditorSheet(
     nav: BarbeariaNavState,
     derived: BarbeariaDerivedState,
 ) {
+    val executionState = ctx.executionState
     val busyNow by rememberUpdatedState(ctx.host.busy)
     val hasUnsavedServiceNow by rememberUpdatedState(derived.hasUnsavedServiceChanges)
     val closeSheet = {
-        if (canDismissBarbeariaSheet(busyNow)) {
+        if (canDismissBarbeariaSheet(busyNow || executionState?.busy == true)) {
             service.close()
             nav.pendingSectionScrollOnDiscard = false
         }
     }
     val requestCloseSheet = {
-        if (canDismissBarbeariaSheet(busyNow)) {
+        if (canDismissBarbeariaSheet(busyNow || executionState?.busy == true)) {
             if (hasUnsavedServiceNow) {
                 service.feedback.confirmDiscard = true
             } else {
@@ -2333,7 +2334,7 @@ private fun BarbeariaServiceEditorSheet(
         confirmValueChange = { target ->
             when {
                 target != SheetValue.Hidden -> true
-                !canDismissBarbeariaSheet(busyNow) -> false
+                !canDismissBarbeariaSheet(busyNow || executionState?.busy == true) -> false
                 hasUnsavedServiceNow -> {
                     service.feedback.confirmDiscard = true
                     false
@@ -2346,7 +2347,7 @@ private fun BarbeariaServiceEditorSheet(
         sheetState = sheetState,
         podeFechar = canDismissBarbeariaSheet(ctx.host.busy),
         onFechar = closeSheet,
-        podeFecharAoVivo = { canDismissBarbeariaSheet(busyNow || ctx.executionState?.busy == true) },
+        podeFecharAoVivo = { canDismissBarbeariaSheet(busyNow || executionState?.busy == true) },
     )
     ModalBottomSheet(
         onDismissRequest = fechamento.aoDispensar,
@@ -2672,16 +2673,17 @@ private fun BarbeariaNewProfessionalSheet(
     nav: BarbeariaNavState,
     derived: BarbeariaDerivedState,
 ) {
+    val executionState = ctx.executionState
     val busyNow by rememberUpdatedState(ctx.host.busy)
     val hasUnsavedNewProNow by rememberUpdatedState(derived.hasUnsavedNewProChanges)
     val closeSheet = {
-        if (canDismissBarbeariaSheet(busyNow)) {
+        if (canDismissBarbeariaSheet(busyNow || executionState?.busy == true)) {
             newPro.close()
             nav.pendingSectionScrollOnDiscard = false
         }
     }
     val requestCloseSheet = {
-        if (canDismissBarbeariaSheet(busyNow)) {
+        if (canDismissBarbeariaSheet(busyNow || executionState?.busy == true)) {
             if (hasUnsavedNewProNow) {
                 newPro.confirmDiscard = true
             } else {
@@ -2694,7 +2696,7 @@ private fun BarbeariaNewProfessionalSheet(
         confirmValueChange = { target ->
             when {
                 target != SheetValue.Hidden -> true
-                !canDismissBarbeariaSheet(busyNow) -> false
+                !canDismissBarbeariaSheet(busyNow || executionState?.busy == true) -> false
                 hasUnsavedNewProNow -> {
                     newPro.confirmDiscard = true
                     false
@@ -2707,7 +2709,7 @@ private fun BarbeariaNewProfessionalSheet(
         sheetState = sheetState,
         podeFechar = canDismissBarbeariaSheet(ctx.host.busy),
         onFechar = closeSheet,
-        podeFecharAoVivo = { canDismissBarbeariaSheet(busyNow || ctx.executionState?.busy == true) },
+        podeFecharAoVivo = { canDismissBarbeariaSheet(busyNow || executionState?.busy == true) },
     )
     ModalBottomSheet(
         onDismissRequest = fechamento.aoDispensar,
