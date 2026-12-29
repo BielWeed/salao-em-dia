@@ -572,7 +572,7 @@ class IndexMigration18To19Test {
 
             // 3) auditEvents() e pruneOldAuditEvents(): index_local_audit_events_occurredAt_id sem USE TEMP B-TREE.
             val auditCaptured = captureSingleQuery(captured, "SELECT", "local_audit_events") {
-                assertEquals(100, dao.auditEvents().first().size)
+                assertEquals(101, dao.auditEvents().first().size)
             }
             val auditPlan = explainQueryPlan(readable, auditCaptured)
             assertTrue(

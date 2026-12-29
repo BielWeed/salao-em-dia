@@ -366,7 +366,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         val baseTime = System.currentTimeMillis() - 10_000_000L
         runBlocking {
             db.withTransaction {
-                for (index in 1..100) {
+                for (index in 1..101) {
                     db.dao().insertAuditEvent(
                         AuditEventEntity(
                             id = "audit-$index",

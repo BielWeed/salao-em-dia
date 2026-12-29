@@ -399,6 +399,6 @@ internal fun buildHistoryScreenModel(
         visibleBookings = futureBookings.take(MAX_VISIBLE_HISTORY_ITEMS),
         hasMoreBookings = futureBookings.size > MAX_VISIBLE_HISTORY_ITEMS,
         events = eventModels,
-        hasMoreEvents = audit.size >= MAX_VISIBLE_HISTORY_ITEMS,
+        hasMoreEvents = audit.size > MAX_VISIBLE_HISTORY_ITEMS,
     )
 }

@@ -204,7 +204,7 @@ class HistoryPresentationTest {
         val reminders = (1..101).map { idx ->
             ReminderEntity("r-$idx", "a-1", now + idx * 60_000L, "PENDING", "key-$idx")
         }
-        val audits = (1..100).map { idx ->
+        val audits = (1..101).map { idx ->
             AuditEventEntity("e-$idx", "BOOKED", "a-1", now - idx * 60_000L)
         }
 
@@ -224,6 +224,38 @@ class HistoryPresentationTest {
         assertTrue(model.hasMoreReminders)
         assertEquals(100, model.events.size)
         assertTrue(model.hasMoreEvents)
+    }
+
+    @Test
+    fun `buildHistoryScreenModel sets hasMoreEvents only when audit exceeds 100 items`() {
+        val now = epochMs(today, LocalTime.of(12, 0))
+        val client = ClientEntity("c1", "Carlos", "")
+        val exact100 = (1..100).map { idx ->
+            AuditEventEntity("e-$idx", "BOOKED", null, now - idx * 60_000L)
+        }
+        val model100 = buildHistoryScreenModel(
+            appointments = emptyList(),
+            reminders = emptyList(),
+            audit = exact100,
+            clients = listOf(client),
+            nowEpochMs = now,
+            zone = zone,
+        )
+        assertEquals(100, model100.events.size)
+        assertFalse(model100.hasMoreEvents)
+
+        val with101 = exact100 + AuditEventEntity("e-101", "BOOKED", null, now - 101 * 60_000L)
+        val model101 = buildHistoryScreenModel(
+            appointments = emptyList(),
+            reminders = emptyList(),
+            audit = with101,
+            clients = listOf(client),
+            nowEpochMs = now,
+            zone = zone,
+        )
+        assertEquals(100, model101.events.size)
+        assertEquals((1..100).map { "e-$it" }, model101.events.map { it.id })
+        assertTrue(model101.hasMoreEvents)
     }
 
     @Test
