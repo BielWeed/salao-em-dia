@@ -1621,7 +1621,14 @@ class PersistentConversationCoordinator(
                 }
         } else {
             val selectedService = menuSnapshot?.service ?: current.service?.let { db.dao().service(it) }?.let(::serviceChoice)
-            professionalsMenu(conversationId, now, current, selectedService, menusOnly).let {
+            professionalsMenu(
+                conversationId,
+                now,
+                current,
+                selectedService,
+                menusOnly,
+                excludedProfessionalIds = menuSnapshot?.excludedProfessionalIds.orEmpty(),
+            ).let {
                 val notice = if (it.session.step == Step.START) {
                     "Esse profissional não está mais disponível."
                 } else {
@@ -1820,6 +1827,7 @@ class PersistentConversationCoordinator(
                 session.copy(step = Step.PROFESSIONAL, professional = null, date = null, time = null),
                 expectedService,
                 menusOnly,
+                excludedProfessionalIds = expected.excludedProfessionalIds,
             ).let {
                 val notice = if (it.session.step == Step.START) {
                     "O profissional mudou ou não está mais disponível."
