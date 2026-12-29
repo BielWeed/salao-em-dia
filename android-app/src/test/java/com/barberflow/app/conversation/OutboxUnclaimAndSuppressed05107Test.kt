@@ -124,7 +124,6 @@ class OutboxUnclaimAndSuppressed05107Test {
 
     private fun wrapDatabase(delegate: SupportSQLiteDatabase): SupportSQLiteDatabase {
         val txSuccessStack = ThreadLocal.withInitial { ArrayDeque<Boolean>() }
-        val txExclusiveStack = ThreadLocal.withInitial { ArrayDeque<Boolean>() }
         val txHadClaim = ThreadLocal.withInitial { false }
         val txHadUnclaim = ThreadLocal.withInitial { false }
         return Proxy.newProxyInstance(
@@ -147,18 +146,11 @@ class OutboxUnclaimAndSuppressed05107Test {
                 }
                 "beginTransaction",
                 "beginTransactionWithListener",
-                -> {
-                    val result = invokeTarget(delegate, method, args)
-                    txSuccessStack.get()!!.push(false)
-                    txExclusiveStack.get()!!.push(true)
-                    result
-                }
                 "beginTransactionNonExclusive",
                 "beginTransactionWithListenerNonExclusive",
                 -> {
                     val result = invokeTarget(delegate, method, args)
                     txSuccessStack.get()!!.push(false)
-                    txExclusiveStack.get()!!.push(false)
                     result
                 }
                 "setTransactionSuccessful" -> {
@@ -172,9 +164,7 @@ class OutboxUnclaimAndSuppressed05107Test {
                 }
                 "endTransaction" -> {
                     val stack = txSuccessStack.get()!!
-                    val exclStack = txExclusiveStack.get()!!
                     val wasSuccessful = if (stack.isNotEmpty()) stack.pop() else false
-                    val wasExclusive = if (exclStack.isNotEmpty()) exclStack.pop() else false
                     val isOutermost = stack.isEmpty()
                     val hadClaim = if (isOutermost) {
                         val value = txHadClaim.get() == true
@@ -191,7 +181,7 @@ class OutboxUnclaimAndSuppressed05107Test {
                         false
                     }
                     delegate.endTransaction()
-                    if (isOutermost && wasExclusive && wasSuccessful) {
+                    if (isOutermost && wasSuccessful) {
                         if (hadClaim) {
                             afterClaimCommitOnce.getAndSet(null)?.invoke()
                         }
