@@ -4,8 +4,12 @@ import android.os.Build
 import android.util.Log
 import com.barberflow.app.data.DataMaintenanceLock
 import androidx.room.withTransaction
+import com.barberflow.app.contatos.ContatosFonte
+import com.barberflow.app.contatos.LeituraContatos
 import com.barberflow.app.contatos.contactDisplayName
 import com.barberflow.app.contatos.isReadableDisplayName
+import com.barberflow.app.contatos.lerFonteContatos
+import com.barberflow.app.contatos.precisaLerAgendaParaReconhecer
 import com.barberflow.app.conversas.safeConversationName
 import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.OutboxDispatcher
@@ -17,9 +21,12 @@ import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.OutboxEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
+import kotlin.coroutines.coroutineContext
 
 class OperationalMessageProcessor(
     private val db: AppDatabase,
@@ -69,27 +76,37 @@ class OperationalMessageProcessor(
         private set
 
     // Shares the lock with restore/erase: a batch never writes while local data is being replaced.
+    // Lock order: processorMutex -> DataMaintenanceLock.processingMutex -> Room withTransaction -> Alerts.LOCK.
     suspend fun process(
         batch: OperationalBatch,
         receivedAt: Map<String, Long> = emptyMap(),
         carriedOwnEvents: List<OperationalEvent> = emptyList(),
         carriedOwnPrecedence: Map<String, Set<String>> = emptyMap(),
-    ): SendResult? = DataMaintenanceLock.withProcessingIfIdle withLock@{
-        lastCarriedOutboxId = null
-        futureSkewRetryAt = null
-        pendingBackoffRetryAt = null
-        val currentTime = now()
-        if (!batch.identityHash.matches(IDENTITY_HASH_REGEX)) return@withLock null
-        if (currentTime < 0) {
-            if (batch.events.any { !it.own && !it.media }) {
-                recordSilence("Horário do aparelho inválido; o robô não respondeu")
-            }
-            return@withLock null
+    ): SendResult? {
+        if (DataMaintenanceLock.isMaintenanceActive) return null
+        check(!DataMaintenanceLock.isHoldingProcessingLock(coroutineContext)) {
+            "OperationalMessageProcessor.process não pode rodar dentro de withProcessingIfIdle"
         }
-        if (batch.events.isEmpty() || batch.events.size > 25 || batch.events.any {
-                it.eventKey.isBlank() || it.body.isBlank() || it.body.length > 4096
-            }
-        ) return@withLock null
+        return processorMutex.withLock outerLock@{
+            val phaseA = DataMaintenanceLock.withProcessingIfIdle<PhaseAResult> phaseALock@{
+                val capturedEpoch = DataMaintenanceLock.currentMaintenanceEpoch
+                lastCarriedOutboxId = null
+                futureSkewRetryAt = null
+                pendingBackoffRetryAt = null
+                val currentTime = now()
+                if (!batch.identityHash.matches(IDENTITY_HASH_REGEX)) {
+                    return@phaseALock PhaseAResult.Step(DispatchStep.Finished(null))
+                }
+                if (currentTime < 0) {
+                    if (batch.events.any { !it.own && !it.media }) {
+                        recordSilence("Horário do aparelho inválido; o robô não respondeu")
+                    }
+                    return@phaseALock PhaseAResult.Step(DispatchStep.Finished(null))
+                }
+                if (batch.events.isEmpty() || batch.events.size > 25 || batch.events.any {
+                        it.eventKey.isBlank() || it.body.isBlank() || it.body.length > 4096
+                    }
+                ) return@phaseALock PhaseAResult.Step(DispatchStep.Finished(null))
         // A fala do dono carregada de uma versão antiga da notificação vale o mesmo: relógio recuado = não se sabe se ela
         // veio antes ou depois da mensagem; na dúvida o robô não responde (o lote inteiro é recusado, como no caso abaixo).
         val hasInvalidTimestamp = batch.events.any { it.timestamp <= 0 }
@@ -123,7 +140,7 @@ class OperationalMessageProcessor(
                 }
                 recordSilence(reason)
             }
-            return@withLock null
+            return@phaseALock PhaseAResult.Step(DispatchStep.Finished(null))
         }
         // Prazo contado da chegada ao robô: quem chegou fresco ainda vale depois de esperar na fila (até 30 min).
         // Se o processo morreu e perdeu a memória de chegada, o evento já gravado em inbound_events traz o receivedAt original.
@@ -292,18 +309,18 @@ class OperationalMessageProcessor(
             if (expiredOutcome == null && !collectedBlindOverdue && settings != null && hasUnseenClientTextEvent(db, batch.events)) {
                 recordSilence("Mensagem com mais de 5 minutos; o robô não responde mensagens antigas")
             }
-            return@withLock null
+            return@phaseALock PhaseAResult.Step(DispatchStep.Finished(null))
         }
         if (!snapshotCurrent()) {
             // Notificação dispensada ou trocada: o lote não responde, mas a fala do dono nele é fato e precisa pausar a conversa.
             pauseForOwnerSpeechOfStaleBatch(batch.identityHash, batch.displayLabel, eventsAndCarried.filter { it.own }, currentTime)
-            return@withLock null
+            return@phaseALock PhaseAResult.Step(DispatchStep.Finished(null))
         }
         if (!isAndroidSupportedForRobot(sdkInt)) {
             if (settings != null && hasUnseenClientTextEvent(db, events)) {
                 recordSilence(UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
             }
-            return@withLock null
+            return@phaseALock PhaseAResult.Step(DispatchStep.Finished(null))
         }
         // O `observe` pode bloquear a conversa pelo nome novo (o dono bloqueou o contato): o aviso "pediu o barbeiro" dela sai,
         // e confirmações de horário já gravado que estavam PENDING (canceladas na mesma transação) avisam o dono uma vez.
@@ -322,15 +339,217 @@ class OperationalMessageProcessor(
         val wasEnabled = enabled()
         // Ouvinte caiu entre a checagem do serviço e aqui: a bandeja não está legível, então "robô desligado" seria falso e
         // queimaria a mensagem em inbound_events. Nada é gravado; a releitura da bandeja na reconexão traz a mensagem de volta.
-        if (!wasEnabled && listenerDroppedWhileOn()) return@withLock null
+        if (!wasEnabled && listenerDroppedWhileOn()) {
+            return@phaseALock PhaseAResult.Step(DispatchStep.Finished(null))
+        }
         // Só cria vínculo novo quando o cliente mandou texto: contatos que enviam só mídia/reação não podem ocupar o teto de 100 desconhecidos.
         // Conversa já conhecida continua atualizando nome/lastSeenAt; fala do dono sem vínculo continua pausando dentro da transação.
-        if (wasEnabled && (events.any { !it.own && !it.media } || bindings.get(batch.identityHash) != null)) {
-            runObserveWithLabelBlockDelivery(
-                observe = { bindings.observe(batch.identityHash, batch.displayLabel, currentTime) },
+        val needsObserve = wasEnabled && (events.any { !it.own && !it.media } || bindings.get(batch.identityHash) != null)
+        if (needsObserve) {
+            val fonte = precisaLerAgendaParaReconhecer(db, batch.identityHash, batch.displayLabel)
+            if (fonte != null) {
+                return@phaseALock PhaseAResult.ReadAgenda(
+                    capturedEpoch = capturedEpoch,
+                    fonte = fonte,
+                    currentTime = currentTime,
+                    blindFrom = blindFrom,
+                    blindUntil = blindUntil,
+                    blindOverdueEvents = blindOverdueEvents,
+                    oldestAnsweredClient = oldestAnsweredClient,
+                    events = events,
+                    carriedOwn = carriedOwn,
+                    eventsAndCarried = eventsAndCarried,
+                    expiredOutboxIds = expiredOutboxIds,
+                    wasEnabled = wasEnabled,
+                    bindings = bindings,
+                    observedLeftWaiting = observedLeftWaiting,
+                    labelBlockedClientId = { labelBlockedClientId },
+                    labelBlockedConfirmations = { labelBlockedConfirmations },
+                )
+            }
+        }
+        PhaseAResult.Step(
+            continueAfterObserveCheck(
+                capturedEpoch = capturedEpoch,
+                batch = batch,
+                carriedOwnEvents = carriedOwnEvents,
+                carriedOwnPrecedence = carriedOwnPrecedence,
+                currentTime = currentTime,
+                blindFrom = blindFrom,
+                blindUntil = blindUntil,
+                blindOverdueEvents = blindOverdueEvents,
+                oldestAnsweredClient = oldestAnsweredClient,
+                events = events,
+                carriedOwn = carriedOwn,
+                eventsAndCarried = eventsAndCarried,
+                expiredOutboxIds = expiredOutboxIds,
+                wasEnabled = wasEnabled,
+                needsObserve = needsObserve,
+                agenda = null,
+                bindings = bindings,
                 observedLeftWaiting = observedLeftWaiting,
                 labelBlockedClientId = { labelBlockedClientId },
                 labelBlockedConfirmations = { labelBlockedConfirmations },
+            ),
+        )
+            } ?: return@outerLock null
+
+            var step: DispatchStep = when (phaseA) {
+                is PhaseAResult.Step -> phaseA.step
+                is PhaseAResult.ReadAgenda -> {
+                    // A leitura da agenda roda fora de DataMaintenanceLock.processingMutex (mantendo processorMutex).
+                    val agenda = lerFonteContatos(phaseA.fonte)
+                    withProcessingSameEpoch(phaseA.capturedEpoch) {
+                        if (!snapshotCurrent()) {
+                            pauseForOwnerSpeechOfStaleBatch(
+                                batch.identityHash,
+                                batch.displayLabel,
+                                phaseA.eventsAndCarried.filter { it.own },
+                                phaseA.currentTime,
+                            )
+                            return@withProcessingSameEpoch DispatchStep.Finished(null)
+                        }
+                        settings?.releaseExpiredHourlyLimitPauseIfNeeded()
+                        val recheckedEnabled = enabled()
+                        if (!recheckedEnabled && listenerDroppedWhileOn()) {
+                            return@withProcessingSameEpoch DispatchStep.Finished(null)
+                        }
+                        val recheckedNeedsObserve = recheckedEnabled && (
+                            phaseA.events.any { !it.own && !it.media } ||
+                                phaseA.bindings.get(batch.identityHash) != null
+                            )
+                        continueAfterObserveCheck(
+                            capturedEpoch = phaseA.capturedEpoch,
+                            batch = batch,
+                            carriedOwnEvents = carriedOwnEvents,
+                            carriedOwnPrecedence = carriedOwnPrecedence,
+                            currentTime = phaseA.currentTime,
+                            blindFrom = phaseA.blindFrom,
+                            blindUntil = phaseA.blindUntil,
+                            blindOverdueEvents = phaseA.blindOverdueEvents,
+                            oldestAnsweredClient = phaseA.oldestAnsweredClient,
+                            events = phaseA.events,
+                            carriedOwn = phaseA.carriedOwn,
+                            eventsAndCarried = phaseA.eventsAndCarried,
+                            expiredOutboxIds = phaseA.expiredOutboxIds,
+                            wasEnabled = recheckedEnabled,
+                            needsObserve = recheckedNeedsObserve,
+                            agenda = agenda,
+                            bindings = phaseA.bindings,
+                            observedLeftWaiting = phaseA.observedLeftWaiting,
+                            labelBlockedClientId = phaseA.labelBlockedClientId,
+                            labelBlockedConfirmations = phaseA.labelBlockedConfirmations,
+                        )
+                    } ?: return@outerLock null
+                }
+            }
+
+            while (true) {
+                step = when (val current = step) {
+                    is DispatchStep.Finished -> return@outerLock current.result
+                    is DispatchStep.NeedsPacing -> {
+                        // Wait outside processingMutex (keeping processorMutex) and before claiming the outbox row
+                        // so cancellation, maintenance, or returnToRobot never blocks on pacing sleep.
+                        try {
+                            replyPacing.beforeSend()
+                        } catch (cancelled: CancellationException) {
+                            withContext(NonCancellable) {
+                                withProcessingSameEpoch(current.state.capturedEpoch) {
+                                    handleDispatchCancellation(current.state, current.index, current.item, batch.identityHash)
+                                }
+                            }
+                            throw cancelled
+                        }
+                        withProcessingSameEpoch(current.state.capturedEpoch) {
+                            runDispatchLoop(
+                                state = current.state,
+                                conversationId = batch.identityHash,
+                                startIndex = current.index,
+                                checkingPostPacing = true,
+                            )
+                        } ?: return@outerLock current.state.finalResult
+                    }
+                    is DispatchStep.NeedsDismissedCheck -> {
+                        // notificationDismissed() pode esperar 1 s (stillGoneFromTray): roda fora de processingMutex.
+                        val dismissed = if (current.insideCancellationGuard) {
+                            try {
+                                notificationDismissed()
+                            } catch (cancelled: CancellationException) {
+                                withContext(NonCancellable) {
+                                    withProcessingSameEpoch(current.state.capturedEpoch) {
+                                        handleDispatchCancellation(current.state, current.index, current.item, batch.identityHash)
+                                    }
+                                }
+                                throw cancelled
+                            }
+                        } else {
+                            notificationDismissed()
+                        }
+                        withProcessingSameEpoch(current.state.capturedEpoch) {
+                            if (dismissed) {
+                                recordDismissedConfirmationIfNeeded(
+                                    current.state.expectedClient,
+                                    current.state.items,
+                                    current.index,
+                                )
+                            }
+                            if (current.warnCancelledAfter) {
+                                warnConfirmationsCancelledElsewhere(
+                                    current.state.items,
+                                    current.index,
+                                    current.state.expectedClient,
+                                    current.state.bookedSlots,
+                                )
+                            }
+                            if (current.state.finalResult == null && current.retryAt != null) {
+                                pendingBackoffRetryAt = current.retryAt
+                            }
+                            DispatchStep.Finished(
+                                if (current.useReturnResult) current.returnResult else current.state.finalResult,
+                            )
+                        } ?: return@outerLock current.state.finalResult
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun <T : Any> withProcessingSameEpoch(
+        capturedEpoch: Long,
+        block: suspend () -> T,
+    ): T? = DataMaintenanceLock.withProcessingIfIdle<T?> {
+        if (DataMaintenanceLock.currentMaintenanceEpoch != capturedEpoch) return@withProcessingIfIdle null
+        block()
+    }
+
+    private suspend fun continueAfterObserveCheck(
+        capturedEpoch: Long,
+        batch: OperationalBatch,
+        carriedOwnEvents: List<OperationalEvent>,
+        carriedOwnPrecedence: Map<String, Set<String>>,
+        currentTime: Long,
+        blindFrom: Long,
+        blindUntil: Long,
+        blindOverdueEvents: List<OperationalEvent>,
+        oldestAnsweredClient: Long?,
+        events: List<OperationalEvent>,
+        carriedOwn: List<OperationalEvent>,
+        eventsAndCarried: List<OperationalEvent>,
+        expiredOutboxIds: Set<String>,
+        wasEnabled: Boolean,
+        needsObserve: Boolean,
+        agenda: LeituraContatos?,
+        bindings: ConversationBindings,
+        observedLeftWaiting: MutableList<String>,
+        labelBlockedClientId: () -> String?,
+        labelBlockedConfirmations: () -> List<OutboxEntity>,
+    ): DispatchStep {
+        if (needsObserve) {
+            runObserveWithLabelBlockDelivery(
+                observe = { bindings.observeComAgenda(batch.identityHash, batch.displayLabel, currentTime, agenda) },
+                observedLeftWaiting = observedLeftWaiting,
+                labelBlockedClientId = labelBlockedClientId,
+                labelBlockedConfirmations = labelBlockedConfirmations,
             )
         }
         // Avisos recolhidos DENTRO da transação e entregues só se ela gravar: lote desfeito (StaleBatchException) não avisa.
@@ -1153,7 +1372,7 @@ class OperationalMessageProcessor(
         }
         deliverOwnerNotices((observedLeftWaiting.map { OwnerNotice.LeftWaiting(it, resetThrottle = true) } + ownerNotices).distinct())
 
-        when (outcome) {
+        return when (outcome) {
             TransactionOutcome.Nothing -> {
                 if (blindOverdueEvents.isNotEmpty() && events.none { !it.own && !it.media }) {
                     maybeCollectBlindOverdue(
@@ -1165,296 +1384,354 @@ class OperationalMessageProcessor(
                         blindUntil = blindUntil,
                     )
                 }
-                null
+                DispatchStep.Finished(null)
             }
             is TransactionOutcome.Silent -> {
                 recordSilence(outcome.reason)
-                null
+                DispatchStep.Finished(null)
             }
             TransactionOutcome.GlobalQuotaPaused -> {
                 settings?.pauseForGlobalHourlyLimit()
-                null
+                DispatchStep.Finished(null)
             }
             is TransactionOutcome.ConversationQuotaPaused -> {
                 settings?.recordConversationQuotaPause(batch.identityHash, outcome.reason, outcome.generation)
-                null
+                DispatchStep.Finished(null)
             }
             is TransactionOutcome.Dispatch -> {
                 outcome.diagnosticReason?.let { recordSilence(it) }
                 lastCarriedOutboxId = outcome.carriedOutboxId
                 onDispatch(outcome.binding)
-                val expectedClient = requireNotNull(outcome.binding.clientId)
-                val generation = outcome.binding.automationSince
-                val pauseGate: suspend (String, Boolean) -> Boolean = { id, notice ->
-                    dispatchBlockedInTransaction(id, expectedClient, generation, notice)
-                }
-                val deferGate: suspend (String) -> Boolean = {
-                    DataMaintenanceLock.isMaintenanceActive || !enabledInTx() || !snapshotCurrent()
-                }
-                // O horário que cada confirmação descreve, tirado dentro da transação que a gravou: quem cancelar a linha DE PROPÓSITO
-                // durante a espera (a dona remarcou, ou trocou o cliente) muda o horário junto, e a diferença o denuncia.
-                val bookedSlots = outcome.bookedSlots
-                var finalResult: SendResult? = null
-                var cancelledConfirmationResult: SendResult? = null
-                var anySent = false
-                var paced = false
-                val cancelledPromptIndices = HashSet<Int>()
-                // Pergunta/menu da conversa (`reply:<evento>`) não traz metadado que a separe de textos
-                // ligados ao horário cancelado ("Essa ação já foi concluída", lista de horários, limite de 2);
-                // cancelar evita informação falsa e impede que a linha fique presa em PENDING.
-                suspend fun cancelFollowingPrompts(fromIndex: Int) {
-                    val promptIndices = ((fromIndex + 1) until outcome.items.size).filter { j ->
-                        val next = outcome.items[j]
-                        !next.isConfirmation && !next.isNotice
+                val state = DispatchState(
+                    capturedEpoch = capturedEpoch,
+                    binding = outcome.binding,
+                    items = outcome.items,
+                    bookedSlots = outcome.bookedSlots,
+                )
+                runDispatchLoop(
+                    state = state,
+                    conversationId = batch.identityHash,
+                    startIndex = 0,
+                    checkingPostPacing = false,
+                )
+            }
+        }
+    }
+
+    // Pergunta/menu da conversa (`reply:<evento>`) não traz metadado que a separe de textos
+    // ligados ao horário cancelado ("Essa ação já foi concluída", lista de horários, limite de 2);
+    // cancelar evita informação falsa e impede que a linha fique presa em PENDING.
+    private suspend fun cancelFollowingPrompts(state: DispatchState, fromIndex: Int) {
+        val promptIndices = ((fromIndex + 1) until state.items.size).filter { j ->
+            val next = state.items[j]
+            !next.isConfirmation && !next.isNotice
+        }
+        if (promptIndices.isEmpty()) return
+        cancelPromptOutboxIds(promptIndices.map { state.items[it].outboxId })
+        state.cancelledPromptIndices += promptIndices
+    }
+
+    private suspend fun runDispatchLoop(
+        state: DispatchState,
+        conversationId: String,
+        startIndex: Int,
+        checkingPostPacing: Boolean,
+    ): DispatchStep {
+        val pauseGate: suspend (String, Boolean) -> Boolean = { id, notice ->
+            dispatchBlockedInTransaction(id, state.expectedClient, state.generation, notice)
+        }
+        val deferGate: suspend (String) -> Boolean = {
+            DataMaintenanceLock.isMaintenanceActive || !enabledInTx() || !snapshotCurrent()
+        }
+        for (index in startIndex until state.items.size) {
+            if (index in state.cancelledPromptIndices) continue
+            val item = state.items[index]
+            val isSecondaryAfterSent = state.anySent && index > 0 && !item.isConfirmation
+            val postPacingNow = checkingPostPacing && index == startIndex
+            val hasConfirmationAhead = state.items.drop(index).any { it.isConfirmation }
+            if (!postPacingNow) {
+                when (val gate = evaluateDispatchGateLocked(item.outboxId, state.expectedClient, state.generation, hasConfirmationAhead)) {
+                    DispatchGate.Ready -> Unit
+                    is DispatchGate.Cancel -> {
+                        cancelRemainingItems(state.items, index, state.expectedClient)
+                        if (!state.anySent) recordSilence(gate.reason)
+                        return DispatchStep.Finished(state.finalResult)
                     }
-                    if (promptIndices.isEmpty()) return
-                    cancelPromptOutboxIds(promptIndices.map { outcome.items[it].outboxId })
-                    cancelledPromptIndices += promptIndices
-                }
-                for ((index, item) in outcome.items.withIndex()) {
-                    if (index in cancelledPromptIndices) continue
-                    val isSecondaryAfterSent = anySent && index > 0 && !item.isConfirmation
-                    when (val gate = evaluateDispatchGate(item.outboxId, expectedClient, generation)) {
-                        DispatchGate.Ready -> Unit
-                        is DispatchGate.Cancel -> {
-                            cancelRemainingItems(outcome.items, index, expectedClient)
-                            if (!anySent) recordSilence(gate.reason)
-                            return@withLock finalResult
-                        }
-                        is DispatchGate.Defer -> {
-                            if (isSecondaryAfterSent) {
-                                db.dao().cancelOutboxById(item.outboxId)
-                                break
-                            }
-                            if (confirmationDroppedByBookingChange(item, bookedSlots)) {
-                                cancelFollowingPrompts(index)
-                                continue
-                            }
-                            if (gate.notificationDismissed) {
-                                recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
-                            }
-                            warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
-                            if (finalResult == null && gate.retryAt != null) {
-                                pendingBackoffRetryAt = gate.retryAt
-                            }
-                            return@withLock finalResult
-                        }
-                    }
-                    try {
-                        if (replyPacing !== ReplyPacing.None && !paced) {
-                            paced = true
-                            // Wait outside any database transaction and before claiming the outbox row so cancellation or
-                            // process death during the delay never leaves an UNCERTAIN send.
-                            replyPacing.beforeSend()
-                            when (val gate = evaluateDispatchGate(item.outboxId, expectedClient, generation)) {
-                                DispatchGate.Ready -> Unit
-                                is DispatchGate.Cancel -> {
-                                    cancelRemainingItems(outcome.items, index, expectedClient)
-                                    if (!anySent) recordSilence(gate.reason)
-                                    return@withLock finalResult
-                                }
-                                is DispatchGate.Defer -> {
-                                    if (confirmationDroppedByBookingChange(item, bookedSlots)) {
-                                        cancelFollowingPrompts(index)
-                                        continue
-                                    }
-                                    if (gate.notificationDismissed) {
-                                        recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
-                                    }
-                                    warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
-                                    if (finalResult == null && gate.retryAt != null) {
-                                        pendingBackoffRetryAt = gate.retryAt
-                                    }
-                                    return@withLock finalResult
-                                }
-                            }
-                        }
-                        val result = OutboxDispatcher(
-                            db = db,
-                            adapter = adapter,
-                            pauseGate = { id -> pauseGate(id, item.isNotice) },
-                            retryUnavailable = !isSecondaryAfterSent,
-                            now = now,
-                            cancelOnUnavailable = isSecondaryAfterSent,
-                            deferGate = deferGate,
-                            beforeClaim = {
-                                settings?.releaseExpiredHourlyLimitPauseIfNeeded()
-                                enabled()
-                            },
-                        ).dispatch(item.outboxId, item.confirmationIds)
-                        if (result == SendResult.Sent) {
-                            anySent = true
-                            finalResult = SendResult.Sent
-                        } else if (result != null) {
-                            if (isSecondaryAfterSent) {
-                                // Primary confirmation already succeeded; do not fail or retry a secondary message if the notification closed.
-                                break
-                            }
-                            val currentState = db.dao().outboxMessage(item.outboxId)?.state
-                            if (item.isConfirmation &&
-                                currentState == "CANCELLED" &&
-                                !MessagingSettings.isQuotaUnavailable(result) &&
-                                result is SendResult.Unavailable &&
-                                confirmationDroppedByBookingChange(item, bookedSlots)
-                            ) {
-                                cancelFollowingPrompts(index)
-                                cancelledConfirmationResult = result
-                                continue
-                            }
-                            if (result is SendResult.Unavailable &&
-                                !DataMaintenanceLock.isMaintenanceActive &&
-                                dispatchBlocked(batch.identityHash, expectedClient, generation, item.isNotice)
-                            ) {
-                                // Pausa do robô ou assunção da conversa durante o envio: o despachante pode ter devolvido
-                                // a linha a PENDING para uma nova tentativa que não vai acontecer; cancela o que sobrou e avisa.
-                                cancelRemainingItems(outcome.items, index, expectedClient)
-                                warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
-                                if (currentState == "FAILED" && item.isConfirmation) {
-                                    val failedIds = item.confirmationIds.ifEmpty { listOf(item.outboxId) }
-                                        .filter { db.dao().outboxMessage(it)?.state == "FAILED" && settings?.isConfirmationWarningRecorded(it) != true }
-                                    if (failedIds.isNotEmpty()) {
-                                        recordUnsentConfirmationWarning(expectedClient, failedIds)
-                                    }
-                                }
-                                return@withLock result
-                            }
-                            if (item.isConfirmation) {
-                                if (currentState == "FAILED" || currentState == "UNCERTAIN") {
-                                    // O lote para aqui: a confirmação seguinte que ficasse PENDING não sairia nunca nem avisaria.
-                                    val unsent = db.withTransaction {
-                                        val collected = mutableListOf<String>()
-                                        for (j in (index + 1) until outcome.items.size) {
-                                            collected += cancelItem(outcome.items[j])
-                                        }
-                                        // Só FAILED avisa "não foi enviada": em UNCERTAIN o envio pode ter saído e outbox.uncertain
-                                        // já exibe o alerta dedicado de conferência nas telas Funcionamento e Saúde do sistema.
-                                        if (currentState == "FAILED") {
-                                            val dao = db.dao()
-                                            collected += item.confirmationIds.ifEmpty { listOf(item.outboxId) }
-                                                .filter { dao.outboxMessage(it)?.state == "FAILED" }
-                                        }
-                                        collected
-                                    }
-                                    val unwarned = unsent.filter { settings?.isConfirmationWarningRecorded(it) != true }
-                                    if (unwarned.isNotEmpty()) {
-                                        recordUnsentConfirmationWarning(expectedClient, unwarned)
-                                    }
-                                } else if (
-                                    currentState == "PENDING" &&
-                                    !DataMaintenanceLock.isMaintenanceActive &&
-                                    enabled() &&
-                                    !snapshotCurrent() &&
-                                    notificationDismissed() &&
-                                    (item.confirmationIds.isEmpty() ||
-                                        item.confirmationIds.any { db.dao().outboxMessage(it)?.state == "PENDING" })
-                                ) {
-                                    recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
-                                } else if (currentState == "CANCELLED") {
-                                    // O despachante cancelou a linha ao reivindicar o envio (a cota do minuto da conversa ou a da hora
-                                    // estourou DENTRO do despacho, depois de o portão ver "pronto"): a confirmação do horário gravado morre,
-                                    // e as seguintes do lote também não saem.
-                                    cancelItemsInTransaction(outcome.items, index + 1)
-                                    warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
-                                }
-                            }
-                            return@withLock result
-                        } else if (isSecondaryAfterSent) {
+                    is DispatchGate.Defer -> {
+                        if (isSecondaryAfterSent) {
                             db.dao().cancelOutboxById(item.outboxId)
                             break
-                        } else {
-                            if (confirmationDroppedByBookingChange(item, bookedSlots)) {
-                                cancelFollowingPrompts(index)
-                                continue
-                            }
-                            if (!DataMaintenanceLock.isMaintenanceActive &&
-                                dispatchBlocked(batch.identityHash, expectedClient, generation, item.isNotice)
-                            ) {
-                                // Pausa ou mudança de vínculo entre o portão e a reivindicação: OutboxDispatcher não cancela antes do claim.
-                                cancelRemainingItems(outcome.items, index, expectedClient)
-                                warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
-                                return@withLock finalResult
-                            }
-                            val currentRow = if (!DataMaintenanceLock.isMaintenanceActive) {
-                                db.dao().outboxMessage(item.outboxId)
-                            } else {
-                                null
-                            }
-                            if (currentRow?.state == "PENDING" && enabled()) {
-                                if (!snapshotCurrent()) {
-                                    if (notificationDismissed()) {
-                                        recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
-                                    }
-                                } else if (finalResult == null && currentRow.attempts < 3 && currentRow.nextAttemptAt > now()) {
-                                    pendingBackoffRetryAt = currentRow.nextAttemptAt
-                                }
-                            }
-                            warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
-                            return@withLock finalResult
                         }
-                    } catch (cancelled: CancellationException) {
-                        withContext(NonCancellable) {
-                            if (item.isConfirmation) {
-                                val currentState = db.dao().outboxMessage(item.outboxId)?.state
-                                when (currentState) {
-                                    "FAILED", "UNCERTAIN" -> {
-                                        val unsent = db.withTransaction {
-                                            val dao = db.dao()
-                                            val collected = mutableListOf<String>()
-                                            for (j in (index + 1) until outcome.items.size) {
-                                                collected += cancelItem(outcome.items[j])
-                                            }
-                                            val alreadyInUnsent = collected.toSet()
-                                            for (j in (index + 1) until outcome.items.size) {
-                                                val next = outcome.items[j]
-                                                if (!next.isConfirmation) continue
-                                                for (id in next.confirmationIds.ifEmpty { listOf(next.outboxId) }) {
-                                                    if (id in alreadyInUnsent) continue
-                                                    val row = dao.outboxMessage(id)
-                                                    if (row != null && row.state == "CANCELLED" &&
-                                                        bookedSlotStillOnAgenda(row.deduplicationKey, bookedSlots[id])
-                                                    ) {
-                                                        collected += id
-                                                    }
-                                                }
-                                            }
-                                            if (currentState == "FAILED") {
-                                                collected += item.confirmationIds.ifEmpty { listOf(item.outboxId) }
-                                                    .filter { id ->
-                                                        val r = dao.outboxMessage(id)
-                                                        r != null && r.state == "FAILED" &&
-                                                            bookedSlotStillOnAgenda(r.deduplicationKey, bookedSlots[id])
-                                                    }
-                                            }
-                                            collected
-                                        }
-                                        val unwarned = unsent.distinct().filter { settings?.isConfirmationWarningRecorded(it) != true }
-                                        if (unwarned.isNotEmpty()) {
-                                            recordUnsentConfirmationWarning(expectedClient, unwarned)
-                                        }
-                                    }
-                                    "CANCELLED" -> {
-                                        if (confirmationDroppedByBookingChange(item, bookedSlots)) {
-                                            cancelFollowingPrompts(index)
-                                        } else {
-                                            cancelItemsInTransaction(outcome.items, index + 1)
-                                        }
-                                        warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
-                                    }
-                                    "PENDING" -> {
-                                        if (!DataMaintenanceLock.isMaintenanceActive &&
-                                            dispatchBlocked(batch.identityHash, expectedClient, generation, item.isNotice)
-                                        ) {
-                                            cancelRemainingItems(outcome.items, index, expectedClient)
-                                        }
-                                        warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
-                                    }
-                                }
-                            }
+                        if (confirmationDroppedByBookingChange(item, state.bookedSlots)) {
+                            cancelFollowingPrompts(state, index)
+                            continue
                         }
-                        throw cancelled
+                        if (gate.needsDismissedCheck) {
+                            return DispatchStep.NeedsDismissedCheck(
+                                state = state,
+                                index = index,
+                                item = item,
+                                insideCancellationGuard = false,
+                                warnCancelledAfter = true,
+                                returnResult = null,
+                                useReturnResult = false,
+                                retryAt = gate.retryAt,
+                            )
+                        }
+                        warnConfirmationsCancelledElsewhere(state.items, index, state.expectedClient, state.bookedSlots)
+                        if (state.finalResult == null && gate.retryAt != null) {
+                            pendingBackoffRetryAt = gate.retryAt
+                        }
+                        return DispatchStep.Finished(state.finalResult)
                     }
                 }
-                finalResult ?: cancelledConfirmationResult
+            }
+            try {
+                if (postPacingNow) {
+                    when (val gate = evaluateDispatchGateLocked(item.outboxId, state.expectedClient, state.generation, hasConfirmationAhead)) {
+                        DispatchGate.Ready -> Unit
+                        is DispatchGate.Cancel -> {
+                            cancelRemainingItems(state.items, index, state.expectedClient)
+                            if (!state.anySent) recordSilence(gate.reason)
+                            return DispatchStep.Finished(state.finalResult)
+                        }
+                        is DispatchGate.Defer -> {
+                            if (confirmationDroppedByBookingChange(item, state.bookedSlots)) {
+                                cancelFollowingPrompts(state, index)
+                                continue
+                            }
+                            if (gate.needsDismissedCheck) {
+                                return DispatchStep.NeedsDismissedCheck(
+                                    state = state,
+                                    index = index,
+                                    item = item,
+                                    insideCancellationGuard = true,
+                                    warnCancelledAfter = true,
+                                    returnResult = null,
+                                    useReturnResult = false,
+                                    retryAt = gate.retryAt,
+                                )
+                            }
+                            warnConfirmationsCancelledElsewhere(state.items, index, state.expectedClient, state.bookedSlots)
+                            if (state.finalResult == null && gate.retryAt != null) {
+                                pendingBackoffRetryAt = gate.retryAt
+                            }
+                            return DispatchStep.Finished(state.finalResult)
+                        }
+                    }
+                } else if (replyPacing !== ReplyPacing.None && !state.paced) {
+                    state.paced = true
+                    return DispatchStep.NeedsPacing(state, index, item)
+                }
+                val result = OutboxDispatcher(
+                    db = db,
+                    adapter = adapter,
+                    pauseGate = { id -> pauseGate(id, item.isNotice) },
+                    retryUnavailable = !isSecondaryAfterSent,
+                    now = now,
+                    cancelOnUnavailable = isSecondaryAfterSent,
+                    deferGate = deferGate,
+                    beforeClaim = {
+                        settings?.releaseExpiredHourlyLimitPauseIfNeeded()
+                        enabled()
+                    },
+                ).dispatch(item.outboxId, item.confirmationIds)
+                if (result == SendResult.Sent) {
+                    state.anySent = true
+                    state.finalResult = SendResult.Sent
+                } else if (result != null) {
+                    if (isSecondaryAfterSent) {
+                        // Primary confirmation already succeeded; do not fail or retry a secondary message if the notification closed.
+                        break
+                    }
+                    val currentState = db.dao().outboxMessage(item.outboxId)?.state
+                    if (item.isConfirmation &&
+                        currentState == "CANCELLED" &&
+                        !MessagingSettings.isQuotaUnavailable(result) &&
+                        result is SendResult.Unavailable &&
+                        confirmationDroppedByBookingChange(item, state.bookedSlots)
+                    ) {
+                        cancelFollowingPrompts(state, index)
+                        state.cancelledConfirmationResult = result
+                        continue
+                    }
+                    if (result is SendResult.Unavailable &&
+                        !DataMaintenanceLock.isMaintenanceActive &&
+                        dispatchBlocked(conversationId, state.expectedClient, state.generation, item.isNotice)
+                    ) {
+                        // Pausa do robô ou assunção da conversa durante o envio: o despachante pode ter devolvido
+                        // a linha a PENDING para uma nova tentativa que não vai acontecer; cancela o que sobrou e avisa.
+                        cancelRemainingItems(state.items, index, state.expectedClient)
+                        warnConfirmationsCancelledElsewhere(state.items, index, state.expectedClient, state.bookedSlots)
+                        if (currentState == "FAILED" && item.isConfirmation) {
+                            val failedIds = item.confirmationIds.ifEmpty { listOf(item.outboxId) }
+                                .filter { db.dao().outboxMessage(it)?.state == "FAILED" && settings?.isConfirmationWarningRecorded(it) != true }
+                            if (failedIds.isNotEmpty()) {
+                                recordUnsentConfirmationWarning(state.expectedClient, failedIds)
+                            }
+                        }
+                        return DispatchStep.Finished(result)
+                    }
+                    if (item.isConfirmation) {
+                        if (currentState == "FAILED" || currentState == "UNCERTAIN") {
+                            // O lote para aqui: a confirmação seguinte que ficasse PENDING não sairia nunca nem avisaria.
+                            val unsent = db.withTransaction {
+                                val collected = mutableListOf<String>()
+                                for (j in (index + 1) until state.items.size) {
+                                    collected += cancelItem(state.items[j])
+                                }
+                                // Só FAILED avisa "não foi enviada": em UNCERTAIN o envio pode ter saído e outbox.uncertain
+                                // já exibe o alerta dedicado de conferência nas telas Funcionamento e Saúde do sistema.
+                                if (currentState == "FAILED") {
+                                    val dao = db.dao()
+                                    collected += item.confirmationIds.ifEmpty { listOf(item.outboxId) }
+                                        .filter { dao.outboxMessage(it)?.state == "FAILED" }
+                                }
+                                collected
+                            }
+                            val unwarned = unsent.filter { settings?.isConfirmationWarningRecorded(it) != true }
+                            if (unwarned.isNotEmpty()) {
+                                recordUnsentConfirmationWarning(state.expectedClient, unwarned)
+                            }
+                        } else if (
+                            currentState == "PENDING" &&
+                            !DataMaintenanceLock.isMaintenanceActive &&
+                            enabled() &&
+                            !snapshotCurrent() &&
+                            (item.confirmationIds.isEmpty() ||
+                                item.confirmationIds.any { db.dao().outboxMessage(it)?.state == "PENDING" })
+                        ) {
+                            return DispatchStep.NeedsDismissedCheck(
+                                state = state,
+                                index = index,
+                                item = item,
+                                insideCancellationGuard = true,
+                                warnCancelledAfter = false,
+                                returnResult = result,
+                                useReturnResult = true,
+                            )
+                        } else if (currentState == "CANCELLED") {
+                            // O despachante cancelou a linha ao reivindicar o envio (a cota do minuto da conversa ou a da hora
+                            // estourou DENTRO do despacho, depois de o portão ver "pronto"): a confirmação do horário gravado morre,
+                            // e as seguintes do lote também não saem.
+                            cancelItemsInTransaction(state.items, index + 1)
+                            warnConfirmationsCancelledElsewhere(state.items, index, state.expectedClient, state.bookedSlots)
+                        }
+                    }
+                    return DispatchStep.Finished(result)
+                } else if (isSecondaryAfterSent) {
+                    db.dao().cancelOutboxById(item.outboxId)
+                    break
+                } else {
+                    if (confirmationDroppedByBookingChange(item, state.bookedSlots)) {
+                        cancelFollowingPrompts(state, index)
+                        continue
+                    }
+                    if (!DataMaintenanceLock.isMaintenanceActive &&
+                        dispatchBlocked(conversationId, state.expectedClient, state.generation, item.isNotice)
+                    ) {
+                        // Pausa ou mudança de vínculo entre o portão e a reivindicação: OutboxDispatcher não cancela antes do claim.
+                        cancelRemainingItems(state.items, index, state.expectedClient)
+                        warnConfirmationsCancelledElsewhere(state.items, index, state.expectedClient, state.bookedSlots)
+                        return DispatchStep.Finished(state.finalResult)
+                    }
+                    val currentRow = if (!DataMaintenanceLock.isMaintenanceActive) {
+                        db.dao().outboxMessage(item.outboxId)
+                    } else {
+                        null
+                    }
+                    if (currentRow?.state == "PENDING" && enabled()) {
+                        if (!snapshotCurrent()) {
+                            if (hasConfirmationAhead) {
+                                return DispatchStep.NeedsDismissedCheck(
+                                    state = state,
+                                    index = index,
+                                    item = item,
+                                    insideCancellationGuard = true,
+                                    warnCancelledAfter = true,
+                                    returnResult = null,
+                                    useReturnResult = false,
+                                )
+                            }
+                        } else if (state.finalResult == null && currentRow.attempts < 3 && currentRow.nextAttemptAt > now()) {
+                            pendingBackoffRetryAt = currentRow.nextAttemptAt
+                        }
+                    }
+                    warnConfirmationsCancelledElsewhere(state.items, index, state.expectedClient, state.bookedSlots)
+                    return DispatchStep.Finished(state.finalResult)
+                }
+            } catch (cancelled: CancellationException) {
+                withContext(NonCancellable) {
+                    withProcessingSameEpoch(state.capturedEpoch) {
+                        handleDispatchCancellation(state, index, item, conversationId)
+                    }
+                }
+                throw cancelled
+            }
+        }
+        return DispatchStep.Finished(state.finalResult ?: state.cancelledConfirmationResult)
+    }
+
+    private suspend fun handleDispatchCancellation(
+        state: DispatchState,
+        index: Int,
+        item: DispatchItem,
+        conversationId: String,
+    ) {
+        if (!item.isConfirmation) return
+        val currentState = db.dao().outboxMessage(item.outboxId)?.state
+        when (currentState) {
+            "FAILED", "UNCERTAIN" -> {
+                val unsent = db.withTransaction {
+                    val dao = db.dao()
+                    val collected = mutableListOf<String>()
+                    for (j in (index + 1) until state.items.size) {
+                        collected += cancelItem(state.items[j])
+                    }
+                    val alreadyInUnsent = collected.toSet()
+                    for (j in (index + 1) until state.items.size) {
+                        val next = state.items[j]
+                        if (!next.isConfirmation) continue
+                        for (id in next.confirmationIds.ifEmpty { listOf(next.outboxId) }) {
+                            if (id in alreadyInUnsent) continue
+                            val row = dao.outboxMessage(id)
+                            if (row != null && row.state == "CANCELLED" &&
+                                bookedSlotStillOnAgenda(row.deduplicationKey, state.bookedSlots[id])
+                            ) {
+                                collected += id
+                            }
+                        }
+                    }
+                    if (currentState == "FAILED") {
+                        collected += item.confirmationIds.ifEmpty { listOf(item.outboxId) }
+                            .filter { id ->
+                                val r = dao.outboxMessage(id)
+                                r != null && r.state == "FAILED" &&
+                                    bookedSlotStillOnAgenda(r.deduplicationKey, state.bookedSlots[id])
+                            }
+                    }
+                    collected
+                }
+                val unwarned = unsent.distinct().filter { settings?.isConfirmationWarningRecorded(it) != true }
+                if (unwarned.isNotEmpty()) {
+                    recordUnsentConfirmationWarning(state.expectedClient, unwarned)
+                }
+            }
+            "CANCELLED" -> {
+                if (confirmationDroppedByBookingChange(item, state.bookedSlots)) {
+                    cancelFollowingPrompts(state, index)
+                } else {
+                    cancelItemsInTransaction(state.items, index + 1)
+                }
+                warnConfirmationsCancelledElsewhere(state.items, index, state.expectedClient, state.bookedSlots)
+            }
+            "PENDING" -> {
+                if (!DataMaintenanceLock.isMaintenanceActive &&
+                    dispatchBlocked(conversationId, state.expectedClient, state.generation, item.isNotice)
+                ) {
+                    cancelRemainingItems(state.items, index, state.expectedClient)
+                }
+                warnConfirmationsCancelledElsewhere(state.items, index, state.expectedClient, state.bookedSlots)
             }
         }
     }
@@ -2178,10 +2455,11 @@ class OperationalMessageProcessor(
         return session != null && (session.clientId != expectedClient || session.paused || session.step == "HUMAN")
     }
 
-    private suspend fun evaluateDispatchGate(
+    private suspend fun evaluateDispatchGateLocked(
         outboxId: String,
         expectedClient: String,
         generation: Long,
+        hasConfirmationAhead: Boolean,
     ): DispatchGate {
         if (DataMaintenanceLock.isMaintenanceActive) return DispatchGate.Defer()
         val dao = db.dao()
@@ -2231,15 +2509,70 @@ class OperationalMessageProcessor(
             }
         }
         if (!snapshotCurrent()) {
-            return DispatchGate.Defer(notificationDismissed = notificationDismissed())
+            return DispatchGate.Defer(needsDismissedCheck = hasConfirmationAhead)
         }
         return DispatchGate.Ready
     }
 
     private sealed interface DispatchGate {
         data object Ready : DispatchGate
-        data class Defer(val notificationDismissed: Boolean = false, val retryAt: Long? = null) : DispatchGate
+        data class Defer(val needsDismissedCheck: Boolean = false, val retryAt: Long? = null) : DispatchGate
         data class Cancel(val reason: String) : DispatchGate
+    }
+
+    private class DispatchState(
+        val capturedEpoch: Long,
+        val binding: ConversationBinding,
+        val items: List<DispatchItem>,
+        val bookedSlots: Map<String, BookedSlot>,
+        val expectedClient: String = requireNotNull(binding.clientId),
+        val generation: Long = binding.automationSince,
+        var finalResult: SendResult? = null,
+        var cancelledConfirmationResult: SendResult? = null,
+        var anySent: Boolean = false,
+        var paced: Boolean = false,
+        val cancelledPromptIndices: HashSet<Int> = HashSet(),
+    )
+
+    private sealed interface DispatchStep {
+        data class Finished(val result: SendResult?) : DispatchStep
+        data class NeedsPacing(
+            val state: DispatchState,
+            val index: Int,
+            val item: DispatchItem,
+        ) : DispatchStep
+        data class NeedsDismissedCheck(
+            val state: DispatchState,
+            val index: Int,
+            val item: DispatchItem,
+            val insideCancellationGuard: Boolean,
+            val warnCancelledAfter: Boolean,
+            val returnResult: SendResult?,
+            val useReturnResult: Boolean,
+            val retryAt: Long? = null,
+        ) : DispatchStep
+    }
+
+    private sealed interface PhaseAResult {
+        data class Step(val step: DispatchStep) : PhaseAResult
+        data class ReadAgenda(
+            val capturedEpoch: Long,
+            val fonte: ContatosFonte,
+            val currentTime: Long,
+            val blindFrom: Long,
+            val blindUntil: Long,
+            val blindOverdueEvents: List<OperationalEvent>,
+            val oldestAnsweredClient: Long?,
+            val events: List<OperationalEvent>,
+            val carriedOwn: List<OperationalEvent>,
+            val eventsAndCarried: List<OperationalEvent>,
+            val expiredOutboxIds: Set<String>,
+            val wasEnabled: Boolean,
+            val bindings: ConversationBindings,
+            val observedLeftWaiting: MutableList<String>,
+            val labelBlockedClientId: () -> String?,
+            val labelBlockedConfirmations: () -> List<OutboxEntity>,
+        ) : PhaseAResult
     }
 
     /**
@@ -2287,6 +2620,7 @@ class OperationalMessageProcessor(
     companion object {
         private const val TAG = "OperationalMessageProcessor"
         // The service may be recreated while a callback is finishing. Serialize all instances in this process.
+        private val processorMutex = Mutex()
         internal const val LOOP_BREAKER_LIMIT = 3
         private const val NOT_UNDERSTOOD_REASON =
             "O cliente mandou mensagens que o robô não entendeu; a conversa precisa de você"

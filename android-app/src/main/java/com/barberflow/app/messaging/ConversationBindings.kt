@@ -193,7 +193,10 @@ class ConversationBindings(
     suspend fun observe(id: String, label: String, now: Long) {
         // A agenda do celular (se o reconhecimento ou a mudança de rótulo precisar dela) é lida ANTES e FORA da transação:
         // o Room não fica preso esperando o ContentResolver.
-        val agenda = lerAgendaParaReconhecer(db, id, label)
+        observeComAgenda(id, label, now, lerAgendaParaReconhecer(db, id, label))
+    }
+
+    internal suspend fun observeComAgenda(id: String, label: String, now: Long, agenda: LeituraContatos?) {
         runCommittedTransaction(
             needsPostCommit = { it.ranHeavyPrunes || it.blockedByLabel },
             postCommit = { outcome ->

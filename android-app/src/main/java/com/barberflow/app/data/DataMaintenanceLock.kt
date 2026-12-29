@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
@@ -36,11 +37,20 @@ object DataMaintenanceLock {
 
     val processingMutex: Mutex = Mutex()
     private val activeMaintenanceCount = AtomicInteger(0)
+    private val maintenanceEpoch = AtomicLong(0L)
     private val maintenanceHooks = CopyOnWriteArraySet<() -> Unit>()
 
     /** `true` enquanto restaurar cópia ou apagar dados está em andamento (ou aguardando a trava). */
     val isMaintenanceActive: Boolean
         get() = activeMaintenanceCount.get() > 0
+
+    /** Contador monotônico incrementado a cada reset de manutenção (exceto quando [markDatabaseUntouched] preserva o banco). */
+    internal val currentMaintenanceEpoch: Long
+        get() = maintenanceEpoch.get()
+
+    /** `true` quando a corrotina atual já segura [processingMutex] via [withProcessingIfIdle]. */
+    internal fun isHoldingProcessingLock(context: CoroutineContext): Boolean =
+        context[ProcessingContextKey] != null
 
     internal fun addMaintenanceHook(hook: () -> Unit) {
         maintenanceHooks.add(hook)
@@ -51,6 +61,7 @@ object DataMaintenanceLock {
     }
 
     internal fun notifyMaintenanceReset() {
+        maintenanceEpoch.incrementAndGet()
         invalidateStatusCountsCache()
         for (hook in maintenanceHooks) {
             try {

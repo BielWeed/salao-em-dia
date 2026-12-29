@@ -602,7 +602,7 @@ private fun numeroConfirmaCliente(numero: NumeroContato, telefoneCliente: String
  * marcador sem cliente válido e telefone conhecido com DDD. Nada de contato é anotado em registro nenhum.
  * Devolve nulo quando não leu; leitura que falha ou lança vira [LeituraContatos.Falhou].
  */
-internal suspend fun lerAgendaParaReconhecer(db: AppDatabase, id: String, label: String): LeituraContatos? {
+internal suspend fun precisaLerAgendaParaReconhecer(db: AppDatabase, id: String, label: String): ContatosFonte? {
     val fonte = FonteDeContatos.atual ?: return null
     val mostrado = safeTake(label, ROTULO_MAX)
     if (!isMatchableLabel(mostrado)) return null
@@ -620,13 +620,20 @@ internal suspend fun lerAgendaParaReconhecer(db: AppDatabase, id: String, label:
     } else if (!precisaDaAgendaAoMudarRotulo(db, atual, chave)) {
         return null
     }
-    return try {
-        fonte.ler()
-    } catch (cancelado: CancellationException) {
-        throw cancelado
-    } catch (_: Exception) {
-        LeituraContatos.Falhou
-    }
+    return fonte
+}
+
+internal suspend fun lerFonteContatos(fonte: ContatosFonte): LeituraContatos = try {
+    fonte.ler()
+} catch (cancelado: CancellationException) {
+    throw cancelado
+} catch (_: Exception) {
+    LeituraContatos.Falhou
+}
+
+internal suspend fun lerAgendaParaReconhecer(db: AppDatabase, id: String, label: String): LeituraContatos? {
+    val fonte = precisaLerAgendaParaReconhecer(db, id, label) ?: return null
+    return lerFonteContatos(fonte)
 }
 
 private suspend fun precisaDaAgendaAoMudarRotulo(

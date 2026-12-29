@@ -42,6 +42,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -1849,6 +1851,7 @@ class ConcurrentClientsTest {
     fun `active data maintenance during reply pacing blocks confirmation send without diagnostic and clears outbox`() =
         runBlocking {
             withTimeout(30_000) {
+                // Parte 1: manutenção inicia E conclui durante beforeSend() (bloqueio por maintenanceEpoch).
                 val settings = MessagingSettings(context).apply {
                     clearLocalData()
                     operationalEnabled = true
@@ -1856,56 +1859,124 @@ class ConcurrentClientsTest {
                     setListenerConnected(true)
                     diagnostic("Nenhum evento")
                 }
-                val chat = chatId(17, 0)
-                registerLinkedClient(chat, "r1-client", "Cliente Manutencao")
+                val chat1 = chatId(17, 0)
+                registerLinkedClient(chat1, "r1-client-epoch", "Cliente Manutencao Epoch")
                 listOf("oi", "1", "1", "1", "1", "2").forEachIndexed { idx, body ->
-                    assertEquals(SendResult.Sent, sendSingle(chat, "Cliente Manutencao", "r1-prep-$idx", body))
+                    assertEquals(SendResult.Sent, sendSingle(chat1, "Cliente Manutencao Epoch", "r1e-prep-$idx", body))
                 }
-                assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+                assertEquals("REVIEW", db.dao().conversation(chat1)?.step)
 
-                val fake = FakeMessagingAdapter()
-                val enteredPacing = CompletableDeferred<Unit>()
-                val maintenanceWaiting = CompletableDeferred<Unit>()
-                val confirmTs = nextTimestamp()
-                val confirmBatch = singleBatch(chat, "Cliente Manutencao", "r1-confirm", "1", confirmTs)
+                val fake1 = FakeMessagingAdapter()
+                val enteredPacing1 = CompletableDeferred<Unit>()
+                val finishPacing1 = CompletableDeferred<Unit>()
+                val confirmTs1 = nextTimestamp()
+                val confirmBatch1 = singleBatch(chat1, "Cliente Manutencao Epoch", "r1e-confirm", "1", confirmTs1)
+                val epochBefore1 = DataMaintenanceLock.currentMaintenanceEpoch
 
-                val processorJob = async(Dispatchers.IO) {
+                val processorJob1 = async(Dispatchers.IO) {
                     OperationalMessageProcessor(
                         db = db,
-                        adapter = fake,
+                        adapter = fake1,
                         enabled = { settings.operationalEnabled && !settings.paused && settings.listenerConnected },
-                        now = { confirmTs },
+                        now = { confirmTs1 },
                         settings = settings,
                         replyPacing = ReplyPacing {
-                            enteredPacing.complete(Unit)
-                            maintenanceWaiting.await()
+                            enteredPacing1.complete(Unit)
+                            finishPacing1.await()
                         },
-                    ).process(confirmBatch)
+                    ).process(confirmBatch1)
                 }
 
-                enteredPacing.await()
-
-                val maintenanceJob = async(Dispatchers.IO) {
-                    LocalDataTransfer(db).erase()
-                }
                 try {
-                    var tries = 0
-                    while (!DataMaintenanceLock.isMaintenanceActive && tries++ < 400) {
-                        Thread.sleep(5)
+                    enteredPacing1.await()
+                    // processingMutex está livre durante beforeSend(): erase() conclui imediatamente antes do fim do pacing.
+                    LocalDataTransfer(db).erase()
+                    assertTrue(
+                        "Manutenção concluída precisa incrementar maintenanceEpoch",
+                        DataMaintenanceLock.currentMaintenanceEpoch > epochBefore1,
+                    )
+                    assertFalse(DataMaintenanceLock.isMaintenanceActive)
+                } finally {
+                    finishPacing1.complete(Unit)
+                }
+
+                val result1 = processorJob1.await()
+                assertNull("Mudança de maintenanceEpoch durante o pacing deve abortar sem enviar", result1)
+                assertTrue("Fake adapter não pode receber envio após erase concluído: ${fake1.sent}", fake1.sent.isEmpty())
+                assertEquals("Nenhum evento", settings.lastDiagnostic)
+                assertTrue("Outbox deve permanecer vazio após erase", db.dao().outboxMessages().isEmpty())
+                assertTrue("Agendamentos devem permanecer vazios após erase", db.dao().appointments().first().isEmpty())
+                assertFalse(DataMaintenanceLock.isMaintenanceActive)
+
+                // Parte 2: manutenção ainda ativa ao fim de beforeSend() (beforeTransactionCommit mantém a trava).
+                settings.apply {
+                    operationalEnabled = true
+                    paused = false
+                    setListenerConnected(true)
+                    diagnostic("Nenhum evento")
+                }
+                db.dao().saveSettings(BotSettingsEntity(paused = true))
+                db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
+                db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+                db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+
+                val chat2 = chatId(17, 1)
+                registerLinkedClient(chat2, "r1-client-active", "Cliente Manutencao Ativa")
+                listOf("oi", "1", "1", "1", "1", "2").forEachIndexed { idx, body ->
+                    assertEquals(SendResult.Sent, sendSingle(chat2, "Cliente Manutencao Ativa", "r1a-prep-$idx", body))
+                }
+                assertEquals("REVIEW", db.dao().conversation(chat2)?.step)
+
+                val fake2 = FakeMessagingAdapter()
+                val enteredPacing2 = CompletableDeferred<Unit>()
+                val finishPacing2 = CompletableDeferred<Unit>()
+                val insideErase2 = CountDownLatch(1)
+                val releaseErase2 = CountDownLatch(1)
+                val confirmTs2 = nextTimestamp()
+                val confirmBatch2 = singleBatch(chat2, "Cliente Manutencao Ativa", "r1a-confirm", "1", confirmTs2)
+
+                val processorJob2 = async(Dispatchers.IO) {
+                    OperationalMessageProcessor(
+                        db = db,
+                        adapter = fake2,
+                        enabled = { settings.operationalEnabled && !settings.paused && settings.listenerConnected },
+                        now = { confirmTs2 },
+                        settings = settings,
+                        replyPacing = ReplyPacing {
+                            enteredPacing2.complete(Unit)
+                            finishPacing2.await()
+                        },
+                    ).process(confirmBatch2)
+                }
+
+                var maintenanceJob2: kotlinx.coroutines.Deferred<com.barberflow.app.RestoreCompletion>? = null
+                val result2 = try {
+                    enteredPacing2.await()
+                    maintenanceJob2 = async(Dispatchers.IO) {
+                        LocalDataTransfer(db).erase(
+                            beforeTransactionCommit = {
+                                insideErase2.countDown()
+                                check(releaseErase2.await(15, TimeUnit.SECONDS)) { "releaseErase2 timeout" }
+                            },
+                        )
                     }
                     assertTrue(
-                        "Manutenção precisa sinalizar isMaintenanceActive enquanto aguarda a trava",
-                        DataMaintenanceLock.isMaintenanceActive,
+                        "Manutenção deve entrar em beforeTransactionCommit enquanto pacing está suspenso",
+                        insideErase2.await(10, TimeUnit.SECONDS),
                     )
+                    assertTrue(DataMaintenanceLock.isMaintenanceActive)
+                    finishPacing2.complete(Unit)
+                    // Deve retornar null sem esperar releaseErase2, pois withProcessingIfIdle descarta sob manutenção ativa.
+                    withTimeout(10_000) { processorJob2.await() }
                 } finally {
-                    maintenanceWaiting.complete(Unit)
+                    finishPacing2.complete(Unit)
+                    releaseErase2.countDown()
                 }
+                maintenanceJob2?.await()
 
-                val result = processorJob.await()
-                maintenanceJob.await()
-
-                assertNull("Com manutenção ativa o portão de envio deve adiar sem enviar", result)
-                assertTrue("Fake adapter não pode receber envio com manutenção ativa: ${fake.sent}", fake.sent.isEmpty())
+                assertNull("Com manutenção ainda ativa ao fim do pacing deve abortar sem enviar", result2)
+                assertTrue("Fake adapter não pode receber envio com manutenção ativa: ${fake2.sent}", fake2.sent.isEmpty())
                 assertEquals("Nenhum evento", settings.lastDiagnostic)
                 assertTrue("Manutenção deve apagar o outbox em seguida", db.dao().outboxMessages().isEmpty())
                 assertTrue("Manutenção deve apagar os agendamentos em seguida", db.dao().appointments().first().isEmpty())
