@@ -707,7 +707,8 @@ class AgendaHojeStoreZoneLoaded05113Test : ClientesHarness() {
             descriptions().none { it.startsWith("Ter, dia 4, hoje") },
         )
         assertEquals(false, nodeWithDescription("Ter, dia 4, com agendamentos").config.getOrNull(SemanticsProperties.Selected))
-        mostra("João")
-        naoMostra("Ir para hoje", "Maria Souza")
+        assertTrue("esperava 'João' em descriptions(); descrições=${descriptions()}", descriptions().any { "João" in it })
+        naoMostra("Ir para hoje")
+        assertTrue("não esperava 'Maria Souza' em descriptions(); descrições=${descriptions()}", descriptions().none { "Maria Souza" in it })
     }
 }
