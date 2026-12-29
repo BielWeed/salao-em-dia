@@ -537,6 +537,7 @@ internal fun ClienteDetalheSheet(
         onDispose { sheetMounted.set(false) }
     }
     val executionState = LocalOperationalExecutionState.current
+    val currentExecutionState by rememberUpdatedState(executionState)
     val pendingNotificationNavigationNow by rememberUpdatedState(LocalPendingNotificationNavigation.current)
     val executionFailureSeq = executionState?.failureSeq ?: 0
     var corrigindo by rememberSaveable { mutableStateOf<String?>(null) }
@@ -684,13 +685,20 @@ internal fun ClienteDetalheSheet(
 
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
-        confirmValueChange = { alvo -> alvo != SheetValue.Hidden || canDismissClientesSheet(ocupadoAgora) },
+        confirmValueChange = { alvo ->
+            alvo != SheetValue.Hidden ||
+                canDismissClientesSheet(ocupadoAgora || currentExecutionState?.busy == true)
+        },
     )
     val fechamento = rememberFechamentoDaFolha(
         sheetState = sheetState,
-        podeFechar = canDismissClientesSheet(host.busy),
-        onFechar = { if (canDismissClientesSheet(ocupadoAgora)) onFechar() },
-        podeFecharAoVivo = { canDismissClientesSheet(ocupadoAgora || executionState?.busy == true) },
+        podeFechar = canDismissClientesSheet(host.busy || executionState?.busy == true),
+        onFechar = {
+            if (canDismissClientesSheet(ocupadoAgora || currentExecutionState?.busy == true)) onFechar()
+        },
+        podeFecharAoVivo = {
+            canDismissClientesSheet(ocupadoAgora || currentExecutionState?.busy == true)
+        },
     )
     ModalBottomSheet(
         onDismissRequest = fechamento.aoDispensar,

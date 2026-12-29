@@ -159,6 +159,7 @@ internal fun ClienteEditarSheet(
         onDispose { sheetMounted.set(false) }
     }
     val executionState = LocalOperationalExecutionState.current
+    val currentExecutionState by rememberUpdatedState(executionState)
     val pendingNotificationNavigationNow by rememberUpdatedState(LocalPendingNotificationNavigation.current)
     val executionFailureSeq = executionState?.failureSeq ?: 0
     // O nome de quando a folha abriu: se o robô renomear o cliente enquanto a folha está aberta, salvar só o telefone não pode
@@ -327,13 +328,20 @@ internal fun ClienteEditarSheet(
 
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
-        confirmValueChange = { alvo -> alvo != SheetValue.Hidden || canDismissClientesSheet(ocupadoAgora) },
+        confirmValueChange = { alvo ->
+            alvo != SheetValue.Hidden ||
+                canDismissClientesSheet(ocupadoAgora || currentExecutionState?.busy == true)
+        },
     )
     val fechamento = rememberFechamentoDaFolha(
         sheetState = sheetState,
-        podeFechar = canDismissClientesSheet(host.busy),
-        onFechar = { if (canDismissClientesSheet(ocupadoAgora)) onFechar() },
-        podeFecharAoVivo = { canDismissClientesSheet(ocupadoAgora || executionState?.busy == true) },
+        podeFechar = canDismissClientesSheet(host.busy || executionState?.busy == true),
+        onFechar = {
+            if (canDismissClientesSheet(ocupadoAgora || currentExecutionState?.busy == true)) onFechar()
+        },
+        podeFecharAoVivo = {
+            canDismissClientesSheet(ocupadoAgora || currentExecutionState?.busy == true)
+        },
     )
     ModalBottomSheet(
         onDismissRequest = fechamento.aoDispensar,
