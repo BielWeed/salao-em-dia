@@ -250,6 +250,7 @@ class ShellBannerUi05114Test : ClientesHarness() {
     @Test(timeout = 30_000)
     fun `RoboGuiaScreen publishes bottom footer reserve, clears when hidden and resets onDispose`() {
         prepareReadyRobot()
+        val roboDb = openInMemoryDb()
         val reserve = mutableStateOf(0.dp)
         val showScreen = mutableStateOf(true)
         val etapas = mutableStateOf<List<EtapaInstalacao>?>(emptyList())
@@ -261,7 +262,7 @@ class ShellBannerUi05114Test : ClientesHarness() {
                         RoboGuiaScreen(
                             onBack = {},
                             etapasPendentes = etapas.value,
-                            db = openInMemoryDb(),
+                            db = roboDb,
                         )
                     }
                 }
@@ -327,6 +328,15 @@ class ShellBannerUi05114Test : ClientesHarness() {
                 "FeedbackBanner $kind deve expor SemanticsActions.OnClick"
             }
             assertEquals("Fechar aviso", onClick.label)
+            assertTrue(
+                "FeedbackBanner $kind não deve expor contentDescription redundante (ícone Close decorativo)",
+                descriptions().isEmpty(),
+            )
+            assertEquals(
+                "FeedbackBanner $kind deve expor exatamente 1 nó clicável",
+                1,
+                allNodes().count { it.config.contains(SemanticsActions.OnClick) },
+            )
             assertTrue("ação Fechar aviso precisa ser aceita", onClick.action?.invoke() == true)
             settle()
             assertEquals("FeedbackBanner $kind deve chamar onDismiss exatamente 1x", 1, dismissals)
