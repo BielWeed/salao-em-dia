@@ -45,6 +45,12 @@ internal interface DispatcherCacheStore {
     fun clear()
     fun currentClearEpoch(): Long = 0L
 
+    /**
+     * Chave lógica usada para coordenar o flush de encerramento da instância anterior antes de outra instância ler
+     * ou gravar o mesmo destino.
+     */
+    fun handoffKey(): Any = this
+
     companion object {
         const val MAX_PERSISTED_RECEIPTS = 512
         const val MAX_PERSISTED_CONVERSATIONS = 256
@@ -57,8 +63,9 @@ internal interface DispatcherCacheStore {
  * na thread principal. Escrita atômica via arquivo temporário + `fd.sync()` + `renameTo` (com fallback `Files.move`
  * para sobrescrever em JVM/Windows durante testes Robolectric).
  *
- * Ordem de travas: [FILE_LOCK] pode adquirir apenas `AndroidKeyStoreSecretBox.keyLock` (folha; nenhuma delas
- * adquire `dispatcher.lock`, `operationalLock` nem `BLIND_LOCK`).
+ * Ordem de travas: `OperationalEventDispatcher.lock` -> [FILE_LOCK] -> `AndroidKeyStoreSecretBox.keyLock`.
+ * [FILE_LOCK] é folha em relação ao despachante (nunca adquire `dispatcher.lock`, `operationalLock`, `BLIND_LOCK`
+ * nem `handoffLock`); apenas `keyLock` pode ser adquirido abaixo dele.
  */
 internal class FileDispatcherCacheStore internal constructor(
     private val file: File,
@@ -67,8 +74,13 @@ internal class FileDispatcherCacheStore internal constructor(
     private val maxCacheBytes: Int = MAX_CACHE_BYTES,
 ) : DispatcherCacheStore {
     private val maxPlaintextBytes: Int = computeMaxPlaintextBytes(maxCacheBytes)
+    private val logicalKey: String = runCatching {
+        file.toPath().toAbsolutePath().normalize().toString()
+    }.getOrElse { file.absolutePath }
 
     override fun currentClearEpoch(): Long = clearEpoch.get()
+
+    override fun handoffKey(): Any = logicalKey
 
     override fun read(): DispatcherCacheSnapshot = synchronized(FILE_LOCK) {
         if (!file.isFile) return@synchronized DispatcherCacheSnapshot.EMPTY
