@@ -416,11 +416,12 @@ class ContatosPhonesFixes0588Test : ClientesHarness() {
         val r1 = contato(1L, "k-r1", "Rafael", num("(34) 99771-0045"))
         val r2 = contato(2L, "k-r2", "Rafael", num("(34) 99602-3318"))
         val mae = contato(3L, "k-mae", "Mãe", num("(34) 99555-0001"))
+        val bruno = contato(6L, "k-bruno", "Bruno", num("(34) 99555-0002"))
         val mR1 = marcador(preBlockId("k-r1"), "Rafael")
         val mMaeOrfao = marcador(preBlockId("cliente:c-removido"), "Mãe")
 
         val lista = reconhecerContatos(
-            contatos = listOf(r1, r2, mae),
+            contatos = listOf(r1, r2, mae, bruno),
             clientes = emptyList(),
             conversas = listOf(mR1, mMaeOrfao),
             truncado = false,
@@ -433,10 +434,15 @@ class ContatosPhonesFixes0588Test : ClientesHarness() {
         assertFalse(lista[0].temSeletor())
         assertFalse(lista[1].temSeletor())
 
-        // Não-regressão de ContatosImportacaoTest (H6): contato único com marcador órfão mantém seletor na tela.
+        // Após desacoplar H6 (d22a96ce2), contato único com marcador órfão pelo nome também reflete TEM_MARCADOR na tela.
         assertFalse(lista[2].nomeRepetido)
-        assertNull(lista[2].marcadorId)
-        assertTrue(lista[2].temSeletor())
+        assertEquals(preBlockId("cliente:c-removido"), lista[2].marcadorId)
+        assertFalse(lista[2].temSeletor())
+
+        // Contato único sem marcador segue livre com seletor habilitado.
+        assertFalse(lista[3].nomeRepetido)
+        assertNull(lista[3].marcadorId)
+        assertTrue(lista[3].temSeletor())
 
         // Rótulo não servível (começa com "~") isolado em par de homônimos não propaga marcador entre eles.
         val t1 = contato(4L, "k-t1", "~Lucas", num("(34) 99444-0001"))
@@ -450,20 +456,21 @@ class ContatosPhonesFixes0588Test : ClientesHarness() {
         )
         assertTrue(listaNaoServivel.all { it.nomeRepetido && it.marcadorId == null && it.temSeletor() })
 
-        // Na tela, nenhum dos dois Rafael oferece Cliente/Bloquear.
+        // Na tela, nenhum dos dois Rafael nem a Mãe (com marcador órfão) oferecem Cliente/Bloquear; Bruno continua livre.
         mostrar {
             ContatosListaTela(
                 estado = ContatosListaEstado(),
-                leitura = LeituraContatos.Lidos(listOf(r1, r2, mae), truncado = false),
+                leitura = LeituraContatos.Lidos(listOf(r1, r2, mae, bruno), truncado = false),
                 clientes = emptyList(),
                 conversas = listOf(mR1, mMaeOrfao),
                 onSalvar = {},
                 onFechar = {},
             )
         }
-        assertEquals(2, texts().count { it == ContatosTextos.JA_BLOQUEADO })
+        assertEquals(3, texts().count { it == ContatosTextos.JA_BLOQUEADO })
         assertNull(nodeWithDescriptionOrNull("Cliente, Rafael, (34) 99602-3318"))
-        assertNotNull(nodeWithDescriptionOrNull("Cliente, Mãe"))
+        assertNull(nodeWithDescriptionOrNull("Cliente, Mãe"))
+        assertNotNull(nodeWithDescriptionOrNull("Cliente, Bruno"))
     }
 
     @Test

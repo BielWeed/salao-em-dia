@@ -520,4 +520,52 @@ internal class ContatosRenomeSyncParte2Test : ContatosRenomeSyncTestBase() {
         assertEquals(0, segunda.marcadoresAtualizados)
         assertEquals("c-ana", dao.messagingBinding(idContato)!!.clientId)
     }
+
+    @Test
+    fun `gravarMarcador never merges legacy marker into another client or different label marker`() = runBlocking {
+        val ana = contato("k-ana", "Ana", "(34) 99111-0001")
+        val idLegado = preBlockId("legado-1")
+        val idDestino = preBlockId(ana.chave)
+        dao.saveClient(ClientEntity("C1", "Ana", "(34) 99111-0001"))
+        dao.saveClient(ClientEntity("C2", "Outro", "(34) 99222-0002"))
+        dao.saveMessagingBinding(marcador(idLegado, "Ana", "C1"))
+        dao.saveMessagingBinding(marcador(idDestino, "Outro", "C2"))
+        dao.insertEvent(InboundEventEntity(marcadoEventKey(idLegado), 100L))
+        dao.insertEvent(InboundEventEntity(variosEventKey(idLegado), 110L))
+        dao.insertEvent(InboundEventEntity(marcadoEventKey(idDestino), 200L))
+
+        val r1 = concluido(sincronizar(lidos(ana)))
+        val r2 = concluido(sincronizar(lidos(ana)))
+
+        assertEquals(0, r1.marcadoresAtualizados)
+        assertEquals(0, r2.marcadoresAtualizados)
+        val mC1 = requireNotNull(dao.messagingBinding(idLegado))
+        assertEquals("C1", mC1.clientId)
+        assertEquals("Ana", mC1.displayLabel)
+        assertTrue(mC1.blocked)
+        val mC2 = requireNotNull(dao.messagingBinding(idDestino))
+        assertEquals("C2", mC2.clientId)
+        assertEquals("Outro", mC2.displayLabel)
+        assertTrue(mC2.blocked)
+        assertEquals(100L, dao.inboundEventAt(marcadoEventKey(idLegado)))
+        assertEquals(110L, dao.inboundEventAt(variosEventKey(idLegado)))
+        assertEquals(200L, dao.inboundEventAt(marcadoEventKey(idDestino)))
+
+        // Mesmo sem clientId no destino, rótulo diferente impede fusão.
+        dao.saveMessagingBinding(marcador(idDestino, "Outro", null))
+        val rSemCliente = concluido(sincronizar(lidos(ana)))
+        assertEquals(0, rSemCliente.marcadoresAtualizados)
+        assertNotNull(dao.messagingBinding(idLegado))
+        assertEquals("Outro", dao.messagingBinding(idDestino)!!.displayLabel)
+        assertNull(dao.messagingBinding(idDestino)!!.clientId)
+
+        // Mesmo com rótulo igual, clientId conflitante impede fusão.
+        dao.saveMessagingBinding(marcador(idDestino, "Ana", "C2"))
+        val rClienteDiferente = concluido(sincronizar(lidos(ana)))
+        assertEquals(0, rClienteDiferente.marcadoresAtualizados)
+        assertNotNull(dao.messagingBinding(idLegado))
+        assertEquals("C1", dao.messagingBinding(idLegado)!!.clientId)
+        assertEquals("C2", dao.messagingBinding(idDestino)!!.clientId)
+        assertEquals("Ana", dao.messagingBinding(idDestino)!!.displayLabel)
+    }
 }

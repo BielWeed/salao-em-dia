@@ -61,6 +61,47 @@ class ContatosSeletorLetraTest : ClientesHarness() {
     @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
     fun `selector labels stay whole at 2_0x on a narrow screen`() = confere(2.0f)
 
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h800dp-xhdpi")
+    fun `livre contact selector fits whole inside row bounds at 2_0x on w320dp`() {
+        val livre = ContatoCelular(2L, "k-carlos", "Carlos Mendes", listOf(NumeroContato("(34) 99321-4455", null, 2, null)))
+        mostrar(fontScale = 2.0f) {
+            ContatosListaTela(
+                estado = rememberContatosListaEstado(),
+                leitura = LeituraContatos.Lidos(listOf(livre), false),
+                clientes = emptyList(),
+                conversas = emptyList(),
+                onSalvar = {},
+                onFechar = {},
+            )
+        }
+        repeat(20) {
+            if (nodeWithDescriptionOrNull("Cliente, Carlos Mendes") == null || nodeWithDescriptionOrNull("Bloquear, Carlos Mendes") == null) {
+                rolarLista(40f * density)
+            }
+        }
+        val nome = textoSolto("Carlos Mendes").boundsInRoot
+        val direitaDaLinha = (320f - 40f) * density + 1f
+        val onde = "seletor Livre w320dp 2.0x"
+        for (rotulo in listOf("Cliente", "Bloquear")) {
+            val segmento = nodeWithDescription("$rotulo, Carlos Mendes")
+            val segBounds = segmento.boundsInRoot
+            val texto = textoSolto(rotulo)
+            val txtBounds = texto.boundsInRoot
+            assertTrue("$onde: $rotulo altura ${segmento.heightDp()}dp < 48dp", segmento.size.height / density >= 48f)
+            assertTrue(
+                "$onde: $rotulo fora da largura da linha (seg=$segBounds nomeLeft=${nome.left} maxRight=$direitaDaLinha)",
+                segBounds.left >= nome.left - 1f && segBounds.right <= direitaDaLinha,
+            )
+            assertTrue(
+                "$onde: texto '$rotulo' fora do segmento (texto=$txtBounds seg=$segBounds)",
+                txtBounds.left >= segBounds.left - 1f && txtBounds.right <= segBounds.right + 1f,
+            )
+            confereInteiro(texto, onde)
+        }
+        confereInteiro(textoSolto("Carlos Mendes"), onde)
+    }
+
     private fun confere(escala: Float) {
         abrirContatos(escala)
         ateOCarlos()

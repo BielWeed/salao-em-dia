@@ -367,16 +367,29 @@ internal class ContatosRenomeSync(
                 dao.saveMessagingBinding(marcador.copy(conversationId = novoId, displayLabel = rotulo))
                 levarMarcas(marcador.conversationId, novoId)
             }
-            // Já há um marcador com a identidade nova (a mesma pessoa bloqueada duas vezes): fica um só, ainda bloqueado.
-            isContactPreBlock(existente) -> {
+            // Só funde marcadores da mesma pessoa e com o mesmo rótulo (antes ou depois do renome).
+            isContactPreBlock(existente) && podeFundirMarcador(marcador, existente, rotulo) -> {
                 clientes.deleteMessagingBinding(marcador.conversationId)
                 dao.saveMessagingBinding(existente.copy(displayLabel = rotulo, clientId = existente.clientId ?: marcador.clientId))
                 levarMarcas(marcador.conversationId, novoId)
             }
-            // A identidade nova é de uma conversa de verdade: nunca se mexe nela. O marcador só acompanha o nome.
+            // A identidade nova é de uma conversa de verdade ou de outro marcador: nunca se mexe nela. O marcador só acompanha o nome.
+            chaveDe(marcador.displayLabel) == chaveDe(rotulo) -> return false
             else -> dao.saveMessagingBinding(marcador.copy(displayLabel = rotulo))
         }
         return true
+    }
+
+    private fun podeFundirMarcador(
+        marcador: MessagingBindingEntity,
+        existente: MessagingBindingEntity,
+        rotulo: String,
+    ): Boolean {
+        val mesmoCliente = existente.clientId == null || marcador.clientId == null || existente.clientId == marcador.clientId
+        val chaveExistente = chaveDe(existente.displayLabel)
+        // Aceita também o rótulo antigo do próprio marcador quando o destino ainda não aprendeu o novo nome (ex.: fusão antes do renome).
+        val mesmoRotulo = chaveExistente == chaveDe(rotulo) || chaveExistente == chaveDe(marcador.displayLabel)
+        return mesmoCliente && mesmoRotulo
     }
 
     /** As marcas do marcador acompanham a troca de id; se o destino já tinha a dele, fica a hora mais nova. */

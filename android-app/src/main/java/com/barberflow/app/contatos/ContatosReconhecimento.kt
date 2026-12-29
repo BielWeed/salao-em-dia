@@ -535,7 +535,7 @@ internal fun reconhecerContatos(
             marcadorDaChave(contato, chaveDoNome, clienteDoContato)
                 ?: (if (!repetido && grupo.size > 1) marcadorDoGrupo(chaveDoNome, grupo, clienteDoContato) else null)
                 ?: clienteDoContato?.let { preBlockId("cliente:$it").takeIf { id -> id in marcadoresPorId } ?: marcadoresPorCliente[it] }
-                ?: (if (repetido && isMatchableLabel(contato.nome)) marcadoresPorNome[chaveDoNome] else null)
+                ?: (if (isMatchableLabel(contato.nome)) marcadoresPorNome[chaveDoNome] else null)
         }
         ContatoReconhecido(
             contato = contato,
