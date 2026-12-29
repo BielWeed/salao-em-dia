@@ -408,13 +408,15 @@ internal object RobotWatchdog {
             current.licenseId == expectedLicenseId
 
     /**
-     * Tira da bandeja o lembrete de plano inativo ou vencido (sem apagar em falha transitória de leitura,
-     * para não perder o aviso único já marcado enquanto o disco se recupera). Em renovação (`PAID -> PAID`
-     * ou `TRIAL -> TRIAL`), remove também eventual aviso deixado pela licença anterior conferindo a vista
-     * viva sob trava para não apagar um aviso recém-entregue da licença atual.
+     * Tira da bandeja o lembrete de plano inativo ou vencido (sem apagar em falha transitória de leitura
+     * ou vencimento por relógio ainda não confirmado, para não perder o aviso único já marcado enquanto
+     * o disco se recupera ou a data é corrigida). Em renovação (`PAID -> PAID` ou `TRIAL -> TRIAL`),
+     * remove também eventual aviso deixado pela licença anterior conferindo a vista viva sob trava
+     * para não apagar um aviso recém-entregue da licença atual.
      */
     private fun reconcilePlanReminders(app: Context, view: ActivationView) {
         if (!view.initialized || isTransientReadError(view)) return
+        if (expiredByUnconfirmedClock(app)) return
         val activation = if (view.trialActive || view.paidActive) ActivationRuntime.get(app) else null
         if (!view.trialActive) {
             try {

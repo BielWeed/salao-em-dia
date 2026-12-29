@@ -10,6 +10,7 @@ import android.provider.Settings
 import com.barberflow.app.AppStartup
 import com.barberflow.app.activation.ActivationController
 import com.barberflow.app.activation.ActivationPlan
+import com.barberflow.app.activation.ActivationProblem
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.ActivationView
@@ -119,7 +120,7 @@ class WatchdogUnconfirmedClock05114Test {
 
     private fun assertReminderDedupeKeysPreserved(label: String) {
         assertTrue(
-            "$label: BatteryReminder.cancel deve preservar last_reminded_at",
+            "$label: BatteryReminder deve preservar last_reminded_at",
             context.getSharedPreferences(BatteryReminder.PREFS_FILE, Context.MODE_PRIVATE).contains("last_reminded_at"),
         )
         assertNotNull(
@@ -307,7 +308,12 @@ class WatchdogUnconfirmedClock05114Test {
             }
             RobotWatchdog.licenseRoundRunner = {
                 roundFixture.flipToUnconfirmedExpired()
-                null
+                ActivationView(
+                    initialized = true,
+                    deviceCode = "ABCD-EFGH",
+                    activated = false,
+                    problem = ActivationProblem.PAID_EXPIRED,
+                )
             }
 
             RobotWatchdog.onBootOrUpdate(context)
@@ -363,6 +369,73 @@ class WatchdogUnconfirmedClock05114Test {
             assertTrue("stillInvalid: stoppedForUnconfirmedClock", alertState.keepAliveStoppedForUnconfirmedClock)
             assertFalse("stillInvalid: keepAliveStartRefused", alertState.keepAliveStartRefused)
             assertTrue("stillInvalid: nunca inicia serviço", starts.isEmpty())
+        } finally {
+            ActivationRuntime.resetForTest()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test fun `run with real licenseRoundRunner keeps all three reminders while posting PLANO_VENCIDO under unconfirmedClock`() {
+        val appShadow = shadowOf(RuntimeEnvironment.getApplication())
+        val keysDir = File(context.cacheDir, "wd-run-real-round-05114-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            // 1) Relógio não confirmado com runLicenseRound real: reconciliação não cancela 7109/7110,
+            //    run() mantém 7113/7109/7110, dedupe e alarme, e ainda posta 7101 PLANO_VENCIDO (PaidRobotTest).
+            resetScenario(paused = false)
+            val fixture = installUnactivatedFixture(keysDir)
+            fixture.flipToUnconfirmedExpired()
+            robotLicenseProvider = ::readLicenseFromActivation
+            RobotWatchdog.licenseRoundRunner = originalLicenseRoundRunner
+            postAllReminders()
+            val state = watch()
+
+            RobotWatchdog.run(context)
+
+            val alert = requireNotNull(notification(RobotAlerts.NOTIFICATION_ID)) {
+                "unconfirmedClock em run() deve manter o aviso 7101 PLANO_VENCIDO"
+            }
+            assertEquals(
+                "texto de PLANO_VENCIDO",
+                RobotAlerts.TEXT_PLANO_VENCIDO,
+                alert.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString(),
+            )
+            assertAllRemindersKept("run/realRound/unconfirmedClock")
+            assertReminderDedupeKeysPreserved("run/realRound/unconfirmedClock")
+            assertEquals("run/realRound/unconfirmedClock: alarme permanece armado", 1, alarms().size)
+            assertTrue("run/realRound/unconfirmedClock: stoppedForLicense", state.keepAliveStoppedForLicense)
+            assertTrue("run/realRound/unconfirmedClock: stoppedForUnconfirmedClock", state.keepAliveStoppedForUnconfirmedClock)
+            assertFalse("run/realRound/unconfirmedClock: keepAliveStartRefused", state.keepAliveStartRefused)
+            assertNotNull("run/realRound/unconfirmedClock: para serviço KeepAlive", appShadow.nextStoppedService)
+
+            // 2) Controle confirmado com view PAID_EXPIRED: cancela os 3 lembretes preservando dedupe e alarme sai.
+            resetScenario(paused = false)
+            RobotWatchdog.licenseRoundRunner = {
+                ActivationView(
+                    initialized = true,
+                    deviceCode = "ABCD-EFGH",
+                    activated = false,
+                    problem = ActivationProblem.PAID_EXPIRED,
+                )
+            }
+            postAllReminders()
+            val confirmedState = watch()
+
+            RobotWatchdog.run(context)
+
+            val confirmedAlert = requireNotNull(notification(RobotAlerts.NOTIFICATION_ID)) {
+                "confirmedInvalid em run() deve postar 7101 PLANO_VENCIDO"
+            }
+            assertEquals(
+                "texto de PLANO_VENCIDO confirmado",
+                RobotAlerts.TEXT_PLANO_VENCIDO,
+                confirmedAlert.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString(),
+            )
+            assertAllRemindersGone("run/paidExpired/confirmed")
+            assertReminderDedupeKeysPreserved("run/paidExpired/confirmed")
+            assertTrue("run/paidExpired/confirmed: alarme cancelado", alarms().isEmpty())
+            assertTrue("run/paidExpired/confirmed: stoppedForLicense", confirmedState.keepAliveStoppedForLicense)
+            assertFalse("run/paidExpired/confirmed: stoppedForUnconfirmedClock", confirmedState.keepAliveStoppedForUnconfirmedClock)
+            assertNotNull("run/paidExpired/confirmed: para serviço KeepAlive", appShadow.nextStoppedService)
         } finally {
             ActivationRuntime.resetForTest()
             keysDir.deleteRecursively()
