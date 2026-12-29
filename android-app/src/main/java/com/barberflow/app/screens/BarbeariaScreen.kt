@@ -1393,8 +1393,9 @@ private fun BarbeariaProDetailAndSectionEffects(
     val professionals = data.professionals
     val selectedProfessional = derived.selectedProfessional
 
-    LaunchedEffect(host.busy) {
-        if (!host.busy) {
+    val execBusy = ctx.executionState?.busy == true
+    LaunchedEffect(host.busy, execBusy) {
+        if (!host.busy && !execBusy) {
             proDetail.activeSaveInFlight = false
             proDetail.servicesSaveInFlight = false
             proDetail.scheduleActionInFlight = false

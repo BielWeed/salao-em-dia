@@ -408,6 +408,99 @@ class BarbeariaDetailBusy05117Test : ClientesHarness() {
     }
 
     @Test(timeout = 30_000)
+    fun `host busy false while executionState busy true keeps servicesSaveInFlight blocked`() {
+        val database = openInMemoryDb()
+        val data = seedAndReadyAppData(database)
+        val executionState = OperationalExecutionState()
+        var hostBusy by mutableStateOf(false)
+        var nav by mutableStateOf(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        var navChanges = 0
+        var localBlockRef: MutableState<Boolean>? = null
+
+        mostrar {
+            CompositionLocalProvider(LocalOperationalExecutionState provides executionState) {
+                AppShell(
+                    state = nav,
+                    onStateChange = {
+                        navChanges += 1
+                        nav = it
+                    },
+                    backBlocked = false,
+                ) {
+                    localBlockRef = LocalBottomBarBlocked.current
+                    when (nav.destination) {
+                        Destination.Tab(MainTab.BARBEARIA) -> BarbeariaScreen(
+                            db = database,
+                            data = data,
+                            host = ScreenHost(
+                                busy = hostBusy,
+                                execute = {
+                                    hostBusy = true
+                                    executionState.onBusyChange(true)
+                                },
+                                navigate = {},
+                                onOpenAppointment = {},
+                            ),
+                        )
+                        else -> Text("Aba Hoje stub")
+                    }
+                }
+            }
+        }
+
+        mostra("Equipe", "Rafael")
+        clicar("Rafael")
+        mostra("Salvar serviços")
+
+        clicar("Salvar serviços")
+        Snapshot.sendApplyNotifications()
+        settle()
+
+        assertTrue("host.busy deve iniciar true", hostBusy)
+        assertTrue("executionState.busy deve iniciar true", executionState.busy)
+        assertTrue(localBlockRef?.value == true)
+        assertFalse(nodeWithDescription("Voltar").isEnabled())
+        assertBottomTabsBlocked({ nav.destination }, { navChanges }, expectedChanges = 0)
+
+        // host.busy cai para false enquanto executionState.busy permanece true.
+        hostBusy = false
+        Snapshot.sendApplyNotifications()
+        settle()
+
+        assertTrue(
+            "detailBackBlocked deve seguir true quando executionState.busy segue true",
+            localBlockRef?.value == true,
+        )
+        assertFalse(
+            "botão Voltar não pode reabilitar antes de executionState.busy cair",
+            nodeWithDescription("Voltar").isEnabled(),
+        )
+        assertBottomTabsBlocked({ nav.destination }, { navChanges }, expectedChanges = 0)
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        mostra("Salvar serviços")
+        naoMostra("Equipe", "Sair sem salvar?", "Aba Hoje stub")
+
+        executionState.onBusyChange(false)
+        Snapshot.sendApplyNotifications()
+        settle()
+
+        assertFalse(
+            "localBottomBarBlocked deve liberar ao cair host.busy e executionState.busy",
+            localBlockRef?.value == true,
+        )
+        assertTrue(nodeWithDescription("Voltar").isEnabled())
+        assertBottomTabsEnabled()
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        mostra("Equipe", "Rafael")
+        naoMostra("Salvar serviços", "Sair sem salvar?", "Aba Hoje stub")
+        assertEquals(0, navChanges)
+    }
+
+    @Test(timeout = 30_000)
     fun `scheduleActionInFlight blocks back while inFlight true and releases live`() {
         val database = openInMemoryDb()
         val data = seedAndReadyAppData(database)

@@ -68,6 +68,7 @@ import com.barberflow.app.LocalOperationalExecutionState
 import com.barberflow.app.LocalPendingNotificationNavigation
 import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.barbearia.formatShortDayMonth
+import com.barberflow.app.barbearia.hasSearchTextLetter
 import com.barberflow.app.barbearia.sortClientsForDisplay
 import com.barberflow.app.contatos.OrigemCliente
 import com.barberflow.app.contatos.contactNameKey120
@@ -184,7 +185,7 @@ internal fun candidatosDeCliente(clients: List<ClientEntity>, bindings: List<Mes
  */
 internal fun primeiroNomeDe(nome: String): String {
     val limpo = nome.trim()
-    return if (limpo.any(Char::isLetter)) limpo.substringBefore(' ') else limpo
+    return if (hasSearchTextLetter(limpo)) limpo.substringBefore(' ') else limpo
 }
 
 /**
