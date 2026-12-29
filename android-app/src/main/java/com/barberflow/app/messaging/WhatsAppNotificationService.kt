@@ -2310,55 +2310,59 @@ class WhatsAppNotificationService : NotificationListenerService() {
         markListenerConnected()
         background(
             Runnable {
-                if (serviceDestroyed || !isCurrentConnectedInstance()) return@Runnable
-                val roboAindaPendente = try {
-                    runBlocking {
-                        reconciliarLimpezaPendenteCopiaBloqueandoRobo(applicationContext, db) { clock() }
-                    }
-                } catch (cancelled: CancellationException) {
-                    Log.w("BarberFlow", "Reconciliação da cópia cancelada no ouvinte: ${cancelled.javaClass.simpleName.ifBlank { "CancellationException" }}")
-                    return@Runnable
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return@Runnable
-                } catch (error: Exception) {
-                    Log.w("BarberFlow", "Não consegui reconciliar limpeza pendente da cópia: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
-                    false
-                }
-                if (roboAindaPendente) {
-                    Log.w("BarberFlow", "Limpeza pendente do robô não concluída; ouvinte em espera.")
-                    return@Runnable
-                }
-                if (serviceDestroyed || !isCurrentConnectedInstance()) return@Runnable
                 try {
-                    val state = watchState()
-                    val heartbeat = recordListenerConnected(settings, state)
-                    if (heartbeat.opened) {
-                        val duration = state.lastBlindDurationMs
-                        Log.i("BarberFlow", "Janela de cegueira aberta: $duration ms")
-                        RobotDiary(applicationContext, now = { clock() }).recordOutage(from = heartbeat.at - duration, durationMs = duration)
-                    }
-                } catch (error: RuntimeException) {
-                    Log.w("BarberFlow", "Não consegui atualizar janela de cegueira: ${error.javaClass.simpleName}")
-                }
-                if (serviceDestroyed || !isCurrentConnectedInstance()) return@Runnable
-                robotIsBack()
-                val seenConversationIds = HashSet<String>()
-                val active = synchronized(trayOrderLock) {
                     if (serviceDestroyed || !isCurrentConnectedInstance()) return@Runnable
-                    readActiveNotificationsOrNull()?.also { read ->
-                        read.sortedBy { it.postTime }.forEach { sbn ->
-                            handlePosted(sbn)?.let { seenConversationIds.add(it) }
+                    val roboAindaPendente = try {
+                        runBlocking {
+                            reconciliarLimpezaPendenteCopiaBloqueandoRobo(applicationContext, db) { clock() }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        Log.w("BarberFlow", "Reconciliação da cópia cancelada no ouvinte: ${cancelled.javaClass.simpleName.ifBlank { "CancellationException" }}")
+                        return@Runnable
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return@Runnable
+                    } catch (error: Exception) {
+                        Log.w("BarberFlow", "Não consegui reconciliar limpeza pendente da cópia: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
+                        false
+                    }
+                    if (roboAindaPendente) {
+                        Log.w("BarberFlow", "Limpeza pendente do robô não concluída; ouvinte em espera.")
+                        return@Runnable
+                    }
+                    if (serviceDestroyed || !isCurrentConnectedInstance()) return@Runnable
+                    try {
+                        val state = watchState()
+                        val heartbeat = recordListenerConnected(settings, state)
+                        if (heartbeat.opened) {
+                            val duration = state.lastBlindDurationMs
+                            Log.i("BarberFlow", "Janela de cegueira aberta: $duration ms")
+                            RobotDiary(applicationContext, now = { clock() }).recordOutage(from = heartbeat.at - duration, durationMs = duration)
+                        }
+                    } catch (error: RuntimeException) {
+                        Log.w("BarberFlow", "Não consegui atualizar janela de cegueira: ${error.javaClass.simpleName}")
+                    }
+                    if (serviceDestroyed || !isCurrentConnectedInstance()) return@Runnable
+                    robotIsBack()
+                    val seenConversationIds = HashSet<String>()
+                    val active = synchronized(trayOrderLock) {
+                        if (serviceDestroyed || !isCurrentConnectedInstance()) return@Runnable
+                        readActiveNotificationsOrNull()?.also { read ->
+                            read.sortedBy { it.postTime }.forEach { sbn ->
+                                handlePosted(sbn)?.let { seenConversationIds.add(it) }
+                            }
                         }
                     }
+                    if (active != null) {
+                        flushRestoredOwnNotIn(seenConversationIds)
+                        return@Runnable
+                    }
+                    // A bandeja falhou ou veio nula logo na reconexão: o que chegou com o robô fora ainda está lá. Relê após atrasos
+                    // crescentes (uma notificação repetida é normal: a fila e o processador já descartam o que foi visto).
+                    scheduleTraySweep()
+                } catch (error: RuntimeException) {
+                    Log.w("BarberFlow", "onListenerConnected: ${error.javaClass.simpleName.ifBlank { "RuntimeException" }}")
                 }
-                if (active != null) {
-                    flushRestoredOwnNotIn(seenConversationIds)
-                    return@Runnable
-                }
-                // A bandeja falhou ou veio nula logo na reconexão: o que chegou com o robô fora ainda está lá. Relê após atrasos
-                // crescentes (uma notificação repetida é normal: a fila e o processador já descartam o que foi visto).
-                scheduleTraySweep()
             },
         )
     }
@@ -2369,56 +2373,60 @@ class WhatsAppNotificationService : NotificationListenerService() {
         if (!cleared) return
         background(
             Runnable {
-                // Outra instância já pode ter conectado enquanto este callback aguardava na fila serial:
-                // não grava desconexão, não sobrescreve diagnostic e não pede rebind com o ouvinte vivo.
-                if (isLiveListenerConnected()) return@Runnable
-                persistDisconnectedIfStillDown()
-                recordAliveSignal(force = true)
-                RobotDiary(applicationContext, now = { clock() }).recordDisconnected()
-                settings.diagnostic(LISTENER_DISCONNECTED_DIAGNOSTIC)
-                // `null` = o sistema falhou ao responder: NÃO é "permissão tirada". Sem prova, não avisa e ainda pede para religar.
-                val hasPermission: Boolean? = try {
-                    listenerAccessReader()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: RemoteException) {
-                    null
-                } catch (_: RuntimeException) {
-                    null
-                }
-                if (hasPermission == false) {
-                    // O celular tirou a permissão de ler as mensagens: sem ela o Android não religa nada sozinho, então avisa já.
-                    // Robô pausado pela dona ou nunca ligado: não há o que avisar. A pausa da hora volta sozinha: ali avisa.
-                    try {
-                        // Lê sem `operationalLock` nem liberação horária com `.commit()` na thread principal; lê o limite da hora
-                        // antes de `pausedAsStored` para não perder uma expiração concorrente.
-                        val hourlyPause = settings.pausedOnlyForHourlyLimitAsStored
-                        if (settings.operationalEnabled && (!settings.pausedAsStored || hourlyPause)) {
-                            RobotAlerts(applicationContext).raise(RobotAlertKind.PERMISSAO) {
-                                val hourlyNow = settings.pausedOnlyForHourlyLimitAsStored
-                                settings.operationalEnabled && (!settings.pausedAsStored || hourlyNow) && !settings.listenerConnected
-                            }
-                        }
-                    } catch (error: RuntimeException) {
-                        Log.w("BarberFlow", "Aviso de permissão não entregue: ${error.javaClass.simpleName}")
-                    }
-                }
-                if (hasPermission != false && !isLiveListenerConnected()) {
-                    val component = ComponentName(this, WhatsAppNotificationService::class.java)
-                    try {
-                        val customRebind = rebindRequester
-                        if (customRebind != null) {
-                            customRebind(component)
-                        } else {
-                            NotificationListenerService.requestRebind(component)
-                        }
+                try {
+                    // Outra instância já pode ter conectado enquanto este callback aguardava na fila serial:
+                    // não grava desconexão, não sobrescreve diagnostic e não pede rebind com o ouvinte vivo.
+                    if (isLiveListenerConnected()) return@Runnable
+                    persistDisconnectedIfStillDown()
+                    recordAliveSignal(force = true)
+                    RobotDiary(applicationContext, now = { clock() }).recordDisconnected()
+                    settings.diagnostic(LISTENER_DISCONNECTED_DIAGNOSTIC)
+                    // `null` = o sistema falhou ao responder: NÃO é "permissão tirada". Sem prova, não avisa e ainda pede para religar.
+                    val hasPermission: Boolean? = try {
+                        listenerAccessReader()
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (error: RemoteException) {
-                        Log.w("BarberFlow", "não consegui pedir religação do ouvinte: ${error.javaClass.simpleName}")
-                    } catch (error: RuntimeException) {
-                        Log.w("BarberFlow", "não consegui pedir religação do ouvinte: ${error.javaClass.simpleName}")
+                    } catch (_: RemoteException) {
+                        null
+                    } catch (_: RuntimeException) {
+                        null
                     }
+                    if (hasPermission == false) {
+                        // O celular tirou a permissão de ler as mensagens: sem ela o Android não religa nada sozinho, então avisa já.
+                        // Robô pausado pela dona ou nunca ligado: não há o que avisar. A pausa da hora volta sozinha: ali avisa.
+                        try {
+                            // Lê sem `operationalLock` nem liberação horária com `.commit()` na thread principal; lê o limite da hora
+                            // antes de `pausedAsStored` para não perder uma expiração concorrente.
+                            val hourlyPause = settings.pausedOnlyForHourlyLimitAsStored
+                            if (settings.operationalEnabled && (!settings.pausedAsStored || hourlyPause)) {
+                                RobotAlerts(applicationContext).raise(RobotAlertKind.PERMISSAO) {
+                                    val hourlyNow = settings.pausedOnlyForHourlyLimitAsStored
+                                    settings.operationalEnabled && (!settings.pausedAsStored || hourlyNow) && !settings.listenerConnected
+                                }
+                            }
+                        } catch (error: RuntimeException) {
+                            Log.w("BarberFlow", "Aviso de permissão não entregue: ${error.javaClass.simpleName}")
+                        }
+                    }
+                    if (hasPermission != false && !isLiveListenerConnected()) {
+                        val component = ComponentName(this, WhatsAppNotificationService::class.java)
+                        try {
+                            val customRebind = rebindRequester
+                            if (customRebind != null) {
+                                customRebind(component)
+                            } else {
+                                NotificationListenerService.requestRebind(component)
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: RemoteException) {
+                            Log.w("BarberFlow", "não consegui pedir religação do ouvinte: ${error.javaClass.simpleName}")
+                        } catch (error: RuntimeException) {
+                            Log.w("BarberFlow", "não consegui pedir religação do ouvinte: ${error.javaClass.simpleName}")
+                        }
+                    }
+                } catch (error: RuntimeException) {
+                    Log.w("BarberFlow", "onListenerDisconnected: ${error.javaClass.simpleName.ifBlank { "RuntimeException" }}")
                 }
             },
         )
@@ -2460,14 +2468,18 @@ class WhatsAppNotificationService : NotificationListenerService() {
         if (serviceDestroyed || sbn == null) return
         background(
             Runnable {
-                if (serviceDestroyed) return@Runnable
-                // Grava firstSeenAt/ownMemory antes do sinal de vida para fechar a janela de SIGKILL com lastAliveAt avançado.
-                synchronized(trayOrderLock) { handlePosted(sbn) }
-                if (!serviceDestroyed && (activeInstance == null || isLiveListenerConnected())) {
-                    recordAliveSignal()
+                try {
+                    if (serviceDestroyed) return@Runnable
+                    // Grava firstSeenAt/ownMemory antes do sinal de vida para fechar a janela de SIGKILL com lastAliveAt avançado.
+                    synchronized(trayOrderLock) { handlePosted(sbn) }
+                    if (!serviceDestroyed && (activeInstance == null || isLiveListenerConnected())) {
+                        recordAliveSignal()
+                    }
+                    // Uma pausa da hora que terminou sozinha avisa o fim aqui (a trava só grava; quem fala com o sistema é fora dela).
+                    deliverPendingAlert()
+                } catch (error: RuntimeException) {
+                    Log.w("BarberFlow", "onNotificationPosted: ${error.javaClass.simpleName.ifBlank { "RuntimeException" }}")
                 }
-                // Uma pausa da hora que terminou sozinha avisa o fim aqui (a trava só grava; quem fala com o sistema é fora dela).
-                deliverPendingAlert()
             },
         )
     }
