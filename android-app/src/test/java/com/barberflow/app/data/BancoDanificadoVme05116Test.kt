@@ -12,6 +12,7 @@ import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -91,28 +92,56 @@ class BancoDanificadoVme05116Test {
     private fun abrirComHooks(): AppDatabase {
         val db = Room.databaseBuilder(context, AppDatabase::class.java, "barber-flow.db")
             .openHelperFactory { config ->
-                val delegate = BancoDanificado.fabrica.create(config)
-                wrapHelper(delegate)
+                val lock = Any()
+                val wrappedByRaw = WeakHashMap<SupportSQLiteDatabase, SupportSQLiteDatabase>()
+                fun wrapped(raw: SupportSQLiteDatabase): SupportSQLiteDatabase = synchronized(lock) {
+                    wrappedByRaw.getOrPut(raw) { wrapDatabase(raw) }
+                }
+                val originalCallback = config.callback
+                val wrappedCallback = object : SupportSQLiteOpenHelper.Callback(originalCallback.version) {
+                    override fun onConfigure(db: SupportSQLiteDatabase) {
+                        originalCallback.onConfigure(db)
+                    }
+
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        originalCallback.onCreate(db)
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                        originalCallback.onUpgrade(db, oldVersion, newVersion)
+                    }
+
+                    override fun onDowngrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                        originalCallback.onDowngrade(db, oldVersion, newVersion)
+                    }
+
+                    override fun onOpen(db: SupportSQLiteDatabase) {
+                        // RoomDatabase.mDatabase é atribuído dentro de onOpen: envolver aqui garante que db.isOpen passe pelo proxy.
+                        originalCallback.onOpen(wrapped(db))
+                    }
+
+                    override fun onCorruption(db: SupportSQLiteDatabase) {
+                        originalCallback.onCorruption(db)
+                    }
+                }
+                val wrappedConfig = SupportSQLiteOpenHelper.Configuration.builder(config.context)
+                    .name(config.name)
+                    .callback(wrappedCallback)
+                    .noBackupDirectory(config.useNoBackupDirectory)
+                    .allowDataLossOnRecovery(config.allowDataLossOnRecovery)
+                    .build()
+                val delegate = BancoDanificado.fabrica.create(wrappedConfig)
+                wrapHelper(delegate, ::wrapped)
             }
             .build()
         bancosExtras += db
         return db
     }
 
-    private fun wrapHelper(delegate: SupportSQLiteOpenHelper): SupportSQLiteOpenHelper {
-        val lock = Any()
-        var cachedRaw: SupportSQLiteDatabase? = null
-        var cachedWrapped: SupportSQLiteDatabase? = null
-        fun wrapped(raw: SupportSQLiteDatabase): SupportSQLiteDatabase = synchronized(lock) {
-            if (cachedRaw === raw && cachedWrapped != null) {
-                cachedWrapped!!
-            } else {
-                val created = wrapDatabase(raw)
-                cachedRaw = raw
-                cachedWrapped = created
-                created
-            }
-        }
+    private fun wrapHelper(
+        delegate: SupportSQLiteOpenHelper,
+        wrapped: (SupportSQLiteDatabase) -> SupportSQLiteDatabase,
+    ): SupportSQLiteOpenHelper {
         return object : SupportSQLiteOpenHelper by delegate {
             override val writableDatabase: SupportSQLiteDatabase
                 get() = wrapped(delegate.writableDatabase)
@@ -270,7 +299,9 @@ class BancoDanificadoVme05116Test {
         gravarMarca(vistaAntes, moverFalhou = true)
         val boomAntes = OutOfMemoryError("oom isOpen antes")
         val chamadasAntes = AtomicInteger(0)
-        onDbIsOpen.set {
+        val testThread = Thread.currentThread()
+        onDbIsOpen.set { delegate ->
+            if (Thread.currentThread() !== testThread) return@set delegate.isOpen
             if (chamadasAntes.incrementAndGet() == 1) false else throw boomAntes
         }
 
@@ -297,7 +328,9 @@ class BancoDanificadoVme05116Test {
         onOpenHelperClose.set { delegate ->
             delegate.close()
             armou.set(true)
-            onDbIsOpen.set { throw boomApos }
+            onDbIsOpen.set { raw ->
+                if (Thread.currentThread() !== testThread) raw.isOpen else throw boomApos
+            }
         }
 
         val caughtApos = try {
@@ -322,7 +355,9 @@ class BancoDanificadoVme05116Test {
         gravarMarca(vistaAntes, moverFalhou = true)
         val cancelAntes = CancellationException("cancel isOpen antes")
         val chamadasAntes = AtomicInteger(0)
-        onDbIsOpen.set {
+        val testThread = Thread.currentThread()
+        onDbIsOpen.set { delegate ->
+            if (Thread.currentThread() !== testThread) return@set delegate.isOpen
             if (chamadasAntes.incrementAndGet() == 1) false else throw cancelAntes
         }
 
@@ -349,7 +384,9 @@ class BancoDanificadoVme05116Test {
         onOpenHelperClose.set { delegate ->
             delegate.close()
             armou.set(true)
-            onDbIsOpen.set { throw cancelApos }
+            onDbIsOpen.set { raw ->
+                if (Thread.currentThread() !== testThread) raw.isOpen else throw cancelApos
+            }
         }
 
         val caughtApos = try {
