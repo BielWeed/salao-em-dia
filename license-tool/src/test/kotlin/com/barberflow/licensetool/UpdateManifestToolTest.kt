@@ -1031,7 +1031,7 @@ class UpdateManifestToolTest {
         assertTrue("deve mostrar o horário do anterior: $olderMsg", olderMsg.contains("2026-12-15T15:00:00Z"))
         assertArrayEquals(originalBytes, manifestFile.readBytes())
 
-        // Recusa acontece ANTES de carregar a chave privada e assinar: mesmo com cofre vazio, falha pelo carimbo.
+        // Carregamento da chave acontece ANTES de comparar issuedAt (autentica a referência antes).
         val emptyVault = File(tempFolder.root, "cofre-vazio-carimbo")
         val errBeforeSign = ByteArrayOutputStream()
         val codeBeforeSign = runCli(
@@ -1050,8 +1050,36 @@ class UpdateManifestToolTest {
         )
         assertEquals(1, codeBeforeSign)
         val beforeSignMsg = errBeforeSign.toString(Charsets.UTF_8)
-        assertTrue("recusa deve vir do carimbo antes de abrir a chave: $beforeSignMsg", beforeSignMsg.contains("issuedAt"))
-        assertFalse("não deve chegar a pedir a chave privada: $beforeSignMsg", beforeSignMsg.contains("chave-atualizacao.pk8"))
+        assertTrue("cofre vazio deve falhar ao abrir a chave antes de comparar issuedAt: $beforeSignMsg", beforeSignMsg.contains("chave-atualizacao.pk8"))
+        assertFalse("não deve comparar issuedAt sem autenticar a chave do cofre: $beforeSignMsg", beforeSignMsg.contains("issuedAt"))
+        assertArrayEquals(originalBytes, manifestFile.readBytes())
+
+        // Com o cofre válido, a recusa de issuedAt ainda acontece ANTES de ler/hashear o APK e assinar.
+        val emptyApk = File(tempFolder.root, "android-app-release-vazio.apk").apply {
+            writeBytes(ByteArray(0))
+        }
+        assertTrue(emptyApk.isFile)
+        assertEquals(0L, emptyApk.length())
+        val meta7Empty = writeAgpMetadata(File(tempFolder.root, "meta-7-vazio.json"), versionCode = 7, versionName = "0.6.0", outputFile = emptyApk.name)
+        val errBeforeHash = ByteArrayOutputStream()
+        val codeBeforeHash = runCli(
+            args = arrayOf(
+                "atualizacao-manifesto",
+                "--apk", emptyApk.absolutePath,
+                "--metadata", meta7Empty.absolutePath,
+                "--url", releaseUrl,
+                "--anterior", manifestFile.absolutePath,
+                "--saida", manifestFile.absolutePath,
+                "--pasta", dir.absolutePath,
+            ),
+            out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+            err = PrintStream(errBeforeHash, true, Charsets.UTF_8),
+            clock = { fixedNow },
+        )
+        assertEquals(1, codeBeforeHash)
+        val beforeHashMsg = errBeforeHash.toString(Charsets.UTF_8)
+        assertTrue("recusa deve vir do carimbo antes de ler/hashear o APK: $beforeHashMsg", beforeHashMsg.contains("issuedAt"))
+        assertFalse("não deve calcular hash do APK antes de validar issuedAt: $beforeHashMsg", beforeHashMsg.contains("está vazio"))
         assertArrayEquals(originalBytes, manifestFile.readBytes())
 
         // Carimbo maior (1 ms depois): passa e atualiza o arquivo.

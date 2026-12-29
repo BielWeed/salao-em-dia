@@ -50,7 +50,8 @@ class LicenseUnknownMsg0596Test {
 
     private fun assertDoesNotClaimGenerated(errText: String) {
         assertFalse("stderr não pode dizer 'gerado mesmo assim': $errText", errText.contains("gerado mesmo assim", ignoreCase = true))
-        assertFalse("stderr não pode dizer 'foi gerado': $errText", errText.contains("foi gerado", ignoreCase = true))
+        val withoutNegation = errText.replace("nenhum código foi gerado", "", ignoreCase = true)
+        assertFalse("stderr não pode dizer 'foi gerado': $errText", withoutNegation.contains("foi gerado", ignoreCase = true))
         assertFalse("stderr não pode dizer 'será gerado': $errText", errText.contains("será gerado", ignoreCase = true))
     }
 
