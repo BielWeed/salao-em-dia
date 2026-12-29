@@ -11,6 +11,8 @@ import android.os.UserHandle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.os.BundleCompat
+import com.barberflow.app.contatos.contactDisplayName
+import com.barberflow.app.contatos.isIgnoredNameProbeCodePoint
 import com.barberflow.app.contatos.stripIgnoredNameProbeCodePoints
 import kotlinx.coroutines.CancellationException
 import java.security.MessageDigest
@@ -41,7 +43,7 @@ data class OperationalBatch(
     val events: List<OperationalEvent>,
 )
 
-/** Corpos exatos que o WhatsApp usa para mídia ou mensagem apagada (em minúsculas, sem `\uFE0F` nem ponto final). */
+/** Corpos exatos que o WhatsApp usa para mídia ou mensagem apagada (em minúsculas, sem `\uFE0E`/`\uFE0F` nem ponto final). */
 internal val WHATSAPP_NON_TEXT_EXACT_BODIES = setOf(
     "gif",
     "\uD83D\uDC7E gif", // 👾 GIF
@@ -187,7 +189,7 @@ object OperationalNotificationParser {
         } else style.user
         if (hasNonPersonalJid(identityUser)) return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
         val self = personIdentity(identityUser)
-        val selfName = identityUser.name?.toString()?.trim()?.takeIf(::hasVisibleBody)
+        val selfName = identityUser.name?.toString()?.let(::contactDisplayName)?.takeIf(::hasVisibleBody)
         val peers = mutableSetOf<Pair<OperationalIdentitySource, String>>()
         var label = "Conversa"
         val parsed = mutableListOf<ParsedMessage>()
@@ -219,7 +221,7 @@ object OperationalNotificationParser {
             val person = message.person
             if (person != null && hasNonPersonalJid(person)) return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
             val identity = person?.let { personIdentity(it) }
-            val senderName = person?.name?.toString()?.trim()?.takeIf(::hasVisibleBody)
+            val senderName = person?.name?.toString()?.let(::contactDisplayName)?.takeIf(::hasVisibleBody)
             val own = person == null ||
                 (self != null && identity == self) ||
                 (identity == null && !selfName.isNullOrEmpty() && senderName == selfName)
@@ -246,7 +248,7 @@ object OperationalNotificationParser {
                 if (peers.size > 1 || (anonymousName != null && peers.isNotEmpty())) {
                     return OperationalParseOutcome.Rejected(unsafeIndividualStyle = true)
                 }
-                label = person?.name?.toString()?.let { safeTake(it, 160) }?.takeIf(::hasVisibleBody) ?: "Conversa"
+                person?.name?.toString()?.let { safeTake(it, 160) }?.takeIf(::hasVisibleBody)?.let { label = it }
             }
             val fullBody = message.text?.toString()
             // Mensagem do cliente acima de MAX_BODY é ignorada sozinha, sem derrubar o lote nem as mensagens curtas dele.
@@ -289,21 +291,20 @@ object OperationalNotificationParser {
     /** "🚫 hoje não consigo ir" é recado do cliente. Só é mensagem apagada o 🚫 sozinho ou com uma frase que fala de apagar mensagem. */
     private fun isTypedForbiddenSign(trimmed: String): Boolean {
         if (!trimmed.startsWith(DELETED_PREFIX)) return false
-        val rest = trimmed.removePrefix(DELETED_PREFIX).replace("\uFE0F", "").trim().lowercase(Locale.ROOT)
+        val rest = trimmed.removePrefix(DELETED_PREFIX)
+            .replace("\uFE0F", "")
+            .replace("\uFE0E", "")
+            .trim(::isBlankOrVariation)
+            .lowercase(Locale.ROOT)
         return rest.any { it.isLetterOrDigit() } && !(SPEAKS_OF_DELETING.containsMatchIn(rest) && SPEAKS_OF_MESSAGE.containsMatchIn(rest))
     }
-
-    /** Marcas invisíveis/bidi (mesmo conjunto de `NomeWhatsApp.kt`, preservando ZWJ U+200D). */
-    private fun isInvisibleMark(c: Char): Boolean =
-        c == '\u00AD' || c == '\u061C' || c == '\u200B' || c == '\u200C' || c == '\u200E' || c == '\u200F' ||
-            c in '\u202A'..'\u202E' || c == '\u2060' || c == '\u2063' || c in '\u2066'..'\u2069' || c == '\uFEFF'
 
     /** Identificadores de grupo, lista de transmissão ou canal não podem ser tratados como conversa 1:1. */
     private val NON_PERSONAL_JID_MARKERS = listOf("@g.us", "@broadcast", "@newsletter")
 
     internal fun isNonPersonalJid(raw: String): Boolean {
-        val normalized = raw
-            .filterNot { isInvisibleMark(it) || it.isISOControl() }
+        val normalized = stripIgnoredNameProbeCodePoints(raw)
+            .filterNot { it.isISOControl() }
             .trim { it.isWhitespace() || Character.isSpaceChar(it) || it <= '\u0020' }
             .lowercase(Locale.ROOT)
         return NON_PERSONAL_JID_MARKERS.any { normalized.contains(it) }
@@ -319,7 +320,7 @@ object OperationalNotificationParser {
         c.isISOControl() ||
             c.isWhitespace() ||
             Character.isSpaceChar(c) ||
-            c == '\u00A0' || c == '\u2007' || c == '\u202F' || c == '\uFE0F'
+            c == '\u00A0' || c == '\u2007' || c == '\u202F' || c == '\uFE0E' || c == '\uFE0F'
 
     /**
      * Indica se [body] contém conteúdo visível após ignorar marcas invisíveis/bidi, ZWJ, seletores de variação,
@@ -327,21 +328,37 @@ object OperationalNotificationParser {
      * original para não quebrar emojis ZWJ/bandeiras), além de caracteres de controle (`\p{Cc}`) e espaços
      * (incluindo NBSP, figure space e narrow NBSP).
      */
-    private fun hasVisibleBody(body: String): Boolean =
+    internal fun hasVisibleBody(body: String): Boolean =
         stripIgnoredNameProbeCodePoints(body).any { !isBlankOrVariation(it) }
 
+    /**
+     * Remove os code points ignorados de [isIgnoredNameProbeCodePoint] preservando `U+20E3` (keycap),
+     * usado apenas na sondagem de [isNonTextBody] sem alterar o `rawBody` devolvido no evento.
+     */
+    private fun stripNonTextProbeCodePoints(value: String): String = buildString(value.length) {
+        var i = 0
+        while (i < value.length) {
+            val cp = Character.codePointAt(value, i)
+            val count = Character.charCount(cp)
+            if (cp == 0x20E3 || !isIgnoredNameProbeCodePoint(cp)) {
+                append(value, i, i + count)
+            }
+            i += count
+        }
+    }
+
     private fun isNonTextBody(body: String, own: Boolean): Boolean {
-        val trimmed = body.filterNot(::isInvisibleMark).trim(::isBlankOrVariation)
+        val trimmed = stripNonTextProbeCodePoints(body).trim(::isBlankOrVariation)
         if (trimmed.isEmpty()) return false
         // A mensagem da própria barbearia fica como está: o eco do robô é reconhecido a partir dela.
         if (!own && isTypedForbiddenSign(trimmed)) return false
         if (NON_TEXT_PREFIXES.any { trimmed.startsWith(it) }) return true
-        val normalized = trimmed.replace("\uFE0F", "").trimEnd('.').lowercase(Locale.ROOT)
+        val normalized = trimmed.replace("\uFE0F", "").replace("\uFE0E", "").trimEnd('.').lowercase(Locale.ROOT)
         return normalized in WHATSAPP_NON_TEXT_EXACT_BODIES || REACTION_PREFIX.containsMatchIn(normalized) ||
             MEDIA_REACTION_PREFIX.containsMatchIn(normalized)
     }
 
-    private fun personIdentity(person: Person): Pair<OperationalIdentitySource, String>? {
+    internal fun personIdentity(person: Person): Pair<OperationalIdentitySource, String>? {
         // Do not synthesize Person's legacy name URI: display names are never stable identity.
         val key = person.key
         val uri = person.uri
