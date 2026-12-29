@@ -801,7 +801,6 @@ private fun CompactDatePickerDialog(
                         style = baseTypography.labelLarge,
                         color = pickerColors.titleContentColor,
                         maxLines = if (safeScale > 1f) Int.MAX_VALUE else 2,
-                        textModifier = Modifier.semantics { heading() },
                     )
                     Text(
                         text = selectedDate?.format(DATE_BR_FORMATTER) ?: "Escolha uma data",
@@ -1198,7 +1197,6 @@ internal fun AgendaTimePickerDialog(
                 text = title,
                 style = if (ladoALado) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                textModifier = Modifier.semantics { heading() },
             )
         }
         val resultadoEBotoes: @Composable () -> Unit = {
@@ -1295,7 +1293,7 @@ internal fun AgendaTimePickerDialog(
     } else {
         AlertDialog(
             onDismissRequest = onDismiss,
-            title = { AgendaDialogTitleText(title, textModifier = Modifier.semantics { heading() }) },
+            title = { AgendaDialogTitleText(title) },
             text = {
                 Column(
                     modifier = Modifier
@@ -1362,7 +1360,7 @@ internal fun AgendaDialogTitleText(
             style = fittedStyle,
             color = color,
             maxLines = maxLines,
-            modifier = textModifier,
+            modifier = Modifier.semantics { heading() }.then(textModifier),
         )
     }
 }

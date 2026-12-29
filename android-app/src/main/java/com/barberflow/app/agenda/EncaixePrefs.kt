@@ -81,18 +81,37 @@ internal fun resetEncaixeToggleSyncForTest() {
     encaixeToggleSyncs.clear()
 }
 
+private suspend fun syncEncaixeFromDisk(
+    context: Context,
+    sync: EncaixeToggleSync?,
+    readEpoch: AtomicLong,
+    state: MutableState<Boolean>,
+) {
+    if (sync != null && sync.pendingWrites.get() != 0) return
+    val epoch = readEpoch.incrementAndGet()
+    val seqBefore = sync?.latestSeq?.get() ?: 0L
+    val salvo = withContext(Dispatchers.IO) { permitirEncaixe(context) }
+    val stale = sync != null && (sync.pendingWrites.get() != 0 || sync.latestSeq.get() != seqBefore)
+    if (readEpoch.get() == epoch && !stale) state.value = salvo
+}
+
 @Composable
 private fun rememberPermitirEncaixeMutableState(
     context: Context,
     sync: EncaixeToggleSync? = null,
+    localReadEpoch: AtomicLong? = null,
 ): MutableState<Boolean> {
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val state = remember(context) { mutableStateOf(permitirEncaixe(context)) }
+    val fallbackEpoch = remember(context) { AtomicLong(0L) }
+    val readEpoch = localReadEpoch ?: fallbackEpoch
     DisposableEffect(context, lifecycleOwner, sync) {
         val prefs = encaixePrefs(context)
         val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == null || key == KEY_PERMITIR_ENCAIXE) {
                 if (sync == null || sync.pendingWrites.get() == 0) {
+                    readEpoch.incrementAndGet()
                     state.value = permitirEncaixe(context)
                 }
             }
@@ -100,18 +119,21 @@ private fun rememberPermitirEncaixeMutableState(
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (sync == null || sync.pendingWrites.get() == 0) {
-                    state.value = permitirEncaixe(context)
+                    scope.launch { syncEncaixeFromDisk(context, sync, readEpoch, state) }
                 }
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(prefListener)
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
-        if (sync == null || sync.pendingWrites.get() == 0) {
-            state.value = permitirEncaixe(context)
-        }
         onDispose {
+            readEpoch.incrementAndGet()
             prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+        }
+    }
+    if (sync != null) {
+        LaunchedEffect(context, sync) {
+            sync.zeroEpoch.collect { syncEncaixeFromDisk(context, sync, readEpoch, state) }
         }
     }
     return state
@@ -129,21 +151,15 @@ internal fun rememberPermitirEncaixeControl(db: AppDatabase? = null): Pair<Boole
     val appContext = remember(context) { context.applicationContext ?: context }
     val sync = remember { encaixeToggleSync(PREFS_NAME) }
     val scope = rememberCoroutineScope()
-    val state = rememberPermitirEncaixeMutableState(appContext, sync)
-    LaunchedEffect(appContext, sync) {
-        sync.zeroEpoch.collect {
-            if (sync.pendingWrites.get() == 0) {
-                state.value = permitirEncaixe(appContext)
-            }
-        }
-    }
+    val localReadEpoch = remember(appContext) { AtomicLong(0L) }
+    val state = rememberPermitirEncaixeMutableState(appContext, sync, localReadEpoch)
     return state.value to { novoValor ->
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val seq = sync.latestSeq.incrementAndGet()
             sync.pendingWrites.incrementAndGet()
             // Resposta imediata ao toque para que alternâncias rápidas calculem o próximo estado corretamente.
             state.value = novoValor
-            withContext(NonCancellable + Dispatchers.IO) {
+            val resultado = withContext(NonCancellable + Dispatchers.IO) {
                 try {
                     beforeToggleWriteLockForTest?.invoke(novoValor)
                     toggleWriteMutex.withLock {
@@ -160,11 +176,16 @@ internal fun rememberPermitirEncaixeControl(db: AppDatabase? = null): Pair<Boole
                         sync.zeroEpoch.update { it + 1L }
                     }
                 }
+                if (seq == sync.latestSeq.get()) {
+                    localReadEpoch.get() to permitirEncaixe(appContext)
+                } else {
+                    null
+                }
             }
             // Reconcilia sempre com o disco ao concluir a escrita mais recente (se a tela não foi cancelada),
             // cobrindo gravações externas e falhas de commit mesmo com escrita obsoleta ainda pendente.
-            if (seq == sync.latestSeq.get()) {
-                state.value = permitirEncaixe(appContext)
+            if (resultado != null && seq == sync.latestSeq.get() && localReadEpoch.get() == resultado.first) {
+                state.value = resultado.second
             }
         }
     }
