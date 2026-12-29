@@ -554,9 +554,29 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
                 ranDanificados = true
                 val nome = db.openHelper.databaseName
                 val guardados = if (nome == null) emptyList() else BancoDanificado.guardados(appContext, nome)
-                val file = runCatching { db.openHelper.writableDatabase }.getOrNull()
-                if (file != null) runCatching { if (!file.inTransaction()) file.execSQL("VACUUM") }
-                if (file != null) runCatching { file.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+                val file = try {
+                    db.openHelper.writableDatabase
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                if (file != null) {
+                    try {
+                        if (!file.inTransaction()) file.execSQL("VACUUM")
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Melhor esforço: segue para o checkpoint e limpeza da pendência.
+                    }
+                    try {
+                        file.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Melhor esforço: segue para a limpeza da pendência mesmo se o checkpoint falhar.
+                    }
+                }
                 if (BancoDanificado.observar(appContext).value != null) {
                     return@withMaintenance ResultadoInternoReconciliacao(
                         reconciliou = false,

@@ -248,9 +248,7 @@ private fun foreignDigitsForComparison(trimmed: String, digits: String): String 
     if (isDoubleZeroInternational(trimmed, digits)) digits.drop(2) else digits
 
 private fun startsWithExplicitBrazilDdi(trimmed: String, digits: String): Boolean =
-    trimmed.startsWith("+") &&
-        digits.startsWith("55") &&
-        trimmed.drop(1).trimStart { isPhoneWhitespace(it) || it == '(' }.startsWith("55")
+    trimmed.startsWith("+") && digits.startsWith("55")
 
 private fun startsWithDoubleZeroBrazilDdi(trimmed: String, digits: String): Boolean =
     trimmed.startsWith("00") && digits.startsWith("0055")

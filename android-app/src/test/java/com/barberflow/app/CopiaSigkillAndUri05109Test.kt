@@ -28,6 +28,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.core.app.ActivityOptionsCompat
 import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.activation.ActivationController
 import com.barberflow.app.activation.ActivationResult
@@ -96,10 +99,14 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 import java.io.File
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Regressões do lote 0.5.109 (Cópia de segurança: SIGKILL pós-commit, reconciliação no boot e no
@@ -1352,5 +1359,103 @@ class CopiaSigkillAndUri05109Test : ClientesHarness() {
             watchPrefs.edit().clear().commit()
             FileDispatcherCacheStore.clear(context)
         }
+    }
+
+    private fun invokeDelegate(target: Any, method: Method, args: Array<out Any?>?): Any? = try {
+        if (args == null) method.invoke(target) else method.invoke(target, *args)
+    } catch (error: InvocationTargetException) {
+        throw error.targetException
+    }
+
+    @Test(timeout = 30_000)
+    fun `reconciliarLimpezaPendenteCopia relanca CancellationException no VACUUM sem apagar copia_limpeza danificados`() = runBlocking {
+        val vacuumFailure = AtomicReference<RuntimeException?>(null)
+        val checkpointCalled = AtomicBoolean(false)
+        val delegateFactory = FrameworkSQLiteOpenHelperFactory()
+        val factory = SupportSQLiteOpenHelper.Factory { config ->
+            val delegateHelper = delegateFactory.create(config)
+            val lock = Any()
+            var cachedRaw: SupportSQLiteDatabase? = null
+            var cachedWrapped: SupportSQLiteDatabase? = null
+            fun wrapDb(raw: SupportSQLiteDatabase): SupportSQLiteDatabase = synchronized(lock) {
+                if (cachedRaw === raw && cachedWrapped != null) {
+                    cachedWrapped!!
+                } else {
+                    val created = Proxy.newProxyInstance(
+                        SupportSQLiteDatabase::class.java.classLoader,
+                        arrayOf(SupportSQLiteDatabase::class.java),
+                    ) { proxy, method, args ->
+                        when {
+                            method.name == "execSQL" && args != null && args.size == 1 && args[0] == "VACUUM" -> {
+                                val failure = vacuumFailure.get()
+                                if (failure != null) throw failure
+                                invokeDelegate(raw, method, args)
+                            }
+                            method.name == "query" && args != null && args.size == 1 && args[0] == "PRAGMA wal_checkpoint(TRUNCATE)" -> {
+                                checkpointCalled.set(true)
+                                invokeDelegate(raw, method, args)
+                            }
+                            method.name == "toString" -> "CopiaCancelHookedDatabase"
+                            method.name == "hashCode" -> System.identityHashCode(proxy)
+                            method.name == "equals" -> args?.firstOrNull() === proxy
+                            else -> invokeDelegate(raw, method, args)
+                        }
+                    } as SupportSQLiteDatabase
+                    cachedRaw = raw
+                    cachedWrapped = created
+                    created
+                }
+            }
+            Proxy.newProxyInstance(
+                SupportSQLiteOpenHelper::class.java.classLoader,
+                arrayOf(SupportSQLiteOpenHelper::class.java),
+            ) { proxy, method, args ->
+                when (method.name) {
+                    "getWritableDatabase" -> wrapDb(delegateHelper.writableDatabase)
+                    "getReadableDatabase" -> wrapDb(delegateHelper.readableDatabase)
+                    "toString" -> "CopiaCancelHookedOpenHelper"
+                    "hashCode" -> System.identityHashCode(proxy)
+                    "equals" -> args?.firstOrNull() === proxy
+                    else -> invokeDelegate(delegateHelper, method, args)
+                }
+            } as SupportSQLiteOpenHelper
+        }
+        val database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .openHelperFactory(factory)
+            .build()
+            .also {
+                it.openHelper.writableDatabase
+                db = it
+            }
+
+        database.dao().insertEvent(
+            InboundEventEntity(CopiaLimpezaPendente.CHAVE_DANIFICADOS, CopiaLimpezaPendente.SENTINELA_ERASE),
+        )
+        vacuumFailure.set(CancellationException("cancelado no vacuum"))
+        var caught: CancellationException? = null
+        try {
+            reconciliarLimpezaPendenteCopia(context, database)
+        } catch (cancelled: CancellationException) {
+            caught = cancelled
+        } finally {
+            vacuumFailure.set(null)
+        }
+
+        assertEquals("cancelado no vacuum", caught?.message)
+        assertFalse("checkpoint nao deve rodar apos cancelamento no VACUUM", checkpointCalled.get())
+        assertEquals(
+            CopiaLimpezaPendente.SENTINELA_ERASE,
+            database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_DANIFICADOS),
+        )
+
+        // Excecao comum continua tratada em melhor esforco e conclui a limpeza da chave.
+        vacuumFailure.set(IllegalStateException("falha comum no vacuum"))
+        try {
+            assertTrue(reconciliarLimpezaPendenteCopia(context, database))
+        } finally {
+            vacuumFailure.set(null)
+        }
+        assertTrue(checkpointCalled.get())
+        assertNull(database.dao().inboundEventAt(CopiaLimpezaPendente.CHAVE_DANIFICADOS))
     }
 }

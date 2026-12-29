@@ -304,6 +304,49 @@ class SchedulePersistenceTest {
         } finally { db.close() }
     }
 
+    @Test fun `deleteWorkingHoursCheckingConflicts refuses removing another professional working hours and no-ops when missing`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).build()
+        try {
+            val zone = ZoneId.of("America/Sao_Paulo")
+            val monday = LocalDate.of(2031, 2, 3)
+            fun at(date: LocalDate, hour: Int, minute: Int): Long =
+                LocalDateTime.of(date, LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
+
+            val now = at(monday, 8, 0)
+            val dao = db.dao()
+            dao.saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            dao.saveProfessional(ProfessionalEntity("p2", "Bruno"))
+            dao.saveClient(ClientEntity("c1", "Maria", ""))
+            dao.saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+            val p2Hours = WorkingHoursEntity("w-p2", "p2", 1, 9 * 60, 18 * 60)
+            val p2Appointment = AppointmentEntity("a-p2", "c1", "p2", "s1", at(monday, 10, 0), at(monday, 10, 30), "CONFIRMED")
+            dao.saveWorkingHours(p2Hours)
+            dao.insertAppointment(p2Appointment)
+
+            for (force in listOf(false, true)) {
+                try {
+                    deleteWorkingHoursCheckingConflicts(db, "p1", "w-p2", zone, now, force = force)
+                    fail("Esperava ScheduleInputException ao remover jornada de outro profissional (force=$force)")
+                } catch (expected: ScheduleInputException) {
+                    assertEquals("Este horário mudou. Feche a edição e selecione-o novamente.", expected.message)
+                }
+                assertEquals(listOf(p2Hours), dao.allWorkingHours())
+                assertEquals(p2Appointment, dao.appointment("a-p2"))
+            }
+
+            // Linha inexistente retorna Saved em no-op sem afetar jornadas de outros profissionais.
+            assertEquals(
+                ScheduleSaveResult.Saved,
+                deleteWorkingHoursCheckingConflicts(db, "p1", "w-missing", zone, now, force = false),
+            )
+            assertEquals(
+                ScheduleSaveResult.Saved,
+                deleteWorkingHoursCheckingConflicts(db, "p1", "w-missing", zone, now, force = true),
+            )
+            assertEquals(listOf(p2Hours), dao.allWorkingHours())
+        } finally { db.close() }
+    }
+
     @Test fun `initializeStoreTimezoneIfEmpty saves device timezone only on empty fresh database and respects offset matching`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val previousTimeZone = TimeZone.getDefault()

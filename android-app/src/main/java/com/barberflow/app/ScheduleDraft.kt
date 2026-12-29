@@ -287,22 +287,25 @@ internal suspend fun deleteWorkingHoursCheckingConflicts(
     force: Boolean = false,
 ): ScheduleSaveResult = db.withTransaction {
     val dao = db.dao()
+    val existing = dao.allWorkingHours()
+    val target = existing.firstOrNull { it.id == workingHoursId }
+        ?: return@withTransaction ScheduleSaveResult.Saved
+    requireSchedule(target.professionalId == professional) {
+        "Este horário mudou. Feche a edição e selecione-o novamente."
+    }
     if (!force) {
-        val existing = dao.allWorkingHours()
-        if (existing.any { it.id == workingHoursId && it.professionalId == professional }) {
-            val remaining = existing.filterNot { it.id == workingHoursId }
-            val futureAppointments = dao.futureConfirmedAppointmentsForProfessional(professional, nowEpochMs)
-            val affected = countFutureAppointmentsOutsideNewSchedule(
-                professionalId = professional,
-                currentHours = existing,
-                proposedHours = remaining,
-                appointments = futureAppointments,
-                zone = zone,
-                nowEpochMs = nowEpochMs,
-            )
-            if (affected > 0) {
-                return@withTransaction ScheduleSaveResult.NeedsConfirmation(affected)
-            }
+        val remaining = existing.filterNot { it.id == workingHoursId }
+        val futureAppointments = dao.futureConfirmedAppointmentsForProfessional(professional, nowEpochMs)
+        val affected = countFutureAppointmentsOutsideNewSchedule(
+            professionalId = professional,
+            currentHours = existing,
+            proposedHours = remaining,
+            appointments = futureAppointments,
+            zone = zone,
+            nowEpochMs = nowEpochMs,
+        )
+        if (affected > 0) {
+            return@withTransaction ScheduleSaveResult.NeedsConfirmation(affected)
         }
     }
     dao.deleteWorkingHours(workingHoursId)

@@ -1044,6 +1044,24 @@ class ClientPresentationTest {
     }
 
     @Test
+    fun `explicit +5 5 split by whitespace is treated as +55 Brazil DDI across validation formatting and queries`() {
+        val ddd55 = ClientEntity("c1", "Sulista", "(55) 99123-4567")
+        val maria = ClientEntity("c2", "Maria", "(34) 99999-9999")
+
+        assertFalse(isValidClientPhone("+5 5 99123-4567"))
+        assertEquals(
+            "Com +55, coloque o DDD: por exemplo +55 34 99999-9999.",
+            clientPhoneErrorText("+5 5 99123-4567"),
+        )
+        assertEquals("", phoneComparisonKey("+5 5 99123-4567"))
+        assertNull(findDuplicateClientByPhone("+5 5 99123-4567", listOf(ddd55)))
+        assertEquals("(34) 99999-9999", formatPhone("+5 5 34 99999-9999"))
+        assertTrue(phoneMatchesDigitQuery("(34) 99999-9999", "+5 5 34"))
+        assertTrue(isValidClientPhone("+5 5 34 99999-9999"))
+        assertEquals(maria, findDuplicateClientByPhone("+5 5 34 99999-9999", listOf(maria, ddd55)))
+    }
+
+    @Test
     fun `nameInitials normalizes NFD decomposed accented letters before extracting initials`() {
         assertEquals("É", nameInitials("e\u0301rico"))
         assertEquals("ÉÁ", nameInitials("e\u0301rico a\u0301lvarez"))
