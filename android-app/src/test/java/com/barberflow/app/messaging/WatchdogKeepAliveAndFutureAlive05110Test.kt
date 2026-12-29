@@ -223,6 +223,57 @@ class WatchdogKeepAliveAndFutureAlive05110Test {
         assertEquals(reconnectAt, state.blindUntil)
     }
 
+    @Test fun `releaseExpiredHourlyLimitPause uses currentTime not resumeAt for future check when clockWentBack is false`() {
+        val resumeAt = t0 + MessagingSettings.HOUR_WINDOW_MS
+        val delayedNow = resumeAt + FUTURE_GENERATION_TOLERANCE_MS + 5 * minute
+        val safetyPrefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+
+        fun prepareDelayedHourlyPause(lastAliveAt: Long): Pair<MessagingSettings, RobotWatchState> {
+            safetyPrefs.edit().clear().commit()
+            watchPrefs.edit().clear().commit()
+            nowMs = t0
+            val settings = MessagingSettings(context, now = { nowMs }).apply {
+                setListenerConnected(false)
+                operationalEnabled = true
+                paused = false
+            }
+            val state = watch()
+            settings.pauseForGlobalHourlyLimit()
+            assertTrue(settings.paused)
+            nowMs = delayedNow
+            state.lastAliveAt = lastAliveAt
+            return settings to state
+        }
+
+        // (a) Heartbeat real recente (lastAliveAt == currentTime) após atraso/Doze: não recua para resumeAt.
+        val (settingsA, stateA) = prepareDelayedHourlyPause(lastAliveAt = delayedNow)
+        settingsA.releaseExpiredHourlyLimitPauseIfNeeded()
+        assertFalse(settingsA.paused)
+        assertEquals(delayedNow, stateA.lastAliveAt)
+        assertEquals(resumeAt, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
+        val reconnectAt = delayedNow + minute
+        assertTrue(stateA.onListenerConnectedHeartbeat(at = reconnectAt, openWindow = true))
+        assertEquals(delayedNow, stateA.blindFrom)
+        assertEquals(reconnectAt, stateA.blindUntil)
+        assertEquals(reconnectAt, stateA.blindResumeAt)
+
+        // (b) Sinal de vida realmente futuro além da tolerância (+1 ms): puxa para currentTime, não para resumeAt.
+        val beyondFuture = delayedNow + FUTURE_GENERATION_TOLERANCE_MS + 1L
+        val (settingsB, stateB) = prepareDelayedHourlyPause(lastAliveAt = beyondFuture)
+        settingsB.releaseExpiredHourlyLimitPauseIfNeeded()
+        assertFalse(settingsB.paused)
+        assertEquals(delayedNow, stateB.lastAliveAt)
+        assertEquals(resumeAt, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
+
+        // (c) Fronteira exata (== currentTime + FUTURE_GENERATION_TOLERANCE_MS): mantém lastAliveAt intacto.
+        val exactFuture = delayedNow + FUTURE_GENERATION_TOLERANCE_MS
+        val (settingsC, stateC) = prepareDelayedHourlyPause(lastAliveAt = exactFuture)
+        settingsC.releaseExpiredHourlyLimitPauseIfNeeded()
+        assertFalse(settingsC.paused)
+        assertEquals(exactFuture, stateC.lastAliveAt)
+        assertEquals(resumeAt, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
+    }
+
     @Test fun `clearBlindWindowIfExpired handles future alive boundaries with and without blind window`() {
         val state = watch()
         val exactFuture = t0 + FUTURE_GENERATION_TOLERANCE_MS

@@ -236,7 +236,7 @@ object KeepAlive {
     /**
      * Liga se o robô deve rodar, para se não deve. Lê a licença: chamar só fora da thread principal.
      *
-     * Duas fases sob [reconcileLock] (ordem `reconcileLock -> operationalLock | RobotAlerts.LOCK | startStopLock`):
+     * Duas fases sob [reconcileLock] (ordem `reconcileLock -> operationalLock | RobotAlerts.LOCK | startStopLock | alarmLock`):
      * - Fase 1 (fora de [startStopLock]): libera eventual pausa da hora vencida, lê licença e limpa alerta de ativação.
      * - Fase 2 (sob [startStopLock], folha): re-lê estado fresco sem trava operacional e atualiza marcas + `start`/`stop`.
      */

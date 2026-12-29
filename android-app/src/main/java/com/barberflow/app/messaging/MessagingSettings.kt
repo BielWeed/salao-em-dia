@@ -1283,7 +1283,7 @@ class MessagingSettings internal constructor(
         // A janela de uma queda ANTERIOR à pausa não se apaga (ela pode estar sendo atendida, com o ouvinte conectado: uma pausa
         // curta não pode recusar por idade os chats dela). O que se impede é uma queda nova juntar-se a ela por cima da pausa.
         val watchSaved = try {
-            RobotWatchState(appContext, now = now).markPauseReleasedAndAlive(releasedAt)
+            RobotWatchState(appContext, now = now).markPauseReleasedAndAlive(releasedAt, clockNow = currentTime)
         } catch (_: RuntimeException) {
             false
         }

@@ -609,20 +609,24 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
     }
 
     /**
-     * Fim de uma pausa do limite por hora, em UMA gravação: a barreira de junção ([markPauseReleased]) e o sinal de vida puxado para o
-     * fim da pausa (só se já havia um sinal de vida; nunca recua dentro da tolerância, mas puxa para [at] se ficou no futuro além de
-     * [FUTURE_GENERATION_TOLERANCE_MS]). `commit()` e não `apply()`: quem chama grava `paused = false`
-     * DEPOIS desta gravação, e só pode fazê-lo se ela chegou ao disco. Um processo que morre entre as duas deixa o robô pausado e a
-     * liberação roda de novo; rodar duas vezes não muda nada (a barreira só cresce e o sinal de vida só recua quando além da tolerância).
-     * Devolve `true` se gravou (ou se nada havia a mudar) e `false` se o disco recusou: nesse caso nada foi gravado e a pausa não deve ser liberada.
+     * Fim de uma pausa do limite por hora, em UMA gravação: a barreira de junção ([markPauseReleased]) em [at] e o sinal de vida
+     * (só se já havia um sinal de vida): avança para [at] quando está atrás dele, e só recua para [clockNow] quando ficou no futuro
+     * além de [FUTURE_GENERATION_TOLERANCE_MS] em relação a [clockNow] (evitando recuar um sinal de vida real mais novo que [at]
+     * quando a liberação roda atrasada). [at] é o fim da pausa (`resumeAt`, ou o relógio atual em `clockWentBack`) e [clockNow] é o
+     * instante atual do relógio (por padrão igual a [at]). `commit()` e não `apply()`: quem chama grava `paused = false` DEPOIS desta
+     * gravação, e só pode fazê-lo se ela chegou ao disco. Um processo que morre entre as duas deixa o robô pausado e a liberação roda
+     * de novo; rodar duas vezes não muda nada (a barreira só cresce e o sinal de vida só recua quando além da tolerância). Devolve
+     * `true` se gravou (ou se nada havia a mudar) e `false` se o disco recusou: nesse caso nada foi gravado e a pausa não deve ser
+     * liberada.
      */
-    fun markPauseReleasedAndAlive(at: Long): Boolean = synchronized(BLIND_LOCK) {
+    fun markPauseReleasedAndAlive(at: Long, clockNow: Long = at): Boolean = synchronized(BLIND_LOCK) {
         if (at <= 0L) return@synchronized true
         val editor = preferences.edit()
         if (at > mergeBarrierAt) editor.putLong(KEY_BLIND_MERGE_BARRIER_AT, at)
         val alive = lastAliveAt
-        if (alive > 0L && (at > alive || isFutureBeyondTolerance(alive, at))) {
-            editor.putLong(KEY_LAST_ALIVE_AT, at)
+        val staleFuture = isFutureBeyondTolerance(alive, clockNow)
+        if (alive > 0L && (at > alive || staleFuture)) {
+            editor.putLong(KEY_LAST_ALIVE_AT, if (staleFuture) clockNow else at)
         }
         editor.commit()
     }
