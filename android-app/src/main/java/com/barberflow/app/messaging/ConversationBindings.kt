@@ -133,9 +133,16 @@ class ConversationBindings(
     private suspend fun notifyCancelledConfirmations(clientId: String?, confirmations: List<OutboxEntity>) {
         if (confirmations.isEmpty()) return
         // O cancelamento já foi gravado no banco: o aviso precisa sair mesmo se a tela girar ou fechar logo em seguida.
+        var vmError: VirtualMachineError? = null
         withContext(NonCancellable) {
-            onLabelBlockedConfirmations(clientId, confirmations)
+            try {
+                onLabelBlockedConfirmations(clientId, confirmations)
+            } catch (vm: VirtualMachineError) {
+                vmError = vm
+            }
         }
+        val fatal = vmError
+        if (fatal != null) throw fatal
     }
 
     /**
@@ -376,15 +383,23 @@ class ConversationBindings(
         dao.deleteInboundEvent(separadaEventKey(id))
         return RelinkOutcome.Changed(previousClientId, pendingConfirmations)
     }
+    private data class PauseOutcome(
+        val done: Boolean = false,
+        val leftWaiting: Boolean = false,
+    )
+
     /**
      * Pauses automation for a single conversation. When [needsAttention] is true (e.g., per-conversation rate limit),
      * raises invalidStreak to LOOP_BREAKER_LIMIT so the existing UI surfaces it under "Precisa de você".
      */
     suspend fun pause(id: String, needsAttention: Boolean = false, now: Long = System.currentTimeMillis()): Boolean {
-        var leftWaiting = false
-        val done = pauseInTransaction(id, needsAttention, now) { leftWaiting = true }
-        if (leftWaiting) onLeftWaiting(id)
-        return done
+        val outcome = runCommittedTransaction(
+            needsPostCommit = { it.leftWaiting },
+            postCommit = { onLeftWaiting(id) },
+        ) {
+            pauseInTransaction(id, needsAttention, now)
+        }
+        return outcome.done
     }
 
     /**
@@ -396,44 +411,47 @@ class ConversationBindings(
         needsAttention: Boolean = false,
         now: Long = System.currentTimeMillis(),
     ): Boolean {
-        var leftWaiting = false
-        val done = pauseInTransaction(
-            id = expected.conversationId,
-            needsAttention = needsAttention,
-            now = now,
-            expected = expected,
-        ) { leftWaiting = true }
-        if (leftWaiting) onLeftWaiting(expected.conversationId)
-        return done
+        val outcome = runCommittedTransaction(
+            needsPostCommit = { it.leftWaiting },
+            postCommit = { onLeftWaiting(expected.conversationId) },
+        ) {
+            pauseInTransaction(
+                id = expected.conversationId,
+                needsAttention = needsAttention,
+                now = now,
+                expected = expected,
+            )
+        }
+        return outcome.done
     }
     private suspend fun pauseInTransaction(
         id: String,
         needsAttention: Boolean,
         now: Long,
         expected: ConversationBinding? = null,
-        leftWaiting: () -> Unit,
-    ): Boolean = db.withTransaction {
+    ): PauseOutcome {
         require(now >= 0)
-        val current = get(id) ?: return@withTransaction false
+        val current = get(id) ?: return PauseOutcome()
         if (expected != null && (
                 current.blocked ||
                     current.automationSince != expected.automationSince ||
                     current.clientId != expected.clientId
                 )
         ) {
-            return@withTransaction false
+            return PauseOutcome()
         }
+        var leftWaiting = false
         val session = db.dao().conversation(id)
         if (isLoopBreakerHumanWait(current, session)) {
             if (needsAttention) {
                 // Limite de mensagens durante a parada da 3ª não entendida: já está calada e já tem a hora da volta.
                 db.dao().cancelPendingOutbox(id)
-                return@withTransaction true
+                return PauseOutcome(done = true)
             }
             // O dono respondeu: vira pausa comum dele. A sessão HUMAN sai, senão as telas diriam que o cliente pediu o barbeiro.
             db.dao().deleteConversation(id)
             db.menus().delete(id)
-            leftWaiting()
+            leftWaiting = true
         }
         val nextStreak = if (needsAttention) {
             maxOf(current.invalidStreak, OperationalMessageProcessor.LOOP_BREAKER_LIMIT)
@@ -451,7 +469,7 @@ class ConversationBindings(
         }
         db.dao().saveMessagingBinding(current.copy(paused = true, invalidStreak = nextStreak, pausedAt = pausedAt))
         db.dao().cancelPendingOutbox(id)
-        true
+        return PauseOutcome(done = true, leftWaiting = leftWaiting)
     }
     private data class ResumeOutcome(
         val resumed: Boolean = false,
@@ -701,14 +719,19 @@ class ConversationBindings(
             SendResult.Unavailable("Vínculo ou autorização alterados")
         } else effect()
     }
-    suspend fun unlink(id: String): Boolean = unlinkInTransaction(id).also { if (it) onLeftWaiting(id) }
-    private suspend fun unlinkInTransaction(id: String): Boolean = db.withTransaction {
-        val current = get(id) ?: return@withTransaction false
+    suspend fun unlink(id: String): Boolean = runCommittedTransaction(
+        needsPostCommit = { it },
+        postCommit = { onLeftWaiting(id) },
+    ) {
+        unlinkInTransaction(id)
+    }
+    private suspend fun unlinkInTransaction(id: String): Boolean {
+        val current = get(id) ?: return false
         db.dao().saveMessagingBinding(current.copy(clientId = null, paused = true, invalidStreak = 0, pausedAt = 0L))
         db.dao().cancelPendingOutbox(id)
         db.dao().deleteConversation(id)
         db.menus().delete(id)
-        true
+        return true
     }
     /** Unlinks this conversation and leaves it active so the next message creates a fresh customer record. */
     suspend fun separate(id: String, now: Long = System.currentTimeMillis()): Boolean {
