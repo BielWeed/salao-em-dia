@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
@@ -18,6 +19,8 @@ import com.barberflow.app.data.AppDatabase
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -59,6 +62,7 @@ private val toggleWriteMutex = Mutex()
 private class EncaixeToggleSync {
     val latestSeq = AtomicLong(0L)
     val pendingWrites = AtomicInteger(0)
+    val zeroEpoch = MutableStateFlow(0L)
 }
 
 private val encaixeToggleSyncs = ConcurrentHashMap<String, EncaixeToggleSync>()
@@ -126,6 +130,13 @@ internal fun rememberPermitirEncaixeControl(db: AppDatabase? = null): Pair<Boole
     val sync = remember { encaixeToggleSync(PREFS_NAME) }
     val scope = rememberCoroutineScope()
     val state = rememberPermitirEncaixeMutableState(appContext, sync)
+    LaunchedEffect(appContext, sync) {
+        sync.zeroEpoch.collect {
+            if (sync.pendingWrites.get() == 0) {
+                state.value = permitirEncaixe(appContext)
+            }
+        }
+    }
     return state.value to { novoValor ->
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val seq = sync.latestSeq.incrementAndGet()
@@ -145,7 +156,9 @@ internal fun rememberPermitirEncaixeControl(db: AppDatabase? = null): Pair<Boole
                         }
                     }
                 } finally {
-                    sync.pendingWrites.decrementAndGet()
+                    if (sync.pendingWrites.decrementAndGet() == 0) {
+                        sync.zeroEpoch.update { it + 1L }
+                    }
                 }
             }
             // Reconcilia sempre com o disco ao concluir a escrita mais recente (se a tela não foi cancelada),

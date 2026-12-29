@@ -41,6 +41,8 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import java.time.Duration
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -51,6 +53,8 @@ private class RotationCommitPrefs(
     val commitCalls = AtomicInteger(0)
     val commitOnMainThread = AtomicBoolean(false)
     val committedValues: MutableList<Boolean> = Collections.synchronizedList(mutableListOf())
+    @Volatile var beforeCommitHook: ((Boolean) -> Unit)? = null
+    @Volatile var afterCommitHook: ((Boolean) -> Unit)? = null
 
     override fun edit(): SharedPreferences.Editor {
         val realEditor = delegate.edit()
@@ -77,9 +81,11 @@ private class RotationCommitPrefs(
                     commitOnMainThread.set(true)
                 }
                 val value = pendingBoolean
+                if (value != null) beforeCommitHook?.invoke(value)
                 val ok = if (failCommit) false else realEditor.commit()
                 if (ok && value != null) committedValues += value
                 commitCalls.incrementAndGet()
+                if (value != null) afterCommitHook?.invoke(value)
                 return ok
             }
         }
@@ -439,5 +445,122 @@ class EncaixeRotationSync05114Test {
         assertTrue(
             "ENCAIXE_LIGADO" in texts(controllerC.get()) && "ENCAIXE_DESLIGADO" !in texts(controllerC.get()),
         )
+    }
+
+    @Test(timeout = 30_000)
+    fun `post-rotation observer updates automatically when in-flight commit drains pendingWrites to zero`() {
+        val realPrefs = appContext.getSharedPreferences("barber_flow_agenda", Context.MODE_PRIVATE)
+        realPrefs.edit().clear().putBoolean("permitir_encaixe", true).commit()
+        val prefsA = RotationCommitPrefs(realPrefs, failCommit = false)
+        val prefsB = RotationCommitPrefs(realPrefs, failCommit = false)
+
+        val aEnteredCommit = CountDownLatch(1)
+        val allowCommit = CountDownLatch(1)
+        val aCommitted = CountDownLatch(1)
+        val releaseAfterCommit = CountDownLatch(1)
+        prefsA.beforeCommitHook = { value ->
+            if (!value) {
+                aEnteredCommit.countDown()
+                check(allowCommit.await(10, TimeUnit.SECONDS)) { "allowCommit timed out" }
+            }
+        }
+        prefsA.afterCommitHook = { value ->
+            if (!value) {
+                aCommitted.countDown()
+                check(releaseAfterCommit.await(10, TimeUnit.SECONDS)) { "releaseAfterCommit timed out" }
+            }
+        }
+
+        try {
+            // A entra em commit(false), mas ainda não gravou no disco.
+            val controllerA = launchActivity(prefsA)
+            assertTrue("ENCAIXE_LIGADO" in texts(controllerA.get()))
+            click(controllerA, "ENCAIXE_LIGADO")
+            assertTrue("A deve entrar em commit(false)", aEnteredCommit.await(10, TimeUnit.SECONDS))
+            destroyController(controllerA)
+
+            // B monta sem clicar enquanto disco ainda está true e pendingWrites == 1.
+            val controllerB = launchActivity(prefsB)
+            assertTrue("Estado inicial de B deve ser true", "ENCAIXE_LIGADO" in texts(controllerB.get()))
+
+            // commit(false) conclui e simula dispensarPendenciaEncaixeLocked segurando pendingWrites == 1.
+            allowCommit.countDown()
+            assertTrue("commit(false) de A deve concluir antes do latch final", aCommitted.await(10, TimeUnit.SECONDS))
+            settle(controllerB)
+            assertEquals(1, pendingEncaixeToggleWritesForTest())
+            assertFalse("Disco já deve estar em false", permitirEncaixe(appContext))
+            assertTrue(
+                "Enquanto pendingWrites == 1, prefListener de B ainda ignora a mudança",
+                "ENCAIXE_LIGADO" in texts(controllerB.get()) && "ENCAIXE_DESLIGADO" !in texts(controllerB.get()),
+            )
+
+            // Ao drenar pendingWrites para 0, zeroEpoch acorda B sem ON_RESUME nem novo toque.
+            releaseAfterCommit.countDown()
+            awaitCondition(controllerB, "B deve atualizar automaticamente para ENCAIXE_DESLIGADO") {
+                pendingEncaixeToggleWritesForTest() == 0 &&
+                    "ENCAIXE_DESLIGADO" in texts(controllerB.get()) &&
+                    "ENCAIXE_LIGADO" !in texts(controllerB.get())
+            }
+            assertEquals(listOf(false), prefsA.committedValues.toList())
+            assertEquals(0, prefsB.commitCalls.get())
+            assertFalse(prefsA.commitOnMainThread.get())
+            assertFalse(permitirEncaixe(appContext))
+        } finally {
+            allowCommit.countDown()
+            releaseAfterCommit.countDown()
+            prefsA.beforeCommitHook = null
+            prefsA.afterCommitHook = null
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `post-rotation observer reconciles external write when paused failing toggle drains pendingWrites`() {
+        val realPrefs = appContext.getSharedPreferences("barber_flow_agenda", Context.MODE_PRIVATE)
+        realPrefs.edit().clear().putBoolean("permitir_encaixe", false).commit()
+        val prefsA = RotationCommitPrefs(realPrefs, failCommit = true)
+        val prefsB = RotationCommitPrefs(realPrefs, failCommit = false)
+
+        val aPaused = CompletableDeferred<Unit>()
+        val releaseA = CompletableDeferred<Unit>().also { cleanupReleases += it }
+        val aResumed = AtomicBoolean(false)
+        val pausedOnce = AtomicBoolean(false)
+        beforeToggleWriteLockForTest = {
+            if (pausedOnce.compareAndSet(false, true)) {
+                aPaused.complete(Unit)
+                releaseA.await()
+                aResumed.set(true)
+            }
+        }
+
+        val controllerA = launchActivity(prefsA)
+        click(controllerA, "ENCAIXE_DESLIGADO")
+        awaitCondition(controllerA, "A deve pausar antes do lock") { aPaused.isCompleted }
+        destroyController(controllerA)
+
+        // B monta sem clicar vendo false enquanto pendingWrites == 1.
+        val controllerB = launchActivity(prefsB)
+        assertTrue("ENCAIXE_DESLIGADO" in texts(controllerB.get()))
+
+        // Escritor externo altera o disco para true enquanto pendingWrites == 1 (prefListener ignorado).
+        assertTrue(realPrefs.edit().putBoolean("permitir_encaixe", true).commit())
+        settle(controllerB)
+        assertEquals(1, pendingEncaixeToggleWritesForTest())
+        assertTrue(
+            "Enquanto pendingWrites == 1, B ainda exibe false",
+            "ENCAIXE_DESLIGADO" in texts(controllerB.get()) && "ENCAIXE_LIGADO" !in texts(controllerB.get()),
+        )
+
+        // A falha ao tentar gravar e drena pendingWrites para 0: B deve ler true gravado externamente.
+        releaseA.complete(Unit)
+        awaitCondition(controllerB, "B deve reconciliar escrita externa ao zerar pendingWrites") {
+            aResumed.get() &&
+                pendingEncaixeToggleWritesForTest() == 0 &&
+                "ENCAIXE_LIGADO" in texts(controllerB.get()) &&
+                "ENCAIXE_DESLIGADO" !in texts(controllerB.get())
+        }
+        assertEquals(1, prefsA.commitCalls.get())
+        assertTrue(prefsA.committedValues.isEmpty())
+        assertEquals(0, prefsB.commitCalls.get())
+        assertTrue(permitirEncaixe(appContext))
     }
 }
