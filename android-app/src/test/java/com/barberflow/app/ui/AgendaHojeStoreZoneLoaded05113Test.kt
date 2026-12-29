@@ -398,7 +398,7 @@ class AgendaHojeStoreZoneLoaded05113Test : ClientesHarness() {
 
         clicar("Semana")
         mostra("Carregando…")
-        naoMostra("Nenhum agendamento nesta semana.", "Semana de 3 a 9 de fev", "Hoje, 3 de fev", "Amanhã, 4 de fev")
+        naoMostra("Nenhum agendamento nesta semana.", "Semana de 3 a 9 de fev", "HOJE, 3 DE FEV", "AMANHÃ, 4 DE FEV")
         assertTrue(
             "não deve vazar 'André Souza' enquanto storeZoneLoaded=false; descrições=${descriptions()}",
             descriptions().none { "André Souza" in it },
@@ -409,7 +409,7 @@ class AgendaHojeStoreZoneLoaded05113Test : ClientesHarness() {
         Snapshot.sendApplyNotifications()
         settle()
 
-        mostra("Semana de 3 a 9 de fev", "Hoje, 3 de fev")
+        mostra("Semana de 3 a 9 de fev", "HOJE, 3 DE FEV")
         assertTrue(
             "esperava 'André Souza' em descriptions(); descrições=${descriptions()}",
             descriptions().any { "André Souza" in it },
