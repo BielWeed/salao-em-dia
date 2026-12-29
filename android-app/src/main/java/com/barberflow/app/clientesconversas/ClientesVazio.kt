@@ -261,7 +261,7 @@ private fun BotaoContorno(
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(24.dp))
             .background(cores.surface)
-            .border(1.dp, cores.outlineVariant, RoundedCornerShape(24.dp))
+            .border(1.dp, if (habilitado) cores.outline else cores.outlineVariant, RoundedCornerShape(24.dp))
             .clickable(enabled = habilitado, role = Role.Button, onClick = { if (habilitado) onClick() })
             .padding(horizontal = 24.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.Center,
