@@ -176,6 +176,8 @@ class ConversationBindings(
                 withContext(NonCancellable) {
                     try {
                         postCommit(result)
+                    } catch (vm: VirtualMachineError) {
+                        throw vm
                     } catch (postError: Throwable) {
                         addSuppressedToSameClassRoot(primaryCancellation, postError)
                     }

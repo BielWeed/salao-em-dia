@@ -176,6 +176,8 @@ private fun sincronizarPendenciasCopia(
         true
     } catch (cancelled: CancellationException) {
         throw cancelled
+    } catch (vm: VirtualMachineError) {
+        throw vm
     } catch (error: Throwable) {
         Log.w("DadosDanificadosTela", "sincronizarPendenciasCopia falhou: ${error.javaClass.simpleName.ifBlank { "Throwable" }}")
         !temPendencia
@@ -197,19 +199,29 @@ internal object AvisoLimpezaPosDano {
 
     private fun preferencias(context: Context) = context.getSharedPreferences(PREFERENCIAS, Context.MODE_PRIVATE)
 
+    private inline fun <T> tentarPrefs(padrao: T, bloco: () -> T): T = try {
+        bloco()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (vm: VirtualMachineError) {
+        throw vm
+    } catch (_: Throwable) {
+        padrao
+    }
+
     fun guardar(context: Context, mensagem: String): Boolean {
         avisoEmMemoria = mensagem
-        val gravou = runCatching { preferencias(context).edit().putString(CHAVE_AVISO, mensagem).commit() }.getOrDefault(false)
+        val gravou = tentarPrefs(false) { preferencias(context).edit().putString(CHAVE_AVISO, mensagem).commit() }
         _versao.update { it + 1L }
         return gravou
     }
 
     fun ler(context: Context): String? =
-        avisoEmMemoria ?: runCatching { preferencias(context).getString(CHAVE_AVISO, null) }.getOrNull()
+        avisoEmMemoria ?: tentarPrefs<String?>(null) { preferencias(context).getString(CHAVE_AVISO, null) }
 
     fun limpar(context: Context): Boolean {
         avisoEmMemoria = null
-        return runCatching { preferencias(context).edit().remove(CHAVE_AVISO).commit() }.getOrDefault(false)
+        return tentarPrefs(false) { preferencias(context).edit().remove(CHAVE_AVISO).commit() }
     }
 
     internal fun resetMemoryForTest() {
@@ -568,6 +580,8 @@ internal suspend fun reconciliarRecuperacaoConcluida(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (vm: VirtualMachineError) {
+                throw vm
             } catch (_: Throwable) {
                 false
             }
@@ -575,6 +589,8 @@ internal suspend fun reconciliarRecuperacaoConcluida(
                 RobotWatchState(context).recordOwnSpeechCutoff(System.currentTimeMillis().coerceAtLeast(0L))
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (vm: VirtualMachineError) {
+                throw vm
             } catch (_: Throwable) {
                 false
             }
@@ -583,6 +599,8 @@ internal suspend fun reconciliarRecuperacaoConcluida(
                 true
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (vm: VirtualMachineError) {
+                throw vm
             } catch (_: Throwable) {
                 false
             }

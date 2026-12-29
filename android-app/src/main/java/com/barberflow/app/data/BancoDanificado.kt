@@ -11,6 +11,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotAlerts
 import com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
@@ -59,6 +60,16 @@ internal object BancoDanificado {
         context.packageManager.getLaunchIntentForPackage(context.packageName)?.component
     }
 
+    private inline fun <T> tentarMelhorEsforco(padrao: T, bloco: () -> T): T = try {
+        bloco()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (vm: VirtualMachineError) {
+        throw vm
+    } catch (_: Throwable) {
+        padrao
+    }
+
     /** Costura de teste: reabre o app num processo novo (não volta). */
     @Volatile internal var reabrirApp: (Context) -> Unit = { context ->
         try {
@@ -69,6 +80,10 @@ internal object BancoDanificado {
             }
         } catch (interrupted: InterruptedException) {
             Thread.currentThread().interrupt()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (vm: VirtualMachineError) {
+            throw vm
         } catch (_: Throwable) {
             // O processo precisa morrer de qualquer forma para não ficar numa conexão Room invalidada.
         } finally {
@@ -194,12 +209,33 @@ internal object BancoDanificado {
             // Com troca em uso, mantém a tela de dano durante o reinício para não consumir AvisoLimpezaPosDano.
             if (!precisaReabrir) estado.value = null
         }
-        runCatching { aposLimpar() }
-        if (precisaReabrir) {
-            runCatching { reabrirApp(context) }
-            // Se reabrirApp retornar (ex.: teste ou falha inesperada), só limpa se nenhum dano novo surgiu.
-            synchronized(trava) {
-                if (ler(context) == null) estado.value = null
+        try {
+            try {
+                aposLimpar()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (vm: VirtualMachineError) {
+                throw vm
+            } catch (_: Throwable) {
+                // Melhor esforço: a marca já saiu do disco; segue para eventual reabertura.
+            }
+            if (precisaReabrir) {
+                try {
+                    reabrirApp(context)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (vm: VirtualMachineError) {
+                    throw vm
+                } catch (_: Throwable) {
+                    // Se reabrirApp falhar sem matar o processo, o finally sincroniza estado.value se ler == null.
+                }
+            }
+        } finally {
+            // Se reabrirApp retornar ou aposLimpar/reabrirApp relançar erro fatal, só limpa se nenhum dano novo surgiu.
+            if (precisaReabrir) {
+                synchronized(trava) {
+                    if (ler(context) == null) estado.value = null
+                }
             }
         }
         return true
@@ -274,7 +310,7 @@ internal object BancoDanificado {
                 try {
                     mover(principal, destino) { gravar(context, danoAtual, moverFalhou = true) }
                 } catch (falha: Throwable) {
-                    if (danoAtual != vista && runCatching { gravar(context, vista, moverFalhou = true) }.getOrDefault(false)) {
+                    if (danoAtual != vista && tentarMelhorEsforco(false) { gravar(context, vista, moverFalhou = true) }) {
                         estado.value = vista
                     }
                     throw falha
@@ -288,9 +324,12 @@ internal object BancoDanificado {
             }
             if (resultado != null) return resultado
             // Fecha o openHelper fora de trava para não inverter a ordem com OpenHelper.lock -> onCorruption -> guardar().
-            val abertaAntesDeFechar = estavaAberta || runCatching { db.isOpen }.getOrDefault(false)
-            val fechouOk = runCatching { db.openHelper.close() }.isSuccess
-            fechadaAposUltimoClose = fechouOk && !runCatching { db.isOpen }.getOrDefault(true)
+            val abertaAntesDeFechar = estavaAberta || tentarMelhorEsforco(false) { db.isOpen }
+            val fechouOk = tentarMelhorEsforco(false) {
+                db.openHelper.close()
+                true
+            }
+            fechadaAposUltimoClose = fechouOk && !tentarMelhorEsforco(true) { db.isOpen }
             marcarTrocadoEmUso = abertaAntesDeFechar
             fechamentos++
         }
@@ -389,8 +428,17 @@ internal object BancoDanificado {
                 }
             }
             val aberta = db.isOpen
-            runCatching { db.close() }
-            fechouAberta = aberta
+            try {
+                db.close()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (vm: VirtualMachineError) {
+                throw vm
+            } catch (_: Throwable) {
+                // Mesmo se fechar a conexão falhar, segue guardando os arquivos danificados.
+            } finally {
+                fechouAberta = aberta
+            }
             // O SQLite pode já ter consumido o -wal ao fechar a conexão com defeito (as páginas válidas vão para o
             // arquivo principal). Guarda o que existir neste momento.
             mover(principal, destino) {
@@ -412,10 +460,28 @@ internal object BancoDanificado {
                     tratadas.add(db)
                     trocadoEmUso = true
                 }
-                if (!moveu) runCatching { gravar(context, dano, moverFalhou = true) }
                 estado.value = dano
                 inicializado = true
-                runCatching { RobotAlerts(context).raiseDataDamaged() }
+                if (!moveu) {
+                    try {
+                        gravar(context, dano, moverFalhou = true)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (vm: VirtualMachineError) {
+                        throw vm
+                    } catch (_: Throwable) {
+                        // Melhor esforço: não esconde `falha` nem reverte o dano já marcado.
+                    }
+                }
+                try {
+                    RobotAlerts(context).raiseDataDamaged()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (vm: VirtualMachineError) {
+                    throw vm
+                } catch (_: Throwable) {
+                    // Melhor esforço: não esconde `falha` quando só o alerta falhou.
+                }
             } else {
                 gravar(
                     context,
@@ -494,6 +560,7 @@ internal object BancoDanificado {
             renomeados.forEach { (original, destino) ->
                 restaurarArquivo(destino, original)
             }
+            if (falha is CancellationException) throw falha
             throw SQLiteException("Não deu para guardar o arquivo danificado; nada foi apagado", falha)
         }
     }
