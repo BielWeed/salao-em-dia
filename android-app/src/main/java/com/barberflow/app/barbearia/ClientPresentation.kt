@@ -698,6 +698,53 @@ internal fun filterClients(clients: List<ClientEntity>, query: String): List<Cli
     }
 }
 
+/**
+ * Índice em memória para repetir buscas em [clients] sem renormalizar nomes e telefones a cada tecla.
+ * Mantém paridade exata com [filterClients].
+ */
+internal class IndexedClientSearch private constructor(
+    private val clients: List<ClientEntity>,
+    private val entries: List<Entry>,
+) {
+    private class Entry(
+        val client: ClientEntity,
+        val normalizedName: String,
+        val normalizedPhone: String,
+        val phoneKey: PhoneSearchKey?,
+    )
+
+    fun filter(query: String): List<ClientEntity> {
+        val normalizedQuery = normalizeSearchText(query)
+        if (normalizedQuery.isEmpty()) return clients
+        val trimmed = SEARCH_WHITESPACE.replace(query, " ").trim()
+        val digitQuery = if (normalizedQuery.none { it.isLetter() }) preparePhoneDigitQuery(trimmed) else null
+        val result = ArrayList<ClientEntity>()
+        for (entry in entries) {
+            if (entry.normalizedName.contains(normalizedQuery) ||
+                entry.normalizedPhone.contains(normalizedQuery) ||
+                (digitQuery != null && entry.phoneKey?.let(digitQuery::matches) == true)
+            ) {
+                result += entry.client
+            }
+        }
+        return result
+    }
+
+    companion object {
+        fun from(clients: List<ClientEntity>): IndexedClientSearch = IndexedClientSearch(
+            clients = clients,
+            entries = clients.map { client ->
+                Entry(
+                    client = client,
+                    normalizedName = normalizeSearchText(client.name),
+                    normalizedPhone = normalizeSearchText(client.phone),
+                    phoneKey = preparePhoneSearchKey(client.phone),
+                )
+            },
+        )
+    }
+}
+
 /** Formata telefones brasileiros mantendo números estrangeiros ou parciais sem destruir o texto salvo. */
 internal fun formatPhone(raw: String): String {
     val trimmed = stripPhoneInvisibleAndControls(raw).trim(::isPhoneWhitespace)

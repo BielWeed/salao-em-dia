@@ -66,8 +66,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.barberflow.app.barbearia.IndexedClientSearch
 import com.barberflow.app.barbearia.formatPhone
-import com.barberflow.app.barbearia.sortClientsForDisplay
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.DicaDaBusca
@@ -180,9 +180,9 @@ internal fun TrocarClienteStep(
 ) {
     val showSearch = shouldShowClientSearch(clients.size)
     val effectiveQuery = if (showSearch) searchQuery else ""
-    val sortedClients = remember(clients) { sortClientsForDisplay(clients) }
-    val filteredClients = remember(sortedClients, effectiveQuery) {
-        filterClients(sortedClients, effectiveQuery)
+    val clientSearchIndex = remember(clients) { IndexedClientSearch.from(clients) }
+    val filteredClients = remember(clientSearchIndex, effectiveQuery) {
+        clientSearchIndex.filter(effectiveQuery)
     }
 
     val hasOtherClient = remember(clients, currentClientId) { clients.any { it.id != currentClientId } }

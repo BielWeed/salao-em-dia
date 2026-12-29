@@ -285,6 +285,8 @@ internal fun formatDaysCompact(days: Collection<Int>): String {
     }
 }
 
+internal const val EMPTY_WORKING_HOURS_SUMMARY = "Sem expediente configurado"
+
 /**
  * Resume o expediente semanal de um profissional para o cartão da Equipe
  * (ex.: "Ter a sex · 9h às 18h", "Horários variados", "Sem expediente configurado").
@@ -294,7 +296,25 @@ internal fun formatWorkingHoursSummary(
     workingHours: List<WorkingHoursEntity>,
 ): String {
     val own = workingHours.filter { it.professionalId == professionalId && it.dayOfWeek in 1..7 }
-    if (own.isEmpty()) return "Sem expediente configurado"
+    return formatWorkingHoursSummaryFromOwn(own)
+}
+
+/**
+ * Resume em uma única passada (`O(W)`) o expediente semanal de todos os profissionais com registros válidos em [workingHours].
+ * Profissionais ausentes do mapa não têm expediente configurado ([EMPTY_WORKING_HOURS_SUMMARY]).
+ */
+internal fun buildWorkingHoursSummaries(
+    workingHours: List<WorkingHoursEntity>,
+): Map<String, String> {
+    if (workingHours.isEmpty()) return emptyMap()
+    return workingHours
+        .filter { it.dayOfWeek in 1..7 }
+        .groupBy { it.professionalId }
+        .mapValues { (_, own) -> formatWorkingHoursSummaryFromOwn(own) }
+}
+
+private fun formatWorkingHoursSummaryFromOwn(own: List<WorkingHoursEntity>): String {
+    if (own.isEmpty()) return EMPTY_WORKING_HOURS_SUMMARY
 
     val byDay = own
         .groupBy { it.dayOfWeek }

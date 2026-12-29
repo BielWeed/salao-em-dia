@@ -104,14 +104,15 @@ import com.barberflow.app.TeamSchedulePanel
 import com.barberflow.app.agenda.rememberPermitirEncaixeControl
 import com.barberflow.app.barbearia.DUPLICATE_PROFESSIONAL_NAME_MESSAGE
 import com.barberflow.app.barbearia.DUPLICATE_SERVICE_NAME_MESSAGE
+import com.barberflow.app.barbearia.EMPTY_WORKING_HOURS_SUMMARY
 import com.barberflow.app.barbearia.ServiceSuggestion
+import com.barberflow.app.barbearia.buildWorkingHoursSummaries
 import com.barberflow.app.barbearia.countFutureConfirmedAppointmentsForProfessional
 import com.barberflow.app.barbearia.countFutureFrozenPriceAppointmentsForService
 import com.barberflow.app.barbearia.deactivateWithFutureAppointmentsMessage
 import com.barberflow.app.barbearia.formatDuration
 import com.barberflow.app.barbearia.formatPriceInput
 import com.barberflow.app.barbearia.formatPriceReais
-import com.barberflow.app.barbearia.formatWorkingHoursSummary
 import com.barberflow.app.barbearia.hasCatalogNameText
 import com.barberflow.app.barbearia.hasDuplicateProfessionalName
 import com.barberflow.app.barbearia.hasDuplicateServiceName
@@ -2123,25 +2124,27 @@ private fun BarbeariaMainListContent(
             ) {
                 Column(Modifier.fillMaxWidth()) {
                     services.forEachIndexed { index, item ->
-                        if (index > 0) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
+                        key(item.id) {
+                            if (index > 0) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                )
+                            }
+                            ServiceRow(
+                                service = item,
+                                noActiveProfessional = item.id in servicesWithoutActivePro,
+                                onClick = {
+                                    if (!host.busy) {
+                                        service.openEdit(
+                                            item = item,
+                                            proIds = data.professionalServices.filter { it.serviceId == item.id }.map { it.professionalId },
+                                        )
+                                    }
+                                },
+                                enabled = !host.busy,
                             )
                         }
-                        ServiceRow(
-                            service = item,
-                            noActiveProfessional = item.id in servicesWithoutActivePro,
-                            onClick = {
-                                if (!host.busy) {
-                                    service.openEdit(
-                                        item = item,
-                                        proIds = data.professionalServices.filter { it.serviceId == item.id }.map { it.professionalId },
-                                    )
-                                }
-                            },
-                            enabled = !host.busy,
-                        )
                     }
                 }
             }
@@ -2186,6 +2189,13 @@ private fun BarbeariaMainListContent(
                     .mapTo(HashSet()) { it.id }
             }
         }
+        val workingHoursSummariesByPro = remember(data.workingHoursLoaded, data.workingHours) {
+            if (!data.workingHoursLoaded) {
+                emptyMap()
+            } else {
+                buildWorkingHoursSummaries(data.workingHours)
+            }
+        }
         if (!data.professionalsLoaded) {
             EmptySectionCard(message = "Carregando…", liveRegion = LiveRegionMode.Polite)
         } else if (professionals.isEmpty()) {
@@ -2201,33 +2211,33 @@ private fun BarbeariaMainListContent(
             ) {
                 Column(Modifier.fillMaxWidth()) {
                     professionals.forEachIndexed { index, person ->
-                        if (index > 0) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(start = 72.dp, end = 16.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                            )
-                        }
-                        val scheduleSummary = remember(person.id, data.workingHours, data.workingHoursLoaded) {
-                            if (!data.workingHoursLoaded) {
+                        key(person.id) {
+                            if (index > 0) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 72.dp, end = 16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                )
+                            }
+                            val scheduleSummary = if (!data.workingHoursLoaded) {
                                 "Carregando…"
                             } else {
-                                formatWorkingHoursSummary(person.id, data.workingHours)
+                                workingHoursSummariesByPro[person.id] ?: EMPTY_WORKING_HOURS_SUMMARY
                             }
+                            ProfessionalRow(
+                                professional = person,
+                                scheduleSummary = scheduleSummary,
+                                hasNoServices = person.id in professionalsWithoutActiveService,
+                                onClick = {
+                                    if (!host.busy) {
+                                        proDetail.open(
+                                            person = person,
+                                            serviceIds = data.professionalServices.filter { it.professionalId == person.id }.map { it.serviceId },
+                                        )
+                                    }
+                                },
+                                enabled = !host.busy,
+                            )
                         }
-                        ProfessionalRow(
-                            professional = person,
-                            scheduleSummary = scheduleSummary,
-                            hasNoServices = person.id in professionalsWithoutActiveService,
-                            onClick = {
-                                if (!host.busy) {
-                                    proDetail.open(
-                                        person = person,
-                                        serviceIds = data.professionalServices.filter { it.professionalId == person.id }.map { it.serviceId },
-                                    )
-                                }
-                            },
-                            enabled = !host.busy,
-                        )
                     }
                 }
             }
@@ -2641,19 +2651,21 @@ private fun BarbeariaServiceProfessionalsSection(
             )
         } else {
             professionals.forEach { person ->
-                val checked = person.id in selectedServiceProIds
-                CheckableOptionRow(
-                    label = person.name,
-                    badge = if (!person.active) "Pausado" else null,
-                    checked = checked,
-                    enabled = !ctx.host.busy && linksReady,
-                    onCheckedChange = { isChecked ->
-                        service.clearSavingAfterEdit()
-                        val updated = if (isChecked) selectedServiceProIds + person.id else selectedServiceProIds - person.id
-                        service.draft.professionalIdsJson = encodeIdSet(updated)
-                        service.draft.professionalsDirty = true
-                    },
-                )
+                key(person.id) {
+                    val checked = person.id in selectedServiceProIds
+                    CheckableOptionRow(
+                        label = person.name,
+                        badge = if (!person.active) "Pausado" else null,
+                        checked = checked,
+                        enabled = !ctx.host.busy && linksReady,
+                        onCheckedChange = { isChecked ->
+                            service.clearSavingAfterEdit()
+                            val updated = if (isChecked) selectedServiceProIds + person.id else selectedServiceProIds - person.id
+                            service.draft.professionalIdsJson = encodeIdSet(updated)
+                            service.draft.professionalsDirty = true
+                        },
+                    )
+                }
             }
             if (linksReady && professionals.none { it.active && it.id in selectedServiceProIds }) {
                 Text(
@@ -2826,19 +2838,21 @@ private fun BarbeariaNewProFormBody(
                 )
             } else {
                 services.forEach { service ->
-                    val checked = service.id in selectedNewProServiceIds
-                    CheckableOptionRow(
-                        label = service.name,
-                        badge = if (!service.active) "Inativo" else null,
-                        checked = checked,
-                        enabled = !host.busy && newProLinksReady,
-                        onCheckedChange = { isChecked ->
-                            newPro.clearSavingAfterEdit()
-                            val updated = if (isChecked) selectedNewProServiceIds + service.id else selectedNewProServiceIds - service.id
-                            newPro.serviceIdsJson = encodeIdSet(updated)
-                            newPro.servicesDirty = true
-                        },
-                    )
+                    key(service.id) {
+                        val checked = service.id in selectedNewProServiceIds
+                        CheckableOptionRow(
+                            label = service.name,
+                            badge = if (!service.active) "Inativo" else null,
+                            checked = checked,
+                            enabled = !host.busy && newProLinksReady,
+                            onCheckedChange = { isChecked ->
+                                newPro.clearSavingAfterEdit()
+                                val updated = if (isChecked) selectedNewProServiceIds + service.id else selectedNewProServiceIds - service.id
+                                newPro.serviceIdsJson = encodeIdSet(updated)
+                                newPro.servicesDirty = true
+                            },
+                        )
+                    }
                 }
                 if (newProLinksReady && services.none { it.active && it.id in selectedNewProServiceIds }) {
                     Text(
@@ -3270,13 +3284,15 @@ private fun ProfessionalDetailView(
                         )
                     } else {
                         data.services.forEach { service ->
-                            CheckableOptionRow(
-                                label = service.name,
-                                badge = if (!service.active) "Inativo" else null,
-                                checked = service.id in selectedServiceIds,
-                                enabled = !host.busy && data.servicesLoaded && data.professionalServicesLoaded,
-                                onCheckedChange = { checked -> onToggleService(service.id, checked) },
-                            )
+                            key(service.id) {
+                                CheckableOptionRow(
+                                    label = service.name,
+                                    badge = if (!service.active) "Inativo" else null,
+                                    checked = service.id in selectedServiceIds,
+                                    enabled = !host.busy && data.servicesLoaded && data.professionalServicesLoaded,
+                                    onCheckedChange = { checked -> onToggleService(service.id, checked) },
+                                )
+                            }
                         }
                         if (data.servicesLoaded && data.professionalServicesLoaded && data.services.none { it.active && it.id in selectedServiceIds }) {
                             Text(

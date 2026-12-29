@@ -94,6 +94,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.LocalOperationalExecutionState
 import com.barberflow.app.LocalPendingNotificationNavigation
 import com.barberflow.app.LocalStoreZoneLoaded
+import com.barberflow.app.barbearia.IndexedClientSearch
 import com.barberflow.app.barbearia.clientPhoneErrorText
 import com.barberflow.app.barbearia.findDuplicateClientByPhone
 import com.barberflow.app.barbearia.formatDuplicatePhoneWarning
@@ -101,7 +102,6 @@ import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.barbearia.hasCatalogNameText
 import com.barberflow.app.barbearia.isValidClientPhone
 import com.barberflow.app.barbearia.limitClientPhone
-import com.barberflow.app.barbearia.sortClientsForDisplay
 import com.barberflow.app.barbearia.stripControlAndInvisibleMarks
 import com.barberflow.app.clientesconversas.candidatosDeCliente
 import com.barberflow.app.data.AppDatabase
@@ -376,6 +376,15 @@ internal fun NovoAgendamentoScreen(
     val selectedProfessional = remember(visibleProfessionals, professionalId) {
         if (professionalId.isEmpty()) null else visibleProfessionals.find { it.id == professionalId }
     }
+    val selectedProfessionalPerformsService = remember(
+        selectedProfessional?.id,
+        selectedService?.id,
+        data.professionalServices,
+    ) {
+        selectedProfessional != null &&
+            selectedService != null &&
+            performs(selectedProfessional.id, selectedService.id, data.professionalServices)
+    }
     val selectedDate = maxOf(today, parseIsoDateOrDefault(selectedDateText, initialDate))
     val selectedLocalTime = parseIsoTimeOrNull(selectedTimeText)
 
@@ -409,17 +418,17 @@ internal fun NovoAgendamentoScreen(
         selectedLocalTime,
         selectedService,
         selectedProfessional,
+        selectedProfessionalPerformsService,
         nowEpochMs,
         zone,
         data.workingHours,
         data.timeBlocks,
         data.appointments,
-        data.professionalServices,
     ) {
         if (!permitirEncaixe || selectedLocalTime == null || selectedService == null ||
             !selectedService.active || selectedService.durationMinutes <= 0 ||
             selectedProfessional == null || !selectedProfessional.active ||
-            !performs(selectedProfessional.id, selectedService.id, data.professionalServices)
+            !selectedProfessionalPerformsService
         ) {
             false
         } else {
@@ -547,12 +556,16 @@ internal fun NovoAgendamentoScreen(
     }
 
     val dayChips = remember(selectedDate, today) { buildBookingDayStrip(selectedDate, today) }
-    // A lista de escolha esconde provisórios do robô com conversa (como a aba Clientes); a checagem de telefone repetido olha todos.
-    val allSortedClients = remember(data.clients) { sortClientsForDisplay(data.clients) }
+    // A lista de escolha esconde provisórios do robô com conversa (como a aba Clientes); a checagem de telefone repetido olha data.clients inteiro (incluindo provisórios).
     val selectableClients = remember(data.clients, data.messagingBindings) {
         candidatosDeCliente(data.clients, data.messagingBindings)
     }
-    val filteredClients = remember(selectableClients, clientSearch) { filterClients(selectableClients, clientSearch) }
+    val clientSearchIndex = remember(selectableClients) {
+        IndexedClientSearch.from(selectableClients)
+    }
+    val filteredClients = remember(clientSearchIndex, clientSearch) {
+        clientSearchIndex.filter(clientSearch)
+    }
 
     val density = LocalDensity.current
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
@@ -648,7 +661,7 @@ internal fun NovoAgendamentoScreen(
                         selectedClient != null &&
                         selectedProfessional != null &&
                         selectedService != null &&
-                        performs(selectedProfessional.id, selectedService.id, data.professionalServices) &&
+                        selectedProfessionalPerformsService &&
                         readySlot != null
                     Button(
                         onClick = {
@@ -1199,7 +1212,7 @@ internal fun NovoAgendamentoScreen(
     }
 
     if (showTimePicker && permitirEncaixe && selectedProfessional != null && selectedService != null &&
-        performs(selectedProfessional.id, selectedService.id, data.professionalServices)
+        selectedProfessionalPerformsService
     ) {
         val initialTime = remember(selectedDate, selectedProfessional.id, selectedLocalTime, availableSlots, data.workingHours) {
             defaultEncaixePickerTime(
@@ -1245,8 +1258,8 @@ internal fun NovoAgendamentoScreen(
     }
 
     if (showNewClientDialog) {
-        val duplicateNewClient = remember(allSortedClients, duplicateNewClientId) {
-            duplicateNewClientId?.let { id -> allSortedClients.find { it.id == id } }
+        val duplicateNewClient = remember(data.clients, duplicateNewClientId) {
+            duplicateNewClientId?.let { id -> data.clients.find { it.id == id } }
         }
         fun saveNewClient() {
             if (host.busy) return
@@ -1500,7 +1513,7 @@ internal fun NovoAgendamentoScreen(
                                         return@TextButton
                                     }
                                     newClientPhoneError = false
-                                    val duplicate = findDuplicateClientByPhone(trimmedPhone, allSortedClients)
+                                    val duplicate = findDuplicateClientByPhone(trimmedPhone, data.clients)
                                     if (duplicate != null) {
                                         duplicateNewClientId = duplicate.id
                                     } else {

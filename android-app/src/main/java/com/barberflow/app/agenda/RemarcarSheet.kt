@@ -339,8 +339,14 @@ internal fun RemarcarSheet(
     val selectedEncaixe = readySlot?.takeIf { it !in availableSlots }
 
     // A lista de escolha esconde provisórios do robô com conversa (como a aba Clientes); o cliente atual do agendamento segue visível pelo `data.clients` acima.
-    val changeClientCandidates = remember(data.clients, data.messagingBindings) {
-        candidatosDeCliente(data.clients, data.messagingBindings)
+    // Só monta a lista quando o passo de troca está aberto ou há um cliente aguardando confirmação (ex.: após rotação).
+    val needChangeClientCandidates = sheetStep == RemarcarSheetStep.CHANGE_CLIENT || pendingNewClientId != null
+    val changeClientCandidates = remember(needChangeClientCandidates, data.clients, data.messagingBindings) {
+        if (needChangeClientCandidates) {
+            candidatosDeCliente(data.clients, data.messagingBindings)
+        } else {
+            emptyList()
+        }
     }
     val pendingNewClient = remember(changeClientCandidates, pendingNewClientId) {
         pendingNewClientId?.let { id -> changeClientCandidates.find { it.id == id } }
