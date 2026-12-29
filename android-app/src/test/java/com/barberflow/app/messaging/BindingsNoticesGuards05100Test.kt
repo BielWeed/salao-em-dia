@@ -9,6 +9,7 @@ import android.database.sqlite.SQLiteFullException
 import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.SupportSQLiteStatement
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.clientesconversas.ClientesTextos
@@ -110,35 +111,49 @@ class BindingsNoticesGuards05100Test {
 
     private fun wrapDatabase(delegate: SupportSQLiteDatabase): SupportSQLiteDatabase {
         val txSuccessStack = ThreadLocal.withInitial { ArrayDeque<Boolean>() }
-        val txExclusiveStack = ThreadLocal.withInitial { ArrayDeque<Boolean>() }
+        val txTouchedTarget = ThreadLocal.withInitial { false }
         val abortOnEnd = ThreadLocal.withInitial { false }
         return Proxy.newProxyInstance(
             SupportSQLiteDatabase::class.java.classLoader,
             arrayOf(SupportSQLiteDatabase::class.java),
         ) { proxy, method, args ->
             when (method.name) {
-                "beginTransaction",
-                "beginTransactionWithListener",
-                -> {
+                "compileStatement" -> {
+                    val sql = args?.firstOrNull() as? String ?: ""
+                    val stmt = invokeTarget(delegate, method, args) as SupportSQLiteStatement
+                    if (touchesTargetTable(sql)) {
+                        wrapTargetStatement(stmt, txTouchedTarget)
+                    } else {
+                        stmt
+                    }
+                }
+                "execSQL" -> {
+                    val sql = args?.firstOrNull() as? String ?: ""
                     val result = invokeTarget(delegate, method, args)
-                    txSuccessStack.get()!!.push(false)
-                    txExclusiveStack.get()!!.push(true)
+                    if (touchesTargetTable(sql)) {
+                        txTouchedTarget.set(true)
+                    }
                     result
                 }
+                "beginTransaction",
+                "beginTransactionWithListener",
                 "beginTransactionNonExclusive",
                 "beginTransactionWithListenerNonExclusive",
                 -> {
                     val result = invokeTarget(delegate, method, args)
-                    txSuccessStack.get()!!.push(false)
-                    txExclusiveStack.get()!!.push(false)
+                    val stack = txSuccessStack.get()!!
+                    if (stack.isEmpty()) {
+                        txTouchedTarget.set(false)
+                        abortOnEnd.set(false)
+                    }
+                    stack.push(false)
                     result
                 }
                 "setTransactionSuccessful" -> {
                     val stack = txSuccessStack.get()!!
-                    val exclStack = txExclusiveStack.get()!!
                     val outermost = stack.size == 1
-                    val exclusive = exclStack.peek() == true
-                    val abort = if (outermost && exclusive && failCommitOnce.compareAndSet(true, false)) {
+                    val touchedTarget = txTouchedTarget.get() == true
+                    val abort = if (outermost && touchedTarget && failCommitOnce.compareAndSet(true, false)) {
                         abortOnEnd.set(true)
                         true
                     } else {
@@ -153,15 +168,20 @@ class BindingsNoticesGuards05100Test {
                 }
                 "endTransaction" -> {
                     val stack = txSuccessStack.get()!!
-                    val exclStack = txExclusiveStack.get()!!
                     val wasSuccessful = if (stack.isNotEmpty()) stack.pop() else false
-                    val wasExclusive = if (exclStack.isNotEmpty()) exclStack.pop() else false
                     val isOutermost = stack.isEmpty()
+                    val touchedTarget = if (isOutermost) {
+                        val value = txTouchedTarget.get() == true
+                        txTouchedTarget.set(false)
+                        value
+                    } else {
+                        false
+                    }
                     val shouldAbort = isOutermost && abortOnEnd.get() == true
                     if (shouldAbort) abortOnEnd.set(false)
                     delegate.endTransaction()
                     if (shouldAbort) throw SQLiteFullException("simulated commit failure")
-                    if (isOutermost && wasExclusive && wasSuccessful) {
+                    if (isOutermost && wasSuccessful && touchedTarget) {
                         afterCommitOnce.getAndSet(null)?.invoke()
                     }
                     null
@@ -173,6 +193,35 @@ class BindingsNoticesGuards05100Test {
             }
         } as SupportSQLiteDatabase
     }
+
+    private fun touchesTargetTable(sql: String): Boolean {
+        if (sql.contains("room_table_modification", ignoreCase = true)) return false
+        return sql.contains("messaging_bindings", ignoreCase = true) ||
+            sql.contains("outbox", ignoreCase = true)
+    }
+
+    private fun wrapTargetStatement(
+        delegate: SupportSQLiteStatement,
+        txTouchedTarget: ThreadLocal<Boolean>,
+    ): SupportSQLiteStatement =
+        Proxy.newProxyInstance(
+            SupportSQLiteStatement::class.java.classLoader,
+            arrayOf(SupportSQLiteStatement::class.java),
+        ) { proxy, method, args ->
+            when (method.name) {
+                "execute",
+                "executeInsert",
+                "executeUpdateDelete",
+                -> {
+                    txTouchedTarget.set(true)
+                    invokeTarget(delegate, method, args)
+                }
+                "toString" -> "HookedTargetStatement"
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> args?.firstOrNull() === proxy
+                else -> invokeTarget(delegate, method, args)
+            }
+        } as SupportSQLiteStatement
 
     private fun invokeTarget(
         target: Any,
@@ -455,6 +504,7 @@ class BindingsNoticesGuards05100Test {
         val failed = runCatching { bindings.block(chat) }
 
         assertTrue("falha no commit deve propagar SQLiteFullException", failed.exceptionOrNull() is SQLiteFullException)
+        assertFalse("hook de falha no commit deve ter sido consumido", failCommitOnce.get())
         assertFalse(requireNotNull(db.dao().messagingBinding(chat)).blocked)
         assertEquals("PENDING", db.dao().outboxMessage("reply:cf-1")?.state)
         assertTrue("falha de commit nunca pode disparar onLeftWaiting", leftWaiting.isEmpty())
@@ -483,6 +533,7 @@ class BindingsNoticesGuards05100Test {
         }
 
         assertTrue("hook pos-commit deve ter executado", enteredAfterCommit.get())
+        assertNull("hook pos-commit deve ter sido consumido", afterCommitOnce.get())
         assertTrue(
             "timeout de 8s deve ter disparado",
             TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt) >= 7_800L,

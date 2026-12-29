@@ -627,8 +627,8 @@ class TxNoPrefsCommit0598Test {
         lateinit var dbRef: AppDatabase
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .setQueryCallback(
-                RoomDatabase.QueryCallback { _, _ ->
-                    if (dbRef.inTransaction()) {
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (!sql.contains("room_table_modification_log", ignoreCase = true) && dbRef.inTransaction()) {
                         firstTxSeq.compareAndSet(0L, seq.incrementAndGet())
                     }
                 },
