@@ -43,7 +43,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi")
 class PerfEscalaAgendaBarbearia05109Test : ClientesTelaHarness() {
     private val ana = ProfessionalEntity("p1", "Ana", active = true)
-    private val bruno = ProfessionalEntity("p2", "Bruno", active = true)
+    private val profBruno = ProfessionalEntity("p2", "Bruno", active = true)
     private val carla = ProfessionalEntity("p3", "Carla", active = true)
     private val corte = ServiceEntity("s1", "Corte", 30, 3_500L, active = true)
     private val barba = ServiceEntity("s2", "Barba", 20, 2_500L, active = true)
@@ -419,10 +419,10 @@ class PerfEscalaAgendaBarbearia05109Test : ClientesTelaHarness() {
         var state by mutableStateOf(
             appDataVazio().copy(
                 services = listOf(corte, barba),
-                professionals = listOf(ana, bruno, carla),
+                professionals = listOf(ana, profBruno, carla),
                 professionalServices = listOf(
                     vinculoAnaCorte,
-                    ProfessionalServiceEntity(bruno.id, barba.id),
+                    ProfessionalServiceEntity(profBruno.id, barba.id),
                     ProfessionalServiceEntity(carla.id, corte.id),
                 ),
                 workingHours = listOf(
@@ -430,7 +430,7 @@ class PerfEscalaAgendaBarbearia05109Test : ClientesTelaHarness() {
                     hours("p1-3", ana.id, 3, 9, 18),
                     hours("p1-4", ana.id, 4, 9, 18),
                     hours("p1-5", ana.id, 5, 9, 18),
-                    hours("p2-6", bruno.id, 6, 9, 14),
+                    hours("p2-6", profBruno.id, 6, 9, 14),
                 ),
                 workingHoursLoaded = false,
             ),
@@ -449,7 +449,7 @@ class PerfEscalaAgendaBarbearia05109Test : ClientesTelaHarness() {
         // Atualiza expedientes e reordena profissionais e serviços mantendo os mesmos IDs.
         state = state.copy(
             services = listOf(barba, corte),
-            professionals = listOf(carla, bruno, ana),
+            professionals = listOf(carla, profBruno, ana),
             workingHours = listOf(
                 hours("p1-2", ana.id, 2, 10, 19),
                 hours("p1-3", ana.id, 3, 10, 19),
