@@ -123,6 +123,8 @@ import com.barberflow.app.barbearia.parsePriceCents
 import com.barberflow.app.barbearia.salonServiceSuggestions
 import com.barberflow.app.barbearia.servicePriceChangedWithFutureAppointmentsMessage
 import com.barberflow.app.barbearia.servicePriceErrorMessage
+import com.barberflow.app.barbearia.trimCatalogName
+import com.barberflow.app.barbearia.trimUnicodeSpaces
 import com.barberflow.app.currentRobotLinkGap
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ProfessionalEntity
@@ -265,26 +267,44 @@ internal fun limitCatalogName(raw: String, maxChars: Int = MAX_CATALOG_NAME_LENG
     return safeTake(singleLine, maxChars)
 }
 
-private fun hasUnsavedServiceEdits(
+internal fun hasUnsavedServiceEdits(
     saved: ServiceEntity?,
     name: String,
     duration: String,
     price: String,
 ): Boolean {
     if (saved == null) {
-        val durationChanged = duration.trim() != DEFAULT_NEW_SERVICE_DURATION &&
+        val durationChanged = duration.trimUnicodeSpaces() != DEFAULT_NEW_SERVICE_DURATION &&
             parseDurationMinutes(duration) != DEFAULT_NEW_SERVICE_DURATION_MINUTES
-        val priceChanged = price.trim() != DEFAULT_NEW_SERVICE_PRICE &&
+        val priceChanged = price.trimUnicodeSpaces() != DEFAULT_NEW_SERVICE_PRICE &&
             parsePriceCents(price) != DEFAULT_NEW_SERVICE_PRICE_CENTS
-        return name.isNotBlank() || durationChanged || priceChanged
+        return hasCatalogNameText(name) || durationChanged || priceChanged
     }
-    val nameChanged = name.trim() != saved.name.trim()
-    val durationChanged = duration.trim() != saved.durationMinutes.toString() &&
+    val nameChanged = trimCatalogName(name) != trimCatalogName(saved.name)
+    val durationChanged = duration.trimUnicodeSpaces() != saved.durationMinutes.toString() &&
         parseDurationMinutes(duration) != saved.durationMinutes
-    val priceChanged = price.trim() != formatPriceInput(saved.priceCents) &&
+    val priceChanged = price.trimUnicodeSpaces() != formatPriceInput(saved.priceCents) &&
         parsePriceCents(price) != saved.priceCents
     return nameChanged || durationChanged || priceChanged
 }
+
+internal fun hasUnsavedNewProChanges(
+    sheetOpen: Boolean,
+    name: String,
+    servicesDirty: Boolean,
+    selectedServiceIds: Set<String>,
+    defaultServiceIds: Set<String>?,
+): Boolean = sheetOpen && (
+    hasCatalogNameText(name) ||
+        (servicesDirty && selectedServiceIds != defaultServiceIds)
+    )
+
+internal fun hasUnsavedProName(
+    hasSelectedProfessional: Boolean,
+    editName: String,
+    effectiveSavedName: String,
+): Boolean = hasSelectedProfessional &&
+    trimCatalogName(editName) != trimCatalogName(effectiveSavedName)
 
 private sealed interface ActiveUpdateResult {
     data class Saved(
@@ -1268,10 +1288,13 @@ private fun rememberBarbeariaDerivedState(
         else -> hasUnsavedServiceProfessionals
     }
     val decodedNewProServiceIds = remember(newPro.serviceIdsJson) { decodeIdSet(newPro.serviceIdsJson) }
-    val hasUnsavedNewProChanges = newPro.sheetOpen && (
-        newPro.name.isNotBlank() ||
-            (newPro.servicesDirty && decodedNewProServiceIds != defaultNewProServiceIds)
-        )
+    val hasUnsavedNewProChanges = hasUnsavedNewProChanges(
+        sheetOpen = newPro.sheetOpen,
+        name = newPro.name,
+        servicesDirty = newPro.servicesDirty,
+        selectedServiceIds = decodedNewProServiceIds,
+        defaultServiceIds = defaultNewProServiceIds,
+    )
 
     val rawSelectedProfessional = remember(proDetail.selectedId, professionals) {
         proDetail.selectedId?.let { id -> professionals.find { it.id == id } }
@@ -1280,7 +1303,11 @@ private fun rememberBarbeariaDerivedState(
     val effectiveSavedProName = proDetail.nameBeingSaved?.takeIf { host.busy }
         ?: proDetail.lastSavedName
         ?: rawSelectedProfessional?.name.orEmpty()
-    val hasUnsavedProName = rawSelectedProfessional != null && proDetail.editName.trim() != effectiveSavedProName.trim()
+    val hasUnsavedProName = hasUnsavedProName(
+        hasSelectedProfessional = rawSelectedProfessional != null,
+        editName = proDetail.editName,
+        effectiveSavedName = effectiveSavedProName,
+    )
     val decodedEditProServiceIds = remember(proDetail.editServiceIdsJson) { decodeIdSet(proDetail.editServiceIdsJson) }
     val decodedProServicesJustSaved = remember(proDetail.servicesJustSavedJson) {
         proDetail.servicesJustSavedJson?.let(::decodeIdSet)
@@ -1760,7 +1787,7 @@ private fun saveProfessionalNameAction(
 ) {
     if (isBarbeariaBusy(ctx)) return
     val dao = ctx.db.dao()
-    val trimmed = proDetail.editName.trim()
+    val trimmed = trimCatalogName(proDetail.editName)
     val error = when {
         !hasCatalogNameText(trimmed) -> PROFESSIONAL_NAME_REQUIRED_MESSAGE
         hasDuplicateProfessionalName(trimmed, ctx.data.professionals, excludingId = selectedProfessional.id) ->
@@ -1802,7 +1829,7 @@ private fun saveProfessionalNameAction(
             if (proDetail.selectedId == targetId) {
                 proDetail.lastSavedName = trimmed
                 proDetail.nameBeingSaved = null
-                if (proDetail.editName.trim() == trimmed) {
+                if (trimCatalogName(proDetail.editName) == trimmed) {
                     proDetail.editName = trimmed
                 }
             }
@@ -1858,7 +1885,7 @@ private fun submitServiceFormAction(
     if (isBarbeariaBusy(ctx)) return
     val dao = ctx.db.dao()
     val services = ctx.data.services
-    val trimmedName = service.draft.name.trim()
+    val trimmedName = trimCatalogName(service.draft.name)
     val parsedDuration = parseDurationMinutes(service.draft.duration)
     val parsedCents = parsePriceCents(service.draft.price)
     val editingServiceId = service.draft.editingId
@@ -1983,7 +2010,7 @@ private fun submitNewProfessionalAction(
     newProErrorScroll: RolagemDeErro,
 ) {
     if (isBarbeariaBusy(ctx)) return
-    val trimmed = newPro.name.trim()
+    val trimmed = trimCatalogName(newPro.name)
     val error = when {
         !hasCatalogNameText(trimmed) -> PROFESSIONAL_NAME_REQUIRED_MESSAGE
         hasDuplicateProfessionalName(trimmed, ctx.data.professionals) ->

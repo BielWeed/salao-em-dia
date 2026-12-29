@@ -15,7 +15,6 @@ internal const val DUPLICATE_PROFESSIONAL_NAME_MESSAGE = "Já existe um profissi
 
 private val BARBEARIA_LOCALE_PT_BR: Locale = Locale.forLanguageTag("pt-BR")
 private val CATALOG_COMBINING_DIACRITICS = Regex("\\p{InCombiningDiacriticalMarks}+")
-private val CATALOG_WHITESPACE = Regex("[\\s\\u0085\\u00A0\\u2007\\u202F]+")
 private val CATALOG_EXTRA_MARKS = Regex("[\\uFE0E\\uFE0F\\u20E3]+")
 
 private fun isDisallowedControlChar(ch: Char): Boolean =
@@ -51,10 +50,7 @@ private val SHORT_WEEKDAYS_LOWER = listOf("seg", "ter", "qua", "qui", "sex", "s�
 private val PRICE_WITH_COMMA = Regex("^(\\d+|\\d{1,3}(\\.\\d{3})+),(\\d{1,2})$")
 private val PRICE_WITH_DOT = Regex("^(\\d+)\\.(\\d{1,2})$")
 private val PRICE_INTEGER = Regex("^\\d+$")
-private val REAIS_PREFIX = Regex("^[Rr]\\$[\\s\\u00A0\\u2007\\u202F]*")
-
-private fun isCatalogWhitespace(ch: Char): Boolean =
-    ch.isWhitespace() || ch == '\u0085' || ch == '\u00A0' || ch == '\u2007' || ch == '\u202F'
+private val REAIS_PREFIX = Regex("^[Rr]\\$(?:${SEARCH_WHITESPACE.pattern})?")
 
 /** Formata centavos em reais no padrão do desenho ("R$ 35", "R$ 35,50", "R$ 1.250"). */
 internal fun formatPriceReais(priceCents: Long): String {
@@ -90,8 +86,8 @@ internal sealed interface PriceParseResult {
  * até [MAX_SERVICE_PRICE_CENTS] (R$ 99.999,99), diferenciando formato inválido de valor acima do teto.
  */
 internal fun parsePriceResult(raw: String): PriceParseResult {
-    val sanitized = stripControlAndInvisibleMarks(raw, preserveZwj = false).trim(::isCatalogWhitespace)
-    val cleaned = REAIS_PREFIX.replace(sanitized, "").trim(::isCatalogWhitespace)
+    val sanitized = stripControlAndInvisibleMarks(raw, preserveZwj = false).trimUnicodeSpaces()
+    val cleaned = REAIS_PREFIX.replace(sanitized, "").trimUnicodeSpaces()
     if (cleaned.isEmpty()) return PriceParseResult.Invalid
     val (intPart, fracPart) = PRICE_WITH_COMMA.matchEntire(cleaned)?.let { match ->
         match.groupValues[1].replace(".", "") to match.groupValues[3]
@@ -135,9 +131,20 @@ internal fun normalizeCatalogName(name: String): String {
         stripControlAndInvisibleMarks(name, preserveZwj = false),
         "",
     )
-    val collapsed = CATALOG_WHITESPACE.replace(withoutInvisible.trim(::isCatalogWhitespace), " ")
+    val collapsed = SEARCH_WHITESPACE.replace(withoutInvisible.trimUnicodeSpaces(), " ")
     val decomposed = Normalizer.normalize(collapsed, Normalizer.Form.NFD)
     return CATALOG_COMBINING_DIACRITICS.replace(decomposed, "").lowercase(BARBEARIA_LOCALE_PT_BR)
+}
+
+/**
+ * Remove controles C0/DEL/C1 (exceto espaços/quebras permitidos), marcas invisíveis/bidi
+ * (preservando ZWJ quando há texto visível, para emojis compostos) e espaços Unicode nas pontas.
+ * Devolve `""` se não restar conteúdo visível.
+ */
+internal fun trimCatalogName(raw: String): String {
+    val cleaned = stripControlAndInvisibleMarks(raw, preserveZwj = true).trimUnicodeSpaces()
+    if (cleaned.isEmpty()) return ""
+    return if (hasCatalogNameText(cleaned)) cleaned else ""
 }
 
 /** Indica se o nome possui conteúdo visível após remover controles, marcas invisíveis/bidi, seletores de variação e espaços Unicode. */
@@ -228,7 +235,7 @@ internal fun servicePriceChangedWithFutureAppointmentsMessage(futureCount: Int):
 /** Valida a duração de um serviço (1 a 1440 minutos, mesma regra de `domain.Service`). */
 internal fun parseDurationMinutes(raw: String): Int? =
     stripControlAndInvisibleMarks(raw, preserveZwj = false)
-        .trim(::isCatalogWhitespace)
+        .trimUnicodeSpaces()
         .toIntOrNull()
         ?.takeIf { it in 1..1440 }
 
