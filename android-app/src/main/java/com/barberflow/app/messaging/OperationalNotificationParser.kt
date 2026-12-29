@@ -13,7 +13,6 @@ import androidx.core.app.Person
 import androidx.core.os.BundleCompat
 import com.barberflow.app.contatos.contactDisplayName
 import com.barberflow.app.contatos.isIgnoredNameProbeCodePoint
-import com.barberflow.app.contatos.stripIgnoredNameProbeCodePoints
 import kotlinx.coroutines.CancellationException
 import java.security.MessageDigest
 import java.util.Locale
@@ -88,10 +87,10 @@ object OperationalNotificationParser {
     private const val PACKAGE = "com.whatsapp.w4b"
     private const val MAX_EVENTS = 25
     private const val MAX_BODY = 4096
-    private const val MAX_IDENTITY = 1024
+    internal const val MAX_IDENTITY = 1024
     private const val HEX_DIGITS = "0123456789abcdef"
 
-    private data class SelfProfile(
+    internal data class SelfProfile(
         val keys: Set<String>,
         val uris: Set<String>,
         val displayName: String?,
@@ -321,7 +320,7 @@ object OperationalNotificationParser {
     private val NON_PERSONAL_JID_MARKERS = listOf("@g.us", "@broadcast", "@newsletter")
 
     internal fun isNonPersonalJid(raw: String): Boolean {
-        val normalized = stripIgnoredNameProbeCodePoints(raw)
+        val normalized = stripOperationalProbeCodePoints(raw)
             .filterNot { it.isISOControl() }
             .trim { it.isWhitespace() || Character.isSpaceChar(it) || it <= '\u0020' }
             .lowercase(Locale.ROOT)
@@ -340,30 +339,38 @@ object OperationalNotificationParser {
             Character.isSpaceChar(c) ||
             c == '\u00A0' || c == '\u2007' || c == '\u202F' || c == '\uFE0E' || c == '\uFE0F'
 
-    /**
-     * Indica se [body] contém conteúdo visível após ignorar marcas invisíveis/bidi, ZWJ, seletores de variação,
-     * fillers invisíveis e tags Unicode (`Cf`) via [stripIgnoredNameProbeCodePoints] (preservados no `rawBody`
-     * original para não quebrar emojis ZWJ/bandeiras), além de caracteres de controle (`\p{Cc}`) e espaços
-     * (incluindo NBSP, figure space e narrow NBSP).
-     */
-    internal fun hasVisibleBody(body: String): Boolean =
-        stripIgnoredNameProbeCodePoints(body).any { !isBlankOrVariation(it) }
+    /** Estende [isIgnoredNameProbeCodePoint] com seletores de variação suplementares VS17–VS256 (`Mn`, não `Cf`). */
+    private fun isIgnoredOperationalProbeCodePoint(cp: Int): Boolean =
+        cp in 0xE0100..0xE01EF || isIgnoredNameProbeCodePoint(cp)
+
+    private fun stripOperationalProbeCodePoints(value: String, preserveKeycap: Boolean = false): String =
+        buildString(value.length) {
+            var i = 0
+            while (i < value.length) {
+                val cp = Character.codePointAt(value, i)
+                val count = Character.charCount(cp)
+                if ((preserveKeycap && cp == 0x20E3) || !isIgnoredOperationalProbeCodePoint(cp)) {
+                    append(value, i, i + count)
+                }
+                i += count
+            }
+        }
 
     /**
-     * Remove os code points ignorados de [isIgnoredNameProbeCodePoint] preservando `U+20E3` (keycap),
+     * Indica se [body] contém conteúdo visível após ignorar marcas invisíveis/bidi, ZWJ, seletores de variação
+     * (incluindo VS17–VS256 `U+E0100..U+E01EF`), fillers invisíveis e tags Unicode (`Cf`) via
+     * [isIgnoredOperationalProbeCodePoint] (preservados no `rawBody` original para não quebrar emojis ZWJ/bandeiras),
+     * além de caracteres de controle (`\p{Cc}`) e espaços (incluindo NBSP, figure space e narrow NBSP).
+     */
+    internal fun hasVisibleBody(body: String): Boolean =
+        stripOperationalProbeCodePoints(body).any { !isBlankOrVariation(it) }
+
+    /**
+     * Remove os code points ignorados de [isIgnoredOperationalProbeCodePoint] preservando `U+20E3` (keycap),
      * usado apenas na sondagem de [isNonTextBody] sem alterar o `rawBody` devolvido no evento.
      */
-    private fun stripNonTextProbeCodePoints(value: String): String = buildString(value.length) {
-        var i = 0
-        while (i < value.length) {
-            val cp = Character.codePointAt(value, i)
-            val count = Character.charCount(cp)
-            if (cp == 0x20E3 || !isIgnoredNameProbeCodePoint(cp)) {
-                append(value, i, i + count)
-            }
-            i += count
-        }
-    }
+    private fun stripNonTextProbeCodePoints(value: String): String =
+        stripOperationalProbeCodePoints(value, preserveKeycap = true)
 
     private fun isNonTextBody(body: String, own: Boolean): Boolean {
         val trimmed = stripNonTextProbeCodePoints(body).trim(::isBlankOrVariation)
@@ -376,10 +383,10 @@ object OperationalNotificationParser {
             MEDIA_REACTION_PREFIX.containsMatchIn(normalized)
     }
 
-    private fun validIdentityKey(key: String?): String? =
+    internal fun validIdentityKey(key: String?): String? =
         key?.takeIf { it.isNotBlank() && it.length <= MAX_IDENTITY && !isNonPersonalJid(it) }
 
-    private fun validIdentityUri(uri: String?): String? =
+    internal fun validIdentityUri(uri: String?): String? =
         uri?.takeIf {
             it.isNotBlank() &&
                 it.length <= MAX_IDENTITY &&
@@ -387,10 +394,10 @@ object OperationalNotificationParser {
                 !isNonPersonalJid(it)
         }
 
-    private fun normalizedVisibleName(raw: CharSequence?): String? =
+    internal fun normalizedVisibleName(raw: CharSequence?): String? =
         raw?.toString()?.let(::contactDisplayName)?.takeIf(::hasVisibleBody)
 
-    private fun selfProfile(style: NotificationCompat.MessagingStyle, platformUser: Person?): SelfProfile {
+    internal fun selfProfile(style: NotificationCompat.MessagingStyle, platformUser: Person?): SelfProfile {
         val compatUser = style.user
         val keys = setOfNotNull(
             validIdentityKey(platformUser?.key),
@@ -404,7 +411,7 @@ object OperationalNotificationParser {
         return SelfProfile(keys, uris, displayName)
     }
 
-    private fun isOwnPerson(person: Person, self: SelfProfile): Boolean {
+    internal fun isOwnPerson(person: Person, self: SelfProfile): Boolean {
         val key = person.key
         val uri = person.uri
         val validKey = validIdentityKey(key)

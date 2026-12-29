@@ -13,7 +13,6 @@ import android.os.Process
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.os.BundleCompat
-import com.barberflow.app.contatos.contactDisplayName
 import java.security.MessageDigest
 
 internal const val MAX_OUTBOUND_BODY_LENGTH = 4000
@@ -149,13 +148,6 @@ internal sealed interface LegacyParseOutcome {
 
 object NotificationParser {
     internal const val INCOMPATIBLE_OBSERVATION = "Metadados de notificação incompatíveis; conteúdo omitido."
-    private const val MAX_IDENTITY = 1024
-
-    private data class SelfProfile(
-        val keys: Set<String>,
-        val uris: Set<String>,
-        val displayName: String?,
-    )
 
     private sealed interface PlatformUserOutcome {
         data class Ok(val user: Person?) : PlatformUserOutcome
@@ -195,53 +187,6 @@ object NotificationParser {
             PlatformUserOutcome.Ok(null)
         }
 
-    private fun validIdentityKey(key: String?): String? =
-        key?.takeIf { it.isNotBlank() && it.length <= MAX_IDENTITY && !OperationalNotificationParser.isNonPersonalJid(it) }
-
-    private fun validIdentityUri(uri: String?): String? =
-        uri?.takeIf {
-            it.isNotBlank() &&
-                it.length <= MAX_IDENTITY &&
-                !it.startsWith("name:", ignoreCase = true) &&
-                !OperationalNotificationParser.isNonPersonalJid(it)
-        }
-
-    private fun normalizedVisibleName(raw: CharSequence?): String? =
-        raw?.toString()?.let(::contactDisplayName)?.takeIf(OperationalNotificationParser::hasVisibleBody)
-
-    private fun selfProfile(style: NotificationCompat.MessagingStyle, platformUser: Person?): SelfProfile {
-        val compatUser = style.user
-        val keys = setOfNotNull(
-            validIdentityKey(platformUser?.key),
-            validIdentityKey(compatUser.key),
-        )
-        val uris = setOfNotNull(
-            validIdentityUri(platformUser?.uri),
-            validIdentityUri(compatUser.uri),
-        )
-        val displayName = normalizedVisibleName(platformUser?.name) ?: normalizedVisibleName(compatUser.name)
-        return SelfProfile(keys, uris, displayName)
-    }
-
-    private fun isOwnPerson(person: Person, self: SelfProfile): Boolean {
-        val key = person.key
-        val uri = person.uri
-        val validKey = validIdentityKey(key)
-        val validUri = validIdentityUri(uri)
-        if ((key != null && validKey == null) ||
-            (uri != null && validUri == null && (uri.length > MAX_IDENTITY || !uri.startsWith("name:", ignoreCase = true)))
-        ) {
-            return false
-        }
-        if (validKey != null && self.keys.isNotEmpty() && validKey !in self.keys) return false
-        if (validUri != null && self.uris.isNotEmpty() && validUri !in self.uris) return false
-        if (validKey != null && validKey in self.keys) return true
-        if (validUri != null && validUri in self.uris) return true
-        if (validKey != null || validUri != null) return false
-        val name = normalizedVisibleName(person.name)
-        return self.displayName != null && name == self.displayName
-    }
-
     /** Fail closed when a notification cannot distinguish inbound messages from our own replies. */
     fun parse(packageName: String, key: String, notification: Notification, postedAt: Long): IncomingMessage? =
         (parseOutcome(packageName, key, notification, postedAt) as? LegacyParseOutcome.Parsed)?.message
@@ -273,7 +218,7 @@ object NotificationParser {
         ) {
             return LegacyParseOutcome.Ignored
         }
-        val self = selfProfile(style, platformUser)
+        val self = OperationalNotificationParser.selfProfile(style, platformUser)
         val peers = mutableSetOf<Pair<OperationalIdentitySource, String>>()
         var anonymousName: String? = null
         for (message in style.messages) {
@@ -281,12 +226,12 @@ object NotificationParser {
             if (OperationalNotificationParser.hasNonPersonalJid(person)) {
                 return LegacyParseOutcome.Ignored
             }
-            if (isOwnPerson(person, self)) continue
+            if (OperationalNotificationParser.isOwnPerson(person, self)) continue
             val identity = OperationalNotificationParser.personIdentity(person)
             if (identity != null) {
                 peers += identity
             } else {
-                val msgSender = normalizedVisibleName(person.name) ?: return LegacyParseOutcome.Ignored
+                val msgSender = OperationalNotificationParser.normalizedVisibleName(person.name) ?: return LegacyParseOutcome.Ignored
                 if (self.displayName != null && msgSender == self.displayName) {
                     return LegacyParseOutcome.Ignored
                 }
@@ -300,8 +245,8 @@ object NotificationParser {
             }
         }
         val latestPerson = latest.person ?: return LegacyParseOutcome.Ignored
-        if (isOwnPerson(latestPerson, self)) return LegacyParseOutcome.Ignored
-        val sender = normalizedVisibleName(latestPerson.name) ?: return LegacyParseOutcome.Ignored
+        if (OperationalNotificationParser.isOwnPerson(latestPerson, self)) return LegacyParseOutcome.Ignored
+        val sender = OperationalNotificationParser.normalizedVisibleName(latestPerson.name) ?: return LegacyParseOutcome.Ignored
         val body = latest.text?.toString()?.trim().orEmpty()
         if (!OperationalNotificationParser.hasVisibleBody(body) || latest.timestamp <= 0) {
             return LegacyParseOutcome.Ignored
@@ -330,7 +275,7 @@ object NotificationParser {
         val last = style?.messages?.lastOrNull()
         val self = if (style != null) {
             val platformUser = (readPlatformUser(notification) as? PlatformUserOutcome.Ok)?.user
-            selfProfile(style, platformUser)
+            OperationalNotificationParser.selfProfile(style, platformUser)
         } else {
             null
         }
@@ -338,8 +283,8 @@ object NotificationParser {
         fun yes(value: Boolean) = if (value) "sim" else "não"
         val rawLast = raw.lastOrNull() as? Bundle
         val lastPerson = last?.person
-        val sender = normalizedVisibleName(lastPerson?.name)
-        val own = lastPerson != null && self != null && isOwnPerson(lastPerson, self)
+        val sender = OperationalNotificationParser.normalizedVisibleName(lastPerson?.name)
+        val own = lastPerson != null && self != null && OperationalNotificationParser.isOwnPerson(lastPerson, self)
         "Leitura segura: ${if (parsed != null) "aceita" else "recusada"}. " +
             "Comando reconhecido: ${yes(command(parsed?.body))}. " +
             "Mensagens Android/compat: ${raw.size}/${style?.messages?.size ?: 0}. " +
