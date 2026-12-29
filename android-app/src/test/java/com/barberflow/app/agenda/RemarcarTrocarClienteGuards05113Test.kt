@@ -104,10 +104,10 @@ class RemarcarTrocarClienteGuards05113Test : ClientesTelaHarness() {
 
     private fun searchField(): SemanticsNode =
         roots().asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
-            node.config.contains(SemanticsActions.SetText) &&
-                node.config.getOrNull(SemanticsProperties.ContentDescription)
-                    .orEmpty()
-                    .contains("Buscar cliente por nome ou telefone")
+            // Sem exigir SetText: quando desabilitado o campo remove essa ação.
+            node.config.getOrNull(SemanticsProperties.ContentDescription)
+                .orEmpty()
+                .contains("Buscar cliente por nome ou telefone")
         } ?: error("nenhum campo de busca na tela; tem: ${texts()}")
 
     private fun setSearchQuery(value: String) {

@@ -24,6 +24,7 @@ import com.barberflow.app.TeamSchedulePanel
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.saveScheduleDraft
@@ -500,6 +501,7 @@ class TeamScheduleTelaCortadaTest : ShellHarness() {
                 db.dao().saveClient(ClientEntity("c1", "André Lima", "34994440001"))
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Ricardo Gomes"))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 4_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", marchMonday.dayOfWeek.value, 9 * 60, 18 * 60))
             }
 
@@ -576,7 +578,7 @@ class TeamScheduleTelaCortadaTest : ShellHarness() {
             assertDentroDaJanela(selecionarAgenda.boundsInRoot, dialogAgendaBounds, "Selecionar AgendaDatePickerDialog paisagem")
             booking.click("Selecionar")
             booking.doesNotShow("Selecione a data")
-            booking.shows("Seg, 31")
+            booking.showsInDescription("segunda-feira, 31 de março")
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }

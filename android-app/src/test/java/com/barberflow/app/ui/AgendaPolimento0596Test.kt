@@ -234,8 +234,8 @@ class AgendaPolimento0596Test : ShellHarness() {
             val root = roots(activity).first()
             val lastCard = root.walk().firstOrNull { node ->
                 node.config.contains(SemanticsActions.OnClick) &&
-                    node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Último Cliente" } }
-            } ?: error("último card de agendamento não encontrado; textos: ${texts(activity)}")
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { "Último Cliente" in it }
+            } ?: error("último card de agendamento não encontrado; descrições: ${descriptions(activity)}")
             val fab = root.walk().firstOrNull { node ->
                 node.config.contains(SemanticsActions.OnClick) &&
                     node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Novo agendamento" } }

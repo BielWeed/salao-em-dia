@@ -48,7 +48,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +72,7 @@ import com.barberflow.app.ui.rememberAvatarInitialsStyle
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.ZoneId
@@ -144,6 +145,7 @@ internal fun ExemploConversaDialog(
 
     var revealedCount by rememberSaveable { mutableIntStateOf(1) }
     var skippedAnimation by rememberSaveable { mutableStateOf(false) }
+    var lastScrolledMax by rememberSaveable { mutableIntStateOf(0) }
     val scrollState = rememberScrollState()
 
     LaunchedEffect(skippedAnimation, baloes.size) {
@@ -159,8 +161,12 @@ internal fun ExemploConversaDialog(
 
     LaunchedEffect(revealedCount) {
         if (!skippedAnimation && revealedCount > 1) {
-            withFrameNanos { }
-            scrollState.animateScrollTo(scrollState.maxValue)
+            // No Robolectric o Choreographer pode acordar antes da medida; espera o maxValue finito crescer.
+            val currentMax = lastScrolledMax
+            val targetMax = snapshotFlow { scrollState.maxValue }
+                .first { it > currentMax && it < Int.MAX_VALUE }
+            lastScrolledMax = targetMax
+            scrollState.animateScrollTo(targetMax)
         }
     }
 

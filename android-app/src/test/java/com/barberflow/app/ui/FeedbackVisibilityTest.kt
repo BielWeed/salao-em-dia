@@ -200,7 +200,7 @@ class FeedbackVisibilityTest : ShellHarness() {
 
         // 2) NovoAgendamentoScreen: AlertDialog "Novo cliente" mantém erro dentro do diálogo
         val novo = relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = "2031-02-03")))
-        novo.shows("Cadastrar novo cliente")
+        novo.shows("Maria", "Cadastrar novo cliente")
         novo.click("Cadastrar novo cliente")
         novo.shows("Novo cliente", "Salvar cliente")
         novo.setText("Nome do cliente", "Pedro")

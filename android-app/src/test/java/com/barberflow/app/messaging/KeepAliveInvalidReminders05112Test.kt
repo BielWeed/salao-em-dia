@@ -370,9 +370,9 @@ class KeepAliveInvalidReminders05112Test {
 
     @Test fun `INVALID with unconfirmedClock keeps all three reminders and watchdog without licenseRound or 7101`() {
         val appShadow = shadowOf(RuntimeEnvironment.getApplication())
-        val keysDir = File(context.cacheDir, "ka-unconfirmed-05112-${System.nanoTime()}").apply { mkdirs() }
-        try {
-            for (keepAliveEnabled in listOf(true, false)) {
+        for (keepAliveEnabled in listOf(true, false)) {
+            val keysDir = File(context.cacheDir, "ka-unconfirmed-05112-$keepAliveEnabled-${System.nanoTime()}").apply { mkdirs() }
+            try {
                 val tag = "enabled=$keepAliveEnabled/unconfirmedClock"
                 resetScenario(keepAliveEnabled = keepAliveEnabled)
                 installUnconfirmedExpiredActivation(keysDir)
@@ -402,10 +402,10 @@ class KeepAliveInvalidReminders05112Test {
                 } else {
                     assertNull("$tag: não toca serviço com KeepAlive desligado", appShadow.nextStoppedService)
                 }
+            } finally {
+                ActivationRuntime.resetForTest()
+                keysDir.deleteRecursively()
             }
-        } finally {
-            ActivationRuntime.resetForTest()
-            keysDir.deleteRecursively()
         }
     }
 

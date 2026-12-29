@@ -624,7 +624,8 @@ class NovoAgendamentoBusyBackTest {
         }
         val firstAppts = awaitDb({ db.dao().appointments().first() }, { it.size == 1 })
         assertEquals("a gravação do agendamento tem de sobreviver ao giro", 1, firstAppts.size)
-        rotatedAfterBook.shows("Dia", "Semana", "Mateus Braga")
+        rotatedAfterBook.shows("Dia", "Semana")
+        rotatedAfterBook.showsInDescription("Mateus Braga")
         assertTrue(
             "NovoAgendamentoScreen deve fechar voltando para a Agenda após o agendamento chegar",
             awaitCondition { texts(rotatedAfterBook).none { it == "Confirmar agendamento" } },
@@ -1066,7 +1067,8 @@ class NovoAgendamentoBusyBackTest {
         assertEquals("só um horário pode ser gravado após girar no meio", 1, finalAppts.size)
         val expected10 = LocalDateTime.of(day, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
         assertEquals("o horário original das 10:00 precisa ser o único gravado", expected10, saved.single().startsAtEpochMs)
-        rotated.shows("Dia", "Semana", "Renato Viana")
+        rotated.shows("Dia", "Semana")
+        rotated.showsInDescription("Renato Viana")
         assertTrue(
             "tela de novo agendamento precisa fechar voltando para a Agenda",
             awaitCondition { texts(rotated).none { it == "Confirmar agendamento" } },
@@ -1156,7 +1158,8 @@ class NovoAgendamentoBusyBackTest {
             rotatedAgain.click("Confirmar agendamento")
             val retried = awaitDb({ db.dao().appointments().first() }, { it.size == 1 })
             assertEquals("c1", retried.single().clientId)
-            rotatedAgain.shows("Dia", "Semana", "Lúcio Peixoto")
+            rotatedAgain.shows("Dia", "Semana")
+            rotatedAgain.showsInDescription("Lúcio Peixoto")
         } finally {
             db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_appt_rotate")
         }
@@ -1243,7 +1246,8 @@ class NovoAgendamentoBusyBackTest {
             val saved = awaitDb({ db.dao().appointments().first() }, { it.size == 1 })
             val expected23 = LocalDateTime.of(tuesday, LocalTime.of(23, 0)).atZone(acreZone).toInstant().toEpochMilli()
             assertEquals("agendamento precisa ser gravado em 11/02 às 23:00 no fuso do Acre", expected23, saved.single().startsAtEpochMs)
-            rotated.shows("Dia", "Semana", "Fábio Neves")
+            rotated.shows("Dia", "Semana")
+            rotated.showsInDescription("Fábio Neves")
             assertTrue(
                 "tela precisa fechar após a gravação terminar mesmo com fuso atrás de São Paulo perto da meia-noite",
                 awaitCondition { texts(rotated).none { it == "Confirmar agendamento" } },
@@ -1690,7 +1694,8 @@ class NovoAgendamentoBusyBackTest {
 
             val saved = awaitDb({ dbLocal.dao().appointments().first() }, { it.size == 1 })
             assertEquals("c-giro-aviso", saved.single().clientId)
-            rotated.shows("Dia", "Semana", "Heitor Fonseca", "Agendamento salvo.")
+            rotated.shows("Dia", "Semana", "Agendamento salvo.")
+            rotated.showsInDescription("Heitor Fonseca")
             assertTrue(
                 "NovoAgendamento precisa fechar sozinho após concluir a gravação",
                 awaitCondition { texts(rotated).none { it == "Confirmar agendamento" } },
@@ -1706,7 +1711,8 @@ class NovoAgendamentoBusyBackTest {
             rotated.click("Agendamento salvo.")
             rotated.doesNotShow("Agendamento salvo.")
             val rotatedAgain = recreateActivity()
-            rotatedAgain.shows("Dia", "Semana", "Heitor Fonseca")
+            rotatedAgain.shows("Dia", "Semana")
+            rotatedAgain.showsInDescription("Heitor Fonseca")
             rotatedAgain.doesNotShow("Agendamento salvo.")
         } finally {
             soltar.countDown()

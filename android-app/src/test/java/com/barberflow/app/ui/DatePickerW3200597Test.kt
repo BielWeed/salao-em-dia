@@ -430,7 +430,7 @@ class DatePickerW3200597Test : ShellHarness() {
             activity.shows("31/03/2031")
             activity.click("Selecionar")
             activity.doesNotShow("Selecione a data")
-            activity.shows("Seg, 31")
+            activity.showsInDescription("segunda-feira, 31 de março")
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }

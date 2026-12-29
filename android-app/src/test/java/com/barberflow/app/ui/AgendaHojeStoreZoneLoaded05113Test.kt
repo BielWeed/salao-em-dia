@@ -212,7 +212,11 @@ class AgendaHojeStoreZoneLoaded05113Test : ClientesHarness() {
             LiveRegionMode.Polite,
             nodeWithText("Carregando…").config.getOrNull(SemanticsProperties.LiveRegion),
         )
-        naoMostra("Nenhum agendamento neste dia.", "André Souza", "FEVEREIRO DE 2031")
+        naoMostra("Nenhum agendamento neste dia.", "FEVEREIRO DE 2031")
+        assertTrue(
+            "não deve vazar 'André Souza' enquanto storeZoneLoaded=false; descrições=${descriptions()}",
+            descriptions().none { "André Souza" in it },
+        )
         assertTrue(
             "não deve vazar horários do fuso fallback enquanto storeZoneLoaded=false; textos=${texts()}",
             texts().none { "14:30" in it || "15:00" in it || "15:30" in it || "12:30" in it || "13:00" in it || "13:30" in it },
@@ -223,7 +227,11 @@ class AgendaHojeStoreZoneLoaded05113Test : ClientesHarness() {
         Snapshot.sendApplyNotifications()
         settle()
 
-        mostra("FEVEREIRO DE 2031", "12:30", "13:00", "André Souza", "13:30")
+        mostra("FEVEREIRO DE 2031", "12:30", "13:00", "13:30")
+        assertTrue(
+            "esperava 'André Souza' em descriptions(); descrições=${descriptions()}",
+            descriptions().any { "André Souza" in it },
+        )
         naoMostra("Carregando…", "Nenhum agendamento neste dia.")
         assertTrue(
             "não deve vazar 14:30/15:00/15:30 após carregar America/Rio_Branco; textos=${texts()}",
@@ -307,8 +315,15 @@ class AgendaHojeStoreZoneLoaded05113Test : ClientesHarness() {
             }
         }
 
-        mostra("João")
-        naoMostra("Ir para hoje", "Maria Souza")
+        assertTrue(
+            "esperava 'João' em descriptions(); descrições=${descriptions()}",
+            descriptions().any { "João" in it },
+        )
+        naoMostra("Ir para hoje")
+        assertTrue(
+            "não esperava 'Maria Souza' em descriptions(); descrições=${descriptions()}",
+            descriptions().none { "Maria Souza" in it },
+        )
 
         val day4Chip = allNodes().firstOrNull { node ->
             node.config.contains(SemanticsActions.OnClick) &&
@@ -317,8 +332,15 @@ class AgendaHojeStoreZoneLoaded05113Test : ClientesHarness() {
         } ?: error("chip 'Ter, dia 4' não encontrado; descrições=${descriptions()}")
         tocar(day4Chip, "Ter, dia 4")
 
-        mostra("Maria Souza", "Amanhã, 4 de fev", "Ir para hoje")
-        naoMostra("João")
+        mostra("Amanhã, 4 de fev", "Ir para hoje")
+        assertTrue(
+            "esperava 'Maria Souza' em descriptions(); descrições=${descriptions()}",
+            descriptions().any { "Maria Souza" in it },
+        )
+        assertTrue(
+            "não esperava 'João' em descriptions(); descrições=${descriptions()}",
+            descriptions().none { "João" in it },
+        )
 
         // Simula rotação: no primeiro quadro pós-giro o fuso ainda não chegou (fallback São Paulo, onde já é 04/02).
         storeZoneLoadedState = false
@@ -326,7 +348,11 @@ class AgendaHojeStoreZoneLoaded05113Test : ClientesHarness() {
         recriar()
 
         mostra("Carregando…")
-        naoMostra("Ir para hoje", "Maria Souza", "João", "Nenhum agendamento neste dia.")
+        naoMostra("Ir para hoje", "Nenhum agendamento neste dia.")
+        assertTrue(
+            "não esperava 'Maria Souza' ou 'João' enquanto storeZoneLoaded=false; descrições=${descriptions()}",
+            descriptions().none { "Maria Souza" in it || "João" in it },
+        )
 
         // Fuso de Rio Branco chega: Amanhã (04/02) e "Ir para hoje" precisam continuar preservados.
         storeZoneLoadedState = true
@@ -334,8 +360,16 @@ class AgendaHojeStoreZoneLoaded05113Test : ClientesHarness() {
         Snapshot.sendApplyNotifications()
         settle()
 
-        mostra("Maria Souza", "Amanhã, 4 de fev", "Ir para hoje")
-        naoMostra("Carregando…", "João")
+        mostra("Amanhã, 4 de fev", "Ir para hoje")
+        assertTrue(
+            "esperava 'Maria Souza' em descriptions(); descrições=${descriptions()}",
+            descriptions().any { "Maria Souza" in it },
+        )
+        naoMostra("Carregando…")
+        assertTrue(
+            "não esperava 'João' em descriptions(); descrições=${descriptions()}",
+            descriptions().none { "João" in it },
+        )
     }
 
     @Test
@@ -364,14 +398,22 @@ class AgendaHojeStoreZoneLoaded05113Test : ClientesHarness() {
 
         clicar("Semana")
         mostra("Carregando…")
-        naoMostra("Nenhum agendamento nesta semana.", "André Souza", "Semana de 3 a 9 de fev", "Hoje, 3 de fev", "Amanhã, 4 de fev")
+        naoMostra("Nenhum agendamento nesta semana.", "Semana de 3 a 9 de fev", "Hoje, 3 de fev", "Amanhã, 4 de fev")
+        assertTrue(
+            "não deve vazar 'André Souza' enquanto storeZoneLoaded=false; descrições=${descriptions()}",
+            descriptions().none { "André Souza" in it },
+        )
 
         storeZoneLoadedState = true
         dataState = dataState.copy(zone = rioBranco)
         Snapshot.sendApplyNotifications()
         settle()
 
-        mostra("André Souza", "Semana de 3 a 9 de fev", "Hoje, 3 de fev")
+        mostra("Semana de 3 a 9 de fev", "Hoje, 3 de fev")
+        assertTrue(
+            "esperava 'André Souza' em descriptions(); descrições=${descriptions()}",
+            descriptions().any { "André Souza" in it },
+        )
         naoMostra("Carregando…", "Nenhum agendamento nesta semana.")
     }
 
