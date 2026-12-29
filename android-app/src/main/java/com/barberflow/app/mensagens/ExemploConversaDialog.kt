@@ -186,7 +186,7 @@ internal fun ExemploConversaDialog(
     }
 
     // Só rola após o Column interno posicionar o novo total e estilo (ScrollNode já atualizou maxValue).
-    // Chaves extras cancelam rolagens antigas em troca de estilo/"Mostrar tudo" e reavaliam após onPlaced.
+    // Chaves extras cancelam rolagens antigas em troca de estilo/"Mostrar tudo" e reavaliam após onPlaced/maxValue.
     LaunchedEffect(
         storeZoneLoaded,
         revealedCount,
@@ -195,10 +195,13 @@ internal fun ExemploConversaDialog(
         visibleCount,
         laidOutCount,
         laidOutPreset,
+        scrollState.maxValue,
     ) {
         if (!storeZoneLoaded || skippedAnimation || visibleCount <= 1) return@LaunchedEffect
         if (visibleCount <= lastScrolledRevealedCount) return@LaunchedEffect
         if (laidOutCount != visibleCount || laidOutPreset != selectedPresetId) return@LaunchedEffect
+        // Antes da primeira medida o ScrollState diz Int.MAX_VALUE: ainda não dá para saber até onde rolar.
+        if (scrollState.maxValue == Int.MAX_VALUE) return@LaunchedEffect
         scrollState.animateScrollTo(scrollState.maxValue)
         lastScrolledRevealedCount = visibleCount
     }

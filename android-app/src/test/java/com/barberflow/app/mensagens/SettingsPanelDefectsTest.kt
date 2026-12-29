@@ -784,22 +784,32 @@ class SettingsPanelDefectsTest : ShellHarness() {
             db.dao().saveSettings(BotSettingsEntity(paused = true, timezone = otherZone.id))
         }
 
+        fun ShellTestActivity.awaitBubbleDescriptions(expected: String): List<String> {
+            fun dialogDescriptions() = roots(this).last().walk()
+                .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+                .toList()
+            var on = dialogDescriptions()
+            var tries = 0
+            while (on.none { it.contains(expected) } && tries++ < 200) {
+                if (texts(this).any { it == "Mostrar tudo" }) {
+                    click("Mostrar tudo")
+                } else {
+                    Thread.sleep(25)
+                    settle()
+                }
+                on = dialogDescriptions()
+            }
+            assertTrue("esperava '$expected' nas descrições dos balões: $on", on.any { it.contains(expected) })
+            return on
+        }
+
         val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
         activity.shows("Jeito de falar", "Ver exemplo")
         activity.click("Ver exemplo")
         activity.shows("Exemplo de conversa")
-        if (texts(activity).any { it == "Mostrar tudo" }) {
-            activity.click("Mostrar tudo")
-        }
         val expectedTomorrowSpoken = textoParaTalkBackExemploConversa("Amanhã $expectedTomorrow")
         val systemTomorrowSpoken = textoParaTalkBackExemploConversa("Amanhã $systemTomorrow")
-        val initialDescriptions = roots(activity).last().walk()
-            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
-            .toList()
-        assertTrue(
-            "esperava '$expectedTomorrowSpoken' nas descrições dos balões: $initialDescriptions",
-            initialDescriptions.any { it.contains(expectedTomorrowSpoken) },
-        )
+        val initialDescriptions = activity.awaitBubbleDescriptions(expectedTomorrowSpoken)
         assertTrue(
             "não deveria usar o dia do fuso do aparelho ($systemTomorrowSpoken): $initialDescriptions",
             initialDescriptions.none { it.contains(systemTomorrowSpoken) },
@@ -807,16 +817,7 @@ class SettingsPanelDefectsTest : ShellHarness() {
 
         val rotated = recreateActivity()
         rotated.shows("Exemplo de conversa")
-        if (texts(rotated).any { it == "Mostrar tudo" }) {
-            rotated.click("Mostrar tudo")
-        }
-        val rotatedDescriptions = roots(rotated).last().walk()
-            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
-            .toList()
-        assertTrue(
-            "após rotação esperava '$expectedTomorrowSpoken' nas descrições dos balões: $rotatedDescriptions",
-            rotatedDescriptions.any { it.contains(expectedTomorrowSpoken) },
-        )
+        val rotatedDescriptions = rotated.awaitBubbleDescriptions(expectedTomorrowSpoken)
         assertTrue(
             "após rotação deve continuar no fuso do salão e não em $systemTomorrowSpoken: $rotatedDescriptions",
             rotatedDescriptions.none { it.contains(systemTomorrowSpoken) },
