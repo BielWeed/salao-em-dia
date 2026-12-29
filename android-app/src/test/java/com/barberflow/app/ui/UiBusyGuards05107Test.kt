@@ -87,10 +87,6 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.Executor
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 private const val BATTERY_SETTINGS_ERROR_05107 =
@@ -117,11 +113,6 @@ class UiBusyGuards05107Test : ClientesHarness() {
     private val originalNotificationSettingsOpener = notificationSettingsOpener
     private val originalSettingsActivityLauncher = settingsActivityLauncher
 
-    private val queueLock = Any()
-    private var pauseQueries = false
-    private val pendingQueries = ConcurrentLinkedQueue<Runnable>()
-    private var extraExecutor: ExecutorService? = null
-    private var extraDb: AppDatabase? = null
     private var panelMounted by mutableStateOf(true)
 
     private var db: AppDatabase? = null
@@ -129,10 +120,6 @@ class UiBusyGuards05107Test : ClientesHarness() {
 
     @Before
     fun preparaAmbiente() {
-        synchronized(queueLock) {
-            pauseQueries = false
-            pendingQueries.clear()
-        }
         panelMounted = true
         hojeNowEpochMs = { fakeNow }
         barbeariaNowEpochMs = { fakeNow }
@@ -151,10 +138,6 @@ class UiBusyGuards05107Test : ClientesHarness() {
     fun limpaAmbiente() {
         panelMounted = false
         DiagnosticReport.beforeSnapshotQueryForTest = null
-        if (extraDb != null) {
-            runCatching { settle() }
-        }
-        drainPendingQueries(extraExecutor)
         fechaHarness()
         notificationSettingsOpener = originalNotificationSettingsOpener
         settingsActivityLauncher = originalSettingsActivityLauncher
@@ -176,24 +159,6 @@ class UiBusyGuards05107Test : ClientesHarness() {
         keysDirs.clear()
         db?.let { runCatching { it.close() } }
         db = null
-        extraDb?.let { runCatching { it.close() } }
-        extraDb = null
-        extraExecutor?.let { runCatching { it.shutdownNow() } }
-        extraExecutor = null
-    }
-
-    private fun drainPendingQueries(executor: ExecutorService?) {
-        val drained = synchronized(queueLock) {
-            pauseQueries = false
-            buildList {
-                while (true) {
-                    add(pendingQueries.poll() ?: break)
-                }
-            }
-        }
-        if (executor != null && !executor.isShutdown) {
-            drained.forEach { task -> runCatching { executor.execute(task) } }
-        }
     }
 
     private fun openInMemoryDb(): AppDatabase =

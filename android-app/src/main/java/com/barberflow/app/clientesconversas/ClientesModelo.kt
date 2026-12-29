@@ -6,6 +6,7 @@ import com.barberflow.app.barbearia.SEARCH_WHITESPACE
 import com.barberflow.app.barbearia.buildClientStatusesFromGrouped
 import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.barbearia.formatShortDayMonth
+import com.barberflow.app.barbearia.hasSearchTextLetter
 import com.barberflow.app.barbearia.nameInitials
 import com.barberflow.app.barbearia.normalizeSearchText
 import com.barberflow.app.barbearia.preparePhoneDigitQuery
@@ -383,7 +384,11 @@ internal class ClientesBase internal constructor(
         val consulta = normalizeSearchText(busca)
         val termo = SEARCH_WHITESPACE.replace(busca, " ").trim()
         val buscando = consulta.isNotEmpty()
-        val digitQuery = if (buscando && consulta.none { it.isLetter() }) preparePhoneDigitQuery(termo) else null
+        val digitQuery = if (buscando && !hasSearchTextLetter(consulta)) {
+            preparePhoneDigitQuery(termo)
+        } else {
+            null
+        }
 
         val queEscreveram: List<ClienteLinhaModelo>
         val linhas: List<ClienteLinhaModelo>

@@ -42,10 +42,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import java.util.Locale
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.Executor
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 
 /**
  * Regressões de performance (`remember` sem staleness), acessibilidade (`heading()`, `liveRegion`,
@@ -55,34 +51,12 @@ import java.util.concurrent.Executors
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi")
 class PerfTelasRestantes05104Test : ClientesTelaHarness() {
-    private val queueLock = Any()
-    private var pauseQueries = false
-    private val pendingQueries = ConcurrentLinkedQueue<Runnable>()
-    private var extraExecutor: ExecutorService? = null
     private var extraDb: AppDatabase? = null
     private var panelMounted by mutableStateOf(true)
 
     @Before
     fun preparaEstadoPausavel() {
-        synchronized(queueLock) {
-            pauseQueries = false
-            pendingQueries.clear()
-        }
         panelMounted = true
-    }
-
-    private fun drainPendingQueries(executor: ExecutorService?) {
-        val drained = synchronized(queueLock) {
-            pauseQueries = false
-            buildList {
-                while (true) {
-                    add(pendingQueries.poll() ?: break)
-                }
-            }
-        }
-        if (executor != null && !executor.isShutdown) {
-            drained.forEach { task -> runCatching { executor.execute(task) } }
-        }
     }
 
     @After
@@ -92,11 +66,8 @@ class PerfTelasRestantes05104Test : ClientesTelaHarness() {
         if (extraDb != null) {
             runCatching { settle() }
         }
-        drainPendingQueries(extraExecutor)
         extraDb?.let { runCatching { it.close() } }
         extraDb = null
-        extraExecutor?.let { runCatching { it.shutdownNow() } }
-        extraExecutor = null
     }
 
     private fun appDataVazio() = AppData(

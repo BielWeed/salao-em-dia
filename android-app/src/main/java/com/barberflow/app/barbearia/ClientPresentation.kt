@@ -674,7 +674,7 @@ internal fun findDuplicateClientByPhone(
 }
 
 internal fun formatDuplicatePhoneWarning(clientName: String): String =
-    "Já existe um cliente com esse telefone: ${clientName.trim()}."
+    "Já existe um cliente com esse telefone: ${clientName.trimUnicodeSpaces()}."
 
 /** Ordena clientes em ordem alfabética pt-BR sem jogar minúsculas nem acentos para o fim da lista. */
 internal fun sortClientsForDisplay(clients: List<ClientEntity>): List<ClientEntity> {
@@ -685,7 +685,10 @@ internal fun sortClientsForDisplay(clients: List<ClientEntity>): List<ClientEnti
     }
     // A chave de ordenação é calculada uma vez por cliente: comparar os textos de novo a cada par pesava com milhares de cadastros.
     return clients
-        .map { client -> client.name.trim().let { name -> Triple(collator.getCollationKey(name), name, client) } }
+        .map { client ->
+            val name = client.name.trimUnicodeSpaces()
+            Triple(collator.getCollationKey(name), name, client)
+        }
         .sortedWith { a, b ->
             val byLocale = a.first.compareTo(b.first)
             if (byLocale != 0) return@sortedWith byLocale
@@ -696,12 +699,32 @@ internal fun sortClientsForDisplay(clients: List<ClientEntity>): List<ClientEnti
         .map { it.third }
 }
 
+/**
+ * Indica se [normalizedQuery] contém ao menos uma letra real, ignorando fillers (`\u115F`,
+ * `\u1160`, `\u3164`, `\uFFA0`) e demais code points de [isIgnoredNameProbeCodePoint].
+ */
+internal fun hasSearchTextLetter(normalizedQuery: String): Boolean {
+    var i = 0
+    while (i < normalizedQuery.length) {
+        val cp = Character.codePointAt(normalizedQuery, i)
+        if (!isIgnoredNameProbeCodePoint(cp) && Character.isLetter(cp)) {
+            return true
+        }
+        i += Character.charCount(cp)
+    }
+    return false
+}
+
 /** Filtra clientes por nome ou telefone sem diferenciar acento, maiúscula, máscara, DDI 55, zero de tronco ou 9º dígito. */
 internal fun filterClients(clients: List<ClientEntity>, query: String): List<ClientEntity> {
     val normalizedQuery = normalizeSearchText(query)
     if (normalizedQuery.isEmpty()) return clients
     val trimmed = SEARCH_WHITESPACE.replace(query, " ").trim()
-    val digitQuery = if (normalizedQuery.none { it.isLetter() }) preparePhoneDigitQuery(trimmed) else null
+    val digitQuery = if (!hasSearchTextLetter(normalizedQuery)) {
+        preparePhoneDigitQuery(trimmed)
+    } else {
+        null
+    }
     return clients.filter { client ->
         normalizeSearchText(client.name).contains(normalizedQuery) ||
             normalizeSearchText(client.phone).contains(normalizedQuery) ||
@@ -728,7 +751,11 @@ internal class IndexedClientSearch private constructor(
         val normalizedQuery = normalizeSearchText(query)
         if (normalizedQuery.isEmpty()) return clients
         val trimmed = SEARCH_WHITESPACE.replace(query, " ").trim()
-        val digitQuery = if (normalizedQuery.none { it.isLetter() }) preparePhoneDigitQuery(trimmed) else null
+        val digitQuery = if (!hasSearchTextLetter(normalizedQuery)) {
+            preparePhoneDigitQuery(trimmed)
+        } else {
+            null
+        }
         val result = ArrayList<ClientEntity>()
         for (entry in entries) {
             if (entry.normalizedName.contains(normalizedQuery) ||
