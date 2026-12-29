@@ -19,6 +19,7 @@ internal suspend fun restoreThenClearPreferences(
 internal suspend fun restoreWithCompletionThenClearPreferences(
     restore: suspend () -> RestoreCompletion,
     clearPreferences: () -> Unit,
+    afterPreferencesAttempt: suspend (RestoreCompletion) -> Unit = {},
 ): RestoreCompletion = DataMaintenanceLock.withMaintenance {
     val restoreCompletion = restore()
     val cleanupCompletion = try {
@@ -31,13 +32,21 @@ internal suspend fun restoreWithCompletionThenClearPreferences(
         // out of memory, like NoClassDefFoundError, included) is cleanup pending, never a crash.
         RestoreCompletion.PREFERENCES_CLEANUP_PENDING
     }
-    if (restoreCompletion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING ||
+    val finalCompletion = if (restoreCompletion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING ||
         cleanupCompletion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING
     ) {
         RestoreCompletion.PREFERENCES_CLEANUP_PENDING
     } else {
         RestoreCompletion.COMPLETE
     }
+    try {
+        afterPreferencesAttempt(finalCompletion)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        // O banco já foi trocado e a limpeza já foi tentada; falha no pós-passo nunca altera o resultado.
+    }
+    finalCompletion
 }
 
 /**
@@ -67,6 +76,7 @@ internal suspend fun <T> validateAndRestoreWithCompletion(
     restore: suspend (T) -> RestoreCompletion,
     clearPreferences: () -> Unit,
     undoPauseOnFailure: () -> Unit = {},
+    afterPreferencesAttempt: suspend (RestoreCompletion) -> Unit = {},
 ): RestoreCompletion {
     val validated = prepare()
     return DataMaintenanceLock.withMaintenance {
@@ -74,6 +84,7 @@ internal suspend fun <T> validateAndRestoreWithCompletion(
             // A pausa roda DENTRO do desfazer: se ela falhar, o banco continua intocado e a memória do robô não pode ser zerada.
             restore = { undoPauseIfItFailed(undoPauseOnFailure) { pauseBeforeWrite(); restore(validated) } },
             clearPreferences = clearPreferences,
+            afterPreferencesAttempt = afterPreferencesAttempt,
         )
     }
 }

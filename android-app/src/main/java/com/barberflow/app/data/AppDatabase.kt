@@ -311,7 +311,7 @@ data class ConversationSessionEntity(
     @Query("DELETE FROM inbound_events WHERE eventKey=:eventKey") suspend fun deleteInboundEvent(eventKey: String)
     /** As chaves de [de] (inclusive) até [ate] (exclusive), pelo índice da chave. */
     @Query("SELECT eventKey FROM inbound_events WHERE eventKey>=:de AND eventKey<:ate") suspend fun chavesDeEventos(de: String, ate: String): List<String>
-    /** Remove eventos antigos de dedup preservando as 7 marcas permanentes do dono e a sentinela de recuperação (`[prefixo:, prefixo;)`). */
+    /** Remove eventos antigos de dedup preservando as 7 marcas permanentes do dono e as sentinelas de recuperação/limpeza (`[prefixo:, prefixo;)`). */
     @Query(
         "DELETE FROM inbound_events WHERE receivedAt < :before " +
             "AND NOT (eventKey >= 'devolvida:' AND eventKey < 'devolvida;') " +
@@ -321,7 +321,8 @@ data class ConversationSessionEntity(
             "AND NOT (eventKey >= 'marcado:' AND eventKey < 'marcado;') " +
             "AND NOT (eventKey >= 'junto:' AND eventKey < 'junto;') " +
             "AND NOT (eventKey >= 'outra:' AND eventKey < 'outra;') " +
-            "AND NOT (eventKey >= 'dano_recuperado:' AND eventKey < 'dano_recuperado;')",
+            "AND NOT (eventKey >= 'dano_recuperado:' AND eventKey < 'dano_recuperado;') " +
+            "AND NOT (eventKey >= 'copia_limpeza:' AND eventKey < 'copia_limpeza;')",
     )
     suspend fun pruneOldInboundEvents(before: Long): Int
     /** Remove envios terminais antigos mantendo os [keepRecent] mais recentes, `FAILED` reconhecidos (`nextAttemptAt = -1`) e conversas em `HUMAN`. */

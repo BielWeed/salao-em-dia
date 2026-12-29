@@ -42,6 +42,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -95,12 +98,16 @@ internal object AvisoLimpezaPosDano {
 
     @Volatile
     private var avisoEmMemoria: String? = null
+    private val _versao = MutableStateFlow(0L)
+    val versao: StateFlow<Long> = _versao
 
     private fun preferencias(context: Context) = context.getSharedPreferences(PREFERENCIAS, Context.MODE_PRIVATE)
 
     fun guardar(context: Context, mensagem: String): Boolean {
         avisoEmMemoria = mensagem
-        return runCatching { preferencias(context).edit().putString(CHAVE_AVISO, mensagem).commit() }.getOrDefault(false)
+        val gravou = runCatching { preferencias(context).edit().putString(CHAVE_AVISO, mensagem).commit() }.getOrDefault(false)
+        _versao.update { it + 1L }
+        return gravou
     }
 
     fun ler(context: Context): String? =

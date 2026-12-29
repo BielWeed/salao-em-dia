@@ -582,8 +582,21 @@ internal fun OperationalApp(
             currentShowFeedback(message, kind)
         }
     }
-    // Se a tela de dano liberou o app com limpeza de preferências pendente (inclusive após reabrir o processo), mostra o aviso aqui.
-    LaunchedEffect(appContext, hostStarted) {
+    val avisoPosDanoVersao by AvisoLimpezaPosDano.versao.collectAsState()
+    // Reconcilia limpeza pendente de Restaurar/Apagar da tela Cópia interrompida por SIGKILL.
+    LaunchedEffect(appContext, db) {
+        withContext(Dispatchers.IO) {
+            try {
+                reconciliarLimpezaPendenteCopia(appContext, db)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("OperationalApp", "reconciliarLimpezaPendenteCopia falhou: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
+            }
+        }
+    }
+    // Se a tela de dano liberou o app (ou a reconciliação da Cópia deixou aviso pendente), mostra o aviso aqui.
+    LaunchedEffect(appContext, hostStarted, avisoPosDanoVersao) {
         if (!hostStarted) return@LaunchedEffect
         val notice = withContext(Dispatchers.IO) { AvisoLimpezaPosDano.ler(appContext) }
         if (notice != null) {
@@ -598,10 +611,16 @@ internal fun OperationalApp(
     LaunchedEffect(executionState.claimedFailure) {
         if (feedback.isNotEmpty() && feedback == executionState.claimedFailure) clearFeedback()
     }
+    val currentNav by rememberUpdatedState(nav)
+    LaunchedEffect(nav.destination, nav.showOnboarding) {
+        if (!isOnCopiaScreen(nav) && restoreUriText != null) {
+            restoreUriText = null
+        }
+    }
     val filePickerGuard = rememberFilePickerGuard()
     val pickBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         try {
-            restoreUriText = uri?.toString()
+            restoreUriText = if (isOnCopiaScreen(currentNav)) uri?.toString() else null
         } finally {
             filePickerGuard.release()
         }
@@ -646,7 +665,13 @@ internal fun OperationalApp(
         onboardingCompleted = true
     }
     // Trocar de lugar limpa o aviso da tela anterior (como a troca de aba sempre fez); a orientação inicial fecha dentro do estado.
-    val go: (AppNavigationState) -> Unit = { nav = it; clearFeedback() }
+    val go: (AppNavigationState) -> Unit = { target ->
+        if (!isOnCopiaScreen(target)) {
+            restoreUriText = null
+        }
+        nav = target
+        clearFeedback()
+    }
     fun applyNotificationNavigation(target: AppNavigationState) {
         appointmentActionsId = null
         restoreUriText = null
@@ -868,21 +893,7 @@ internal fun OperationalApp(
         onRestoreConfirm = { uri ->
             restoreUriText = null
             execute {
-                val messaging = com.barberflow.app.messaging.MessagingSettings(appContext)
-                val transfer = LocalDataTransfer(db, context = appContext)
-                // Read and validate once in streaming: an invalid or newer-version file pauses nothing and changes nothing.
-                when (restoreBackupFromUri(
-                    context = appContext,
-                    db = db,
-                    uri = uri,
-                    validateStream = { transfer.validateBackupStream(it) },
-                    maintenancePause = MaintenancePause(messaging),
-                    restoreValidated = { transfer.restoreValidated(it) },
-                    clearPreferences = {
-                        // O robô vai ficar desligado: o aviso de parada, o modo "robô ligado" e o vigia saem junto.
-                        com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras(appContext) { messaging.clearLocalData() }
-                    },
-                )) {
+                when (restoreBackupFromCopia(appContext, db, uri)) {
                     RestoreCompletion.COMPLETE -> RESTORE_COMPLETE_MESSAGE
                     RestoreCompletion.PREFERENCES_CLEANUP_PENDING -> throw FeedbackNotice(RESTORE_PREFERENCES_CLEANUP_NOTICE)
                 }
@@ -890,17 +901,7 @@ internal fun OperationalApp(
         },
         onEraseConfirmed = {
             execute {
-                val messaging = com.barberflow.app.messaging.MessagingSettings(appContext)
-                val maintenancePause = MaintenancePause(messaging)
-                when (eraseAllLocalData(
-                    pauseBeforeWrite = maintenancePause::pause,
-                    undoPauseOnFailure = maintenancePause::undo,
-                    erase = { LocalDataTransfer(db).erase(appContext) },
-                    clearPreferences = {
-                        com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras(appContext) { messaging.clearLocalData() }
-                    },
-                    afterErase = { initializeStoreTimezoneIfEmpty(db) },
-                )) {
+                when (eraseAllLocalDataFromCopia(appContext, db)) {
                     RestoreCompletion.COMPLETE -> ERASE_COMPLETE_MESSAGE
                     RestoreCompletion.PREFERENCES_CLEANUP_PENDING -> throw FeedbackNotice(ERASE_PREFERENCES_CLEANUP_NOTICE)
                 }
@@ -918,9 +919,11 @@ internal fun OperationalApp(
     }
     // Exportar, restaurar, apagar ou salvar agendamento em andamento: o voltar não tira o usuário no meio.
     val backBlocked = isBackBlocked(busy, destination) ||
+        (destination == Destination.InstalacaoItem(InstallItem.COPIA) && copia.isFilePickerInFlight()) ||
         (destination == Destination.InstalacaoItem(InstallItem.ATIVACAO) && activationBusy)
     fun backFrom(expected: Destination) {
         val currentBlocked = isBackBlocked(busy, nav.destination) ||
+            (nav.destination == Destination.InstalacaoItem(InstallItem.COPIA) && copia.isFilePickerInFlight()) ||
             (nav.destination == Destination.InstalacaoItem(InstallItem.ATIVACAO) && activationBusy)
         if (!currentBlocked) {
             backTargetFrom(nav, expected)?.let(go)
@@ -1053,6 +1056,9 @@ private data class LoadedBotSettings(
     val loaded: Boolean,
     val settings: BotSettingsEntity?,
 )
+
+internal fun isOnCopiaScreen(nav: AppNavigationState): Boolean =
+    !nav.showOnboarding && nav.destination == Destination.InstalacaoItem(InstallItem.COPIA)
 
 internal fun isBackBlocked(busy: Boolean, destination: Destination): Boolean =
     busy && (
@@ -1283,6 +1289,77 @@ internal suspend fun exportBackupToUri(
     return outcome.get()!!.getOrThrow()
 }
 
+internal suspend fun restoreBackupFromCopia(
+    context: Context,
+    db: AppDatabase,
+    uri: Uri,
+): RestoreCompletion {
+    val appContext = context.applicationContext ?: context
+    val messaging = com.barberflow.app.messaging.MessagingSettings(appContext)
+    val transfer = LocalDataTransfer(db, context = appContext)
+    // Read and validate once in streaming: an invalid or newer-version file pauses nothing and changes nothing.
+    return restoreBackupFromUri(
+        context = appContext,
+        db = db,
+        uri = uri,
+        validateStream = { transfer.validateBackupStream(it) },
+        maintenancePause = MaintenancePause(messaging),
+        restoreValidated = { validated ->
+            transfer.restoreValidated(
+                validated = validated,
+                beforeTransactionCommit = {
+                    CopiaLimpezaPendente.gravarSentinela(
+                        db = db,
+                        codigo = CopiaLimpezaPendente.codigoSentinelaRestore(validated.permitirEncaixe),
+                    )
+                },
+            )
+        },
+        clearPreferences = {
+            // O robô vai ficar desligado: o aviso de parada, o modo "robô ligado" e o vigia saem junto.
+            com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras(appContext) { messaging.clearLocalData() }
+        },
+        afterPreferencesAttempt = { completion ->
+            if (completion == RestoreCompletion.COMPLETE) {
+                CopiaLimpezaPendente.apagarSentinelaBestEffort(db)
+            }
+        },
+    )
+}
+
+internal suspend fun eraseAllLocalDataFromCopia(
+    context: Context,
+    db: AppDatabase,
+): RestoreCompletion {
+    val appContext = context.applicationContext ?: context
+    val messaging = com.barberflow.app.messaging.MessagingSettings(appContext)
+    val maintenancePause = MaintenancePause(messaging)
+    return eraseAllLocalData(
+        pauseBeforeWrite = maintenancePause::pause,
+        undoPauseOnFailure = maintenancePause::undo,
+        erase = {
+            LocalDataTransfer(db).erase(
+                context = appContext,
+                beforeTransactionCommit = {
+                    CopiaLimpezaPendente.gravarSentinela(
+                        db = db,
+                        codigo = CopiaLimpezaPendente.SENTINELA_ERASE,
+                    )
+                },
+            )
+        },
+        clearPreferences = {
+            com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras(appContext) { messaging.clearLocalData() }
+        },
+        afterPreferencesAttempt = { completion ->
+            if (completion == RestoreCompletion.COMPLETE) {
+                CopiaLimpezaPendente.apagarSentinelaBestEffort(db)
+            }
+        },
+        afterErase = { initializeStoreTimezoneIfEmpty(db) },
+    )
+}
+
 internal suspend fun restoreBackupFromUri(
     context: Context,
     db: AppDatabase,
@@ -1304,6 +1381,7 @@ internal suspend fun restoreBackupFromUri(
     clearPreferences: () -> Unit = {
         com.barberflow.app.messaging.MessagingSettings(context.applicationContext ?: context).clearLocalData()
     },
+    afterPreferencesAttempt: suspend (RestoreCompletion) -> Unit = {},
 ): RestoreCompletion {
     val appContext = context.applicationContext ?: context
     val resolver = appContext.contentResolver
@@ -1342,6 +1420,7 @@ internal suspend fun restoreBackupFromUri(
             restore = restoreValidated,
             clearPreferences = clearPreferences,
             undoPauseOnFailure = undoPauseOnFailure,
+            afterPreferencesAttempt = afterPreferencesAttempt,
         )
     }
 }
@@ -1369,6 +1448,7 @@ internal suspend fun eraseAllLocalData(
     clearPreferences: () -> Unit,
     undoPauseOnFailure: () -> Unit = {},
     afterErase: suspend () -> Unit = {},
+    afterPreferencesAttempt: suspend (RestoreCompletion) -> Unit = {},
 ): RestoreCompletion {
     coroutineContext.ensureActive()
     return finishDespiteRotation {
@@ -1385,13 +1465,21 @@ internal suspend fun eraseAllLocalData(
                 // out of memory, like NoClassDefFoundError, included) is cleanup pending, never a crash.
                 RestoreCompletion.PREFERENCES_CLEANUP_PENDING
             }
-            if (eraseCompletion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING ||
+            val finalCompletion = if (eraseCompletion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING ||
                 cleanupCompletion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING
             ) {
                 RestoreCompletion.PREFERENCES_CLEANUP_PENDING
             } else {
                 RestoreCompletion.COMPLETE
             }
+            try {
+                afterPreferencesAttempt(finalCompletion)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // O banco já foi apagado e a limpeza já foi tentada; falha no pós-passo nunca altera o resultado.
+            }
+            finalCompletion
         }
         // Fora da trava de manutenção (a adoção exige estar livre), mas ainda sob finishDespiteRotation para o giro não cancelar a volta nem esconder o sucesso.
         try {

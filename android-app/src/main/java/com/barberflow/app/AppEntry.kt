@@ -39,8 +39,13 @@ internal inline fun runBootStep(name: String, block: () -> Unit) {
     }
 }
 
-internal suspend fun runAppBootSteps(appContext: Context) {
+internal suspend fun runAppBootSteps(appContext: Context, db: AppDatabase? = null) {
     // Cada etapa roda isolada: uma falha registra só o nome/tipo do erro e nunca impede as demais.
+    if (db != null) {
+        runBootStep("reconciliarLimpezaPendenteCopia") {
+            reconciliarLimpezaPendenteCopia(appContext, db)
+        }
+    }
     runBootStep("ActivationRuntime.initialize") {
         // Primeiro uso do processo: lê o código guardado e limpa restos da conta antiga.
         ActivationRuntime.get(appContext).initialize()
@@ -120,13 +125,9 @@ fun AppEntry(
     val appContext = context.applicationContext ?: context
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
+    LaunchedEffect(appContext, db) {
         withContext(Dispatchers.IO) {
-            runAppBootSteps(appContext)
-        }
-    }
-    LaunchedEffect(db) {
-        withContext(Dispatchers.IO) {
+            runAppBootSteps(appContext, db)
             runBootStep("initializeStoreTimezoneIfEmpty") {
                 // Aparelho novo sem marca de dano: adota o fuso do celular se o banco ainda estiver vazio.
                 if (BancoDanificado.observar(appContext).value == null) {

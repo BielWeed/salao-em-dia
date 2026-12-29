@@ -2,6 +2,7 @@ package com.barberflow.app.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -13,11 +14,17 @@ import java.util.concurrent.atomic.AtomicBoolean
  * antes de o sistema pausar a tela ou de `busy` virar verdadeiro.
  * Sempre libera no callback do seletor, em falha síncrona de `launch()` e em `ON_RESUME`.
  */
-internal class FilePickerGuard {
+internal class FilePickerGuard(
+    private val onInFlightChange: ((Boolean) -> Unit)? = null,
+    private val onReadState: (() -> Unit)? = null,
+) {
     private val inFlight = AtomicBoolean(false)
 
     val isInFlight: Boolean
-        get() = inFlight.get()
+        get() {
+            onReadState?.invoke()
+            return inFlight.get()
+        }
 
     fun launch(
         onFailure: ((Exception) -> Unit)? = null,
@@ -25,26 +32,35 @@ internal class FilePickerGuard {
     ): Boolean {
         if (!inFlight.compareAndSet(false, true)) return false
         return try {
+            onInFlightChange?.invoke(true)
             action()
             true
         } catch (error: Exception) {
-            inFlight.set(false)
+            release()
             onFailure?.invoke(error)
             false
         } catch (error: Throwable) {
-            inFlight.set(false)
+            release()
             throw error
         }
     }
 
     fun release() {
-        inFlight.set(false)
+        if (inFlight.getAndSet(false)) {
+            onInFlightChange?.invoke(false)
+        }
     }
 }
 
 @Composable
 internal fun rememberFilePickerGuard(): FilePickerGuard {
-    val guard = remember { FilePickerGuard() }
+    val inFlightState = remember { mutableStateOf(false) }
+    val guard = remember(inFlightState) {
+        FilePickerGuard(
+            onInFlightChange = { value -> inFlightState.value = value },
+            onReadState = { inFlightState.value },
+        )
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(guard, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->

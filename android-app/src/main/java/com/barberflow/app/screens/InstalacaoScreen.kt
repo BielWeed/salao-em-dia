@@ -670,6 +670,7 @@ internal fun InstalacaoItemScreen(
 ) {
     var activationBusy by remember(item) { mutableStateOf(false) }
     val effectiveBackBlocked = backBlocked ||
+        (item == InstallItem.COPIA && copia.isFilePickerInFlight()) ||
         (item == InstallItem.ATIVACAO && activationBusy) || (
         host.busy && (
             item == InstallItem.COPIA ||
@@ -678,10 +679,13 @@ internal fun InstalacaoItemScreen(
                 item == InstallItem.HISTORICO
             )
         )
-    val safeOnBack: () -> Unit = { if (!effectiveBackBlocked) onBack() }
+    val isBlockedNow: () -> Boolean = {
+        effectiveBackBlocked || (item == InstallItem.COPIA && copia.isFilePickerInFlight())
+    }
+    val safeOnBack: () -> Unit = { if (!isBlockedNow()) onBack() }
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     val onHeaderBack: () -> Unit = {
-        if (!effectiveBackBlocked) {
+        if (!isBlockedNow()) {
             if (backDispatcher?.hasEnabledCallbacks() == true) {
                 backDispatcher.onBackPressed()
             } else {
