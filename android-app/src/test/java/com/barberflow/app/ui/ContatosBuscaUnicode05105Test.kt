@@ -42,7 +42,7 @@ internal class ContatosBuscaUnicode05105Test : ContatosListaHarness() {
     fun `ContatosListaTela treats nbsp and invisible marks as inactive search on empty JaConversaram and Escolhidos tabs`() {
         abrir(leitura = lidos(listOf(carlos)), clientes = emptyList(), conversas = emptyList())
 
-        clicar(ContatosTextos.FILTRO_JA_CONVERSARAM)
+        clicarFiltro(ContatosTextos.FILTRO_JA_CONVERSARAM)
         mostra(ContatosTextos.VAZIO_JA_CONVERSARAM_TITULO, ContatosTextos.VAZIO_JA_CONVERSARAM_TEXTO)
         for (buscaVazia in listOf("\u00A0", "\u200B", "\u200E", "\u2009")) {
             escrever(buscaVazia)
@@ -54,7 +54,7 @@ internal class ContatosBuscaUnicode05105Test : ContatosListaHarness() {
         }
 
         escrever("")
-        clicar(ContatosTextos.FILTRO_ESCOLHIDOS)
+        clicarFiltro(ContatosTextos.FILTRO_ESCOLHIDOS)
         mostra(ContatosTextos.VAZIO_ESCOLHIDOS_TITULO, ContatosTextos.VAZIO_ESCOLHIDOS_TEXTO)
         for (buscaVazia in listOf("\u00A0", "\u200B", "\u200E", "\u2009")) {
             escrever(buscaVazia)

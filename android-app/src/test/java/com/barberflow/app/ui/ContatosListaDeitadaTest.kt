@@ -127,7 +127,13 @@ class ContatosListaDeitadaTest : ClientesHarness() {
 
         aplicarTeclado(180)
         capturar("deitado-com-teclado")
-        naoMostra("Todos", "Já conversaram", "Escolhidos", "Salvar escolhas", "Nada escolhido ainda")
+        naoMostra("Salvar escolhas", "Nada escolhido ainda")
+        assertTrue(
+            "os filtros somem com teclado aberto: ${descriptions()}",
+            listOf("Todos", "Já conversaram", "Escolhidos").none { nome ->
+                descriptions().any { it == nome || it.startsWith("$nome, ") }
+            },
+        )
 
         val tela = roots().last().boundsInRoot
         val topoDoTeclado = tela.bottom - 180f * density
@@ -148,7 +154,8 @@ class ContatosListaDeitadaTest : ClientesHarness() {
         )
 
         aplicarTeclado(0)
-        mostra("Todos", "Salvar escolhas", "Nada escolhido ainda")
+        mostra("Salvar escolhas", "Nada escolhido ainda")
+        filtroTab("Todos")
         val buscaDepois = campoDeBusca()
         assertEquals("a busca mantém o foco quando filtros e rodapé voltam", true, buscaDepois.config.getOrNull(SemanticsProperties.Focused))
         assertEquals("a busca não é recriada quando filtros e rodapé voltam", idAntes, buscaDepois.id)
@@ -165,9 +172,11 @@ class ContatosListaDeitadaTest : ClientesHarness() {
         mostra(
             "Contatos do celular",
             "2 contatos. Escolha só quem importa.",
-            "Todos", "Já conversaram", "Escolhidos",
             "Nada escolhido ainda", "Salvar escolhas",
         )
+        filtroTab("Todos")
+        filtroTab("Já conversaram")
+        filtroTab("Escolhidos")
         val titulo = nodeWithText("Contatos do celular").boundsInRoot
         val filtro = nodeWithDescription("Todos, 2").boundsInRoot
         val salvar = clickableWithText("Salvar escolhas")
@@ -189,7 +198,13 @@ class ContatosListaDeitadaTest : ClientesHarness() {
 
         aplicarTeclado(300, barraStatusDp = 36)
         capturar("em-pe-640-com-teclado")
-        naoMostra("Contatos do celular", "Todos", "Já conversaram", "Escolhidos", "Salvar escolhas", "Nada escolhido ainda")
+        naoMostra("Contatos do celular", "Salvar escolhas", "Nada escolhido ainda")
+        assertTrue(
+            "os filtros somem ao entrar em compacto em 360x640: ${descriptions()}",
+            listOf("Todos", "Já conversaram", "Escolhidos").none { nome ->
+                descriptions().any { it == nome || it.startsWith("$nome, ") }
+            },
+        )
 
         val tela = roots().last().boundsInRoot
         val topoDoTeclado = tela.bottom - 300f * density
@@ -218,7 +233,8 @@ class ContatosListaDeitadaTest : ClientesHarness() {
         assertTrue("seletor inteiro visível acima do teclado: ${seletor.boundsInRoot}", seletor.boundsInRoot.height >= 48f * density - 1f && seletor.boundsInRoot.bottom <= topoDoTeclado + 0.5f)
 
         aplicarTeclado(0, barraStatusDp = 36)
-        mostra("Contatos do celular", "Todos", "Salvar escolhas", "Nada escolhido ainda")
+        mostra("Contatos do celular", "Salvar escolhas", "Nada escolhido ainda")
+        filtroTab("Todos")
         val buscaDepois = campoDeBusca()
         assertEquals("a busca mantém o foco quando o teclado fecha em 360x640", true, buscaDepois.config.getOrNull(SemanticsProperties.Focused))
         assertEquals("a busca não é recriada quando o teclado fecha em 360x640", idAntes, buscaDepois.id)

@@ -53,7 +53,7 @@ class ContatosListaRolagemTest : ClientesHarness() {
     fun `changing the tab after scrolling shows the mark all button`() {
         abrirContatos()
         rolarLista(150f * density)
-        clicar("Já conversaram")
+        clicarFiltro("Já conversaram")
         assertTrue("o botão está à vista: ${alturaVisivel("Marcar os 14 como cliente")}dp", alturaVisivel("Marcar os 14 como cliente") >= 40f)
     }
 

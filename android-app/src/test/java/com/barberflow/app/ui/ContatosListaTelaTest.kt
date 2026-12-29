@@ -2,6 +2,7 @@ package com.barberflow.app.ui
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -37,7 +38,6 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
         abrir()
         mostra(
             "Contatos do celular", "7 contatos. Escolha só quem importa.",
-            "Todos", "Já conversaram", "Escolhidos",
             "André Souza", "(34) 99811-2020", "Já é cliente",
             "Carlos Mendes", "(34) 99321-4455", "Distribuidora Gelo", "(34) 3232-1100",
             "Gustavo Reis", "Já é cliente (pelo WhatsApp)",
@@ -45,6 +45,9 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
             "Rafael", "2 com este nome",
             "Nada escolhido ainda", "Salvar escolhas",
         )
+        filtroTab("Todos")
+        filtroTab("Já conversaram")
+        filtroTab("Escolhidos")
         textoSolto("Buscar nos contatos")
         assertNotNull(nodeWithDescriptionOrNull(ContatosTextos.BUSCA_CONTATOS))
         // Quem já é cliente (de qualquer jeito) não tem seletor: só se escolhe quem ainda não é.
@@ -179,7 +182,7 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
             )
         }
         marcar("Cliente", "Carlos Mendes")
-        clicar("Já conversaram")
+        clicarFiltro("Já conversaram")
         clicar("Marcar os 14 como cliente")
         mostra("Marcar os 14 como cliente?")
 
@@ -285,7 +288,7 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
         naoMostra("André Souza")
 
         marcar("Bloquear", "Distribuidora Gelo")
-        clicar("Escolhidos")
+        clicarFiltro("Escolhidos")
         escrever("carlos")
         mostra("Nenhum contato com “carlos”")
         naoMostra("Distribuidora Gelo")
@@ -299,7 +302,7 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
         val (contatos, bindings, donos) = quatorzeQueConversaram()
         abrir(leitura = lidos(contatos), clientes = donos, conversas = bindings)
 
-        clicar("Já conversaram")
+        clicarFiltro("Já conversaram")
         mostra("14 já conversaram com você no WhatsApp.", "Marcar os 14 como cliente")
         assertEquals("só tocar na aba não marca ninguém", 0, salvos.size)
         mostra("Nada escolhido ainda")
@@ -337,7 +340,7 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
             clientes = donos,
             conversas = bindings + conversa("wa:dois", "Zap Teste Dois"),
         )
-        clicar("Já conversaram")
+        clicarFiltro("Já conversaram")
         marcar("Bloquear", "Zap Teste 01")
 
         clicar("Marcar os 15 como cliente")
@@ -356,7 +359,7 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
         val (contatos, bindings, donos) = quatorzeQueConversaram()
         val doisNumeros = contato("k-dois", "Zap Teste Dois", num("(34) 98800-2001"), num("(34) 3200-2002", tipo = 3))
         abrir(leitura = lidos(contatos + doisNumeros), clientes = donos, conversas = bindings + conversa("wa:dois", "Zap Teste Dois"))
-        clicar("Já conversaram")
+        clicarFiltro("Já conversaram")
         clicar("Marcar os 15 como cliente")
         clicar("Marcar")
         mostra("13 clientes")
@@ -368,11 +371,60 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
     @Test
     fun `reading shows the skeleton, no counts and a disabled save`() {
         abrir(leitura = null)
-        mostra("Lendo os contatos do celular…", "Todos", "Já conversaram", "Escolhidos", "Nada escolhido ainda", "Salvar escolhas")
+        mostra("Lendo os contatos do celular…", "Nada escolhido ainda", "Salvar escolhas")
         naoMostra("Carlos Mendes")
         assertFalse(salvarLigado())
-        assertTrue("sem contagem enquanto lê", "Todos" in descriptions() && descriptions().none { it.startsWith("Todos, ") })
+        assertTrue(
+            "sem contagem enquanto lê",
+            listOf("Todos", "Já conversaram", "Escolhidos").all { it in descriptions() } &&
+                descriptions().none { it.startsWith("Todos, ") || it.startsWith("Já conversaram, ") || it.startsWith("Escolhidos, ") },
+        )
         capturar("t12-09d-carregando")
+    }
+
+    @Test
+    fun `filter tabs expose only contentDescription without duplicate text for TalkBack`() {
+        abrir(
+            leitura = lidos(elenco),
+            clientes = emptyList(),
+            conversas = listOf(conversa("wa:carlos", "Carlos Mendes")),
+        )
+        marcar("Cliente", "Carlos Mendes")
+
+        val comContagem = mapOf(
+            "Todos" to "Todos, 7",
+            "Já conversaram" to "Já conversaram, 1",
+            "Escolhidos" to "Escolhidos, 1",
+        )
+        val abasMescladas = allNodes().filter { it.role() == Role.Tab }
+        assertEquals(3, abasMescladas.size)
+        for ((nome, esperada) in comContagem) {
+            val aba = filtroTab(nome)
+            assertEquals(listOf(esperada), aba.config.getOrNull(SemanticsProperties.ContentDescription))
+            assertTrue(
+                "aba '$nome' não deve duplicar Text na árvore mesclada",
+                aba.config.getOrNull(SemanticsProperties.Text).isNullOrEmpty(),
+            )
+        }
+        assertTrue(
+            "textos visuais dos filtros não devem vazar na árvore sem mesclar",
+            allUnmergedNodes().none { no ->
+                no.config.getOrNull(SemanticsProperties.Text).orEmpty().any {
+                    it.text in setOf("Todos", "Já conversaram", "Escolhidos", "7", "1")
+                }
+            },
+        )
+        fechaHarness()
+
+        abrir(leitura = null)
+        for (nome in listOf("Todos", "Já conversaram", "Escolhidos")) {
+            val aba = filtroTab(nome)
+            assertEquals(listOf(nome), aba.config.getOrNull(SemanticsProperties.ContentDescription))
+            assertTrue(
+                "aba '$nome' sem contagem não deve duplicar Text na árvore mesclada",
+                aba.config.getOrNull(SemanticsProperties.Text).isNullOrEmpty(),
+            )
+        }
     }
 
     @Test

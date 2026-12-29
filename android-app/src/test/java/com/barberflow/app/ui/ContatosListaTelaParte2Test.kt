@@ -130,7 +130,7 @@ internal class ContatosListaTelaParte2Test : ContatosListaHarness() {
         abrir()
         marcar("Cliente", "Carlos Mendes")
         marcar("Bloquear", "Distribuidora Gelo")
-        clicar("Escolhidos")
+        clicarFiltro("Escolhidos")
         escrever("carlos")
 
         girar()
@@ -209,18 +209,18 @@ internal class ContatosListaTelaParte2Test : ContatosListaHarness() {
     @Test
     fun `escolhidos lists what was chosen and the empty filters say what to do`() {
         abrir()
-        clicar("Escolhidos")
+        clicarFiltro("Escolhidos")
         mostra("Nada escolhido ainda", "Toque em Cliente ou Bloquear na linha de cada pessoa.")
-        clicar("Já conversaram")
+        clicarFiltro("Já conversaram")
         mostra("Gustavo Reis", "Rafael")
         fechaHarness()
 
         abrir(conversas = emptyList())
-        clicar("Já conversaram")
+        clicarFiltro("Já conversaram")
         mostra("Ninguém dos seus contatos conversou ainda")
-        clicar("Todos")
+        clicarFiltro("Todos")
         marcar("Cliente", "Carlos Mendes")
-        clicar("Escolhidos")
+        clicarFiltro("Escolhidos")
         mostra("Carlos Mendes", "1 contato escolhido.")
         naoMostra("Distribuidora Gelo")
     }
@@ -384,7 +384,7 @@ internal class ContatosListaTelaParte2Test : ContatosListaHarness() {
         assertTrue(seletor("Cliente", "Heitor Vizinho").isEnabled())
         assertTrue(seletor("Bloquear", "Heitor Vizinho").isEnabled())
 
-        clicar("Já conversaram")
+        clicarFiltro("Já conversaram")
         mostra("Heitor Vizinho", "1 já conversou com você no WhatsApp.")
         naoMostra("Carlos Mendes")
 
@@ -438,7 +438,7 @@ internal class ContatosListaTelaParte2Test : ContatosListaHarness() {
         assertTrue(seletor("Cliente", "Heitor Vizinho").isEnabled())
         assertTrue(seletor("Cliente", "Otávio Lima").isEnabled())
 
-        clicar("Já conversaram")
+        clicarFiltro("Já conversaram")
         mostra("Gustavo Reis", "1 já conversou com você no WhatsApp.")
         naoMostra("Heitor Vizinho", "Otávio Lima")
     }

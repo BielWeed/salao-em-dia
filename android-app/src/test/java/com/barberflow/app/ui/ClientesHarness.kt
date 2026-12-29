@@ -281,6 +281,17 @@ abstract class ClientesHarness {
 
     protected fun clicar(texto: String) = tocar(clickableWithText(texto), texto)
 
+    /** O nó de filtro (aba com [Role.Tab]) cuja descrição é [nome] ou começa com "$nome, ", na janela mais recente. */
+    protected fun filtroTab(nome: String): SemanticsNode =
+        roots().asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.role() == Role.Tab &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { desc ->
+                    desc == nome || desc.startsWith("$nome, ")
+                }
+        } ?: error("nenhum filtro '$nome' na tela; descrições: ${descriptions()}")
+
+    protected fun clicarFiltro(nome: String) = tocar(filtroTab(nome), nome)
+
     protected fun tocar(node: SemanticsNode, nome: String) {
         val acao = node.config.getOrNull(SemanticsActions.OnClick)?.action ?: error("'$nome' não é tocável")
         check(acao.invoke()) { "o botão '$nome' recusou o toque" }

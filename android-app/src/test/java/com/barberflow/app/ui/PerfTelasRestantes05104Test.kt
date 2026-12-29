@@ -306,7 +306,7 @@ class PerfTelasRestantes05104Test : ClientesTelaHarness() {
         }
 
         // Muda para filtro Já conversaram: mostra "Marcar os 2 como cliente".
-        clicar("Já conversaram")
+        clicarFiltro("Já conversaram")
         mostra(ContatosTextos.marcarOsN(2))
 
         // Quando ambos os contatos passam a ser clientes em `clientes`, podeMarcarTodos vira false e remove o cartão.

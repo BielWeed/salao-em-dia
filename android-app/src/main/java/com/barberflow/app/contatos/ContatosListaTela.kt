@@ -1106,7 +1106,9 @@ private fun FiltroDeContatos(
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            modifier = Modifier.heightIn(min = 32.dp),
+            modifier = Modifier
+                .heightIn(min = 32.dp)
+                .clearAndSetSemantics {},
             shape = RoundedCornerShape(50),
             color = if (selecionado) BarberColors.ChipSelected else cores.surface,
             border = if (selecionado) null else BorderStroke(1.dp, if (habilitado) cores.outline else cores.outlineVariant),
