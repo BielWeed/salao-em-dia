@@ -31,6 +31,7 @@ import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BancoDanificado
 import com.barberflow.app.data.DanoNoBanco
 import com.barberflow.app.data.initializeStoreTimezoneIfEmpty
+import com.barberflow.app.data.withContextExactVm
 import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotWatchState
@@ -258,7 +259,7 @@ internal fun DadosDanificadosTela(
             return@LaunchedEffect
         }
         try {
-            val erroAoTirar = withContext(NonCancellable + Dispatchers.IO) {
+            val erroAoTirar = withContextExactVm(NonCancellable + Dispatchers.IO) {
                 reconciliarRecuperacaoConcluida(context, db, dano)
             }
             if (erroAoTirar != null && BancoDanificado.observar(context).value == dano) {
@@ -288,13 +289,13 @@ internal fun DadosDanificadosTela(
             entrou = true
             var novaFalha: Pair<DanoNoBanco, String>? = null
             try {
-                withContext(NonCancellable + Dispatchers.IO) {
+                withContextExactVm(NonCancellable + Dispatchers.IO) {
                     val vistaAtual = BancoDanificado.prepararRecuperacao(context, db, vista)
                     if (!BancoDanificado.marcarRecuperacaoEmCurso(context, vistaAtual)) {
                         if (BancoDanificado.observar(context).value == vistaAtual) {
                             novaFalha = vistaAtual to falha(null)
                         }
-                        return@withContext
+                        return@withContextExactVm
                     }
                     try {
                         val resultadoTrabalho = trabalho(vistaAtual)
@@ -323,7 +324,7 @@ internal fun DadosDanificadosTela(
                             if (BancoDanificado.observar(context).value == vistaAtual) {
                                 novaFalha = vistaAtual to falhaAoTirarMarca
                             }
-                            return@withContext
+                            return@withContextExactVm
                         }
                         if (avisoPersistido) {
                             BancoDanificado.marcarPosTrabalhoConcluido(context, vistaAtual)

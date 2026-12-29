@@ -9,6 +9,7 @@ import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BancoDanificado
 import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.initializeStoreTimezoneIfEmpty
+import com.barberflow.app.data.withContextExactVm
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotWatchState
 import com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras
@@ -438,13 +439,19 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
     context: Context,
     db: AppDatabase,
     now: () -> Long = System::currentTimeMillis,
-): ResultadoReconciliacaoCopia = withContext(Dispatchers.IO) {
+): ResultadoReconciliacaoCopia = withContextExactVm(Dispatchers.IO) {
     val appContext = context.applicationContext ?: context
     if (BancoDanificado.observar(appContext).value != null) {
-        return@withContext ResultadoReconciliacaoCopia(reconciliou = false, pendenciaRoboRestante = false)
+        return@withContextExactVm ResultadoReconciliacaoCopia(
+            reconciliou = false,
+            pendenciaRoboRestante = false,
+        )
     }
     if (DataMaintenanceLock.isMaintenanceActive) {
-        return@withContext ResultadoReconciliacaoCopia(reconciliou = false, pendenciaRoboRestante = false)
+        return@withContextExactVm ResultadoReconciliacaoCopia(
+            reconciliou = false,
+            pendenciaRoboRestante = false,
+        )
     }
     // Fast-path fora de mutex/withMaintenance: sem sentinela conhecida não bloqueia boot nem zera a memória do robô.
     val chavesFastPath = db.dao().chavesDeEventos(
@@ -452,7 +459,10 @@ private suspend fun reconciliarLimpezaPendenteCopiaInterno(
         CopiaLimpezaPendente.limitePrefixo(),
     )
     if (!CopiaLimpezaPendente.hasKnownSentinel(chavesFastPath)) {
-        return@withContext ResultadoReconciliacaoCopia(reconciliou = false, pendenciaRoboRestante = false)
+        return@withContextExactVm ResultadoReconciliacaoCopia(
+            reconciliou = false,
+            pendenciaRoboRestante = false,
+        )
     }
     val bloqueiaSeInterrompido = CopiaLimpezaPendente.hasRoboOrPendenteSentinel(chavesFastPath)
     CopiaLimpezaPendente.afterFastPathReadForTest?.invoke(chavesFastPath)

@@ -35,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.activation.ActivationUiAttemptState
 import com.barberflow.app.data.*
+import com.barberflow.app.data.withContextExactVm
 import com.barberflow.app.agenda.NovoAgendamentoScreen
 import com.barberflow.app.agenda.RemarcarSheet
 import com.barberflow.app.instalacao.BateriaScreen
@@ -590,7 +591,7 @@ internal fun OperationalApp(
     val avisoPosDanoVersao by AvisoLimpezaPosDano.versao.collectAsState()
     // Reconcilia limpeza pendente de Restaurar/Apagar da tela Cópia interrompida por SIGKILL.
     LaunchedEffect(appContext, db) {
-        withContext(Dispatchers.IO) {
+        withContextExactVm(Dispatchers.IO) {
             try {
                 reconciliarLimpezaPendenteCopia(appContext, db)
             } catch (cancelled: CancellationException) {
@@ -1274,7 +1275,7 @@ internal suspend fun exportBackupToUri(
     val resolver = appContext.contentResolver
     val outcome = AtomicReference<Result<Boolean>?>(null)
     try {
-        withContext(Dispatchers.IO + NonCancellable) {
+        withContextExactVm(Dispatchers.IO + NonCancellable) {
             // Export to a temporary file in cacheDir first (streaming, without buffering the full backup in RAM)
             // so a database read failure never truncates or deletes an existing backup chosen for replacement.
             // Only after staging completes do we open the destination with "wt" and copy the file; only a

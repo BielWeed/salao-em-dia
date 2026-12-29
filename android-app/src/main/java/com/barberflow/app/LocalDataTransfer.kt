@@ -27,6 +27,7 @@ import com.barberflow.app.contatos.ehConversaDaDonaSemCliente
 import com.barberflow.app.contatos.ehConversaDevolvidaReconhecivel
 import com.barberflow.app.contatos.isContactPreBlock
 import com.barberflow.app.data.*
+import com.barberflow.app.data.withContextExactVm
 import com.barberflow.app.messaging.FUTURE_GENERATION_TOLERANCE_MS
 import com.barberflow.app.messaging.OperationalMessageProcessor
 import com.barberflow.app.messaging.PAUSE_AUTO_RESUME_MS
@@ -36,7 +37,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
@@ -411,7 +411,7 @@ class LocalDataTransfer(
     suspend fun exportToStream(output: OutputStream, context: Context? = null): ExportSummary {
         coroutineContext.ensureActive()
         val targetContext = resolveContext(context)
-        return withContext(Dispatchers.IO + NonCancellable) {
+        return withContextExactVm(Dispatchers.IO + NonCancellable) {
             val encaixeSetting = targetContext?.let { permitirEncaixe(it) }
             val exportedAt = Instant.ofEpochMilli(now().coerceAtLeast(0L)).toString()
             val counting = CountingOutputStream(output)
@@ -617,7 +617,7 @@ class LocalDataTransfer(
 
     /** Replaces business data atomically from a stream in a single parse pass. */
     suspend fun restoreStream(input: InputStream, context: Context? = null) {
-        withContext(Dispatchers.IO) {
+        withContextExactVm(Dispatchers.IO) {
             val validated = validateBackupStream(input)
             restoreValidated(validated, context)
         }
@@ -625,7 +625,7 @@ class LocalDataTransfer(
 
     /** Replaces business data atomically. Runtime delivery state is never replayed from a backup. */
     suspend fun restoreJson(json: String, context: Context? = null) {
-        withContext(Dispatchers.IO) {
+        withContextExactVm(Dispatchers.IO) {
             val validated = parseAndValidate(json)
             restoreValidated(validated, context)
         }
@@ -636,7 +636,7 @@ class LocalDataTransfer(
         context: Context? = null,
         beforeTransactionCommit: () -> Unit = {},
         onCleanupOutcome: (encaixeOk: Boolean, cutoffOk: Boolean) -> Unit = { _, _ -> },
-    ): RestoreCompletion = withContext(Dispatchers.IO) {
+    ): RestoreCompletion = withContextExactVm(Dispatchers.IO) {
         val targetContext = resolveContext(context)
         DataMaintenanceLock.withMaintenance {
             try {
@@ -2174,7 +2174,7 @@ class LocalDataTransfer(
         manterGuardados: Boolean = false,
         beforeTransactionCommit: () -> Unit = {},
         onCleanupOutcome: (encaixeOk: Boolean, cutoffOk: Boolean) -> Unit = { _, _ -> },
-    ): RestoreCompletion = withContext(Dispatchers.IO) {
+    ): RestoreCompletion = withContextExactVm(Dispatchers.IO) {
         DataMaintenanceLock.withMaintenance {
             // "Apagar tudo" leva também os arquivos danificados já guardados; a foto é de ANTES, para não levar um que nasça agora.
             val alvo = resolveContext(context)

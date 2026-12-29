@@ -29,6 +29,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.DataMaintenanceLock
+import com.barberflow.app.data.withContextExactVm
 import com.barberflow.app.diagnostics.*
 import com.barberflow.app.instalacao.formatRobotDiagnosticTime
 import com.barberflow.app.instalacao.settingsActivityLauncher
@@ -82,7 +83,7 @@ internal suspend fun writeDiagnosticJsonToUri(
 ): DiagnosticSnapshot = finishDespiteRotation {
     val report = captureReport()
     val payload = report.toJson().toByteArray(Charsets.UTF_8)
-    withContext(Dispatchers.IO) {
+    withContextExactVm(Dispatchers.IO) {
         // Payload já materializado em RAM antes de abrir "wt"; se write, flush ou close falhar
         // após a abertura, remove o destino já truncado/vazio sem mascarar a falha original.
         var opened = false

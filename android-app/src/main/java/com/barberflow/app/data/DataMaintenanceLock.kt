@@ -96,13 +96,13 @@ object DataMaintenanceLock {
             "withMaintenance não pode rodar dentro de withProcessingIfIdle"
         }
         coroutineContext.ensureActive()
-        return withContext(NonCancellable) {
+        return withContextExactVm(NonCancellable) {
             activeMaintenanceCount.incrementAndGet()
             try {
                 processingMutex.withLock {
                     val maintenance = MaintenanceContextElement()
                     try {
-                        withContext(maintenance) {
+                        withContextExactVm(maintenance) {
                             block()
                         }
                     } finally {
