@@ -194,7 +194,7 @@ class PccZoneSnapshotFallback05113Test {
         assertEquals(listOf("ana"), snap.excludedProfessionalIds)
     }
 
-    private fun assertKeepsAnaExcludedWithCarol(
+    private suspend fun assertKeepsAnaExcludedWithCarol(
         chat: String,
         result: ProcessResult,
         checkRebuiltOutbox: Boolean = false,
@@ -219,7 +219,7 @@ class PccZoneSnapshotFallback05113Test {
         }
     }
 
-    private fun assertNoDaysInNext7Days(chat: String, result: ProcessResult) {
+    private suspend fun assertNoDaysInNext7Days(chat: String, result: ProcessResult) {
         assertEquals(Step.START, result.session.step)
         assertNull(db.menus().get(chat))
         assertFalse(result.unrecognizedInput)

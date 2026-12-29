@@ -213,6 +213,31 @@ class NovoAgendamentoBusyBackTest {
         }
     }
 
+    private fun ComponentActivity.showsInDescription(vararg expected: String) {
+        var descs = roots(this).flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+        var tries = 0
+        while (expected.any { text -> descs.none { it.contains(text) } } && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+            descs = roots(this).flatMap { it.walk().toList() }
+                .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+        }
+        for (text in expected) {
+            assertTrue("esperava '$text' na descrição semântica; tem: $descs", descs.any { it.contains(text) })
+        }
+    }
+
+    private fun ComponentActivity.clickByDescriptionContaining(fragment: String) {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.contains(fragment) }
+        } ?: error("nenhum botão com descrição contendo '$fragment' na tela; tem: ${texts(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão com descrição '$fragment' recusou o toque" }
+        settle()
+    }
+
     private fun ComponentActivity.click(label: String) {
         val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
             node.config.contains(SemanticsActions.OnClick) &&

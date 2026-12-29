@@ -144,13 +144,13 @@ class WnsListenerWorkerTryCatch05113Test {
             paused = false
         }
         val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        val throwOnPosted = AtomicBoolean(true)
         try {
             val service = controller.get()
             service.databaseProvider = { db }
             service.profileSerialProvider = { 7L }
 
             val baseNow = System.currentTimeMillis()
-            val throwOnPosted = AtomicBoolean(true)
             service.clock = {
                 if (throwOnPosted.get()) {
                     throw RuntimeException("segredo-11999999999")
@@ -282,13 +282,13 @@ class WnsListenerWorkerTryCatch05113Test {
             paused = false
         }
         val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        val throwOnElapsed = AtomicBoolean(true)
         try {
             val service = controller.get()
             service.databaseProvider = { db }
             service.profileSerialProvider = { 7L }
             service.activeNotificationsProvider = { null }
 
-            val throwOnElapsed = AtomicBoolean(true)
             service.elapsedClock = {
                 if (throwOnElapsed.get()) {
                     throw RuntimeException("segredo-11999999999")
