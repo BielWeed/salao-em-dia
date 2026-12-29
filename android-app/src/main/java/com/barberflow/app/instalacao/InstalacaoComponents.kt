@@ -155,7 +155,7 @@ internal fun rememberEtapasPendentes(): List<EtapaInstalacao>? {
                 } catch (_: Exception) {
                     null
                 }
-                delay(1_500L)
+                withContext(Dispatchers.Main.immediate) { delay(1_500L) }
             }
         }
     }

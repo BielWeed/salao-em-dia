@@ -527,7 +527,7 @@ internal fun rememberRobotStatusSamples(db: AppDatabase): RobotStatusPollState {
                     null
                 }
                 sample.value = RobotStatusSample(pollTick = seq, status = read)
-                delay(1500)
+                withContext(Dispatchers.Main.immediate) { delay(1500) }
             }
         }
     }
