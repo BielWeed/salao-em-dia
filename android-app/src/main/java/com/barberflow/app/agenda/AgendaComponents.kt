@@ -84,6 +84,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -139,12 +140,21 @@ internal fun SelectableChip(
     enabled: Boolean = true,
     showCheckWhenSelected: Boolean = true,
     maxLines: Int = 1,
+    contentDescription: String? = null,
 ) {
     FilterChip(
         selected = selected,
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.heightIn(min = 48.dp),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .let { base ->
+                if (contentDescription != null) {
+                    base.semantics { this.contentDescription = contentDescription }
+                } else {
+                    base
+                }
+            },
         shape = MaterialTheme.shapes.small,
         leadingIcon = if (selected && showCheckWhenSelected) {
             { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
@@ -152,13 +162,23 @@ internal fun SelectableChip(
             null
         },
         label = {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = maxLines,
-                overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
-                modifier = if (maxLines > 1) Modifier.padding(vertical = 8.dp) else Modifier,
-            )
+            val labelText: @Composable () -> Unit = {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = maxLines,
+                    overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
+                    modifier = if (maxLines > 1) Modifier.padding(vertical = 8.dp) else Modifier,
+                )
+            }
+            if (contentDescription != null) {
+                // O contêiner remove o rótulo curto da árvore mesclada sem apagá-lo da árvore sem mesclar.
+                Box(Modifier.clearAndSetSemantics {}) {
+                    labelText()
+                }
+            } else {
+                labelText()
+            }
         },
         colors = FilterChipDefaults.filterChipColors(
             containerColor = MaterialTheme.colorScheme.surface,
@@ -206,11 +226,7 @@ internal fun BookingDaySelectorRow(
             SelectableChip(
                 label = chip.label,
                 selected = chip.isSelected,
-                modifier = if (chip.contentDescription != null) {
-                    Modifier.semantics { contentDescription = chip.contentDescription }
-                } else {
-                    Modifier
-                },
+                contentDescription = chip.contentDescription,
                 enabled = enabled,
                 showCheckWhenSelected = false,
                 onClick = { onSelectDate(chip.date) },
@@ -470,13 +486,15 @@ internal fun AppointmentCard(
         else -> null
     }
 
-    val cardContent: @Composable () -> Unit = {
+    val cardContent: @Composable (clearSemantics: Boolean) -> Unit = { clearSemantics ->
+        val contentSemantics = if (clearSemantics) Modifier.clearAndSetSemantics {} else Modifier
         if (stackTrailing) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 60.dp)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .then(contentSemantics),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
@@ -503,7 +521,8 @@ internal fun AppointmentCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 60.dp)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .then(contentSemantics),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(
@@ -556,7 +575,7 @@ internal fun AppointmentCard(
                 modifier = Modifier.weight(1f),
                 shape = MaterialTheme.shapes.medium,
                 color = containerColor,
-                content = cardContent,
+                content = { cardContent(false) },
             )
         } else {
             Surface(
@@ -571,7 +590,7 @@ internal fun AppointmentCard(
                 shape = MaterialTheme.shapes.medium,
                 color = containerColor,
                 border = border,
-                content = cardContent,
+                content = { cardContent(true) },
             )
         }
     }
@@ -935,7 +954,8 @@ private fun CompactDatePickerDialog(
                                                             } else {
                                                                 Modifier
                                                             },
-                                                        ),
+                                                        )
+                                                        .clearAndSetSemantics {},
                                                     contentAlignment = Alignment.Center,
                                                 ) {
                                                     Text(

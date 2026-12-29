@@ -324,8 +324,8 @@ class AgendaEquipeA11y0599Test : ShellHarness() {
             ShellTestActivity.fontScale = 2.0f
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows(longClientName)
-            activity.click(longClientName)
+            activity.showsInDescription(longClientName)
+            activity.clickByDescriptionContaining(longClientName)
             activity.shows("Confirmado", "Remarcar horário")
 
             val nameNode = activity.scrollTopWindowUntilText(longClientName)
@@ -446,8 +446,8 @@ class AgendaEquipeA11y0599Test : ShellHarness() {
             ShellTestActivity.fontScale = 2.0f
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows(longName)
-            activity.click(longName)
+            activity.showsInDescription(longName)
+            activity.clickByDescriptionContaining(longName)
             activity.shows("Confirmado", "Trocar cliente")
             activity.click("Trocar cliente")
             activity.shows("ESCOLHA O CLIENTE")
@@ -562,7 +562,8 @@ class AgendaEquipeA11y0599Test : ShellHarness() {
         agendaNowEpochMs = { fakeNow }
         try {
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Agenda", "Dia", "Semana", "24")
+            activity.shows("Agenda", "Dia", "Semana")
+            activity.showsInDescription("Seg, dia 24")
 
             val modeGroup = roots(activity).first().walk().firstOrNull { node ->
                 node.config.contains(SemanticsProperties.SelectableGroup) &&
@@ -578,7 +579,7 @@ class AgendaEquipeA11y0599Test : ShellHarness() {
             } ?: error("chip Seg, dia 24 não encontrado")
             val mergedTexts = chip24Merged.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
             assertFalse("weekdayInitial 'S' não deve aparecer no TalkBack do chip; textos=$mergedTexts", "S" in mergedTexts)
-            assertTrue("dayOfMonth '24' precisa permanecer para o layout/teste; textos=$mergedTexts", "24" in mergedTexts)
+            assertFalse("dayOfMonth '24' não deve duplicar no TalkBack do chip; textos=$mergedTexts", "24" in mergedTexts)
 
             val chip24Unmerged = unmergedRoots(activity).first().walk().firstOrNull { node ->
                 node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
@@ -588,6 +589,10 @@ class AgendaEquipeA11y0599Test : ShellHarness() {
                 node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == "S"
             }
             assertNull("weekdayInitial 'S' deve ter semântica limpa por clearAndSetSemantics", unmergedWeekdayInitial)
+            val unmergedDayOfMonth = chip24Unmerged.walk().firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == "24"
+            }
+            assertNotNull("dayOfMonth '24' precisa permanecer na árvore sem mesclar", unmergedDayOfMonth)
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }

@@ -761,16 +761,19 @@ private fun AgendaDayChipCard(
             softWrap = false,
             modifier = Modifier.clearAndSetSemantics {},
         )
-        Text(
-            text = chip.dayOfMonth.toString(),
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontSize = 17.sp,
-                fontWeight = if (chip.isSelected || chip.isToday) FontWeight.Bold else FontWeight.Medium,
-            ),
-            color = numberColor,
-            maxLines = 1,
-            softWrap = false,
-        )
+        // O contêiner evita duplicar o número no TalkBack e mantém o Text acessível na árvore sem mesclar.
+        Box(Modifier.clearAndSetSemantics {}) {
+            Text(
+                text = chip.dayOfMonth.toString(),
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 17.sp,
+                    fontWeight = if (chip.isSelected || chip.isToday) FontWeight.Bold else FontWeight.Medium,
+                ),
+                color = numberColor,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
         Box(
             modifier = Modifier
                 .size(4.dp)

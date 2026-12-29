@@ -729,8 +729,8 @@ class NovoAgendamentoBusyBackTest {
                 openTab = openTab,
             )
         }
-        sheetActivity.shows("Maria")
-        sheetActivity.click("Maria")
+        sheetActivity.showsInDescription("Maria")
+        sheetActivity.clickByDescriptionContaining("Maria")
         sheetActivity.shows("Confirmado", "Cancelar agendamento")
         sheetActivity.click("Cancelar agendamento")
         sheetActivity.shows("Confirmar cancelamento")

@@ -148,8 +148,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         }
 
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-        activity.shows("Maria")
-        activity.click("Maria")
+        activity.showsInDescription("Maria")
+        activity.clickByDescriptionContaining("Maria")
         activity.shows("Confirmado", "Remarcar horário", "Trocar cliente", "Cancelar agendamento")
 
         activity.click("Trocar cliente")
@@ -195,8 +195,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         }
 
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-        activity.shows("Maria")
-        activity.click("Maria")
+        activity.showsInDescription("Maria")
+        activity.clickByDescriptionContaining("Maria")
         activity.click("Trocar cliente")
         activity.click("João")
         activity.shows(
@@ -230,8 +230,8 @@ class TrocarClienteScreenTest : ShellHarness() {
         }
 
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-        activity.shows("Maria")
-        activity.click("Maria")
+        activity.showsInDescription("Maria")
+        activity.clickByDescriptionContaining("Maria")
         activity.click("Trocar cliente")
         activity.shows("Maria", "atual")
         assertTrue("dica 'Buscar por nome' precisa aparecer na árvore sem mesclar", "Buscar por nome" in unmergedTexts(activity))
@@ -255,8 +255,8 @@ class TrocarClienteScreenTest : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Maria")
-            activity.click("Maria")
+            activity.showsInDescription("Maria")
+            activity.clickByDescriptionContaining("Maria")
             activity.shows("Remarcar horário")
             activity.click("Remarcar horário")
             activity.shows("Confirmar novo horário", "14:00")
@@ -293,8 +293,8 @@ class TrocarClienteScreenTest : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Maria")
-            activity.click("Maria")
+            activity.showsInDescription("Maria")
+            activity.clickByDescriptionContaining("Maria")
             activity.click("Remarcar horário")
             activity.shows("Confirmar novo horário", "09:30", "11:30")
 
@@ -334,11 +334,11 @@ class TrocarClienteScreenTest : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Maria", "Ana")
+            activity.showsInDescription("Maria", "Ana")
 
             // 1) Com lembrete PENDING: cancela o lembrete e avisa com o nome do cliente antigo.
             val expectedWithReminder = "Horário passado para João. O lembrete marcado para Maria foi cancelado."
-            activity.click("Maria")
+            activity.clickByDescriptionContaining("Maria")
             activity.click("Trocar cliente")
             activity.click("João")
             activity.click("Passar horário")
@@ -355,7 +355,7 @@ class TrocarClienteScreenTest : ShellHarness() {
             activity.doesNotShow(expectedWithReminder)
 
             // 2) Apenas com lembrete DONE: mantém a mensagem padrão e não altera o lembrete feito.
-            activity.click("Ana")
+            activity.clickByDescriptionContaining("Ana")
             activity.click("Trocar cliente")
             activity.click("João")
             activity.click("Passar horário")
@@ -399,8 +399,8 @@ class TrocarClienteScreenTest : ShellHarness() {
 
             // 1) Remarcar: robô move para amanhã 10:00 enquanto a folha está aberta em Remarcar.
             val rescheduleActivity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            rescheduleActivity.shows("João")
-            rescheduleActivity.click("João")
+            rescheduleActivity.showsInDescription("João")
+            rescheduleActivity.clickByDescriptionContaining("João")
             rescheduleActivity.shows("Confirmado", "Remarcar horário")
             rescheduleActivity.click("Remarcar horário")
             rescheduleActivity.shows("Confirmar novo horário", "11:00")
@@ -436,8 +436,8 @@ class TrocarClienteScreenTest : ShellHarness() {
                 db.dao().updateAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
             }
             val cancelActivity = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            cancelActivity.shows("João")
-            cancelActivity.click("João")
+            cancelActivity.showsInDescription("João")
+            cancelActivity.clickByDescriptionContaining("João")
             cancelActivity.shows("Confirmado", "Cancelar agendamento")
             cancelActivity.click("Cancelar agendamento")
             cancelActivity.shows("Cancelar este agendamento?", "Confirmar cancelamento")
@@ -466,8 +466,8 @@ class TrocarClienteScreenTest : ShellHarness() {
                 db.dao().updateAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
             }
             val changeActivity = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            changeActivity.shows("João")
-            changeActivity.click("João")
+            changeActivity.showsInDescription("João")
+            changeActivity.clickByDescriptionContaining("João")
             changeActivity.click("Trocar cliente")
             changeActivity.shows("ESCOLHA O CLIENTE", "Pedro")
             changeActivity.click("Pedro")
@@ -526,8 +526,8 @@ class TrocarClienteScreenTest : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("João")
-            activity.click("João")
+            activity.showsInDescription("João")
+            activity.clickByDescriptionContaining("João")
             activity.click("Remarcar horário")
             activity.shows("João · Corte · Rafael", "Marcado para Hoje, 12 de fev às 14:00", "11:00")
             activity.click("11:00")
@@ -578,8 +578,8 @@ class TrocarClienteScreenTest : ShellHarness() {
 
             // 1) Robô remarca enquanto o dono está em SUMMARY (sem cancelError): tocar em "Remarcar horário" sincroniza o visto.
             val rescheduleActivity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            rescheduleActivity.shows("João")
-            rescheduleActivity.click("João")
+            rescheduleActivity.showsInDescription("João")
+            rescheduleActivity.clickByDescriptionContaining("João")
             rescheduleActivity.shows("Hoje, 12 de fev · 14:00 às 14:30", "Remarcar horário")
 
             runBlocking {
@@ -603,8 +603,8 @@ class TrocarClienteScreenTest : ShellHarness() {
                 db.dao().updateAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
             }
             val changeActivity = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            changeActivity.shows("João")
-            changeActivity.click("João")
+            changeActivity.showsInDescription("João")
+            changeActivity.clickByDescriptionContaining("João")
             changeActivity.shows("Hoje, 12 de fev · 14:00 às 14:30", "Trocar cliente")
 
             runBlocking {
@@ -632,8 +632,8 @@ class TrocarClienteScreenTest : ShellHarness() {
                 db.dao().updateAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
             }
             val directChangeActivity = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            directChangeActivity.shows("João")
-            directChangeActivity.click("João")
+            directChangeActivity.showsInDescription("João")
+            directChangeActivity.clickByDescriptionContaining("João")
             directChangeActivity.shows("Hoje, 12 de fev · 14:00 às 14:30", "Trocar cliente")
 
             runBlocking {
@@ -683,8 +683,8 @@ class TrocarClienteScreenTest : ShellHarness() {
 
             // 1) Depois do aviso, escolher OUTRO horário na grade apaga o erro mas mantém ciência do horário atual.
             val pickSlotActivity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            pickSlotActivity.shows("Felipe")
-            pickSlotActivity.click("Felipe")
+            pickSlotActivity.showsInDescription("Felipe")
+            pickSlotActivity.clickByDescriptionContaining("Felipe")
             pickSlotActivity.click("Remarcar horário")
             pickSlotActivity.shows("Confirmar novo horário", "11:00", "11:30")
             pickSlotActivity.click("11:00")
@@ -711,8 +711,8 @@ class TrocarClienteScreenTest : ShellHarness() {
                 db.dao().updateAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
             }
             val pickDayActivity = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            pickDayActivity.shows("Felipe")
-            pickDayActivity.click("Felipe")
+            pickDayActivity.showsInDescription("Felipe")
+            pickDayActivity.clickByDescriptionContaining("Felipe")
             pickDayActivity.click("Remarcar horário")
             pickDayActivity.shows("Confirmar novo horário", "11:00")
             pickDayActivity.click("11:00")
@@ -754,8 +754,8 @@ class TrocarClienteScreenTest : ShellHarness() {
                 db.dao().updateAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
             }
             val encaixeActivity = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            encaixeActivity.shows("Felipe")
-            encaixeActivity.click("Felipe")
+            encaixeActivity.showsInDescription("Felipe")
+            encaixeActivity.clickByDescriptionContaining("Felipe")
             encaixeActivity.click("Remarcar horário")
             encaixeActivity.shows("Confirmar novo horário", "11:00", "Outro horário")
             encaixeActivity.click("11:00")
@@ -812,8 +812,8 @@ class TrocarClienteScreenTest : ShellHarness() {
 
             // 1) Depois do aviso, digitar na busca apaga o erro, mas o diálogo já mostra a nova data e a troca conclui.
             val searchActivity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            searchActivity.shows("Alberto")
-            searchActivity.click("Alberto")
+            searchActivity.showsInDescription("Alberto")
+            searchActivity.clickByDescriptionContaining("Alberto")
             searchActivity.click("Trocar cliente")
             searchActivity.shows("Bruno")
             assertTrue("dica 'Buscar por nome' precisa aparecer na árvore sem mesclar", "Buscar por nome" in unmergedTexts(searchActivity))
@@ -846,8 +846,8 @@ class TrocarClienteScreenTest : ShellHarness() {
                 db.dao().updateAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
             }
             val doubleMoveActivity = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            doubleMoveActivity.shows("Alberto")
-            doubleMoveActivity.click("Alberto")
+            doubleMoveActivity.showsInDescription("Alberto")
+            doubleMoveActivity.clickByDescriptionContaining("Alberto")
             doubleMoveActivity.click("Trocar cliente")
             doubleMoveActivity.shows("Bruno")
             assertTrue("dica 'Buscar por nome' precisa aparecer na árvore sem mesclar", "Buscar por nome" in unmergedTexts(doubleMoveActivity))
@@ -913,10 +913,10 @@ class TrocarClienteScreenTest : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Felipe", "Gustavo", "Henrique")
+            activity.showsInDescription("Felipe", "Gustavo", "Henrique")
 
             // 1) Cliente cancela pelo WhatsApp enquanto o diálogo de cancelar está aberto: o diálogo fecha sem fingir sucesso.
-            activity.click("Felipe")
+            activity.clickByDescriptionContaining("Felipe")
             activity.shows("Confirmado", "Cancelar agendamento")
             activity.click("Cancelar agendamento")
             activity.shows("Cancelar este agendamento?", "Confirmar cancelamento")
@@ -932,7 +932,7 @@ class TrocarClienteScreenTest : ShellHarness() {
             activity.doesNotShow("Fechar", "Agendamento cancelado.")
 
             // 2) Cliente cancela pelo WhatsApp enquanto o calendário de Remarcar está aberto: o calendário fecha.
-            activity.click("Gustavo")
+            activity.clickByDescriptionContaining("Gustavo")
             activity.click("Remarcar horário")
             activity.shows("Confirmar novo horário")
             activity.scrollHorizontallyUntilShown("Outra data")
@@ -949,7 +949,7 @@ class TrocarClienteScreenTest : ShellHarness() {
             activity.doesNotShow("Fechar", "Agendamento cancelado.")
 
             // 3) Controle positivo: quando é o próprio dono que cancela pelo diálogo, a mensagem de sucesso continua aparecendo.
-            activity.click("Henrique")
+            activity.clickByDescriptionContaining("Henrique")
             activity.click("Cancelar agendamento")
             activity.shows("Cancelar este agendamento?", "Confirmar cancelamento")
             activity.click("Confirmar cancelamento")
@@ -982,8 +982,8 @@ class TrocarClienteScreenTest : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("João")
-            activity.click("João")
+            activity.showsInDescription("João")
+            activity.clickByDescriptionContaining("João")
             activity.click("Trocar cliente")
             activity.shows("ESCOLHA O CLIENTE", "Pedro")
             activity.click("Pedro")
@@ -1058,8 +1058,8 @@ class TrocarClienteScreenTest : ShellHarness() {
 
             // 1) Lista de escolha em Trocar cliente esconde provisórios com conversa, mas mantém quem não tem conversa.
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Maria", "Contato Novo")
-            activity.click("Maria")
+            activity.showsInDescription("Maria", "Contato Novo")
+            activity.clickByDescriptionContaining("Maria")
             activity.click("Trocar cliente")
             activity.shows("ESCOLHA O CLIENTE", "Maria", "atual", "João", "Lucas Sem Zap")
             val pickerTexts = activity.topWindowTexts()
@@ -1068,8 +1068,8 @@ class TrocarClienteScreenTest : ShellHarness() {
 
             // 2) Se o agendamento aberto já estiver ligado a um provisório com conversa, o nome dele segue visível no resumo e na confirmação.
             val second = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            second.shows("Contato Novo")
-            second.click("Contato Novo")
+            second.showsInDescription("Contato Novo")
+            second.clickByDescriptionContaining("Contato Novo")
             second.shows("Confirmado", "Contato Novo", "Remarcar horário", "Trocar cliente")
             assertFalse("Remarcar horário continua habilitado", second.isDisabled("Remarcar horário"))
 
@@ -1117,8 +1117,8 @@ class TrocarClienteScreenTest : ShellHarness() {
 
             // 1) Remarcar durante giro: conclui o novo horário no banco e fecha a folha na tela recriada.
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Felipe", "Gustavo", "Henrique")
-            activity.click("Felipe")
+            activity.showsInDescription("Felipe", "Gustavo", "Henrique")
+            activity.clickByDescriptionContaining("Felipe")
             activity.click("Remarcar horário")
             activity.shows("Confirmar novo horário", "11:00")
             activity.click("11:00")
@@ -1145,10 +1145,11 @@ class TrocarClienteScreenTest : ShellHarness() {
                 "folha de remarcar deve fechar após o novo horário chegar",
                 awaitCondition { texts(afterReschedule).none { it == "Confirmar novo horário" || it == "Remarcar horário" } },
             )
-            afterReschedule.shows("11:00", "Felipe")
+            afterReschedule.shows("11:00")
+            afterReschedule.showsInDescription("Felipe")
 
             // 2) Trocar cliente durante giro: conclui a troca no banco e fecha a folha na tela recriada.
-            afterReschedule.click("Gustavo")
+            afterReschedule.clickByDescriptionContaining("Gustavo")
             afterReschedule.click("Trocar cliente")
             afterReschedule.shows("ESCOLHA O CLIENTE", "Bruno")
             afterReschedule.click("Bruno")
@@ -1176,10 +1177,10 @@ class TrocarClienteScreenTest : ShellHarness() {
                 "folha de trocar cliente deve fechar após a troca chegar",
                 awaitCondition { texts(afterChangeClient).none { it == "ESCOLHA O CLIENTE" || it == "Trocar cliente" } },
             )
-            afterChangeClient.shows("Bruno")
+            afterChangeClient.showsInDescription("Bruno")
 
             // 3) Cancelar durante giro: conclui o cancelamento no banco e fecha a folha na tela recriada.
-            afterChangeClient.click("Henrique")
+            afterChangeClient.clickByDescriptionContaining("Henrique")
             afterChangeClient.click("Cancelar agendamento")
             afterChangeClient.shows("Confirmar cancelamento")
 

@@ -220,7 +220,8 @@ class EncaixeScreenTest : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Bruno", "09:40")
+            activity.shows("09:40")
+            activity.showsInDescription("Bruno")
             activity.awaitContentDescription("09:40, livre até 10:20, agendar")
 
             activity.clickByContentDescription("09:40, livre até 10:20, agendar")
@@ -277,7 +278,7 @@ class EncaixeScreenTest : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Bruna")
+            activity.showsInDescription("Bruna")
             activity.awaitContentDescription("09:40, livre até 12:00, agendar")
             assertTrue(
                 "não esperava descrição 'livre até 10:20' com encaixe desligado",

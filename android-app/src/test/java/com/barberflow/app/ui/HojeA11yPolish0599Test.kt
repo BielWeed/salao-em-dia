@@ -203,12 +203,27 @@ class HojeA11yPolish0599Test : ClientesHarness() {
         mostrar {
             HojeScreen(db = openedDb, data = appDataBase(), host = hostIdle())
         }
-        awaitTextOnScreen("Teste grátis: termina sábado, 26/12")
+        var tries = 0
+        while (tries++ < 200) {
+            if (descriptions().any { it == "Teste grátis: termina sábado, 26 de dezembro, Ver" }) break
+            Thread.sleep(25)
+            settle()
+        }
 
-        assertTrue(texts().any { it == "Teste grátis: termina sábado, 26/12" })
+        assertTrue(
+            "texto visual do TrialBanner deve permanecer na árvore sem mesclar",
+            allUnmergedNodes().any { no ->
+                no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Teste grátis: termina sábado, 26/12" }
+            },
+        )
         assertTrue(
             "TrialBanner deve anunciar '26 de dezembro' no contentDescription; descrições=${descriptions()}",
             descriptions().any { it == "Teste grátis: termina sábado, 26 de dezembro, Ver" },
+        )
+        assertTrue(
+            "TrialBanner não deve duplicar texto na árvore mesclada",
+            nodeWithDescription("Teste grátis: termina sábado, 26 de dezembro, Ver")
+                .config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
         )
     }
 
@@ -242,12 +257,28 @@ class HojeA11yPolish0599Test : ClientesHarness() {
         }
         val expectedVisual =
             "Seu plano terminou em 18/04. Seus dados estão salvos. O atendimento automático parou. Para continuar, fale com a gente."
-        awaitTextOnScreen(expectedVisual)
+        var tries = 0
+        while (tries++ < 200) {
+            if (descriptions().any { it.contains("Seu plano terminou em 18 de abril.") }) break
+            Thread.sleep(25)
+            settle()
+        }
 
-        assertTrue(texts().any { it == expectedVisual })
+        assertTrue(
+            "texto visual de MISSING_ACTIVATION deve permanecer na árvore sem mesclar",
+            allUnmergedNodes().any { no ->
+                no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == expectedVisual }
+            },
+        )
         assertTrue(
             "MISSING_ACTIVATION com plano pago vencido deve anunciar '18 de abril'; descrições=${descriptions()}",
             descriptions().any { it.contains("Seu plano terminou em 18 de abril.") && !it.contains("18/04") },
+        )
+        assertTrue(
+            "MISSING_ACTIVATION com plano pago vencido não deve duplicar texto na árvore mesclada",
+            allNodes().filter { no ->
+                no.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.contains("Seu plano terminou em 18 de abril.") }
+            }.all { no -> no.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty() },
         )
     }
 

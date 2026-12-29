@@ -868,23 +868,25 @@ class ScreenDefectsTest : ShellHarness() {
                 }
             }
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("João")
+            activity.showsInDescription("João")
             activity.clickByContentDescription("Ter, dia 4")
-            activity.shows("Maria", "Ir para hoje")
+            activity.shows("Ir para hoje")
+            activity.showsInDescription("Maria")
 
             // Terça chega: o dia escolhido é hoje, e a faixa some.
             controller!!.pause(); settle()
             fakeNow = at(4, 8)
             controller!!.resume(); settle()
-            activity.shows("Maria")
+            activity.showsInDescription("Maria")
             activity.doesNotShow("Ir para hoje")
 
             // Quarta chega: a Agenda acompanha, em vez de ficar presa na terça.
             controller!!.pause(); settle()
             fakeNow = at(5, 8)
             controller!!.resume(); settle()
-            activity.shows("Paula")
+            activity.showsInDescription("Paula")
             activity.doesNotShow("Maria", "Ir para hoje")
+            assertTrue(descriptions(activity).none { "Maria" in it })
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }
@@ -910,25 +912,30 @@ class ScreenDefectsTest : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("João")
+            activity.showsInDescription("João")
             activity.doesNotShow("Ir para hoje", "Maria")
+            assertTrue(descriptions(activity).none { "Maria" in it })
 
             // Escolhe amanhã e volta para hoje pelo chip da faixa de dias.
             activity.clickByContentDescription("Ter, dia 4")
-            activity.shows("Maria", "Ir para hoje")
+            activity.shows("Ir para hoje")
+            activity.showsInDescription("Maria")
             activity.doesNotShow("João")
+            assertTrue(descriptions(activity).none { "João" in it })
 
             activity.clickByContentDescription("Seg, dia 3")
-            activity.shows("João")
+            activity.showsInDescription("João")
             activity.doesNotShow("Ir para hoje", "Maria")
+            assertTrue(descriptions(activity).none { "Maria" in it })
 
             // Avança o relógio para depois da meia-noite: a Agenda deve acompanhar o novo hoje (terça dia 4).
             controller!!.pause(); settle()
             fakeNow = LocalDateTime.of(tuesday, LocalTime.of(0, 5, 0)).atZone(zone).toInstant().toEpochMilli()
             controller!!.resume(); settle()
 
-            activity.shows("Maria")
+            activity.showsInDescription("Maria")
             activity.doesNotShow("João", "Ir para hoje")
+            assertTrue(descriptions(activity).none { "João" in it })
             var tuesdaySelected = false
             var tries = 0
             while (!tuesdaySelected && tries++ < 40) {
@@ -973,7 +980,7 @@ class ScreenDefectsTest : ShellHarness() {
 
             // Segunda: 1 ativo (Rafael) + 1 pausado (Bruno) com horário hoje -> mostra ambos, sem "Livre até".
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Maria", "Carlos", "Corte · Rafael", "Corte · Bruno")
+            activity.showsInDescription("Maria", "Carlos", "Corte · Rafael", "Corte · Bruno")
             Thread.sleep(100); settle()
             activity.doesNotShow("Todos")
             val mondayUnmergedTexts = unmergedRoots(activity).flatMap { it.walk().toList() }

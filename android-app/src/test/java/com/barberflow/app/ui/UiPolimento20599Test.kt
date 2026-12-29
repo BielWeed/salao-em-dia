@@ -65,6 +65,26 @@ class UiPolimento20599Test : ClientesSheetHarness() {
         return chipComTexto(rotulo)
     }
 
+    private fun rolarFaixaHorizontalAteDescricao(descricao: String, direcao: Float): SemanticsNode {
+        repeat(12) {
+            allNodes().firstOrNull { no ->
+                no.config.contains(SemanticsActions.OnClick) &&
+                    no.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == descricao }
+            }?.let { return it }
+            val faixa = allNodes().firstOrNull {
+                it.config.contains(SemanticsProperties.HorizontalScrollAxisRange) &&
+                    it.config.contains(SemanticsActions.ScrollBy)
+            } ?: return@repeat
+            val ok = faixa.config[SemanticsActions.ScrollBy].action?.invoke(direcao * 240f, 0f) == true
+            if (!ok) return@repeat
+            settle()
+        }
+        return allNodes().firstOrNull { no ->
+            no.config.contains(SemanticsActions.OnClick) &&
+                no.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == descricao }
+        } ?: error("nenhum chip com descrição '$descricao'; descrições: ${descriptions()}")
+    }
+
     @Test
     fun `formatBookingDayChipDescription omite hoje e amanha e detalha data por extenso no mesmo ano e em outro ano`() {
         val today = LocalDate.of(2026, 10, 16)
@@ -112,11 +132,16 @@ class UiPolimento20599Test : ClientesSheetHarness() {
             )
         }
 
-        val chipDistante = rolarFaixaHorizontalAte("03/02/2031", 1f)
+        val chipDistante = rolarFaixaHorizontalAteDescricao("segunda-feira, 3 de fevereiro de 2031", 1f)
         assertEquals(
             listOf("segunda-feira, 3 de fevereiro de 2031"),
             chipDistante.config.getOrNull(SemanticsProperties.ContentDescription),
         )
+        assertTrue(
+            "chip distante não deve duplicar rótulo visual na árvore mesclada",
+            chipDistante.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
+        )
+        textoSolto("03/02/2031")
 
         val chipHoje = rolarFaixaHorizontalAte("Hoje", -1f)
         assertTrue(chipHoje.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().isEmpty())
@@ -124,11 +149,16 @@ class UiPolimento20599Test : ClientesSheetHarness() {
         val chipAmanha = rolarFaixaHorizontalAte("Amanhã", -1f)
         assertTrue(chipAmanha.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().isEmpty())
 
-        val chipMesmoAno = rolarFaixaHorizontalAte("Dom, 18", 1f)
+        val chipMesmoAno = rolarFaixaHorizontalAteDescricao("domingo, 18 de outubro", 1f)
         assertEquals(
             listOf("domingo, 18 de outubro"),
             chipMesmoAno.config.getOrNull(SemanticsProperties.ContentDescription),
         )
+        assertTrue(
+            "chip com descrição não deve duplicar rótulo visual na árvore mesclada",
+            chipMesmoAno.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
+        )
+        textoSolto("Dom, 18")
     }
 
     @Test

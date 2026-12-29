@@ -626,12 +626,12 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Maria", "Carlos")
+            activity.showsInDescription("Maria", "Carlos")
 
             // 1) Com lembrete PENDING: avisa que o lembrete marcado foi cancelado
             val expectedWarning =
                 "Agendamento atualizado. O lembrete que estava marcado foi cancelado; crie outro se quiser."
-            activity.click("Maria")
+            activity.clickByDescriptionContaining("Maria")
             activity.click("Remarcar horário")
             activity.shows("Confirmar novo horário", "14:00")
             activity.click("14:00")
@@ -643,7 +643,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             activity.doesNotShow(expectedWarning)
 
             // 2) Apenas com lembrete DONE (sem PENDING): mantém a mensagem padrão
-            activity.click("Carlos")
+            activity.clickByDescriptionContaining("Carlos")
             activity.click("Remarcar horário")
             activity.shows("Confirmar novo horário", "15:00")
             activity.click("15:00")
@@ -683,7 +683,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
 
             // 1) Agenda num dia passado -> Novo agendamento abre em Hoje (com horários livres)
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Maria")
+            activity.showsInDescription("Maria")
             activity.clickByContentDescription("Ter, dia 11")
             activity.shows("Ir para hoje", "Nenhum agendamento neste dia.")
             activity.click("Novo agendamento")
@@ -714,14 +714,14 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             fakeNow = LocalDateTime.of(today, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
             runBlocking { db.dao().saveSettings(BotSettingsEntity(timezone = "America/Sao_Paulo")) }
             val agenda = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            agenda.shows("Maria")
+            agenda.showsInDescription("Maria")
             agenda.clickByContentDescription("Escolher outra data")
             agenda.shows("Selecione a data", "12/02/2031")
             val agendaDay11 = agenda.awaitDatePickerDay(11, 2031)
             assertFalse("na aba Agenda o dia passado (11) deve continuar habilitado", agendaDay11.config.contains(SemanticsProperties.Disabled))
             agenda.click("Cancelar")
 
-            agenda.click("Maria")
+            agenda.clickByDescriptionContaining("Maria")
             agenda.click("Remarcar horário")
             agenda.shows("Confirmar novo horário")
             agenda.scrollHorizontallyUntilShown("Outra data")
@@ -767,8 +767,8 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
 
             // 3) Trocar cliente (dentro do RemarcarSheet)
             val agenda = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            agenda.shows("Carlos")
-            agenda.click("Carlos")
+            agenda.showsInDescription("Carlos")
+            agenda.clickByDescriptionContaining("Carlos")
             agenda.click("Trocar cliente")
             agenda.shows("ESCOLHA O CLIENTE")
             agenda.assertTopWindowClientOrder(expectedOrder)

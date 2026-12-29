@@ -642,17 +642,17 @@ class UiBusyGuards05107Test : ClientesHarness() {
             )
         }
 
-        val trialTitle = "Teste grátis: termina sábado, 26/12"
-        awaitCondition("esperava os 4 banners da HojeScreen renderizados; textos=${texts()}") {
+        val trialDescription = "Teste grátis: termina sábado, 26 de dezembro, Ver"
+        awaitCondition("esperava os 4 banners da HojeScreen renderizados; textos=${texts()} descricoes=${descriptions()}") {
             val current = texts()
             UPDATE_ALERTS_ACTION_LABEL in current &&
-                trialTitle in current &&
+                trialDescription in descriptions() &&
                 UPDATE_BANNER_TITLE in current &&
                 "Conversas esperando você" in current
         }
 
         val alertsBtnBusy = clickableWithText(UPDATE_ALERTS_ACTION_LABEL)
-        val trialBusy = clickableWithText(trialTitle)
+        val trialBusy = nodeWithDescription(trialDescription)
         val updateBusy = clickableWithText(UPDATE_BANNER_TITLE)
         val attentionBusy = clickableWithText("Conversas esperando você")
 
@@ -675,7 +675,7 @@ class UiBusyGuards05107Test : ClientesHarness() {
         settle()
 
         val alertsBtnIdle = clickableWithText(UPDATE_ALERTS_ACTION_LABEL)
-        val trialIdle = clickableWithText(trialTitle)
+        val trialIdle = nodeWithDescription(trialDescription)
         val updateIdle = clickableWithText(UPDATE_BANNER_TITLE)
         val attentionIdle = clickableWithText("Conversas esperando você")
 
@@ -685,7 +685,7 @@ class UiBusyGuards05107Test : ClientesHarness() {
         assertTrue("ConversationsAttentionCard deve reabilitar com host.busy=false", attentionIdle.isEnabled())
 
         tocar(alertsBtnIdle, UPDATE_ALERTS_ACTION_LABEL)
-        tocar(clickableWithText(trialTitle), trialTitle)
+        tocar(nodeWithDescription(trialDescription), trialDescription)
         tocar(clickableWithText(UPDATE_BANNER_TITLE), UPDATE_BANNER_TITLE)
         tocar(clickableWithText("Conversas esperando você"), "Conversas esperando você")
 

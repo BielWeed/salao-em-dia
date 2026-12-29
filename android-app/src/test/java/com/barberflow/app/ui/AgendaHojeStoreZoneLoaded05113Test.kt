@@ -457,7 +457,6 @@ class AgendaHojeStoreZoneLoaded05113Test : ClientesHarness() {
         mostra(
             "SEGUNDA, 3 DE FEVEREIRO",
             "Boa noite",
-            rioBrancoExpired,
             "ATENDIMENTOS",
             "1",
             "PREVISTO NO DIA",
@@ -465,6 +464,16 @@ class AgendaHojeStoreZoneLoaded05113Test : ClientesHarness() {
             "1 pela frente",
             "Maria Souza",
             "23:00",
+        )
+        assertTrue(
+            "texto visual do plano vencido em Rio Branco deve permanecer na árvore sem mesclar",
+            allUnmergedNodes().any { no ->
+                no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == rioBrancoExpired }
+            },
+        )
+        assertTrue(
+            "plano vencido em Rio Branco deve verbalizar '2 de fevereiro' no contentDescription; descrições=${descriptions()}",
+            descriptions().any { "Seu plano terminou em 2 de fevereiro." in it },
         )
         naoMostra("Carregando…", "TERÇA, 4 DE FEVEREIRO", "Bom dia", "01:00", "Dia livre por enquanto", "Sem mais atendimentos hoje")
         assertTrue(texts().none { "03/02" in it })
@@ -500,8 +509,8 @@ class AgendaHojeStoreZoneLoaded05113Test : ClientesHarness() {
             texts().none { it == "Verificando o robô no WhatsApp…" }
         }
         assertTrue(
-            "TrialBanner não deve renderizar com data fallback enquanto storeZoneLoaded=false; textos=${texts()}",
-            texts().none { it.startsWith("Teste grátis: termina") },
+            "TrialBanner não deve renderizar com data fallback enquanto storeZoneLoaded=false; descrições=${descriptions()}",
+            descriptions().none { it.startsWith("Teste grátis: termina") },
         )
 
         storeZoneLoadedState = true
@@ -509,8 +518,22 @@ class AgendaHojeStoreZoneLoaded05113Test : ClientesHarness() {
         Snapshot.sendApplyNotifications()
         settle()
 
-        mostra("Teste grátis: termina segunda-feira, 03/02")
-        naoMostra("Teste grátis: termina terça-feira, 04/02")
+        assertTrue(
+            "texto visual do TrialBanner deve exibir data de Rio Branco na árvore sem mesclar",
+            allUnmergedNodes().any { no ->
+                no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Teste grátis: termina segunda-feira, 03/02" }
+            },
+        )
+        assertTrue(
+            "TrialBanner deve verbalizar '3 de fevereiro' no contentDescription; descrições=${descriptions()}",
+            descriptions().any { it == "Teste grátis: termina segunda-feira, 3 de fevereiro, Ver" },
+        )
+        assertTrue(
+            "TrialBanner não deve vazar data de São Paulo",
+            allUnmergedNodes().none { no ->
+                no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Teste grátis: termina terça-feira, 04/02" }
+            },
+        )
     }
 
     @Test

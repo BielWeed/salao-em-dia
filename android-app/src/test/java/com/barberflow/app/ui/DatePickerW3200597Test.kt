@@ -311,7 +311,18 @@ class DatePickerW3200597Test : ShellHarness() {
                 "$onde dia $dayNum com altura abaixo de 48dp (${day.boundsInRoot.height}, min=$minTouchPx)",
                 day.boundsInRoot.height >= minTouchPx,
             )
-            assertTextoInteiro(day, "$onde dia $dayNum")
+            assertTrue(
+                "$onde dia $dayNum não deve duplicar Text na árvore mesclada",
+                day.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
+            )
+            val dayUnmergedText = dlgUnmerged.walk().firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == dayNum.toString() &&
+                    node.boundsInRoot.center.let { c ->
+                        c.x in day.boundsInRoot.left..day.boundsInRoot.right &&
+                            c.y in day.boundsInRoot.top..day.boundsInRoot.bottom
+                    }
+            } ?: error("$onde: texto sem mesclar do dia $dayNum não encontrado dentro de ${day.boundsInRoot}")
+            assertTextoInteiro(dayUnmergedText, "$onde dia $dayNum")
         }
     }
 

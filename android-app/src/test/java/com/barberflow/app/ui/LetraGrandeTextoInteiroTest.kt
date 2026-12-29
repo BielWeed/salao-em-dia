@@ -381,8 +381,8 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
             }
             ShellTestActivity.fontScale = 2.0f
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Ana Paula")
-            activity.click("Ana Paula")
+            activity.showsInDescription("Ana Paula")
+            activity.clickByDescriptionContaining("Ana Paula")
             activity.click("Trocar cliente")
             val busca = "Bartolomeu Cavalcante"
             activity.setSearchQuery(busca)
@@ -787,7 +787,7 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
             ShellTestActivity.fontScale = 2.0f
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
             activity.scrollUntilVisible("Gerson Almeida")
-            activity.click("Gerson Almeida")
+            activity.clickByDescriptionContaining("Gerson Almeida")
             activity.click("Trocar cliente")
 
             val subtitulo = "Gerson Almeida · Corte completo · Henrique"
@@ -824,8 +824,8 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
             }
             ShellTestActivity.fontScale = 1.0f
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Gerson Almeida")
-            activity.click("Gerson Almeida")
+            activity.showsInDescription("Gerson Almeida")
+            activity.clickByDescriptionContaining("Gerson Almeida")
             activity.click("Trocar cliente")
 
             activity.shows("Trocar cliente")
@@ -928,7 +928,7 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
             ShellTestActivity.fontScale = 2.0f
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
             activity.scrollUntilVisible("Gerson Almeida")
-            activity.click("Gerson Almeida")
+            activity.clickByDescriptionContaining("Gerson Almeida")
             activity.click("Trocar cliente")
 
             activity.shows("ESCOLHA O CLIENTE")
@@ -965,8 +965,8 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
             }
             ShellTestActivity.fontScale = 1.0f
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Gerson Almeida")
-            activity.click("Gerson Almeida")
+            activity.showsInDescription("Gerson Almeida")
+            activity.clickByDescriptionContaining("Gerson Almeida")
             activity.click("Trocar cliente")
 
             activity.shows("ESCOLHA O CLIENTE", "Gerson Almeida", "(34) 99333-0001", "atual")

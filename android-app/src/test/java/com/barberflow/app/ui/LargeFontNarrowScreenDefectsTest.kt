@@ -349,7 +349,7 @@ class LargeFontNarrowScreenDefectsTest : ShellHarness() {
             val bookedTimeNode = agenda.scrollUntilVisible("10:00")
 
             agenda.scrollUntilVisible("Maria")
-            agenda.click("Maria")
+            agenda.clickByDescriptionContaining("Maria")
             agenda.shows("Remarcar horário", "Trocar cliente")
             val remarcarLabel = agenda.findUnmergedTextNode("Remarcar horário", onlyTopWindow = true)
             val trocarLabel = agenda.findUnmergedTextNode("Trocar cliente", onlyTopWindow = true)

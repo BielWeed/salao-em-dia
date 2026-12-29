@@ -212,8 +212,8 @@ class UiA11yAgenda0593Test : ShellHarness() {
             ShellTestActivity.fontScale = 2.0f
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows(currentName)
-            activity.click(currentName)
+            activity.showsInDescription(currentName)
+            activity.clickByDescriptionContaining(currentName)
             activity.shows("Confirmado", "Trocar cliente")
             activity.click("Trocar cliente")
             activity.shows("ESCOLHA O CLIENTE")
@@ -264,13 +264,14 @@ class UiA11yAgenda0593Test : ShellHarness() {
             ShellTestActivity.fontScale = 2.0f
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Agenda", "24")
+            activity.shows("Agenda")
+            activity.showsInDescription("Seg, dia 24")
             val chip25 = activity.scrollDayStripToChip("Ter, dia 25")
             check(chip25.config[SemanticsActions.OnClick].action!!.invoke()) { "chip dia 25 recusou o toque" }
             settle()
 
-            activity.shows(clientName)
-            activity.click(clientName)
+            activity.showsInDescription(clientName)
+            activity.clickByDescriptionContaining(clientName)
             activity.shows("Confirmado", "Remarcar horário")
 
             confereInteiro(activity.scrollTopWindowUntilVisible(clientName), "RemarcarSheet clientName 320dp 2.0x")
@@ -295,7 +296,8 @@ class UiA11yAgenda0593Test : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Agenda", "Maria")
+            activity.shows("Agenda")
+            activity.showsInDescription("Maria")
 
             val otherDateButton = roots(activity).first().walk().firstOrNull { node ->
                 node.config.contains(SemanticsActions.OnClick) &&
@@ -307,10 +309,14 @@ class UiA11yAgenda0593Test : ShellHarness() {
 
             val appointmentCard = roots(activity).first().walk().firstOrNull { node ->
                 node.config.contains(SemanticsActions.OnClick) &&
-                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Maria" }
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { "Maria" in it }
             }
             assertNotNull("esperava AppointmentCard clicável de Maria", appointmentCard)
             assertEquals(Role.Button, appointmentCard!!.config.getOrNull(SemanticsProperties.Role))
+            assertTrue(
+                "AppointmentCard ativo não deve duplicar Text na árvore mesclada",
+                appointmentCard.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
+            )
             val cardDesc = appointmentCard.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().joinToString(" ")
             assertTrue("AppointmentCard precisa manter horário na descrição; veio: $cardDesc", "10:00" in cardDesc)
             assertTrue("AppointmentCard precisa manter nome na descrição; veio: $cardDesc", "Maria" in cardDesc)

@@ -766,7 +766,10 @@ private fun RobotStatusBanner(
                 ) {
                     AoLadoOuEmbaixo(
                         principal = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = if (talkBackBanner != null) Modifier.clearAndSetSemantics {} else Modifier,
+                            ) {
                                 Box(
                                     Modifier
                                         .size(8.dp)
@@ -783,12 +786,21 @@ private fun RobotStatusBanner(
                             }
                         },
                         lateral = {
-                            Text(
-                                text = model.actionLabel.orEmpty(),
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = if (talkBackBanner != null) Modifier.clearAndSetSemantics {} else Modifier,
-                            )
+                            if (talkBackBanner != null) {
+                                Box(Modifier.clearAndSetSemantics {}) {
+                                    Text(
+                                        text = model.actionLabel.orEmpty(),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = model.actionLabel.orEmpty(),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                         vao = 12.dp,
@@ -1822,31 +1834,62 @@ private fun TrialBanner(
                 contentDescription = talkBackText
             },
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Box(
-                Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(if (highlighted) BarberColors.WaitingDot else MaterialTheme.colorScheme.primary),
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = model.text,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (highlighted) BarberColors.WaitingTitle else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(12.dp))
-            Text(
-                text = model.actionLabel,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = if (highlighted) BarberColors.WaitingTitle else MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.clearAndSetSemantics {},
+            val density = LocalDensity.current
+            val textMeasurer = rememberTextMeasurer()
+            val dotAndSpacerPx = with(density) { (8.dp + 10.dp).roundToPx() }
+            val availableTextPx = if (constraints.hasBoundedWidth) {
+                (constraints.maxWidth - dotAndSpacerPx).coerceAtLeast(1)
+            } else {
+                Constraints.Infinity
+            }
+            val baseTextStyle = MaterialTheme.typography.labelLarge
+            val textStyle = remember(model.text, baseTextStyle, availableTextPx, density, textMeasurer) {
+                estiloSemPartirPalavra(model.text, baseTextStyle, availableTextPx, textMeasurer)
+            }
+            val minPrincipalWidthPx = remember(model.text, textStyle, dotAndSpacerPx, density, textMeasurer) {
+                dotAndSpacerPx + maiorPalavraPx(model.text, textStyle, textMeasurer)
+            }
+            AoLadoOuEmbaixo(
+                principal = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    ) {
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(if (highlighted) BarberColors.WaitingDot else MaterialTheme.colorScheme.primary),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = model.text,
+                            style = textStyle,
+                            color = if (highlighted) BarberColors.WaitingTitle else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                },
+                lateral = {
+                    Box(Modifier.clearAndSetSemantics {}) {
+                        Text(
+                            text = model.actionLabel,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = if (highlighted) BarberColors.WaitingTitle else MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                larguraMinima = minPrincipalWidthPx,
+                vao = 12.dp,
+                vaoEmbaixo = 8.dp,
+                recuoEmbaixo = 18.dp,
             )
         }
     }

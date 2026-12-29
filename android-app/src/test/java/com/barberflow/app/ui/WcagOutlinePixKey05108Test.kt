@@ -471,14 +471,22 @@ class WcagOutlinePixKey05108Test : ClientesHarness() {
         mostrar {
             HojeScreen(db = openedDb, data = readyAppData(), host = hostWith())
         }
-        awaitCondition("TrialBanner não apareceu; textos=${texts()}") {
-            texts().any { it == "Teste grátis: termina sábado, 26/12" }
+        awaitCondition("TrialBanner não apareceu; descrições=${descriptions()}") {
+            descriptions().any { it == "Teste grátis: termina sábado, 26 de dezembro, Ver" }
         }
 
         val banner = nodeWithDescription("Teste grátis: termina sábado, 26 de dezembro, Ver")
         val mergedTexts = banner.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-        assertTrue("TrialBanner deve preservar texto da data na árvore mesclada", "Teste grátis: termina sábado, 26/12" in mergedTexts)
-        assertFalse("TrialBanner não pode duplicar 'Ver' na árvore mesclada; textos=$mergedTexts", "Ver" in mergedTexts)
+        assertTrue(
+            "TrialBanner não pode duplicar texto nem 'Ver' na árvore mesclada; textos=$mergedTexts",
+            mergedTexts.isEmpty(),
+        )
+        assertTrue(
+            "texto visual da data deve permanecer na árvore sem mesclar",
+            allUnmergedNodes().any { no ->
+                no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Teste grátis: termina sábado, 26/12" }
+            },
+        )
         assertTrue(
             "árvore mesclada não pode expor 'Ver' avulso",
             allNodes().none { no ->
@@ -516,17 +524,25 @@ class WcagOutlinePixKey05108Test : ClientesHarness() {
         val expectedVisual =
             "Seu plano terminou em 18/04. Seus dados estão salvos. O atendimento automático parou. Para continuar, fale com a gente."
         val expectedAction = if (BuildConfig.PLAY_DISTRIBUTION) "Ativar" else "Enviar meu código"
-        awaitCondition("banner plano vencido não apareceu; textos=${texts()}") {
-            texts().any { it == expectedVisual }
+        awaitCondition("banner plano vencido não apareceu; descrições=${descriptions()}") {
+            descriptions().any { "18 de abril" in it && expectedAction in it }
         }
 
-        val banner = nodeWithText(expectedVisual)
+        val banner = nodeWithDescription(
+            "Seu plano terminou em 18 de abril. Seus dados estão salvos. O atendimento automático parou. Para continuar, fale com a gente., $expectedAction",
+        )
         val desc = banner.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().singleOrNull().orEmpty()
         assertTrue("talkBackBanner deve verbalizar data e ação; veio='$desc'", desc.contains("18 de abril") && desc.contains(expectedAction))
         val mergedTexts = banner.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-        assertFalse(
-            "actionLabel '$expectedAction' não pode duplicar na árvore mesclada quando talkBackBanner != null; textos=$mergedTexts",
-            expectedAction in mergedTexts,
+        assertTrue(
+            "MISSING_ACTIVATION com talkBackBanner não pode duplicar Text na árvore mesclada; textos=$mergedTexts",
+            mergedTexts.isEmpty(),
+        )
+        assertTrue(
+            "texto visual do plano vencido deve permanecer na árvore sem mesclar",
+            allUnmergedNodes().any { no ->
+                no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == expectedVisual }
+            },
         )
         assertTrue(
             "árvore mesclada não pode expor '$expectedAction' duplicado",

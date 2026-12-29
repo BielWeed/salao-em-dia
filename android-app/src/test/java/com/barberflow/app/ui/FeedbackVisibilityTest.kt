@@ -238,8 +238,8 @@ class FeedbackVisibilityTest : ShellHarness() {
 
             // 2) RemarcarSheet: erro ao cancelar, remarcar ou trocar cliente aparece dentro da própria folha
             val agenda = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            agenda.shows("Maria")
-            agenda.click("Maria")
+            agenda.showsInDescription("Maria")
+            agenda.clickByDescriptionContaining("Maria")
             agenda.shows("Confirmado", "Remarcar horário", "Trocar cliente", "Cancelar agendamento")
 
             blockTableWrites("appointments")
@@ -328,12 +328,12 @@ class FeedbackVisibilityTest : ShellHarness() {
 
             // 3) Agenda: lista longa (LazyColumn) rolada até o último agendamento do dia
             val agenda = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            agenda.shows("Cliente 01")
+            agenda.showsInDescription("Cliente 01")
             agenda.scrollVerticallyBy(2_000f)
             val agendaScroll = agenda.awaitVerticalScroll { it > 0f }
             assertTrue("Agenda precisa estar rolada; scroll=$agendaScroll", agendaScroll > 0f)
-            agenda.shows("Cliente 14")
-            agenda.click("Cliente 14")
+            agenda.showsInDescription("Cliente 14")
+            agenda.clickByDescriptionContaining("Cliente 14")
             agenda.shows("Cancelar agendamento")
             agenda.click("Cancelar agendamento")
             agenda.shows("Confirmar cancelamento")

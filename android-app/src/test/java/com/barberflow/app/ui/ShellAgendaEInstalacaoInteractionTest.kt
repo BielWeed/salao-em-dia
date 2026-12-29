@@ -429,8 +429,8 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
             db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start, start + 1_800_000L, "CONFIRMED"))
         }
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-        activity.shows("Maria")
-        activity.click("Maria") // o cartão inteiro é o botão
+        activity.showsInDescription("Maria")
+        activity.clickByDescriptionContaining("Maria") // o cartão inteiro é o botão
         // folha curta: o resumo, "Remarcar horário" já ligado e "Cancelar agendamento" à vista, sem grade de horários
         activity.shows("Confirmado", "Remarcar horário", "Cancelar agendamento")
         activity.doesNotShow("Confirmar novo horário", "Novo dia".uppercase(), "Novo horário".uppercase())
@@ -450,8 +450,8 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
             db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start, start + 1_800_000L, "CONFIRMED"))
         }
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-        activity.shows("Maria")
-        activity.click("Maria")
+        activity.showsInDescription("Maria")
+        activity.clickByDescriptionContaining("Maria")
         // o telefone aparece com máscara, nunca cru
         activity.shows("(11) 90000-0001", "Remarcar horário")
         activity.doesNotShow("11900000001")
@@ -473,8 +473,8 @@ class ShellAgendaEInstalacaoInteractionTest : ShellInteractionTestBase() {
             db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start, start + 1_800_000L, "CONFIRMED"))
         }
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-        activity.shows("Maria")
-        activity.click("Maria")
+        activity.showsInDescription("Maria")
+        activity.clickByDescriptionContaining("Maria")
         activity.shows("Confirmado", "Remarcar horário", "Cancelar agendamento")
 
         runBlocking {

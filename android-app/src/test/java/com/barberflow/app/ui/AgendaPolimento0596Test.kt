@@ -164,7 +164,8 @@ class AgendaPolimento0596Test : ShellHarness() {
             ShellTestActivity.fontScale = 1.45f
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Agenda", "João Marcelo")
+            activity.shows("Agenda")
+            activity.showsInDescription("João Marcelo")
 
             val freeLabel = activity.scrollUntilVisible("Livre até 10:30")
             confereInteiro(freeLabel, "FreeSlotRow 320dp 1.45x")
@@ -217,7 +218,8 @@ class AgendaPolimento0596Test : ShellHarness() {
             ShellTestActivity.fontScale = 2.0f
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Agenda", "Cliente 1")
+            activity.shows("Agenda")
+            activity.showsInDescription("Cliente 1")
 
             for (i in 0 until 30) {
                 val scrollable = findVerticalScrollableOrNull(roots(activity).first()) ?: break

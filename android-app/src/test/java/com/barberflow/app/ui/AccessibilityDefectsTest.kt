@@ -491,8 +491,8 @@ class AccessibilityDefectsTest : ShellHarness() {
 
             // 3) TrocarClienteStep (dentro de RemarcarSheet, > 8 clientes)
             val agenda = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            agenda.shows("Cliente 01")
-            agenda.click("Cliente 01")
+            agenda.showsInDescription("Cliente 01")
+            agenda.clickByDescriptionContaining("Cliente 01")
             agenda.click("Trocar cliente")
             agenda.shows("ESCOLHA O CLIENTE")
             assertTrue(
@@ -586,7 +586,8 @@ class AccessibilityDefectsTest : ShellHarness() {
 
             // A5 + A7 AgendaScreen e AgendaComponents
             val agenda = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            agenda.shows("Maria", "09:00", "10:00")
+            agenda.shows("09:00", "10:00")
+            agenda.showsInDescription("Maria")
 
             val agendaNodes = roots(agenda).first().walk().toList()
             val todayChipDesc = agendaNodes
@@ -632,10 +633,14 @@ class AccessibilityDefectsTest : ShellHarness() {
 
             val appointmentClickable = agendaNodes.firstOrNull { node ->
                 node.config.contains(SemanticsActions.OnClick) &&
-                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Maria" }
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { "Maria" in it }
             }
             assertNotNull("nó clicável de AppointmentCard deve existir", appointmentClickable)
-            val appointmentDesc = appointmentClickable!!.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().joinToString(" ")
+            assertTrue(
+                "AppointmentCard ativo não deve duplicar Text na árvore mesclada",
+                appointmentClickable!!.config.getOrNull(SemanticsProperties.Text).orEmpty().isEmpty(),
+            )
+            val appointmentDesc = appointmentClickable.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().joinToString(" ")
             assertTrue("nó clicável de AppointmentCard precisa anunciar horário de início 10:00; veio: $appointmentDesc", "10:00" in appointmentDesc)
             assertTrue("nó clicável de AppointmentCard precisa manter o nome do cliente; veio: $appointmentDesc", "Maria" in appointmentDesc)
         } finally {

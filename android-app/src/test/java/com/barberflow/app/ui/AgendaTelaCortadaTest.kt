@@ -242,7 +242,8 @@ class AgendaTelaCortadaTest : ShellHarness() {
             ShellTestActivity.fontScale = 2.0f
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Agenda", "24")
+            activity.shows("Agenda")
+            activity.showsInDescription("Seg, dia 24")
 
             val density = activity.resources.displayMetrics.density
             val chip24 = activity.findDayChip("Seg, dia 24")
@@ -266,9 +267,9 @@ class AgendaTelaCortadaTest : ShellHarness() {
             check(chip28ParaClicar.config[SemanticsActions.OnClick].action!!.invoke()) { "chip dia 28 recusou o toque" }
             settle()
 
-            activity.shows("Daniela Pires")
+            activity.showsInDescription("Daniela Pires")
             confereInteiro(activity.scrollUntilVisible("Daniela Pires"), "nome no dia 28 em 320dp 2.0x")
-            activity.click("Daniela Pires")
+            activity.clickByDescriptionContaining("Daniela Pires")
             activity.shows("Remarcar horário", "Trocar cliente")
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
@@ -282,7 +283,8 @@ class AgendaTelaCortadaTest : ShellHarness() {
             seedWeek()
             ShellTestActivity.fontScale = 2.0f
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Agenda", "28")
+            activity.shows("Agenda")
+            activity.showsInDescription("Sex, dia 28")
             repeat(3) { settle() }
 
             val faixa = activity.dayStripHorizontalScrollables().last().boundsInRoot
@@ -305,7 +307,8 @@ class AgendaTelaCortadaTest : ShellHarness() {
             ShellTestActivity.fontScale = 1.3f
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Agenda", "24")
+            activity.shows("Agenda")
+            activity.showsInDescription("Seg, dia 24")
 
             val chip28 = activity.scrollDayStripToChip("Sex, dia 28")
             confereInteiro(activity.findUnmergedTextInside("28", chip28), "chip dia 28 em 320dp 1.3x")
@@ -325,7 +328,8 @@ class AgendaTelaCortadaTest : ShellHarness() {
             ShellTestActivity.fontScale = 2.0f
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Agenda", "24")
+            activity.shows("Agenda")
+            activity.showsInDescription("Seg, dia 24")
 
             val chip28 = activity.scrollDayStripToChip("Sex, dia 28")
             confereInteiro(activity.findUnmergedTextInside("28", chip28), "chip dia 28 em 360dp 2.0x")
@@ -343,7 +347,8 @@ class AgendaTelaCortadaTest : ShellHarness() {
             seedWeek()
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Agenda", "João Marcelo", "Mariana Alves", "Cancelado")
+            activity.shows("Agenda", "Mariana Alves", "Cancelado")
+            activity.showsInDescription("João Marcelo")
 
             // HorizontalPager das semanas + rolagem interna da faixa de dias para manter >= 48dp por chip.
             assertEquals(2, activity.dayStripHorizontalScrollables().size)
@@ -398,9 +403,9 @@ class AgendaTelaCortadaTest : ShellHarness() {
             }
             ShellTestActivity.fontScale = 2.0f
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Camila Duarte")
+            activity.showsInDescription("Camila Duarte")
             activity.scrollUntilVisible("Camila Duarte")
-            activity.click("Camila Duarte")
+            activity.clickByDescriptionContaining("Camila Duarte")
             activity.shows("Remarcar horário")
             activity.click("Remarcar horário")
             val aviso = "Sem horários livres neste dia. Escolha outra data."
@@ -420,7 +425,7 @@ class AgendaTelaCortadaTest : ShellHarness() {
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
             activity.scrollUntilVisible("João Marcelo")
-            activity.click("João Marcelo")
+            activity.clickByDescriptionContaining("João Marcelo")
             activity.shows("Confirmado", "(34) 99333-0001", "Cancelar agendamento")
 
             val density = activity.resources.displayMetrics.density
@@ -455,7 +460,7 @@ class AgendaTelaCortadaTest : ShellHarness() {
                     relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
                 }
                 activity.scrollUntilVisible("João Marcelo")
-                activity.click("João Marcelo")
+                activity.clickByDescriptionContaining("João Marcelo")
                 activity.shows("Confirmado", "(34) 99333-0001", "Cancelar agendamento")
 
                 confereInteiro(activity.scrollTopWindowUntilVisible("(34) 99333-0001"), "telefone 360dp ${escala}x")

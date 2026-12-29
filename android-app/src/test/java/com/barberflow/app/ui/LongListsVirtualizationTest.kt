@@ -150,8 +150,8 @@ class LongListsVirtualizationTest : ShellHarness() {
 
             // 1) TrocarClienteStep (dentro do RemarcarSheet)
             val agenda = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            agenda.shows("Cliente 001")
-            agenda.click("Cliente 001")
+            agenda.showsInDescription("Cliente 001")
+            agenda.clickByDescriptionContaining("Cliente 001")
             agenda.click("Trocar cliente")
             agenda.shows("ESCOLHA O CLIENTE", "Cliente 001", "atual")
             @OptIn(InternalComposeUiApi::class)

@@ -210,6 +210,33 @@ class RemarcarSheetBusyDismissTest {
         roots(activity).flatMap { it.walk().toList() }
             .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
 
+    private fun descriptions(activity: RemarcarSheetBusyTestActivity): List<String> =
+        roots(activity).flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+
+    private fun RemarcarSheetBusyTestActivity.showsInDescription(vararg expected: String) {
+        var on = descriptions(this)
+        var tries = 0
+        while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+            on = descriptions(this)
+        }
+        for (text in expected) {
+            assertTrue("esperava '$text' nas descrições da tela; tem: $on", on.any { it.contains(text) })
+        }
+    }
+
+    private fun RemarcarSheetBusyTestActivity.clickByDescriptionContaining(expected: String) {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { expected in it }
+        } ?: error("nenhum botão com descrição contendo '$expected' na tela; tem: ${descriptions(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão com descrição '$expected' recusou o toque" }
+        settle()
+    }
+
     @OptIn(InternalComposeUiApi::class)
     private fun unmergedTexts(activity: RemarcarSheetBusyTestActivity): List<String> {
         val windows = listOf(activity.window.decorView) +
@@ -694,8 +721,8 @@ class RemarcarSheetBusyDismissTest {
         )
         val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
         val activity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows) }
-        activity.shows("Sérgio Lemos")
-        activity.click("Sérgio Lemos")
+        activity.showsInDescription("Sérgio Lemos")
+        activity.clickByDescriptionContaining("Sérgio Lemos")
         activity.click("Remarcar horário")
         activity.shows("Confirmar novo horário", "10:00", "11:00")
         activity.click("10:00")
@@ -740,7 +767,8 @@ class RemarcarSheetBusyDismissTest {
             texts(rotated).none { it == "Confirmar novo horário" || it == "Remarcar horário" }
         }
         rotated.doesNotShow("O cliente mudou este horário agora há pouco. Confira antes de alterar.")
-        rotated.shows("10:00", "Sérgio Lemos")
+        rotated.shows("10:00")
+        rotated.showsInDescription("Sérgio Lemos")
     }
 
     @Test
@@ -784,8 +812,8 @@ class RemarcarSheetBusyDismissTest {
             )
             val rescheduleFlows = flowsWithSnapshot(listOf(appt1, appt2))
             val rescheduleActivity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = rescheduleFlows) }
-            rescheduleActivity.shows("Vagner Couto")
-            rescheduleActivity.click("Vagner Couto")
+            rescheduleActivity.showsInDescription("Vagner Couto")
+            rescheduleActivity.clickByDescriptionContaining("Vagner Couto")
             rescheduleActivity.click("Remarcar horário")
             rescheduleActivity.shows("Confirmar novo horário", "11:00")
             rescheduleActivity.click("11:00")
@@ -832,8 +860,8 @@ class RemarcarSheetBusyDismissTest {
             val cancelSnapshot = runBlocking { db.dao().appointments().first() }
             val cancelFlows = flowsWithSnapshot(cancelSnapshot)
             val cancelActivity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = cancelFlows) }
-            cancelActivity.shows("Osvaldo Melo")
-            cancelActivity.click("Osvaldo Melo")
+            cancelActivity.showsInDescription("Osvaldo Melo")
+            cancelActivity.clickByDescriptionContaining("Osvaldo Melo")
             cancelActivity.shows("Confirmado", "Cancelar agendamento")
             cancelActivity.click("Cancelar agendamento")
             cancelActivity.shows("Confirmar cancelamento")
@@ -879,8 +907,8 @@ class RemarcarSheetBusyDismissTest {
             )
             val changeFlows = flowsWithSnapshot(runBlocking { db.dao().appointments().first() })
             val changeActivity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = changeFlows) }
-            changeActivity.shows("Vagner Couto")
-            changeActivity.click("Vagner Couto")
+            changeActivity.showsInDescription("Vagner Couto")
+            changeActivity.clickByDescriptionContaining("Vagner Couto")
             changeActivity.click("Trocar cliente")
             changeActivity.click("Osvaldo Melo")
             changeActivity.shows("Passar horário")
@@ -948,8 +976,8 @@ class RemarcarSheetBusyDismissTest {
                     openUpdatesRequest = openUpdatesRequest,
                 )
             }
-            activity.shows("Rui Bastos")
-            activity.click("Rui Bastos")
+            activity.showsInDescription("Rui Bastos")
+            activity.clickByDescriptionContaining("Rui Bastos")
             activity.click("Remarcar horário")
             activity.shows("Confirmar novo horário", "11:00")
             activity.click("11:00")
@@ -1005,8 +1033,8 @@ class RemarcarSheetBusyDismissTest {
                     openTab = openTab,
                 )
             }
-            noRotateActivity.shows("Rui Bastos")
-            noRotateActivity.click("Rui Bastos")
+            noRotateActivity.showsInDescription("Rui Bastos")
+            noRotateActivity.clickByDescriptionContaining("Rui Bastos")
             noRotateActivity.click("Remarcar horário")
             noRotateActivity.shows("Confirmar novo horário", "11:00")
             noRotateActivity.click("11:00")
@@ -1050,8 +1078,8 @@ class RemarcarSheetBusyDismissTest {
                     openUpdatesRequest = openUpdatesSuccess,
                 )
             }
-            successActivity.shows("Rui Bastos")
-            successActivity.click("Rui Bastos")
+            successActivity.showsInDescription("Rui Bastos")
+            successActivity.clickByDescriptionContaining("Rui Bastos")
             successActivity.click("Remarcar horário")
             successActivity.shows("Confirmar novo horário", "11:00")
             successActivity.click("11:00")
@@ -1119,8 +1147,8 @@ class RemarcarSheetBusyDismissTest {
 
         fun abrirEGirarComClienteMudandoPara16(): RemarcarSheetBusyTestActivity {
             val activity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows) }
-            activity.shows("Davi Moura")
-            activity.click("Davi Moura")
+            activity.showsInDescription("Davi Moura")
+            activity.clickByDescriptionContaining("Davi Moura")
             activity.click("Remarcar horário")
             activity.shows("Confirmar novo horário", "às 14:00", "10:00")
             activity.click("10:00")
@@ -1230,8 +1258,8 @@ class RemarcarSheetBusyDismissTest {
             )
             val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
             val activity = launch { OperationalApp(db = dbLocal, initialState = initialInAgenda, dataFlows = flows) }
-            activity.shows("Otávio Mendes")
-            activity.click("Otávio Mendes")
+            activity.showsInDescription("Otávio Mendes")
+            activity.clickByDescriptionContaining("Otávio Mendes")
             activity.click("Remarcar horário")
             activity.shows("Confirmar novo horário", "10:00")
             activity.click("10:00")
@@ -1255,7 +1283,8 @@ class RemarcarSheetBusyDismissTest {
                 start10,
                 awaitDb({ dbLocal.dao().appointment("a-rem")?.startsAtEpochMs }, { it == start10 }),
             )
-            rotated.shows("10:00", "Otávio Mendes", "Agendamento atualizado.")
+            rotated.shows("10:00", "Agendamento atualizado.")
+            rotated.showsInDescription("Otávio Mendes")
             awaitCondition("folha de remarcar precisa fechar sozinha após concluir a gravação") {
                 roots(rotated).size == 1 && texts(rotated).none { it == "Confirmar novo horário" || it == "Remarcar horário" }
             }
@@ -1270,9 +1299,10 @@ class RemarcarSheetBusyDismissTest {
             rotated.click("Agendamento atualizado.")
             rotated.doesNotShow("Agendamento atualizado.")
             val rotatedAgain = recreateActivity()
-            rotatedAgain.shows("10:00", "Otávio Mendes")
+            rotatedAgain.shows("10:00")
+            rotatedAgain.showsInDescription("Otávio Mendes")
             rotatedAgain.doesNotShow("Agendamento atualizado.")
-            rotatedAgain.click("Otávio Mendes")
+            rotatedAgain.clickByDescriptionContaining("Otávio Mendes")
             rotatedAgain.shows("Confirmado", "Remarcar horário")
             settle()
             rotatedAgain.shows("Confirmado", "Remarcar horário")
@@ -1333,8 +1363,8 @@ class RemarcarSheetBusyDismissTest {
             )
             val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
             val activity = launch { OperationalApp(db = dbLocal, initialState = initialInAgenda, dataFlows = flows) }
-            activity.shows("Renato Viana")
-            activity.click("Renato Viana")
+            activity.showsInDescription("Renato Viana")
+            activity.clickByDescriptionContaining("Renato Viana")
             activity.shows("Confirmado", "Cancelar agendamento")
             activity.click("Cancelar agendamento")
             activity.shows("Confirmar cancelamento")

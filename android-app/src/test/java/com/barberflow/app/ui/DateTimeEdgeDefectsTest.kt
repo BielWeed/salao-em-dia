@@ -377,8 +377,8 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Maria")
-            activity.click("Maria")
+            activity.showsInDescription("Maria")
+            activity.clickByDescriptionContaining("Maria")
             activity.click("Remarcar horário")
             activity.shows("Confirmar novo horário", "Hoje", "Amanhã")
 
@@ -493,8 +493,9 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             }
 
             val remarcar = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            remarcar.shows("Maria", "03:30")
-            remarcar.click("Maria")
+            remarcar.shows("03:30")
+            remarcar.showsInDescription("Maria")
+            remarcar.clickByDescriptionContaining("Maria")
             remarcar.click("Remarcar horário")
             remarcar.shows("Sem horários livres neste dia. Escolha outra data.", "Outro horário")
             remarcar.click("Outro horário")
@@ -946,8 +947,8 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("Maria")
-            activity.click("Maria")
+            activity.showsInDescription("Maria")
+            activity.clickByDescriptionContaining("Maria")
             activity.shows("Hoje, 31 de dez · 23:30 às 24:00")
             activity.doesNotShow("Hoje, 31 de dez · 23:30 às 00:00")
             assertTrue(
@@ -961,8 +962,8 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
                 )
             }
             val afterMidnight = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            afterMidnight.shows("Maria")
-            afterMidnight.click("Maria")
+            afterMidnight.showsInDescription("Maria")
+            afterMidnight.clickByDescriptionContaining("Maria")
             afterMidnight.shows("Hoje, 31 de dez · 23:30 às 00:30")
             afterMidnight.doesNotShow("Hoje, 31 de dez · 23:30 às 24:00")
             assertTrue(

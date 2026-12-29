@@ -196,12 +196,27 @@ abstract class ShellHarness {
     protected fun texts(activity: ShellTestActivity): List<String> = roots(activity).flatMap { it.walk().toList() }
         .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
 
+    protected fun descriptions(activity: ShellTestActivity): List<String> = roots(activity).flatMap { it.walk().toList() }
+        .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+
     /** Os dados do Room chegam de outra thread: espera um pouco antes de dar a tela por errada. */
     protected fun ShellTestActivity.shows(vararg expected: String) {
         var on = texts(this)
         var tries = 0
         while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 200) { Thread.sleep(25); settle(); on = texts(this) }
         for (text in expected) assertTrue("esperava '$text' na tela; tem: $on", on.any { it.contains(text) })
+    }
+
+    /** Espera até cada trecho aparecer em `ContentDescription` da árvore mesclada (ex.: cartões ativos sem Text duplicado). */
+    protected fun ShellTestActivity.showsInDescription(vararg expected: String) {
+        var on = descriptions(this)
+        var tries = 0
+        while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 200) {
+            Thread.sleep(25)
+            settle()
+            on = descriptions(this)
+        }
+        for (text in expected) assertTrue("esperava '$text' nas descrições da tela; tem: $on", on.any { it.contains(text) })
     }
 
     protected fun ShellTestActivity.doesNotShow(vararg unexpected: String) {
@@ -221,6 +236,21 @@ abstract class ShellHarness {
         val node = found ?: error("nenhum botão '$label' na tela; tem: ${texts(this)}")
         val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
         check(ret) { "o botão '$label' recusou o toque" }
+        settle()
+    }
+
+    /** Clica no primeiro nó tocável cuja `ContentDescription` contém [expected] (ex.: `AppointmentCard` ativo). */
+    protected fun ShellTestActivity.clickByDescriptionContaining(expected: String) {
+        fun button() = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { expected in it }
+        }
+        var found = button()
+        var tries = 0
+        while (found == null && tries++ < 200) { Thread.sleep(25); settle(); found = button() }
+        val node = found ?: error("nenhum botão com descrição contendo '$expected' na tela; tem: ${descriptions(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão com descrição '$expected' recusou o toque" }
         settle()
     }
 
