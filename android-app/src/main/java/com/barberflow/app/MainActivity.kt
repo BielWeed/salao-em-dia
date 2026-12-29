@@ -63,9 +63,7 @@ class MainActivity : ComponentActivity() {
             clearNotificationExtras(intent)
             val requestKey = request.key
             if (savedInstanceState == null || !isNotificationKeyConsumed(requestKey)) {
-                if (launchNotificationKey == null) {
-                    launchNotificationKey = requestKey
-                }
+                launchNotificationKey = requestKey
                 recordConsumedNotificationKey(requestKey)
                 if (savedInstanceState == null) {
                     // Persiste o destino inicial até OperationalApp montar `nav` (evita perder o destino ao girar sobre DadosDanificadosTela).

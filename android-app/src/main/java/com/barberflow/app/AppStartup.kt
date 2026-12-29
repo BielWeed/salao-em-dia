@@ -2,6 +2,7 @@ package com.barberflow.app
 
 import android.Manifest
 import android.content.ComponentName
+import android.content.ContentResolver
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.SystemClock
@@ -11,6 +12,7 @@ import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.WhatsAppNotificationService
+import kotlinx.coroutines.CancellationException
 
 /**
  * Post-boot and post-force-stop recovery, run once per app entry.
@@ -30,6 +32,12 @@ internal object AppStartup {
         NotificationListenerService.requestRebind(componentName)
     }
 
+    /** Costura de teste para simular retornos e falhas de `Settings.Secure.putString`. */
+    @Volatile
+    internal var secureSettingWriter: (ContentResolver, String, String) -> Boolean = { resolver, name, value ->
+        Settings.Secure.putString(resolver, name, value)
+    }
+
     /** Costura de teste/distribuição: na versão Play `WRITE_SECURE_SETTINGS` é removida do manifesto. */
     @Volatile
     internal var playDistribution: () -> Boolean = { BuildConfig.PLAY_DISTRIBUTION }
@@ -46,6 +54,9 @@ internal object AppStartup {
             listenerRebinder = ::performRebindListener
             requestRebindRequester = { componentName ->
                 NotificationListenerService.requestRebind(componentName)
+            }
+            secureSettingWriter = { resolver, name, value ->
+                Settings.Secure.putString(resolver, name, value)
             }
             playDistribution = { BuildConfig.PLAY_DISTRIBUTION }
             elapsedClock = SystemClock::elapsedRealtime
@@ -111,10 +122,42 @@ internal object AppStartup {
                         // alternar a configuração derrubaria uma conexão saudável (e o aviso de "permissão" sairia falso).
                         if (shouldToggleListener(current, component) && !MessagingSettings(context).listenerConnected) {
                             val (without, withSelf) = listenerToggleValues(current, component)
-                            Settings.Secure.putString(resolver, "enabled_notification_listeners", without)
-                            Settings.Secure.putString(resolver, "enabled_notification_listeners", withSelf)
+                            val removed = secureSettingWriter(resolver, "enabled_notification_listeners", without)
+                            if (removed) {
+                                var readded = false
+                                var cancelledToRethrow: CancellationException? = null
+                                try {
+                                    readded = secureSettingWriter(resolver, "enabled_notification_listeners", withSelf)
+                                } catch (cancelled: CancellationException) {
+                                    cancelledToRethrow = cancelled
+                                } catch (error: RuntimeException) {
+                                    Log.w("AppStartup", "re-adição do listener falhou: ${error.javaClass.simpleName}")
+                                }
+                                if (!readded) {
+                                    try {
+                                        val rolledBack = secureSettingWriter(resolver, "enabled_notification_listeners", current)
+                                        if (!rolledBack) {
+                                            Log.w("AppStartup", "rollback do listener retornou false")
+                                        }
+                                    } catch (rollbackCancelled: CancellationException) {
+                                        val previousCancelled = cancelledToRethrow
+                                        if (previousCancelled != null) {
+                                            if (previousCancelled !== rollbackCancelled) {
+                                                previousCancelled.addSuppressed(rollbackCancelled)
+                                            }
+                                        } else {
+                                            cancelledToRethrow = rollbackCancelled
+                                        }
+                                    } catch (rollbackError: RuntimeException) {
+                                        Log.w("AppStartup", "rollback do listener falhou: ${rollbackError.javaClass.simpleName}")
+                                    }
+                                }
+                                cancelledToRethrow?.let { throw it }
+                            }
                         }
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (error: RuntimeException) {
                     Log.w("AppStartup", "toggle do listener falhou: ${error.javaClass.simpleName}")
                 }

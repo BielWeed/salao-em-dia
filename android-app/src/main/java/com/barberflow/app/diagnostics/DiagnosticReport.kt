@@ -1,7 +1,6 @@
 package com.barberflow.app.diagnostics
 
 import com.barberflow.app.data.AppDatabase
-import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -58,6 +57,15 @@ data class DiagnosticSnapshot(
 }
 
 object DiagnosticReport {
+    private const val SNAPSHOT_SQL =
+        "SELECT 'schema', NULL, user_version FROM pragma_user_version " +
+            "UNION ALL " +
+            "SELECT 'clients', NULL, COUNT(*) FROM clients " +
+            "UNION ALL " +
+            "SELECT 'appointments', NULL, COUNT(*) FROM appointments " +
+            "UNION ALL " +
+            "SELECT 'outbox', state, COUNT(*) FROM outbox GROUP BY state"
+
     /** Fixed SQL returns state counts only; unexpected status names never cross this boundary. */
     private fun readOutboxCounts(sqlite: SupportSQLiteDatabase): DiagnosticOutboxCounts {
         var pending = 0L
@@ -89,21 +97,60 @@ object DiagnosticReport {
         readOutboxCounts(db.openHelper.readableDatabase)
     }
 
-    /** Counts form one database snapshot; safety flags describe the caller's separately observed runtime state. */
+    /** Counts and schema version form one read-only SQL snapshot; safety flags describe the caller's separately observed runtime state. */
     suspend fun capture(db: AppDatabase, safety: DiagnosticSafetySnapshot): DiagnosticSnapshot {
         require(safety.androidApi >= 26 && safety.appVersionCode >= 1) { "Invalid diagnostic environment" }
         return withContext(Dispatchers.IO) {
-            db.withTransaction {
-                val sqlite = db.openHelper.readableDatabase
-                val clients = sqlite.query("SELECT COUNT(*) FROM clients").use { cursor ->
-                    check(cursor.moveToFirst()); cursor.getLong(0)
+            var schemaVersion = 0
+            var clients = 0L
+            var appointments = 0L
+            var pending = 0L
+            var sent = 0L
+            var failed = 0L
+            var uncertain = 0L
+            var cancelled = 0L
+            var unknown = 0L
+            var sawSchema = false
+            var sawClients = false
+            var sawAppointments = false
+            db.openHelper.readableDatabase.query(SNAPSHOT_SQL).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val section = cursor.getString(0)
+                    val state = if (cursor.isNull(1)) null else cursor.getString(1)
+                    val count = cursor.getLong(2)
+                    when (section) {
+                        "schema" -> {
+                            schemaVersion = count.toInt()
+                            sawSchema = true
+                        }
+                        "clients" -> {
+                            clients = count
+                            sawClients = true
+                        }
+                        "appointments" -> {
+                            appointments = count
+                            sawAppointments = true
+                        }
+                        "outbox" -> when (state) {
+                            "PENDING" -> pending += count
+                            "SENT" -> sent += count
+                            "FAILED" -> failed += count
+                            "UNCERTAIN" -> uncertain += count
+                            "CANCELLED" -> cancelled += count
+                            null -> Unit
+                            else -> unknown += count
+                        }
+                    }
                 }
-                val appointments = sqlite.query("SELECT COUNT(*) FROM appointments").use { cursor ->
-                    check(cursor.moveToFirst()); cursor.getLong(0)
-                }
-                val outbox = readOutboxCounts(sqlite)
-                DiagnosticSnapshot(safety, sqlite.version, clients, appointments, outbox)
             }
+            check(sawSchema && sawClients && sawAppointments) { "Incomplete diagnostic snapshot" }
+            DiagnosticSnapshot(
+                safety,
+                schemaVersion,
+                clients,
+                appointments,
+                DiagnosticOutboxCounts(pending, sent, failed, uncertain, cancelled, unknown),
+            )
         }
     }
 }

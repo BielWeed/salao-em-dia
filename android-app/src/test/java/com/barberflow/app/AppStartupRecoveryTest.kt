@@ -612,4 +612,106 @@ class AppStartupRecoveryTest {
             settings.setListenerConnected(false)
         }
     }
+
+    @Test(timeout = 30_000)
+    fun `performRebindListener rolls back secure setting when re-add fails and skips re-add when removal returns false`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        val previousRequester = AppStartup.requestRebindRequester
+        val previousPlay = AppStartup.playDistribution
+        val previousWriter = AppStartup.secureSettingWriter
+        shadowOf(context as android.app.Application).grantPermissions(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+        val component = ComponentName(context, WhatsAppNotificationService::class.java).flattenToString()
+        val before = "$component:outro.pacote/outro.Classe"
+        val without = "outro.pacote/outro.Classe"
+        val withSelf = "outro.pacote/outro.Classe:$component"
+        val writes = mutableListOf<String>()
+        try {
+            AppStartup.playDistribution = { false }
+            AppStartup.requestRebindRequester = { }
+            settings.setListenerConnected(false)
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", before)
+
+            // 1) 1º putString(without) retorna true, 2º putString(withSelf) lança IllegalStateException -> rollback regrava current.
+            writes.clear()
+            ShadowLog.clear()
+            AppStartup.secureSettingWriter = { _, _, value ->
+                writes += value
+                if (writes.size == 2) throw IllegalStateException("secret-readd-pii")
+                true
+            }
+            AppStartup.performRebindListener(context)
+            assertEquals(listOf(without, withSelf, before), writes)
+            val readdWarnings = ShadowLog.getLogsForTag("AppStartup")
+                .filter { it.type == Log.WARN }
+                .mapNotNull { it.msg }
+            assertTrue("esperava aviso de re-adição; logs=$readdWarnings", readdWarnings.contains("re-adição do listener falhou: IllegalStateException"))
+            assertTrue("log não pode vazar PII", readdWarnings.none { it.contains("secret-readd-pii") })
+
+            // 2) 1º putString(without) retorna true, 2º putString(withSelf) retorna false -> rollback regrava current.
+            writes.clear()
+            AppStartup.secureSettingWriter = { _, _, value ->
+                writes += value
+                writes.size != 2
+            }
+            AppStartup.performRebindListener(context)
+            assertEquals(listOf(without, withSelf, before), writes)
+
+            // 3) 1º putString(without) retorna false -> 2º putString não é chamado.
+            writes.clear()
+            AppStartup.secureSettingWriter = { _, _, value ->
+                writes += value
+                false
+            }
+            AppStartup.performRebindListener(context)
+            assertEquals(listOf(without), writes)
+
+            // 4) Falha no rollback registra apenas simpleName sem PII e não derruba.
+            writes.clear()
+            ShadowLog.clear()
+            AppStartup.secureSettingWriter = { _, _, value ->
+                writes += value
+                when (writes.size) {
+                    2 -> throw IllegalStateException("secret-readd-pii")
+                    3 -> throw SecurityException("secret-rollback-pii")
+                    else -> true
+                }
+            }
+            AppStartup.performRebindListener(context)
+            assertEquals(listOf(without, withSelf, before), writes)
+            val rollbackWarnings = ShadowLog.getLogsForTag("AppStartup")
+                .filter { it.type == Log.WARN }
+                .mapNotNull { it.msg }
+            assertTrue("esperava aviso de rollback; logs=$rollbackWarnings", rollbackWarnings.contains("rollback do listener falhou: SecurityException"))
+            assertTrue("log não pode vazar PII", rollbackWarnings.none { it.contains("secret-readd-pii") || it.contains("secret-rollback-pii") })
+
+            // 5) CancellationException na re-adição faz rollback e é relançada.
+            writes.clear()
+            AppStartup.secureSettingWriter = { _, _, value ->
+                writes += value
+                if (writes.size == 2) throw CancellationException("cancel-readd")
+                true
+            }
+            val readdCancel = runCatching { AppStartup.performRebindListener(context) }.exceptionOrNull()
+            assertTrue("CancellationException na re-adição deve ser relançada; veio $readdCancel", readdCancel is CancellationException)
+            assertEquals(listOf(without, withSelf, before), writes)
+
+            // 6) CancellationException na remoção é relançada sem chamar re-adição.
+            writes.clear()
+            AppStartup.secureSettingWriter = { _, _, value ->
+                writes += value
+                throw CancellationException("cancel-remove")
+            }
+            val removeCancel = runCatching { AppStartup.performRebindListener(context) }.exceptionOrNull()
+            assertTrue("CancellationException na remoção deve ser relançada; veio $removeCancel", removeCancel is CancellationException)
+            assertEquals(listOf(without), writes)
+        } finally {
+            ShadowLog.clear()
+            AppStartup.secureSettingWriter = previousWriter
+            AppStartup.requestRebindRequester = previousRequester
+            AppStartup.playDistribution = previousPlay
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+            settings.setListenerConnected(false)
+        }
+    }
 }

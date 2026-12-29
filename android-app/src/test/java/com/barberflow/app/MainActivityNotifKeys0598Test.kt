@@ -401,6 +401,77 @@ class MainActivityNotifKeys0598Test {
         assertNull(recreated.intent.getStringExtra(MainActivity.EXTRA_NOTIFICATION_TOKEN))
     }
 
+    @Test(timeout = 60_000)
+    fun `recreate with unseen u2 updates pinned launch key so u2 survives 16 onNewIntents`() {
+        val u1 = MainActivity.openUpdatesIntent(context)
+        val u2 = MainActivity.openActivationIntent(context, source = "recreate-u2")
+        assertEquals(0, u1.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        assertEquals(0, u2.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+
+        val started = Robolectric.buildActivity(MainActivity::class.java, Intent(u1)).setup()
+        controller = started
+        val activity = started.get()
+        shows(activity, "Atualizações", "Versão do app")
+        assertFalse(MainActivity.wantsOpenUpdates(activity.intent))
+
+        val savedState1 = Bundle()
+        started.pause().stop().saveInstanceState(savedState1).destroy()
+        controller = null
+        val savedLaunch1 = requireNotNull(savedState1.getString("launch_notification_key"))
+
+        val recreatedController1 = Robolectric.buildActivity(
+            MainActivity::class.java,
+            Intent(u2),
+        ).setup(savedState1)
+        controller = recreatedController1
+        val recreated1 = recreatedController1.get()
+        shows(recreated1, "Ativação", "Código deste aparelho")
+        assertFalse(MainActivity.wantsOpenActivation(recreated1.intent))
+        assertNull(recreated1.intent.getStringExtra(MainActivity.EXTRA_NOTIFICATION_TOKEN))
+
+        recreated1.onBackPressedDispatcher.onBackPressed()
+        settle(recreated1)
+        shows(recreated1, "Para o robô funcionar")
+
+        for (index in 3..18) {
+            recreatedController1.newIntent(MainActivity.openRoboGuiaIntent(context, source = "guia-$index"))
+            settle(recreated1)
+        }
+        shows(recreated1, "Ligar o robô do WhatsApp", "3 passos rápidos. Leva 1 minuto.")
+
+        recreated1.onBackPressedDispatcher.onBackPressed()
+        settle(recreated1)
+        shows(recreated1, "Para o robô funcionar")
+
+        val savedState2 = Bundle()
+        recreatedController1.pause().stop().saveInstanceState(savedState2).destroy()
+        controller = null
+
+        val savedLaunch2 = requireNotNull(savedState2.getString("launch_notification_key"))
+        val savedKeys2 = requireNotNull(savedState2.getStringArrayList("consumed_notification_keys"))
+        assertTrue("launch_notification_key deve mudar de u1 para u2 na recriação", savedLaunch1 != savedLaunch2)
+        assertEquals(16, savedKeys2.size)
+        assertTrue("u2 deve permanecer fixada após 16 onNewIntents", savedLaunch2 in savedKeys2)
+
+        val recreatedController2 = Robolectric.buildActivity(
+            MainActivity::class.java,
+            Intent(u2),
+        ).setup(savedState2)
+        controller = recreatedController2
+        val recreated2 = recreatedController2.get()
+
+        shows(recreated2, "Para o robô funcionar")
+        assertTrue(
+            "u2 aceita na recriação não pode reabrir Ativação após 16 onNewIntents",
+            texts(recreated2).none { it.contains("Código deste aparelho") },
+        )
+        assertFalse("extra reapresentado em u2 deve ser limpo", MainActivity.wantsOpenActivation(recreated2.intent))
+        assertNull(
+            "token reapresentado em u2 deve ser limpo",
+            recreated2.intent.getStringExtra(MainActivity.EXTRA_NOTIFICATION_TOKEN),
+        )
+    }
+
     private fun parcelSize(bundle: Bundle): Int {
         val parcel = Parcel.obtain()
         return try {
