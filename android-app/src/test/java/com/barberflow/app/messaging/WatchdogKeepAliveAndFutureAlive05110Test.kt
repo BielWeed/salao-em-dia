@@ -1,0 +1,477 @@
+package com.barberflow.app.messaging
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import com.barberflow.app.AppStartup
+import com.barberflow.app.activation.ActivationController
+import com.barberflow.app.activation.ActivationResult
+import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.ActivationView
+import com.barberflow.app.activation.MemoryActivationStore
+import com.barberflow.app.activation.MemoryClockStore
+import com.barberflow.app.activation.TestKeys
+import com.barberflow.app.data.AppDatabase
+import com.barberflow.licensing.DeviceCode
+import java.io.File
+import java.time.Duration
+import java.time.Instant
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/**
+ * Lote 0.5.110: saneamento de `lastAliveAt` no futuro além da tolerância, cancelamento do vigia em
+ * [KeepAlive.reconcile] sob licença `INVALID` confirmada, e cálculo tardio de queda/rebind em
+ * [RobotWatchdog.onBootOrUpdate] para não contar strike nem religar com licença `INVALID`.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class WatchdogKeepAliveAndFutureAlive05110Test {
+    private val context: Context get() = RuntimeEnvironment.getApplication()
+    private val watchPrefs get() = context.getSharedPreferences(RobotWatchState.FILE, Context.MODE_PRIVATE)
+    private val alarmManager: AlarmManager get() = context.getSystemService(AlarmManager::class.java)
+    private val notifications: NotificationManager get() = context.getSystemService(NotificationManager::class.java)
+    private val listener = "${RuntimeEnvironment.getApplication().packageName}/com.barberflow.app.messaging.WhatsAppNotificationService"
+    private val minute = 60_000L
+    private val t0 = 1_800_000_000_000L
+
+    private val originalRebinder = AppStartup.listenerRebinder
+    private val originalLicense = robotLicenseProvider
+    private val originalEnabled = KeepAlive.enabled
+    private val originalStarter = KeepAlive.starter
+    private val originalBackground = RobotWatchdog.background
+    private val originalClock = RobotWatchdog.clock
+    private val originalElapsedClock = RobotWatchdog.elapsedClock
+    private val originalLicenseRoundRunner = RobotWatchdog.licenseRoundRunner
+
+    private var nowMs = t0
+    private var elapsedMs = 5_000L
+    private var rebinds = 0
+    private val starts = mutableListOf<Intent>()
+
+    private fun alarms() = shadowOf(alarmManager).scheduledAlarms
+    private fun grantListener(granted: Boolean) =
+        Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", if (granted) listener else "")
+
+    private fun watch() = RobotWatchState(context, now = { nowMs })
+
+    private fun clearStoppedServices() {
+        val appShadow = shadowOf(RuntimeEnvironment.getApplication())
+        appShadow.clearStartedServices()
+        while (appShadow.nextStoppedService != null) Unit
+    }
+
+    private fun installUnconfirmedExpiredActivation(keysDir: File): ActivationController {
+        val issuedBase = Instant.parse("2026-03-18T15:00:00Z")
+        var fakeNow = issuedBase
+        val keys = TestKeys(keysDir)
+        val device = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val controller = ActivationController(
+            MemoryActivationStore(),
+            keys.verifier,
+            { device },
+            MemoryClockStore(),
+            uptime = { 0L },
+        ) { fakeNow }
+        runBlocking { controller.initialize() }
+        val issued = keys.issuer(issuedAt = issuedBase).issuePaid(device, 1, null)
+        assertEquals(ActivationResult.ACTIVATED, runBlocking { controller.activate(issued.token) })
+        fakeNow = issued.expiresAt.plus(Duration.ofDays(3))
+        assertTrue(controller.expiredByUnconfirmedClock())
+        ActivationRuntime.setForTest(controller)
+        robotLicenseProvider = ::readLicenseFromActivation
+        return controller
+    }
+
+    @Before fun setUp() {
+        nowMs = t0
+        elapsedMs = 5_000L
+        rebinds = 0
+        starts.clear()
+        context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+        watchPrefs.edit().clear().commit()
+        ActivationRuntime.resetForTest()
+        KeepAlive.resetPendingForTest()
+        RobotAlerts.resetBootAlertClearedForTest()
+        RobotWatchdogReceiver.resetTickInFlightForTest()
+        MessagingSettings(context, now = { nowMs }).apply {
+            setListenerConnected(false)
+            operationalEnabled = true
+            paused = false
+        }
+        robotLicenseProvider = { true }
+        RobotWatchdog.background = { it.run() }
+        RobotWatchdog.clock = { nowMs }
+        RobotWatchdog.elapsedClock = { elapsedMs }
+        KeepAlive.enabled = { true }
+        KeepAlive.starter = { _, intent -> starts += intent }
+        AppStartup.listenerRebinder = { rebinds++ }
+        grantListener(true)
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        notifications.cancelAll()
+        clearStoppedServices()
+    }
+
+    @After fun tearDown() {
+        ActivationRuntime.resetForTest()
+        AppStartup.listenerRebinder = originalRebinder
+        robotLicenseProvider = originalLicense
+        KeepAlive.enabled = originalEnabled
+        KeepAlive.starter = originalStarter
+        RobotWatchdog.background = originalBackground
+        RobotWatchdog.clock = originalClock
+        RobotWatchdog.elapsedClock = originalElapsedClock
+        RobotWatchdog.licenseRoundRunner = originalLicenseRoundRunner
+        RobotWatchdogReceiver.resetTickInFlightForTest()
+        RobotWatchdog.cancel(context)
+        KeepAlive.resetPendingForTest()
+        RoboLigadoService.setRunningForTest(false)
+        MessagingSettings(context).setListenerConnected(false)
+        grantListener(false)
+        notifications.cancelAll()
+        AppDatabase.resetForTest()
+    }
+
+    @Test fun `markPauseReleasedAndAlive pulls future alive beyond tolerance keeps barrier and opens next window`() {
+        val state = watch()
+
+        // Sem sinal de vida gravado: não inventa um; at <= 0L é no-op seguro.
+        assertTrue(state.markPauseReleasedAndAlive(0L))
+        assertEquals(0L, state.lastAliveAt)
+        assertTrue(state.markPauseReleasedAndAlive(t0))
+        assertEquals(0L, state.lastAliveAt)
+
+        // Janela anterior t0..t0+5, seguida de liberação em t0+40 (define barreira e sinal de vida em t0+40).
+        state.recordAlive(t0, force = true)
+        assertTrue(state.onListenerConnectedHeartbeat(at = t0 + 5 * minute))
+        val barrier = t0 + 40 * minute
+        assertTrue(state.markPauseReleasedAndAlive(barrier))
+        assertEquals(barrier, state.lastAliveAt)
+        assertEquals(barrier, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
+
+        // Fronteira exata (== FUTURE_GENERATION_TOLERANCE_MS): preserva lastAliveAt e barreira.
+        val exactBoundary = barrier - FUTURE_GENERATION_TOLERANCE_MS
+        assertTrue(state.markPauseReleasedAndAlive(exactBoundary))
+        assertEquals(barrier, state.lastAliveAt)
+        assertEquals(barrier, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
+
+        // Acima da tolerância (+1 ms): puxa lastAliveAt para at mantendo barreira intacta.
+        val beyondBoundary = barrier - FUTURE_GENERATION_TOLERANCE_MS - 1L
+        assertTrue(state.markPauseReleasedAndAlive(beyondBoundary))
+        assertEquals(beyondBoundary, state.lastAliveAt)
+        assertEquals(barrier, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
+
+        // Idempotência: repetir com o mesmo instante mantém tudo igual.
+        assertTrue(state.markPauseReleasedAndAlive(beyondBoundary))
+        assertEquals(beyondBoundary, state.lastAliveAt)
+        assertEquals(barrier, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
+
+        // Próxima queda abre janela a partir do sinal de vida puxado, sem juntar com a janela anterior (t0..t0+5 < barreira).
+        val reconnectAt = beyondBoundary + 5 * minute
+        assertTrue(state.onListenerConnectedHeartbeat(at = reconnectAt, openWindow = true))
+        assertEquals(beyondBoundary, state.blindFrom)
+        assertEquals(reconnectAt, state.blindUntil)
+        assertEquals(reconnectAt, state.blindResumeAt)
+
+        // Borda Long.MAX_VALUE: sem overflow em stamp - at.
+        watchPrefs.edit().clear().commit()
+        state.recordAlive(Long.MAX_VALUE, force = true)
+        assertTrue(state.markPauseReleasedAndAlive(Long.MAX_VALUE))
+        assertTrue(state.markPauseReleasedAndAlive(Long.MAX_VALUE - FUTURE_GENERATION_TOLERANCE_MS))
+        assertEquals(Long.MAX_VALUE, state.lastAliveAt)
+        val maxPullback = Long.MAX_VALUE - FUTURE_GENERATION_TOLERANCE_MS - 1L
+        assertTrue(state.markPauseReleasedAndAlive(maxPullback))
+        assertEquals(maxPullback, state.lastAliveAt)
+        assertEquals(Long.MAX_VALUE, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
+    }
+
+    @Test fun `markPauseReleasedAndAlive via MessagingSettings pulls far-future alive back on clockWentBack`() {
+        val state = watch()
+        // Relógio adiantado 3 h quando o limite por hora pausa o robô.
+        nowMs = t0 + 180 * minute
+        val settings = MessagingSettings(context, now = { nowMs })
+        state.recordAlive(nowMs, force = true)
+        settings.pauseForGlobalHourlyLimit()
+        assertTrue(settings.paused)
+        assertEquals(t0 + 180 * minute, state.lastAliveAt)
+
+        // Relógio corrigido de volta para t0 (> 70 min de recuo -> clockWentBack = true).
+        nowMs = t0
+        assertFalse("clockWentBack deve liberar a pausa por limite da hora", settings.paused)
+        assertEquals(t0, state.lastAliveAt)
+        assertEquals(t0, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
+
+        // Queda após a liberação abre janela normalmente em vez de ficar bloqueada por lastAliveAt no futuro.
+        val reconnectAt = t0 + 5 * minute
+        assertTrue(state.onListenerConnectedHeartbeat(at = reconnectAt, openWindow = true))
+        assertEquals(t0, state.blindFrom)
+        assertEquals(reconnectAt, state.blindUntil)
+    }
+
+    @Test fun `clearBlindWindowIfExpired handles future alive boundaries with and without blind window`() {
+        val state = watch()
+        val exactFuture = t0 + FUTURE_GENERATION_TOLERANCE_MS
+        val beyondFuture = exactFuture + 1L
+
+        // 1) blindUntil == 0L e lastAliveAt na borda exata (== TOLERANCE): no-op, retorna false.
+        state.lastAliveAt = exactFuture
+        assertFalse(state.clearBlindWindowIfExpired(t0))
+        assertEquals(exactFuture, state.lastAliveAt)
+        assertEquals(0L, state.blindUntil)
+
+        // 2) blindUntil == 0L e lastAliveAt além da tolerância (TOLERANCE + 1L): puxa lastAliveAt, retorna false.
+        state.lastAliveAt = beyondFuture
+        assertFalse(state.clearBlindWindowIfExpired(t0))
+        assertEquals(t0, state.lastAliveAt)
+        assertEquals(0L, state.blindFrom)
+        assertEquals(0L, state.blindUntil)
+        assertEquals(0L, state.blindResumeAt)
+
+        // 3) Janela futura válida (dentro da tolerância) + lastAliveAt além da tolerância: mantém janela, puxa alive, retorna false.
+        val validFutureFrom = t0 - 5 * minute
+        val validFutureUntil = t0 + 5 * minute
+        state.blindFrom = validFutureFrom
+        state.blindUntil = validFutureUntil
+        state.blindResumeAt = validFutureUntil
+        state.lastAliveAt = beyondFuture
+        assertFalse(state.clearBlindWindowIfExpired(t0))
+        assertEquals(validFutureFrom, state.blindFrom)
+        assertEquals(validFutureUntil, state.blindUntil)
+        assertEquals(validFutureUntil, state.blindResumeAt)
+        assertEquals(t0, state.lastAliveAt)
+
+        // 4) Janela futura além da tolerância + lastAliveAt além da tolerância: limpa janela e puxa alive, retorna true.
+        state.blindFrom = t0 + 5 * minute
+        state.blindUntil = beyondFuture
+        state.blindResumeAt = beyondFuture
+        state.lastAliveAt = beyondFuture
+        assertTrue(state.clearBlindWindowIfExpired(t0))
+        assertEquals(0L, state.blindFrom)
+        assertEquals(0L, state.blindUntil)
+        assertEquals(0L, state.blindResumeAt)
+        assertEquals(t0, state.lastAliveAt)
+
+        // 5) Janela expirada no passado + lastAliveAt além da tolerância: limpa janela e puxa alive, retorna true.
+        val expiredUntil = t0 - OperationalEventAge.BLIND_ANSWER_LIMIT_MS - 1L
+        state.blindFrom = expiredUntil - 5 * minute
+        state.blindUntil = expiredUntil
+        state.blindResumeAt = expiredUntil
+        state.lastAliveAt = beyondFuture
+        assertTrue(state.clearBlindWindowIfExpired(t0))
+        assertEquals(0L, state.blindFrom)
+        assertEquals(0L, state.blindUntil)
+        assertEquals(0L, state.blindResumeAt)
+        assertEquals(t0, state.lastAliveAt)
+
+        // 6) Janela futura além da tolerância + lastAliveAt na borda exata: limpa janela, preserva alive, retorna true.
+        state.blindFrom = t0 + 5 * minute
+        state.blindUntil = beyondFuture
+        state.blindResumeAt = beyondFuture
+        state.lastAliveAt = exactFuture
+        assertTrue(state.clearBlindWindowIfExpired(t0))
+        assertEquals(0L, state.blindFrom)
+        assertEquals(0L, state.blindUntil)
+        assertEquals(0L, state.blindResumeAt)
+        assertEquals(exactFuture, state.lastAliveAt)
+
+        // 7) at <= 0L: não limpa janela nem puxa lastAliveAt.
+        state.blindFrom = t0 + 5 * minute
+        state.blindUntil = beyondFuture
+        state.blindResumeAt = beyondFuture
+        state.lastAliveAt = beyondFuture
+        assertFalse(state.clearBlindWindowIfExpired(0L))
+        assertFalse(state.clearBlindWindowIfExpired(-1L))
+        assertEquals(beyondFuture, state.blindUntil)
+        assertEquals(beyondFuture, state.lastAliveAt)
+
+        // 8) Borda Long.MAX_VALUE: sem overflow.
+        state.blindFrom = 0L
+        state.blindUntil = 0L
+        state.blindResumeAt = 0L
+        state.lastAliveAt = Long.MAX_VALUE
+        assertFalse(state.clearBlindWindowIfExpired(Long.MAX_VALUE - FUTURE_GENERATION_TOLERANCE_MS))
+        assertEquals(Long.MAX_VALUE, state.lastAliveAt)
+        val maxPullback = Long.MAX_VALUE - FUTURE_GENERATION_TOLERANCE_MS - 1L
+        assertFalse(state.clearBlindWindowIfExpired(maxPullback))
+        assertEquals(maxPullback, state.lastAliveAt)
+    }
+
+    @Test fun `KeepAlive reconcile cancels watchdog alarm on confirmed INVALID for both enabled modes and preserves on unconfirmedClock`() {
+        val state = watch()
+        val appShadow = shadowOf(RuntimeEnvironment.getApplication())
+        val keysDir = File(context.cacheDir, "ka-reconcile-05110-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            // 1) enabled = true + INVALID confirmado: cancela alarme, para serviço e marca stoppedForLicense.
+            KeepAlive.enabled = { true }
+            robotLicenseProvider = { false }
+            state.keepAliveStartRefused = true
+            RobotWatchdog.arm(context)
+            assertEquals(1, alarms().size)
+            clearStoppedServices()
+
+            KeepAlive.reconcile(context)
+
+            assertTrue("enabled=true com INVALID confirmado cancela o alarme", alarms().isEmpty())
+            assertEquals(0L, state.nextTickAt)
+            assertEquals(0L, state.nextTickElapsed)
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertFalse(state.keepAliveStoppedForUnconfirmedClock)
+            assertFalse(state.keepAliveStartRefused)
+            assertNotNull(appShadow.nextStoppedService)
+            assertTrue(starts.isEmpty())
+
+            // Idempotência: repetir reconcile com INVALID confirmado mantém estado limpo.
+            KeepAlive.reconcile(context)
+            assertTrue(alarms().isEmpty())
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertFalse(state.keepAliveStoppedForUnconfirmedClock)
+
+            // 2) enabled = false + INVALID confirmado: também cancela alarme sem tocar no serviço.
+            KeepAlive.enabled = { false }
+            state.clearKeepAliveFlags(clearPermanentFailure = true)
+            clearStoppedServices()
+            RobotWatchdog.arm(context)
+            assertEquals(1, alarms().size)
+
+            KeepAlive.reconcile(context)
+
+            assertTrue("enabled=false com INVALID confirmado cancela o alarme", alarms().isEmpty())
+            assertEquals(0L, state.nextTickAt)
+            assertEquals(0L, state.nextTickElapsed)
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertFalse(state.keepAliveStoppedForUnconfirmedClock)
+            assertNull(appShadow.nextStoppedService)
+            assertTrue(starts.isEmpty())
+
+            // 3) enabled = true + INVALID por relógio não confirmado: mantém alarme armado e para serviço.
+            installUnconfirmedExpiredActivation(keysDir)
+            KeepAlive.enabled = { true }
+            state.clearKeepAliveFlags(clearPermanentFailure = true)
+            state.keepAliveStartRefused = true
+            clearStoppedServices()
+            RobotWatchdog.arm(context)
+            assertEquals(1, alarms().size)
+
+            KeepAlive.reconcile(context)
+
+            assertEquals("enabled=true com unconfirmedClock mantém o alarme", 1, alarms().size)
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertTrue(state.keepAliveStoppedForUnconfirmedClock)
+            assertFalse(state.keepAliveStartRefused)
+            assertNotNull(appShadow.nextStoppedService)
+            assertTrue(starts.isEmpty())
+
+            // 4) enabled = false + INVALID por relógio não confirmado: mantém alarme armado sem tocar no serviço.
+            KeepAlive.enabled = { false }
+            state.clearKeepAliveFlags(clearPermanentFailure = true)
+            clearStoppedServices()
+            RobotWatchdog.arm(context)
+            assertEquals(1, alarms().size)
+
+            KeepAlive.reconcile(context)
+
+            assertEquals("enabled=false com unconfirmedClock mantém o alarme", 1, alarms().size)
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertTrue(state.keepAliveStoppedForUnconfirmedClock)
+            assertNull(appShadow.nextStoppedService)
+            assertTrue(starts.isEmpty())
+        } finally {
+            ActivationRuntime.resetForTest()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test fun `RobotWatchdog onBootOrUpdate skips rebind and strike on INVALID and executes them when postRoundStatus recovers`() {
+        val state = watch()
+        val keysDir = File(context.cacheDir, "wd-boot-05110-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            // 1) INVALID confirmado: não conta strike nem chama AppStartup.recover.
+            robotLicenseProvider = { false }
+            RobotWatchdog.licenseRoundRunner = { null }
+            rebinds = 0
+            state.disconnectedStrikes = 0
+
+            RobotWatchdog.onBootOrUpdate(context)
+
+            assertTrue(alarms().isEmpty())
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertFalse(state.keepAliveStoppedForUnconfirmedClock)
+            assertEquals(0, rebinds)
+            assertEquals(0, state.disconnectedStrikes)
+
+            // 2) INVALID por relógio não confirmado: mantém alarme, não conta strike nem chama AppStartup.recover.
+            installUnconfirmedExpiredActivation(keysDir)
+            watchPrefs.edit().clear().commit()
+            rebinds = 0
+            state.disconnectedStrikes = 0
+
+            RobotWatchdog.onBootOrUpdate(context)
+
+            assertEquals(1, alarms().size)
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertTrue(state.keepAliveStoppedForUnconfirmedClock)
+            assertEquals(0, rebinds)
+            assertEquals(0, state.disconnectedStrikes)
+
+            // 3) Controle postRoundStatus == VALID: conta strike = 1 e chama AppStartup.recover (rebinds = 1).
+            ActivationRuntime.resetForTest()
+            watchPrefs.edit().clear().commit()
+            RobotAlerts.resetBootAlertClearedForTest()
+            notifications.cancelAll()
+            rebinds = 0
+            var recovered = false
+            robotLicenseProvider = { recovered }
+            RobotWatchdog.licenseRoundRunner = {
+                recovered = true
+                ActivationView(
+                    initialized = true,
+                    deviceCode = "ABCD-EFGH",
+                    activated = true,
+                    problem = null,
+                )
+            }
+
+            RobotWatchdog.onBootOrUpdate(context)
+
+            assertEquals(1, alarms().size)
+            assertFalse(state.keepAliveStoppedForLicense)
+            assertEquals(1, rebinds)
+            assertEquals(1, state.disconnectedStrikes)
+
+            // 4) Controle postRoundStatus == UNREADABLE: conta strike = 1 e chama AppStartup.recover (rebinds = 1).
+            watchPrefs.edit().clear().commit()
+            RobotAlerts.resetBootAlertClearedForTest()
+            notifications.cancelAll()
+            rebinds = 0
+            var reads = 0
+            robotLicenseProvider = {
+                if (++reads == 1) false else throw IllegalStateException("disco ocupado")
+            }
+            RobotWatchdog.licenseRoundRunner = { null }
+
+            RobotWatchdog.onBootOrUpdate(context)
+
+            assertEquals(1, alarms().size)
+            assertEquals(1, rebinds)
+            assertEquals(1, state.disconnectedStrikes)
+        } finally {
+            ActivationRuntime.resetForTest()
+            keysDir.deleteRecursively()
+        }
+    }
+}

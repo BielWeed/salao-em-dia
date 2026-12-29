@@ -215,13 +215,20 @@ class CacaK2bTest : BarberWaitingTestBase() {
         // De novo, igual: nada muda.
         assertTrue(watch().markPauseReleasedAndAlive(t0 + 40 * minute))
         assertEquals(t0 + 40 * minute, watch().lastAliveAt)
-        // Relogio que recuou (3 min depois da 1a queda): nao baixa nem o sinal de vida nem a barreira.
-        assertTrue(watch().markPauseReleasedAndAlive(t0 + 3 * minute))
+        // Recuo pequeno (<= 10 min): nao baixa nem o sinal de vida nem a barreira.
+        assertTrue(watch().markPauseReleasedAndAlive(t0 + 35 * minute))
         assertEquals(t0 + 40 * minute, watch().lastAliveAt)
+        val watchPrefs = context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE)
+        assertEquals(t0 + 40 * minute, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
+        // Recuo alem da tolerancia (> 10 min, 3 min depois da 1a queda): puxa o sinal de vida para `at`, mantendo a barreira em 10:40.
+        assertTrue(watch().markPauseReleasedAndAlive(t0 + 3 * minute))
+        assertEquals(t0 + 3 * minute, watch().lastAliveAt)
+        assertEquals(t0 + 40 * minute, watchPrefs.getLong(RobotWatchState.KEY_BLIND_MERGE_BARRIER_AT, 0L))
         // A barreira (10:40) segue valendo: a queda nova (reconexao as 10:50) nao junta com a janela que acabou as 10:05.
         t = t0 + 50 * minute
         assertTrue(watch().onListenerConnectedHeartbeat(at = t))
-        assertEquals("a queda nova nasce do fim da pausa, sem juntar com a de antes", t0 + 40 * minute, watch().blindFrom)
+        assertEquals("a queda nova nasce do sinal de vida puxado, sem juntar com a de antes", t0 + 3 * minute, watch().blindFrom)
+        assertEquals("sem juntar, a 1a reconexao e a propria reconexao nova", t0 + 50 * minute, watch().blindResumeAt)
     }
 
     @Test fun `caca K2b - releasing with no signal of life recorded yet does not invent one`() {

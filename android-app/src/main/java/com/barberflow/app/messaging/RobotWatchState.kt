@@ -543,6 +543,10 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         ListenerHeartbeat(opened = opened, at = at)
     }
 
+    // Sinal ou janela gravados com relógio adiantado além da tolerância ficam presos no futuro até o relógio alcançá-los.
+    private fun isFutureBeyondTolerance(stamp: Long, at: Long): Boolean =
+        stamp > 0L && at > 0L && stamp > at && stamp - at > FUTURE_GENERATION_TOLERANCE_MS
+
     // Janela gravada com relógio adiantado além da tolerância é limpa ao voltar o relógio, para não "acordar" horas depois.
     private fun isBlindWindowStale(until: Long, at: Long): Boolean =
         until > 0L && at > 0L && (
@@ -550,15 +554,24 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
                 until - at > FUTURE_GENERATION_TOLERANCE_MS
             )
 
-    /** Limpa a janela se já passou mais de 60 min desde `blindUntil` ou se o fim ficou no futuro além da tolerância. Devolve `true` se limpou. */
+    /**
+     * Limpa a janela se já passou mais de 60 min desde `blindUntil` ou se o fim ficou no futuro além da tolerância, e
+     * puxa `lastAliveAt` para [at] se ficou no futuro além da tolerância (num único `apply()`). Devolve `true` se limpou a janela.
+     */
     fun clearBlindWindowIfExpired(at: Long = now()): Boolean = synchronized(BLIND_LOCK) {
         val until = blindUntil
-        if (isBlindWindowStale(until, at)) {
-            preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L).apply()
-            true
-        } else {
-            false
+        val staleWindow = isBlindWindowStale(until, at)
+        val staleAlive = isFutureBeyondTolerance(lastAliveAt, at)
+        if (!staleWindow && !staleAlive) return@synchronized false
+        val editor = preferences.edit()
+        if (staleWindow) {
+            editor.putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L)
         }
+        if (staleAlive) {
+            editor.putLong(KEY_LAST_ALIVE_AT, at)
+        }
+        editor.apply()
+        staleWindow
     }
 
     /** Devolve a janela `(blindFrom, blindUntil)` ativa em [at], limpando-a em disco se venceu ou ficou no futuro além da tolerância. */
@@ -597,17 +610,20 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
 
     /**
      * Fim de uma pausa do limite por hora, em UMA gravação: a barreira de junção ([markPauseReleased]) e o sinal de vida puxado para o
-     * fim da pausa (só se já havia um sinal de vida, e nunca para trás). `commit()` e não `apply()`: quem chama grava `paused = false`
+     * fim da pausa (só se já havia um sinal de vida; nunca recua dentro da tolerância, mas puxa para [at] se ficou no futuro além de
+     * [FUTURE_GENERATION_TOLERANCE_MS]). `commit()` e não `apply()`: quem chama grava `paused = false`
      * DEPOIS desta gravação, e só pode fazê-lo se ela chegou ao disco. Um processo que morre entre as duas deixa o robô pausado e a
-     * liberação roda de novo; rodar duas vezes não muda nada (a barreira e o sinal de vida só crescem). Devolve `true` se gravou
-     * (ou se nada havia a mudar) e `false` se o disco recusou: nesse caso nada foi gravado e a pausa não deve ser liberada.
+     * liberação roda de novo; rodar duas vezes não muda nada (a barreira só cresce e o sinal de vida só recua quando além da tolerância).
+     * Devolve `true` se gravou (ou se nada havia a mudar) e `false` se o disco recusou: nesse caso nada foi gravado e a pausa não deve ser liberada.
      */
     fun markPauseReleasedAndAlive(at: Long): Boolean = synchronized(BLIND_LOCK) {
         if (at <= 0L) return@synchronized true
         val editor = preferences.edit()
         if (at > mergeBarrierAt) editor.putLong(KEY_BLIND_MERGE_BARRIER_AT, at)
         val alive = lastAliveAt
-        if (alive > 0L && at > alive) editor.putLong(KEY_LAST_ALIVE_AT, at)
+        if (alive > 0L && (at > alive || isFutureBeyondTolerance(alive, at))) {
+            editor.putLong(KEY_LAST_ALIVE_AT, at)
+        }
         editor.commit()
     }
 

@@ -679,14 +679,6 @@ internal object RobotWatchdog {
                 return
             }
             val state = RobotWatchState(app)
-            // Só conta a primeira "queda" se o ouvinte realmente não voltou: o Android costuma religá-lo ANTES de o
-            // aviso de boot/atualização chegar aqui, e contar 1 com ele já conectado tiraria a tolerância de duas rodadas.
-            val disconnectedWithAccess = if (listenerAccess(app) == true) {
-                state.setDisconnectedStrikeIf(1) { !settings.listenerConnected }
-            } else {
-                state.disconnectedStrikes = 0
-                false
-            }
             // Limpa carimbos de tick anteriores ao boot/atualização e rearma sob alarmLock, sem janela para ensureArmed.
             synchronized(alarmLock) {
                 state.recordNextTick(at = 0L, elapsed = 0L)
@@ -735,6 +727,7 @@ internal object RobotWatchdog {
                             stoppedForUnconfirmedClock = true,
                             startRefused = false,
                         )
+                        return
                     } else {
                         // Não usa shouldStartKeepAlive: no modo Play e na pausa horária o robô ainda precisa avisar.
                         val shouldAlert = robotShouldRunForPause(settings) && RobotAlerts.canPost(app)
@@ -754,6 +747,7 @@ internal object RobotWatchdog {
                                     stoppedForUnconfirmedClock = false,
                                     startRefused = false,
                                 )
+                                return
                             }
                         }
                         if (postRoundStatus != RobotLicenseRead.INVALID) {
@@ -797,6 +791,14 @@ internal object RobotWatchdog {
                         }
                     }
                 }
+            }
+            // Só conta a primeira "queda" se o ouvinte realmente não voltou: o Android costuma religá-lo ANTES de o
+            // aviso de boot/atualização chegar aqui, e contar 1 com ele já conectado tiraria a tolerância de duas rodadas.
+            val disconnectedWithAccess = if (listenerAccess(app) == true) {
+                state.setDisconnectedStrikeIf(1) { !settings.listenerConnected }
+            } else {
+                state.disconnectedStrikes = 0
+                false
             }
             if (disconnectedWithAccess) {
                 AppStartup.recover(app)

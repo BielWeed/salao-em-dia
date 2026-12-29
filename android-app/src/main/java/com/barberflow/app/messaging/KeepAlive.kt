@@ -31,7 +31,7 @@ object KeepAlive {
     /** Costura de teste: relógio monotônico (não volta com ajuste de hora do celular). */
     @Volatile internal var clock: () -> Long = SystemClock::elapsedRealtime
 
-    /** Trava externa só de [reconcile]: ordem fixa `reconcileLock -> (operationalLock | RobotAlerts.LOCK | startStopLock)`. */
+    /** Trava externa só de [reconcile]: ordem fixa `reconcileLock -> (operationalLock | RobotAlerts.LOCK | startStopLock | alarmLock)`. */
     private val reconcileLock = Any()
 
     /** Pedir e parar sob a MESMA trava (folha): nunca adquire `operationalLock`, `BLIND_LOCK`, `RobotAlerts.LOCK` ou `reconcileLock`. */
@@ -268,6 +268,7 @@ object KeepAlive {
                                 stoppedForUnconfirmedClock = unconfirmedClock,
                             )
                         }
+                        if (!unconfirmedClock) RobotWatchdog.cancel(app)
                     }
                     RobotLicenseRead.UNREADABLE -> Unit
                 }
@@ -290,6 +291,7 @@ object KeepAlive {
                 RobotLicenseRead.UNREADABLE -> Unit
             }
             // Fase 2: decisão final e transição sob startStopLock (reentrante para start/stop na mesma thread).
+            var cancelWatchdog = false
             synchronized(startStopLock) {
                 if (!enabled()) {
                     watchState.clearKeepAliveRetryFlags()
@@ -328,6 +330,7 @@ object KeepAlive {
                         }
                     }
                     RobotLicenseRead.INVALID -> {
+                        cancelWatchdog = !unconfirmedClock
                         watchState.setKeepAliveLicenseState(
                             stoppedForLicense = true,
                             stoppedForUnconfirmedClock = unconfirmedClock,
@@ -337,6 +340,7 @@ object KeepAlive {
                     }
                 }
             }
+            if (cancelWatchdog) RobotWatchdog.cancel(app)
         }
     }
 
