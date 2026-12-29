@@ -1147,17 +1147,26 @@ private fun BarbeariaScreenContent(
     val bottomBarBlocked = LocalBottomBarBlocked.current
     val detailActiveOnScreen = !derived.clearForSectionRequest &&
         (derived.selectedProfessional != null || (proDetail.selectedId != null && !data.professionalsLoaded))
+    // Sem inFlight.get() na composição: AtomicBoolean não recompõe ao voltar a false.
     val detailBackBlocked = detailActiveOnScreen &&
-        isBusyNow() &&
-        (proDetail.activeSaveInFlight || proDetail.servicesSaveInFlight || proDetail.scheduleActionInFlight)
+        (host.busy || executionState?.busy == true) &&
+        (
+            proDetail.activeSaveInFlight ||
+                proDetail.servicesSaveInFlight ||
+                proDetail.scheduleActionInFlight
+        )
     SideEffect { bottomBarBlocked?.value = detailBackBlocked }
     DisposableEffect(bottomBarBlocked) { onDispose { bottomBarBlocked?.value = false } }
 
     val requestCloseProfessionalDetail = {
         val blockedNow = detailActiveOnScreen &&
             isBusyNow() &&
-            (proDetail.activeSaveInFlight || proDetail.servicesSaveInFlight || proDetail.scheduleActionInFlight)
-        if (!detailBackBlocked && !blockedNow) {
+            (
+                proDetail.activeSaveInFlight ||
+                    proDetail.servicesSaveInFlight ||
+                    proDetail.scheduleActionInFlight
+            )
+        if (!blockedNow) {
             if (derived.hasUnsavedProDetail) {
                 proDetail.confirmDiscard = true
             } else {
