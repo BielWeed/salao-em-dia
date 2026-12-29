@@ -27,12 +27,15 @@ private fun isDisplayNameProbeSpace(c: Char): Boolean =
     c.isWhitespace() || Character.isSpaceChar(c) || c <= '\u0020' || c == '\u0085'
 
 /**
- * Code points invisíveis ou modificadores (ZWJ, seletores de variação, keycap, fillers invisíveis e categoria
- * Unicode `Cf`) ignorados apenas na sonda de legibilidade — preservados no texto final para não quebrar emojis.
+ * Code points invisíveis, modificadores ou inválidos (ZWJ, seletores de variação BMP e suplementares, keycap,
+ * fillers invisíveis, categoria Unicode `Cf` e surrogates UTF-16 isolados) ignorados apenas na sonda de
+ * legibilidade — preservados no texto final para não quebrar emojis (exceto surrogates isolados, também
+ * descartados em [contactDisplayName]).
  */
-internal fun isIgnoredNameProbeCodePoint(cp: Int): Boolean =
-    cp == 0x200D ||
+internal fun isIgnoredNameProbeCodePoint(cp: Int): Boolean {
+    if (cp == 0x200D ||
         cp in 0xFE00..0xFE0F || // inclui \uFE0E e \uFE0F
+        cp in 0xE0100..0xE01EF || // seletores de variação suplementares (VS17..VS256)
         cp == 0x20E3 ||
         cp == 0x034F ||
         cp in 0x115F..0x1160 ||
@@ -41,8 +44,14 @@ internal fun isIgnoredNameProbeCodePoint(cp: Int): Boolean =
         cp == 0x2800 ||
         cp == 0x3164 ||
         cp == 0xFFA0 ||
-        cp in 0x2061..0x2064 ||
-        Character.getType(cp) == Character.FORMAT.toInt() // inclui tags Unicode suplementares U+E0000..U+E007F e demais Cf
+        cp in 0x2061..0x2064
+    ) {
+        return true
+    }
+    val type = Character.getType(cp)
+    return type == Character.FORMAT.toInt() || // inclui tags Unicode suplementares U+E0000..U+E007F e demais Cf
+        type == Character.SURROGATE.toInt() // surrogates UTF-16 isolados (U+D800..U+DFFF)
+}
 
 /** Remove apenas os code points de [isIgnoredNameProbeCodePoint] para testar se resta algum caractere visível. */
 internal fun stripIgnoredNameProbeCodePoints(value: String): String = buildString(value.length) {
@@ -58,24 +67,29 @@ internal fun stripIgnoredNameProbeCodePoints(value: String): String = buildStrin
 }
 
 /**
- * O nome como o WhatsApp o mostra, sem as marcas invisíveis nem controles C0/DEL/C1, com qualquer espaço
- * (inclusive o sem quebra e `\u0085`) virando um só e sem espaço nas pontas. Preserva ZWJ (`\u200D`),
- * maiúsculas e acentos, para poder ser mostrado ao dono.
+ * O nome como o WhatsApp o mostra, sem as marcas invisíveis, controles C0/DEL/C1 nem surrogates UTF-16
+ * isolados, com qualquer espaço (inclusive o sem quebra e `\u0085`) virando um só e sem espaço nas pontas.
+ * Preserva pares surrogates válidos (emojis), ZWJ (`\u200D`), maiúsculas e acentos, para poder ser mostrado ao dono.
  */
 internal fun contactDisplayName(raw: String): String {
     val out = StringBuilder(raw.length)
     var espacoPendente = false
-    for (c in raw) {
+    var i = 0
+    while (i < raw.length) {
+        val cp = Character.codePointAt(raw, i)
+        val count = Character.charCount(cp)
         when {
-            marcaInvisivel(c) -> Unit
-            isContactSpace(c) -> espacoPendente = out.isNotEmpty()
-            c.isISOControl() -> Unit
+            Character.getType(cp) == Character.SURROGATE.toInt() -> Unit
+            count == 1 && marcaInvisivel(raw[i]) -> Unit
+            count == 1 && isContactSpace(raw[i]) -> espacoPendente = out.isNotEmpty()
+            Character.isISOControl(cp) -> Unit
             else -> {
                 if (espacoPendente) out.append(' ')
                 espacoPendente = false
-                out.append(c)
+                out.append(raw, i, i + count)
             }
         }
+        i += count
     }
     return Normalizer.normalize(out, Normalizer.Form.NFC)
 }
@@ -126,8 +140,16 @@ private fun textoPareceTelefone(shown: String): Boolean {
     return digitos >= MIN_PHONE_DIGITS
 }
 
-/** O rótulo tem cara de número de telefone (só dígitos e sinais comuns de máscara)? */
-internal fun pareceRotuloDeTelefone(raw: String): Boolean = textoPareceTelefone(contactDisplayName(raw))
+/**
+ * O rótulo tem cara de número de telefone (só dígitos e sinais comuns de máscara), mesmo com ZWJ,
+ * seletores de variação, fillers invisíveis ou tags Unicode `Cf`?
+ */
+internal fun pareceRotuloDeTelefone(raw: String): Boolean {
+    val shown = contactDisplayName(raw)
+    if (textoPareceTelefone(shown)) return true
+    val probe = stripIgnoredNameProbeCodePoints(shown).trim(::isContactSpace)
+    return textoPareceTelefone(probe)
+}
 
 /**
  * Se este nome serve para reconhecer alguém. Nunca serve: vazio, "Conversa" (o rótulo que o app inventa), um nome que
@@ -181,7 +203,12 @@ internal fun origemTrazidaDoContato(contato: ContatoCelular, nomeNoWhatsApp: Str
 internal fun nomeParaOrigem(raw: String): String? = campoOrigem(raw)
 
 private fun campoOrigem(valor: String?): String? =
-    valor?.filterNot { it == SEPARADOR_ORIGEM }?.trim()?.let { safeTake(it, NOME_MAX) }?.trimEnd()?.takeIf(::isReadableContactName)
+    valor
+        ?.filterNot { it == SEPARADOR_ORIGEM }
+        ?.trim(::isDisplayNameProbeSpace)
+        ?.let { safeTake(it, NOME_MAX) }
+        ?.trimEnd(::isDisplayNameProbeSpace)
+        ?.takeIf(::isReadableContactName)
 
 /**
  * O texto que vai em `clients.source`: `null`, "whatsapp", "contatos", "contatos⁣nome", "contatos⁣nome⁣apelido" ou, com a
