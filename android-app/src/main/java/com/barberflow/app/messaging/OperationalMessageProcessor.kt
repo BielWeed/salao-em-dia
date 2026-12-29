@@ -1927,7 +1927,7 @@ class OperationalMessageProcessor(
                     try {
                         warnBlock()
                     } catch (error: Exception) {
-                        if (error !== cancelled) cancelled.addSuppressed(error)
+                        addSuppressedToSameClassRoot(cancelled, error)
                     }
                 }
             } else {
@@ -1942,7 +1942,7 @@ class OperationalMessageProcessor(
                         try {
                             deliverOwnerNotices(leftWaitingNotices)
                         } catch (error: Exception) {
-                            if (error !== cancelled) cancelled.addSuppressed(error)
+                            addSuppressedToSameClassRoot(cancelled, error)
                         }
                     }
                 } else {

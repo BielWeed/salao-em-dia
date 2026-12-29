@@ -7,6 +7,7 @@ import com.barberflow.app.messaging.MAX_OUTBOUND_BODY_LENGTH
 import com.barberflow.app.messaging.MessagingAdapter
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.SendResult
+import com.barberflow.app.messaging.addSuppressedToSameClassRoot
 import com.barberflow.app.messaging.truncateOutboundBody
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
@@ -140,9 +141,11 @@ class OutboxDispatcher(
             var activeSend: OutboxSend? = null
             var enteredAdapter = false
             var finishDecisionStarted = false
+            var unclaimStarted = false
             val result = try {
                 // Consent/license may have changed while the durable claim was being committed.
                 if (DataMaintenanceLock.isMaintenanceActive) {
+                    unclaimStarted = true
                     unclaimGroup(claimedPartners, onError = null)
                     return null
                 }
@@ -158,6 +161,7 @@ class OutboxDispatcher(
                     return null
                 }
                 if (deferGate(message.conversationId) || DataMaintenanceLock.isMaintenanceActive) {
+                    unclaimStarted = true
                     unclaimGroup(claimedPartners, onError = null)
                     return null
                 }
@@ -179,13 +183,14 @@ class OutboxDispatcher(
                 val sendStarted = activeSend?.sendStarted?.get() == true
                 val tracksSendStart = activeSend?.tracksSendStart?.get() == true
                 val safeToUnclaimBeforeSend = !finishDecisionStarted &&
+                    !unclaimStarted &&
                     delivered == null &&
                     !sendStarted &&
                     (!enteredAdapter || tracksSendStart)
                 if (safeToUnclaimBeforeSend) {
                     try {
                         unclaimGroup(partners) { unclaimError ->
-                            if (unclaimError !== cancelled) cancelled.addSuppressed(unclaimError)
+                            addSuppressedToSameClassRoot(cancelled, unclaimError)
                         }
                     } catch (_: CancellationException) {
                         // Na saída de withContext(NonCancellable), o stack-trace recovery pode relançar um clone do cancelamento.
@@ -195,8 +200,8 @@ class OutboxDispatcher(
                 delivered ?: throw cancelled
             } catch (error: Exception) {
                 if (!enteredAdapter) {
-                    // Antes de chamar o adaptador, nada saiu: desfaz o claim (salvo cancelamento já decidido) sem mascarar o erro.
-                    if (!finishDecisionStarted) {
+                    // Antes de chamar o adaptador, nada saiu: desfaz o claim (salvo cancelamento/unclaim já iniciado) sem mascarar o erro.
+                    if (!finishDecisionStarted && !unclaimStarted) {
                         try {
                             unclaimGroup(partners) { cleanupError ->
                                 if (cleanupError !== error) error.addSuppressed(cleanupError)

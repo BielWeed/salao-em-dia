@@ -1387,7 +1387,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
             } catch (cancelled: CancellationException) {
                 val caught = primary
                 if (caught != null) {
-                    if (caught !== cancelled) caught.addSuppressed(cancelled)
+                    if (caught is CancellationException) {
+                        addSuppressedToSameClassRoot(caught, cancelled)
+                    } else if (caught !== cancelled) {
+                        caught.addSuppressed(cancelled)
+                    }
                 } else {
                     throw cancelled
                 }

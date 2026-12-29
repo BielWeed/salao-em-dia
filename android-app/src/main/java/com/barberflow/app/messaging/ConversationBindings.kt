@@ -24,9 +24,30 @@ import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.OutboxEntity
 import androidx.room.withTransaction
+import java.util.IdentityHashMap
 import java.util.WeakHashMap
 
 typealias ConversationBinding = com.barberflow.app.data.MessagingBindingEntity
+
+/**
+ * Anexa [error] na raiz da cadeia de clones de mesma classe gerada pelo stack-trace recovery de
+ * `kotlinx.coroutines`, evitando que um `withContext` externo descarte o clone intermediário e
+ * o `suppressed` anexado a ele (além de proteger contra ciclos e auto-supressão).
+ */
+internal fun addSuppressedToSameClassRoot(cancellation: Throwable, error: Throwable) {
+    val seen = IdentityHashMap<Throwable, Boolean>()
+    var target: Throwable = cancellation
+    seen[target] = true
+    while (true) {
+        val next = target.cause ?: break
+        if (next.javaClass !== target.javaClass || seen.containsKey(next)) break
+        seen[next] = true
+        target = next
+    }
+    if (!seen.containsKey(error)) {
+        target.addSuppressed(error)
+    }
+}
 
 /** Pausa por conversa (fala do dono ou limite/anti-loop) expira sozinha 1 hora depois. */
 internal const val PAUSE_AUTO_RESUME_MS = OperationalEventAge.OWN_OBSERVABLE_MS
@@ -156,7 +177,7 @@ class ConversationBindings(
                     try {
                         postCommit(result)
                     } catch (postError: Throwable) {
-                        if (postError !== primaryCancellation) primaryCancellation.addSuppressed(postError)
+                        addSuppressedToSameClassRoot(primaryCancellation, postError)
                     }
                 }
             } else {
