@@ -8,12 +8,22 @@ import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.instalacao.MotivoNaoPodeLigarRobo
 import com.barberflow.app.instalacao.motivoNaoPodeLigarRobo
 import com.barberflow.app.instalacao.podeLigarRobo
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * O que a chave geral do robô respondeu. [mensagem] é o texto para o dono. [aviso] verdadeiro: a tela mostra como aviso
  * (não deu para ligar, ou ligou mas falta o serviço de notificações); falso: é a confirmação normal ("Robô ligado.").
  */
 internal data class ResultadoRobo(val mensagem: String, val aviso: Boolean)
+
+/**
+ * Serializa ligar e desligar pela chave geral. Hierarquia estrita: [robotToggleMutex] é sempre a trava mais externa
+ * (nunca adquirida dentro de `operationalLock`, `alarmLock`, `KEEP_ALIVE_LOCK` ou [KeepAlive.startStopLock]).
+ */
+private val robotToggleMutex = Mutex()
 
 /**
  * A chave geral do robô num lugar só (Instalação e Clientes escrevem pela mesma porta). É exatamente o que a Instalação
@@ -23,13 +33,13 @@ internal data class ResultadoRobo(val mensagem: String, val aviso: Boolean)
  * do serviço em primeiro plano se encerre sozinho após cumprir `startForeground`.
  *
  * Lê licença, permissão e preferências: chamar só FORA da thread principal (`host.execute` já roda em Dispatchers.IO).
- * [ligarRobo] é `suspend` porque a ativação se inicializa em corrotina.
+ * Serializada com [ligarRobo] por [robotToggleMutex].
  */
-internal fun desligarRobo(context: Context): ResultadoRobo {
+internal suspend fun desligarRobo(context: Context): ResultadoRobo = robotToggleMutex.withLock {
     val app = context.applicationContext ?: context
     MessagingSettings(app).setPausedByOwner(app, true)
     KeepAlive.stop(app)
-    return ResultadoRobo("Automação pausada.", aviso = false)
+    ResultadoRobo("Automação pausada.", aviso = false)
 }
 
 internal const val LIGAR_ROBO_DESCONECTADO_MESSAGE =
@@ -40,16 +50,22 @@ internal const val LIGAR_ROBO_DESCONECTADO_MESSAGE =
  * notificações desconectado liga mesmo assim, mas avisa que o robô não responde até reconectar. Na distribuição da Play o
  * `KeepAlive` é um no-op: ligar nunca inicia o serviço em primeiro plano. Repetir é seguro: ligar duas vezes dá a mesma
  * resposta e o vigia só se arma se ainda não houver um.
+ *
+ * Serializada com [desligarRobo] por [robotToggleMutex]. Após validar os pré-requisitos (com `activation.initialize()`
+ * ainda cancelável), a gravação roda em [NonCancellable]. As marcas de licença do KeepAlive são limpas antes de
+ * [RobotWatchdog.ensureArmed] e [KeepAlive.start] para não sobrescrever uma parada por licença gravada durante
+ * `start()`; em falha permanente do modo "robô ligado" com [KeepAlive] ativo, arma o vigia sem reiniciar em loop.
  */
 internal suspend fun ligarRobo(
     context: Context,
     db: AppDatabase? = AppDatabase.openInstanceOrNull(),
-): ResultadoRobo {
-    val settings = MessagingSettings(context)
-    val activation = ActivationRuntime.get(context).also { it.initialize() }
-    val permission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+): ResultadoRobo = robotToggleMutex.withLock {
+    val app = context.applicationContext ?: context
+    val settings = MessagingSettings(app)
+    val activation = ActivationRuntime.get(app).also { it.initialize() }
+    val permission = NotificationManagerCompat.getEnabledListenerPackages(app).contains(app.packageName)
     val licencaAtiva = activation.view().automationAllowed
-    val whatsappBusinessInstalado = isWhatsAppBusinessInstalled(context)
+    val whatsappBusinessInstalado = isWhatsAppBusinessInstalled(app)
     val androidSuportado = isAndroidSupportedForRobot()
     if (!podeLigarRobo(settings.operationalEnabled, permission, licencaAtiva, whatsappBusinessInstalado, androidSuportado)) {
         val motivo = motivoNaoPodeLigarRobo(
@@ -65,15 +81,31 @@ internal suspend fun ligarRobo(
             MotivoNaoPodeLigarRobo.FALTA_WHATSAPP_BUSINESS -> "Instale o WhatsApp Business para o robô responder."
             MotivoNaoPodeLigarRobo.FALTA_PASSO_A_PASSO, null -> "Termine o passo a passo “Ligar o robô”."
         }
-        return ResultadoRobo(texto, aviso = true)
+        return@withLock ResultadoRobo(texto, aviso = true)
     }
     // Lido ANTES de religar, como a Instalação sempre fez: a decisão do texto não depende do que o religar grava.
     val servicoConectado = settings.listenerConnected
-    settings.setPausedByOwner(context, false)
-    CopiaLimpezaPendente.dispensarPendenciaRobo(db)
-    RobotWatchdog.ensureArmed(context)
-    KeepAlive.start(context)
-    return if (servicoConectado) {
+    withContext(NonCancellable) {
+        settings.setPausedByOwner(app, false)
+        val keepAliveEnabled = KeepAlive.enabled()
+        val watchState = RobotWatchState(app)
+        if (!keepAliveEnabled) {
+            watchState.clearKeepAliveRetryFlags()
+        }
+        val permanentFailure = if (keepAliveEnabled) watchState.keepAliveSnapshot().permanentFailure else false
+        val willStartKeepAlive = keepAliveEnabled && !permanentFailure
+        watchState.setKeepAliveLicenseState(
+            stoppedForLicense = false,
+            stoppedForUnconfirmedClock = false,
+            startRefused = if (!willStartKeepAlive) false else null,
+        )
+        CopiaLimpezaPendente.dispensarPendenciaRobo(db)
+        RobotWatchdog.ensureArmed(app)
+        if (willStartKeepAlive) {
+            KeepAlive.start(app)
+        }
+    }
+    if (servicoConectado) {
         ResultadoRobo("Robô ligado.", aviso = false)
     } else {
         ResultadoRobo(

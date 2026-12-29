@@ -11,12 +11,17 @@ import android.provider.Settings
 import com.barberflow.app.activation.ActivationController
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.ActivationStore
 import com.barberflow.app.activation.MemoryActivationStore
 import com.barberflow.app.activation.MemoryClockStore
 import com.barberflow.app.activation.TestKeys
 import com.barberflow.licensing.DeviceCode
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -116,7 +121,7 @@ class RobotToggleTest {
 
     private fun ligar(): ResultadoRobo = runBlocking { ligarRobo(context) }
 
-    private fun desligar(): ResultadoRobo = desligarRobo(context)
+    private fun desligar(): ResultadoRobo = runBlocking { desligarRobo(context) }
 
     private fun alarmes() = shadowOf(alarmManager).scheduledAlarms
 
@@ -414,6 +419,302 @@ class RobotToggleTest {
             assertFalse("pausa manual não marca parada por licença", RobotWatchState(context).keepAliveStoppedForLicense)
         } finally {
             RoboLigadoService.background = originalServiceBackground
+            KeepAlive.enabled = originalEnabled
+            KeepAlive.resetPendingForTest()
+            RobotWatchdog.cancel(context)
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `turning off waits for robotToggleMutex while turning on is blocked in KeepAlive starter`() {
+        tudoPronto()
+        val appShadow = shadowOf(RuntimeEnvironment.getApplication())
+        val executor = Executors.newFixedThreadPool(2)
+        val starterEntered = CountDownLatch(1)
+        val releaseStarter = CountDownLatch(1)
+        val offStarted = CountDownLatch(1)
+        val offFinished = CountDownLatch(1)
+        val events = CopyOnWriteArrayList<String>()
+        try {
+            KeepAlive.enabled = { true }
+            while (appShadow.nextStoppedService != null) Unit
+            KeepAlive.starter = { _, intent ->
+                events += "start-enter"
+                starterEntered.countDown()
+                check(releaseStarter.await(15, TimeUnit.SECONDS)) { "releaseStarter expirou" }
+                events += "start-exit"
+                pedidosDeServico += intent
+                KeepAlive.startHandled(intent.getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
+            }
+
+            val ligarFuture = executor.submit<ResultadoRobo> { ligar() }
+            assertTrue("ligarRobo deve entrar em KeepAlive.starter", starterEntered.await(10, TimeUnit.SECONDS))
+
+            val offFuture = executor.submit<ResultadoRobo> {
+                offStarted.countDown()
+                desligar().also {
+                    events += "off-done"
+                    offFinished.countDown()
+                }
+            }
+            assertTrue("thread de desligarRobo deve iniciar", offStarted.await(5, TimeUnit.SECONDS))
+            assertFalse(
+                "desligarRobo deve aguardar robotToggleMutex enquanto ligarRobo está em KeepAlive.starter",
+                offFinished.await(200, TimeUnit.MILLISECONDS),
+            )
+            assertFalse("paused não pode virar true antes de ligarRobo liberar robotToggleMutex", settings.paused)
+            assertNull("stopService não pode rodar enquanto ligarRobo segura robotToggleMutex", appShadow.nextStoppedService)
+
+            releaseStarter.countDown()
+            assertEquals(ResultadoRobo("Robô ligado.", aviso = false), ligarFuture.get(10, TimeUnit.SECONDS))
+            assertEquals(ResultadoRobo("Automação pausada.", aviso = false), offFuture.get(10, TimeUnit.SECONDS))
+
+            assertTrue("estado final deve ficar pausado", settings.paused)
+            assertEquals(1, pedidosDeServico.size)
+            assertEquals(
+                "após ligarRobo concluir e liberar o mutex, desligarRobo deve chamar stopService",
+                RoboLigadoService::class.java.name,
+                appShadow.nextStoppedService?.component?.className,
+            )
+            assertEquals(
+                "KeepAlive.starter deve terminar antes de desligarRobo concluir",
+                listOf("start-enter", "start-exit", "off-done"),
+                events,
+            )
+        } finally {
+            releaseStarter.countDown()
+            executor.shutdownNow()
+            KeepAlive.enabled = originalEnabled
+            KeepAlive.starter = originalStarter
+            KeepAlive.resetPendingForTest()
+            RobotWatchdog.cancel(context)
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `turning off waits for robotToggleMutex while turning on is suspended in activation initialize`() {
+        val emitido = keys.issuer(issuedAt = now).issuePaid(device, 1, null)
+        liberarNotificacoes()
+        instalarWhatsAppBusiness()
+        settings.operationalEnabled = true
+        settings.setListenerConnected(true)
+        settings.paused = true
+
+        val readEntered = CountDownLatch(1)
+        val releaseRead = CountDownLatch(1)
+        val offStarted = CountDownLatch(1)
+        val offFinished = CountDownLatch(1)
+        val events = CopyOnWriteArrayList<String>()
+        val blockingStore = object : ActivationStore {
+            override fun read(): String? {
+                readEntered.countDown()
+                check(releaseRead.await(15, TimeUnit.SECONDS)) { "releaseRead expirou" }
+                return emitido.token
+            }
+
+            override fun write(value: String) = Unit
+            override fun clear() = Unit
+        }
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            ActivationRuntime.setForTest(
+                ActivationController(blockingStore, keys.verifier, { device }, MemoryClockStore()) { now },
+            )
+            KeepAlive.enabled = { true }
+            KeepAlive.starter = { _, intent ->
+                events += "start"
+                pedidosDeServico += intent
+            }
+
+            val ligarFuture = executor.submit<ResultadoRobo> { ligar() }
+            assertTrue("ligarRobo deve suspender em activation.initialize()", readEntered.await(10, TimeUnit.SECONDS))
+
+            val offFuture = executor.submit<ResultadoRobo> {
+                offStarted.countDown()
+                desligar().also {
+                    events += "off-done"
+                    offFinished.countDown()
+                }
+            }
+            assertTrue("thread de desligarRobo deve iniciar", offStarted.await(5, TimeUnit.SECONDS))
+            assertFalse(
+                "desligarRobo deve aguardar robotToggleMutex enquanto ligarRobo está em activation.initialize()",
+                offFinished.await(200, TimeUnit.MILLISECONDS),
+            )
+            assertTrue("KeepAlive.start não pode ter rodado ainda", pedidosDeServico.isEmpty())
+
+            releaseRead.countDown()
+            assertEquals(ResultadoRobo("Robô ligado.", aviso = false), ligarFuture.get(10, TimeUnit.SECONDS))
+            assertEquals(ResultadoRobo("Automação pausada.", aviso = false), offFuture.get(10, TimeUnit.SECONDS))
+
+            assertTrue("estado final deve ficar pausado", settings.paused)
+            assertEquals(1, pedidosDeServico.size)
+            assertEquals(listOf("start", "off-done"), events)
+        } finally {
+            releaseRead.countDown()
+            executor.shutdownNow()
+            ActivationRuntime.setForTest(controller)
+            KeepAlive.enabled = originalEnabled
+            KeepAlive.starter = originalStarter
+            KeepAlive.resetPendingForTest()
+            RobotWatchdog.cancel(context)
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `turning on clears license stop flags before arming watchdog and starting keep-alive`() {
+        tudoPronto()
+        val watchState = RobotWatchState(context)
+        try {
+            // 1) APK (KeepAlive ativo): limpa stoppedForLicense e stoppedForUnconfirmedClock antes de vigia/start;
+            //    preserva startRefused para KeepAlive.start() decidir.
+            KeepAlive.enabled = { true }
+            watchState.setKeepAliveLicenseState(
+                stoppedForLicense = true,
+                stoppedForUnconfirmedClock = true,
+                startRefused = true,
+            )
+            RobotWatchdog.cancel(context)
+            assertTrue(alarmes().isEmpty())
+
+            var snapshotDuringStart: KeepAliveSnapshot? = null
+            var alarmsDuringStart = -1
+            KeepAlive.starter = { _, intent ->
+                snapshotDuringStart = watchState.keepAliveSnapshot()
+                alarmsDuringStart = alarmes().size
+                pedidosDeServico += intent
+            }
+
+            val apkResult = ligar()
+
+            assertEquals(ResultadoRobo("Robô ligado.", aviso = false), apkResult)
+            assertFalse(settings.paused)
+            assertNotNull("KeepAlive.starter deve ter sido chamado no APK", snapshotDuringStart)
+            assertFalse("stoppedForLicense deve ser limpo antes de KeepAlive.start", snapshotDuringStart!!.stoppedForLicense)
+            assertFalse(
+                "stoppedForUnconfirmedClock deve ser limpo antes de KeepAlive.start",
+                snapshotDuringStart!!.stoppedForUnconfirmedClock,
+            )
+            assertTrue("startRefused só muda pelo resultado de KeepAlive.start", snapshotDuringStart!!.startRefused)
+            assertEquals("vigia deve estar armado antes de KeepAlive.start", 1, alarmsDuringStart)
+            assertFalse(watchState.keepAliveSnapshot().stoppedForLicense)
+            assertFalse(watchState.keepAliveSnapshot().stoppedForUnconfirmedClock)
+            assertFalse("KeepAlive.start aceito deve limpar startRefused", watchState.keepAliveSnapshot().startRefused)
+            assertEquals(1, pedidosDeServico.size)
+            assertEquals(1, alarmes().size)
+
+            // 2) Se start() re-gravar parada por licença durante o início, ligarRobo não sobrescreve no retorno.
+            KeepAlive.resetPendingForTest()
+            pedidosDeServico.clear()
+            RobotWatchdog.cancel(context)
+            settings.paused = true
+            watchState.setKeepAliveLicenseState(
+                stoppedForLicense = true,
+                stoppedForUnconfirmedClock = true,
+                startRefused = true,
+            )
+            KeepAlive.starter = { _, intent ->
+                pedidosDeServico += intent
+                RobotWatchState(context).setKeepAliveLicenseState(
+                    stoppedForLicense = true,
+                    stoppedForUnconfirmedClock = true,
+                )
+            }
+
+            assertEquals(ResultadoRobo("Robô ligado.", aviso = false), ligar())
+            assertEquals(1, pedidosDeServico.size)
+            assertEquals(1, alarmes().size)
+            assertTrue(
+                "stoppedForLicense re-gravado em start() precisa permanecer true",
+                watchState.keepAliveSnapshot().stoppedForLicense,
+            )
+            assertTrue(
+                "stoppedForUnconfirmedClock re-gravado em start() precisa permanecer true",
+                watchState.keepAliveSnapshot().stoppedForUnconfirmedClock,
+            )
+
+            // 3) Play (KeepAlive desativado): limpa flags, arma vigia e nunca chama KeepAlive.start.
+            KeepAlive.resetPendingForTest()
+            pedidosDeServico.clear()
+            RobotWatchdog.cancel(context)
+            settings.paused = true
+            KeepAlive.enabled = { false }
+            KeepAlive.starter = { _, intent -> pedidosDeServico += intent }
+            watchState.setKeepAliveLicenseState(
+                stoppedForLicense = true,
+                stoppedForUnconfirmedClock = true,
+                startRefused = true,
+            )
+
+            val playResult = ligar()
+
+            assertEquals(ResultadoRobo("Robô ligado.", aviso = false), playResult)
+            assertFalse(settings.paused)
+            assertTrue("na Play, não pode chamar KeepAlive.start", pedidosDeServico.isEmpty())
+            assertEquals("na Play, vigia deve ser armado após limpar stoppedForLicense", 1, alarmes().size)
+            assertFalse(watchState.keepAliveSnapshot().stoppedForLicense)
+            assertFalse(watchState.keepAliveSnapshot().stoppedForUnconfirmedClock)
+            assertFalse(watchState.keepAliveSnapshot().startRefused)
+        } finally {
+            KeepAlive.enabled = originalEnabled
+            KeepAlive.starter = originalStarter
+            KeepAlive.resetPendingForTest()
+            RobotWatchdog.cancel(context)
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `turning on respects keepAlivePermanentFailure in apk and clears it in play`() {
+        tudoPronto()
+        val watchState = RobotWatchState(context)
+        try {
+            // 1) APK (KeepAlive ativo): permanentFailure impede KeepAlive.start, arma vigia e limpa só as demais marcas.
+            KeepAlive.enabled = { true }
+            watchState.setKeepAliveLicenseState(
+                stoppedForLicense = true,
+                stoppedForUnconfirmedClock = true,
+                startRefused = true,
+            )
+            watchState.keepAlivePermanentFailure = true
+            pedidosDeServico.clear()
+            RobotWatchdog.cancel(context)
+
+            val apkResult = ligar()
+
+            assertEquals(ResultadoRobo("Robô ligado.", aviso = false), apkResult)
+            assertFalse(settings.paused)
+            assertTrue("com permanentFailure no APK, não pode iniciar KeepAlive em loop", pedidosDeServico.isEmpty())
+            assertEquals("vigia deve ser armado mesmo com permanentFailure", 1, alarmes().size)
+            val apkSnap = watchState.keepAliveSnapshot()
+            assertTrue("no APK, permanentFailure deve permanecer true", apkSnap.permanentFailure)
+            assertFalse("stoppedForLicense deve ser limpo", apkSnap.stoppedForLicense)
+            assertFalse("stoppedForUnconfirmedClock deve ser limpo", apkSnap.stoppedForUnconfirmedClock)
+            assertFalse("startRefused deve ser limpo quando KeepAlive não será iniciado", apkSnap.startRefused)
+
+            // 2) Play (KeepAlive desativado): limpa permanentFailure e startRefused, arma vigia e não inicia KeepAlive.
+            KeepAlive.enabled = { false }
+            settings.paused = true
+            watchState.setKeepAliveLicenseState(
+                stoppedForLicense = true,
+                stoppedForUnconfirmedClock = true,
+                startRefused = true,
+            )
+            watchState.keepAlivePermanentFailure = true
+            pedidosDeServico.clear()
+            RobotWatchdog.cancel(context)
+
+            val playResult = ligar()
+
+            assertEquals(ResultadoRobo("Robô ligado.", aviso = false), playResult)
+            assertFalse(settings.paused)
+            assertTrue("na Play, não pode iniciar KeepAlive", pedidosDeServico.isEmpty())
+            assertEquals("na Play, vigia deve ser armado", 1, alarmes().size)
+            val playSnap = watchState.keepAliveSnapshot()
+            assertFalse("na Play, permanentFailure deve ser limpo", playSnap.permanentFailure)
+            assertFalse("stoppedForLicense deve ser limpo", playSnap.stoppedForLicense)
+            assertFalse("stoppedForUnconfirmedClock deve ser limpo", playSnap.stoppedForUnconfirmedClock)
+            assertFalse("startRefused deve ser limpo", playSnap.startRefused)
+        } finally {
             KeepAlive.enabled = originalEnabled
             KeepAlive.resetPendingForTest()
             RobotWatchdog.cancel(context)
