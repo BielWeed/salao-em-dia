@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -17,8 +18,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class FilePickerGuard(
     private val onInFlightChange: ((Boolean) -> Unit)? = null,
     private val onReadState: (() -> Unit)? = null,
+    initialInFlight: Boolean = false,
 ) {
-    private val inFlight = AtomicBoolean(false)
+    private val inFlight = AtomicBoolean(initialInFlight)
 
     val isInFlight: Boolean
         get() {
@@ -54,11 +56,12 @@ internal class FilePickerGuard(
 
 @Composable
 internal fun rememberFilePickerGuard(): FilePickerGuard {
-    val inFlightState = remember { mutableStateOf(false) }
+    val inFlightState = rememberSaveable { mutableStateOf(false) }
     val guard = remember(inFlightState) {
         FilePickerGuard(
             onInFlightChange = { value -> inFlightState.value = value },
             onReadState = { inFlightState.value },
+            initialInFlight = inFlightState.value,
         )
     }
     val lifecycleOwner = LocalLifecycleOwner.current

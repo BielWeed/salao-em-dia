@@ -623,7 +623,8 @@ internal fun OperationalApp(
     val filePickerGuard = rememberFilePickerGuard()
     val pickBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         try {
-            restoreUriText = if (isOnCopiaScreen(currentNav)) uri?.toString() else null
+            val isBusy = executionState.busy || executionState.inFlight.get()
+            restoreUriText = if (isOnCopiaScreen(currentNav) && !isBusy) uri?.toString() else null
         } finally {
             filePickerGuard.release()
         }
@@ -631,20 +632,24 @@ internal fun OperationalApp(
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         try {
             if (uri != null && isOnCopiaScreen(currentNav)) {
-                launchExportBackup(
-                    scope = scope,
-                    executionState = executionState,
-                    compositionToken = compositionToken,
-                    onBusyOverlap = { showFeedback(EXPORT_ERROR_MESSAGE, FeedbackKind.ERROR) },
-                    exportAction = { onWriteCommitted ->
-                        exportBackupToUri(
-                            context = appContext,
-                            db = db,
-                            uri = uri,
-                            onWriteCommitted = onWriteCommitted,
-                        )
-                    },
-                )
+                if (executionState.busy) {
+                    showFeedback(EXPORT_ERROR_MESSAGE, FeedbackKind.ERROR)
+                } else {
+                    launchExportBackup(
+                        scope = scope,
+                        executionState = executionState,
+                        compositionToken = compositionToken,
+                        onBusyOverlap = { showFeedback(EXPORT_ERROR_MESSAGE, FeedbackKind.ERROR) },
+                        exportAction = { onWriteCommitted ->
+                            exportBackupToUri(
+                                context = appContext,
+                                db = db,
+                                uri = uri,
+                                onWriteCommitted = onWriteCommitted,
+                            )
+                        },
+                    )
+                }
             }
         } finally {
             filePickerGuard.release()
