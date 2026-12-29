@@ -724,9 +724,10 @@ fun TeamSchedulePanel(
             )
         }
         Button(
-            enabled = !busy && selected.isNotEmpty() && dayMask != 0,
+            enabled = !busy && selected.isNotEmpty() && dayMask != 0 && storeZoneLoaded && hoursLoaded,
             modifier = Modifier.semantics { jornadaFalta?.let { stateDescription = it } },
             onClick = {
+            if (busy || selected.isEmpty() || dayMask == 0 || !storeZoneLoaded || !hoursLoaded) return@Button
             val person = selected
             val replace = editing
             val mask = dayMask
@@ -916,9 +917,10 @@ fun TeamSchedulePanel(
             )
         }
         Button(
-            enabled = !busy && selected.isNotEmpty(),
+            enabled = !busy && selected.isNotEmpty() && storeZoneLoaded && blocksLoaded,
             modifier = Modifier.semantics { bloqueioFalta?.let { stateDescription = it } },
             onClick = {
+            if (busy || selected.isEmpty() || !storeZoneLoaded || !blocksLoaded) return@Button
             val person = selected
             val date = LocalDate.parse(dateValue)
             val full = allDay
@@ -1047,9 +1049,10 @@ fun TeamSchedulePanel(
                     },
                     confirmButton = {
                         TextButton(
-                            enabled = !busy,
+                            enabled = !busy && storeZoneLoaded && hoursLoaded,
                             modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
+                                if (busy || !storeZoneLoaded || !hoursLoaded) return@TextButton
                                 pendingAction = PendingScheduleAction.None
                                 executeTracked {
                                     val (result, bookingGapWarning) = deleteWorkingHoursCheckingBookingGap(
@@ -1099,9 +1102,10 @@ fun TeamSchedulePanel(
                     },
                     confirmButton = {
                         TextButton(
-                            enabled = !busy,
+                            enabled = !busy && storeZoneLoaded && hoursLoaded,
                             modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
+                                if (busy || !storeZoneLoaded || !hoursLoaded) return@TextButton
                                 pendingAction = PendingScheduleAction.None
                                 executeTracked {
                                     val (_, bookingGapWarning) = deleteWorkingHoursCheckingBookingGap(
@@ -1142,9 +1146,10 @@ fun TeamSchedulePanel(
                 },
                 confirmButton = {
                     TextButton(
-                        enabled = !busy,
+                        enabled = !busy && storeZoneLoaded && hoursLoaded,
                         modifier = Modifier.heightIn(min = 48.dp),
                         onClick = {
+                            if (busy || !storeZoneLoaded || !hoursLoaded) return@TextButton
                             pendingAction = PendingScheduleAction.None
                             val draft = ScheduleDraft(
                                 days = daysFromMask(activePending.dayMask),
@@ -1226,9 +1231,10 @@ fun TeamSchedulePanel(
                 },
                 confirmButton = {
                     TextButton(
-                        enabled = !busy,
+                        enabled = !busy && storeZoneLoaded && blocksLoaded,
                         modifier = Modifier.heightIn(min = 48.dp),
                         onClick = {
+                            if (busy || !storeZoneLoaded || !blocksLoaded) return@TextButton
                             pendingAction = PendingScheduleAction.None
                             val expectedBlockSignature =
                                 "${activePending.professionalId}:${activePending.startsAtEpochMs}:${activePending.endsAtEpochMs}"
