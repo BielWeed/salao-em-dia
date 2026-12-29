@@ -192,6 +192,36 @@ class ConversaEstadoTest {
         assertEquals(ConversaEstado.RoboResponde, andreOff.debaixo)
         assertEquals(QuandoLigar.Nada, andreOff.quandoLigar)
         assertNull(andreOff.linhaQuandoLigar("André", zone))
+
+        // Duas conversas no mesmo cliente com robô desligado: ao ligar ou voltar, segue sem responder até resolver em Corrigir.
+        val shared = setOf("c-marcos")
+        val marcosOff = estado(marcosB, shared = shared, roboLigado = false) as ConversaEstado.RoboDesligadoParaTodos
+        assertEquals(ConversaEstado.DuasConversas, marcosOff.debaixo)
+        assertEquals(QuandoLigar.DuasConversas, marcosOff.quandoLigar)
+        assertEquals(
+            "Quando ligar, Marcos não recebe resposta até você resolver as 2 conversas em Corrigir",
+            marcosOff.linhaQuandoLigar("Marcos", zone),
+        )
+        assertEquals(
+            "Quando o robô voltar, Marcos não recebe resposta até você resolver as 2 conversas em Corrigir",
+            marcosOff.linhaQuandoLigar("Marcos", zone, ClientesTextos.QUANDO_VOLTAR),
+        )
+        assertEquals("2 conversas neste cliente", marcosOff.seloTodos(zone))
+        assertTrue(marcosOff.estaComVoce)
+
+        // Mesmo com pedido do barbeiro na conversa, duas conversas continua mandando com o robô desligado.
+        val marcosPedidoOff = estado(
+            marcosB,
+            session = humanSession(marcosB, at("09:06")),
+            shared = shared,
+            roboLigado = false,
+        ) as ConversaEstado.RoboDesligadoParaTodos
+        assertEquals(ConversaEstado.DuasConversas, marcosPedidoOff.debaixo)
+        assertEquals(QuandoLigar.DuasConversas, marcosPedidoOff.quandoLigar)
+        assertEquals(
+            "Quando ligar, Marcos não recebe resposta até você resolver as 2 conversas em Corrigir",
+            marcosPedidoOff.linhaQuandoLigar("Marcos", zone),
+        )
     }
 
     @Test

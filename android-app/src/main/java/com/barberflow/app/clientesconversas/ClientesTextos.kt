@@ -115,6 +115,8 @@ internal object ClientesTextos {
     fun quandoLigarContinuaAteDevolver(nome: String, quando: String = QUANDO_LIGAR): String = "$quando, $nome continua com você até você devolver"
     fun quandoLigarJaVolta(nome: String, quando: String = QUANDO_LIGAR): String = "$quando, $nome já volta ao robô"
     fun quandoLigarPediuBarbeiro(nome: String): String = "$nome pediu atendimento e espera você."
+    fun quandoLigarDuasConversas(nome: String, quando: String = QUANDO_LIGAR): String =
+        "$quando, $nome não recebe resposta até você resolver as 2 conversas em Corrigir"
     const val QUANDO_LIGAR = "Quando ligar"
     // Falta um passo: ele não foi desligado, então não é "ligar".
     const val QUANDO_VOLTAR = "Quando o robô voltar"

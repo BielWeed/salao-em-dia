@@ -558,6 +558,29 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         )
     }
 
+    @Test
+    fun `robot off with two conversations tells owner to resolve in corrigir without devolver`() {
+        semear(
+            listOf(marcos),
+            listOf(
+                conversa("m1", "Marcos", marcos, paused = true),
+                conversa("m2", "Marcos Silva", marcos, paused = true),
+            ),
+        )
+        abrir("Marcos Silva", roboLigado = false)
+        mostra(
+            "Robô desligado para todos",
+            "Ligue no topo de Clientes. Enquanto estiver desligado, ninguém recebe resposta.",
+            "Quando ligar, Marcos não recebe resposta até você resolver as 2 conversas em Corrigir",
+            "Aparece como “Marcos”",
+            "Aparece como “Marcos Silva”",
+            "Bloquear",
+        )
+        assertNotNull(nodeWithDescriptionOrNull("Corrigir conversa Marcos"))
+        assertNotNull(nodeWithDescriptionOrNull("Corrigir conversa Marcos Silva"))
+        naoMostra("Devolver ao robô")
+    }
+
     // ---- Editar e ocupado ---------------------------------------------------------------------------------------------------------
 
     @Test

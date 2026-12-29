@@ -433,6 +433,45 @@ class ClienteDetalheModeloTest {
     }
 
     @Test
+    fun `two active conversations with robot off or missing step warn until resolved in corrigir`() {
+        val marcos = cliente("Marcos Silva", "(34) 99633-1290")
+        val m1 = conversa("m1", "Marcos", marcos.id, paused = true)
+        val m2 = conversa("m2", "Marcos Silva", marcos.id, paused = true)
+        val mundo = Mundo(listOf(marcos), listOf(m1, m2))
+
+        val desligado = detalhe(mundo, "Marcos Silva", robo = RoboAgora.DESLIGADO)
+        assertEquals(ClientesTextos.ROBO_DESLIGADO, desligado.status.titulo)
+        assertEquals(ClientesTextos.STATUS_DESLIGADO_TEXTO, desligado.status.texto)
+        assertEquals(
+            "Quando ligar, Marcos não recebe resposta até você resolver as 2 conversas em Corrigir",
+            desligado.status.quandoLigar,
+        )
+        assertNull(desligado.devolverConversaId)
+        assertEquals(setOf(m1.conversationId, m2.conversationId), desligado.bloquearConversaIds.toSet())
+        assertEquals(2, (desligado.whatsapp as BlocoWhatsApp.Conversas).itens.size)
+
+        val faltaPasso = detalhe(mundo, "Marcos Silva", robo = RoboAgora.FALTA_PASSO)
+        assertEquals(ClientesTextos.STATUS_PARADO_TITULO, faltaPasso.status.titulo)
+        assertEquals(ClientesTextos.STATUS_PARADO_TEXTO, faltaPasso.status.texto)
+        assertEquals(
+            "Quando o robô voltar, Marcos não recebe resposta até você resolver as 2 conversas em Corrigir",
+            faltaPasso.status.quandoLigar,
+        )
+        assertNull(faltaPasso.devolverConversaId)
+        assertEquals(setOf(m1.conversationId, m2.conversationId), faltaPasso.bloquearConversaIds.toSet())
+        assertEquals(2, (faltaPasso.whatsapp as BlocoWhatsApp.Conversas).itens.size)
+
+        // Controle: sem leitura das conversas (conversasLidas = false) continua dizendo que não conferiu.
+        val modeloErro = montarClientes(listOf(marcos), listOf(m1, m2), emptyList(), emptyList(), now, zone, FiltroClientes.TODOS, erro = true)
+        val linhaErro = (modeloErro.linhas + modeloErro.queEscreveram).single { it.nome == "Marcos Silva" }
+        val dErro = montarDetalhe(
+            linhaErro, listOf(marcos), listOf(m1, m2), emptyList(), emptyList(), now, zone,
+            robo = RoboAgora.DESLIGADO, conversasLidas = false,
+        )
+        assertEquals(ClientesTextos.conversaNaoConferida("Marcos"), dErro.status.quandoLigar)
+    }
+
+    @Test
     fun `blocked detail with robot stopped says it replies when working again and keeps other states unchanged`() {
         val rodrigo = cliente("Rodrigo Alves", "(34) 99258-6610")
         val umaBloqueada = Mundo(listOf(rodrigo), listOf(conversa("d1", "Rodrigo Alves", rodrigo.id, blocked = true, paused = true)))
