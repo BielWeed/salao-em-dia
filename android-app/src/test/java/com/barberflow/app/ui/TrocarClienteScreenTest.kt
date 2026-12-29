@@ -50,15 +50,6 @@ class TrocarClienteScreenTest : ShellHarness() {
     private val zone = ZoneId.of("America/Sao_Paulo")
     private val dayMonthFormatter = DateTimeFormatter.ofPattern("dd/MM", Locale.forLanguageTag("pt-BR"))
 
-    @OptIn(InternalComposeUiApi::class)
-    private fun unmergedTexts(activity: ShellTestActivity): List<String> {
-        val windows = listOf(activity.window.decorView) +
-            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
-        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
-            .flatMap { it.walk().toList() }
-            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
-    }
-
     private fun <T> awaitDb(read: suspend () -> T, ok: (T) -> Boolean): T {
         var value = runBlocking { read() }
         var tries = 0

@@ -193,6 +193,29 @@ class NovoAgendamentoBusyBackTest {
         roots(activity).flatMap { it.walk().toList() }
             .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
 
+    @OptIn(InternalComposeUiApi::class)
+    private fun unmergedTexts(activity: ComponentActivity): List<String> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+            .also { check(it.isNotEmpty()) { "Compose não montou" } }
+            .flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+    }
+
+    private fun ComponentActivity.showsUnmerged(vararg expected: String) {
+        var on = unmergedTexts(this)
+        var tries = 0
+        while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+            on = unmergedTexts(this)
+        }
+        for (text in expected) {
+            assertTrue("esperava '$text' na árvore sem mesclar; tem: $on", on.any { it.contains(text) })
+        }
+    }
+
     private fun ComponentActivity.shows(vararg expected: String) {
         var on = texts(this)
         var tries = 0
@@ -779,7 +802,8 @@ class NovoAgendamentoBusyBackTest {
             cancelBlocker.join(10_000)
         }
         assertEquals("CANCELLED", awaitDb({ db.dao().appointment("a1")?.status }, { it == "CANCELLED" }))
-        sheetActivity.shows("1 CADASTRADO", "Maria")
+        sheetActivity.shows("1 CADASTRADO")
+        sheetActivity.showsUnmerged("Maria")
     }
 
     @Test(timeout = 30_000)
@@ -885,7 +909,8 @@ class NovoAgendamentoBusyBackTest {
                 tabBlocker.join(10_000)
             }
             assertEquals(2, awaitDb({ realDb.dao().appointments().first().size }, { it == 2 }))
-            rotatedTab.shows("1 CADASTRADO", "Maria")
+            rotatedTab.shows("1 CADASTRADO")
+            rotatedTab.showsUnmerged("Maria")
 
             // Trocando para Hoje e girando de novo, o pedido de Clientes não pode disparar uma segunda vez.
             rotatedTab.click("Hoje")
@@ -899,7 +924,8 @@ class NovoAgendamentoBusyBackTest {
             // Controle: um novo aviso depois do giro volta a abrir Clientes normalmente.
             mainController.newIntent(MainActivity.openTabIntent(context, MainTab.CLIENTES))
             settle()
-            rotatedTabAgain.shows("1 CADASTRADO", "Maria")
+            rotatedTabAgain.shows("1 CADASTRADO")
+            rotatedTabAgain.showsUnmerged("Maria")
         } finally {
             controller?.let { runCatching { it.pause().stop().destroy() } }
             shadowOf(Looper.getMainLooper()).idle()

@@ -243,7 +243,8 @@ class MainActivityDeepLinkAndHost05101Test {
         }
         assertFalse("a trava do banco não pode vencer sozinha", lockTimedOut.get())
 
-        activity.shows("1 CADASTRADO", "Maria")
+        activity.shows("1 CADASTRADO")
+        activity.showsUnmerged("Maria")
         activity.doesNotShow("Versão do app", "Confirmar agendamento")
     }
 
@@ -624,6 +625,21 @@ class MainActivityDeepLinkAndHost05101Test {
         }
         for (text in expected) {
             assertTrue("esperava '$text' na tela; tem: $on", on.any { it.contains(text) })
+        }
+    }
+
+    private fun ComponentActivity.showsUnmerged(vararg expected: String) {
+        var on = unmergedRoots(this).flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+        var tries = 0
+        while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+            on = unmergedRoots(this).flatMap { it.walk().toList() }
+                .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+        }
+        for (text in expected) {
+            assertTrue("esperava '$text' na árvore sem mesclar; tem: $on", on.any { it.contains(text) })
         }
     }
 

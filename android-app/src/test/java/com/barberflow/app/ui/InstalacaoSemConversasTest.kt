@@ -153,7 +153,7 @@ class InstalacaoSemConversasTest : ShellHarness() {
         assertEquals("abriu no filtro Com você", true, activity.filtroEscolhido("Com você"))
         assertEquals("e Todos não está escolhido", false, activity.filtroEscolhido("Todos"))
         // Quem o robô atende normalmente fica de fora do filtro.
-        activity.doesNotShow("Maria Souza")
+        activity.doesNotShowUnmerged("Maria Souza")
         activity.doesNotShow("Conversas esperando você")
     }
 

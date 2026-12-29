@@ -256,7 +256,8 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
             "Esperando atendimento (1)", "Pediram para falar com uma pessoa. O robô não responde a essas pessoas até você devolver.",
         )
         mostraUnmerged("Pediu atendimento")
-        assertTrue("nada de volta sozinha em 1 hora", texts().none { it.contains("1 hora") || it.contains("volta sozinho") })
+        assertTrue("nada de volta sozinha em 1 hora", textosUnmerged().none { it.contains("1 hora") || it.contains("volta sozinho") })
+        assertTrue("descrição sem volta sozinha em 1 hora", descriptions().none { it.contains("1 hora") || it.contains("volta sozinho") })
         tocar(nodeWithDescription("Devolver ao robô: Felipe Ramos"), "Devolver ao robô")
         esperar("o pedido foi devolvido") { mensagens.contains("Conversa devolvida ao robô.") }
         runBlocking { assertNull("a sessão de espera foi apagada", db.dao().conversation(conversaFelipe.conversationId)) }

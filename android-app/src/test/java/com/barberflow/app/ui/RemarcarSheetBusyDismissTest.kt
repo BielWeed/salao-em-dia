@@ -1056,7 +1056,11 @@ class RemarcarSheetBusyDismissTest {
                 blockerNoRotate.join(10_000)
             }
 
-            noRotateActivity.shows("1 CADASTRADO", "Rui Bastos", expectedError)
+            noRotateActivity.shows("1 CADASTRADO", expectedError)
+            assertTrue(
+                "esperava 'Rui Bastos' na árvore sem mesclar após navegar para Clientes",
+                unmergedTexts(noRotateActivity).any { it.contains("Rui Bastos") },
+            )
             awaitCondition("a folha de remarcar precisa fechar ao navegar sem giro") {
                 roots(noRotateActivity).size == 1
             }
