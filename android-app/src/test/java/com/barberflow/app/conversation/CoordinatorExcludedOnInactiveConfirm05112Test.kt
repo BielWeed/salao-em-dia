@@ -176,7 +176,7 @@ class CoordinatorExcludedOnInactiveConfirm05112Test {
         assertEquals(now + 30 * minute, booking.startsAtEpochMs)
     }
 
-    private fun assertKeepsAnaExcludedWithCarol(
+    private suspend fun assertKeepsAnaExcludedWithCarol(
         chat: String,
         result: ProcessResult,
         expectedNotice: String,
@@ -199,7 +199,7 @@ class CoordinatorExcludedOnInactiveConfirm05112Test {
         assertEquals(result.outboxId, snap.rebuiltOutboxId)
     }
 
-    private fun assertNoDaysInNext7Days(
+    private suspend fun assertNoDaysInNext7Days(
         chat: String,
         result: ProcessResult,
         expectedNotice: String,

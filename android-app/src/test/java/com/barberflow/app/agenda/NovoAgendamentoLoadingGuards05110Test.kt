@@ -146,7 +146,7 @@ class NovoAgendamentoLoadingGuards05110Test : ClientesTelaHarness() {
         }
 
     private fun clicarOutraData() {
-        repeat(20) {
+        for (attempt in 0 until 20) {
             val existing = roots().asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
                 node.config.contains(SemanticsActions.OnClick) &&
                     node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Outra data" } }
