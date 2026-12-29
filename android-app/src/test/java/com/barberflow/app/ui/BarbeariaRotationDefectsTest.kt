@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.Looper
 import androidx.room.Room
 import androidx.room.RoomDatabase
-import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -27,6 +26,7 @@ import com.barberflow.app.ui.shell.MainTab
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -38,12 +38,12 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.concurrent.thread
 
 /**
  * Testes de rotação durante gravação ou checagem de conflito na Barbearia.
@@ -52,6 +52,138 @@ import kotlin.concurrent.thread
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
 class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
+
+    private class QueryGate(
+        val match: (String) -> Boolean,
+        val entered: CountDownLatch = CountDownLatch(1),
+        val release: CountDownLatch = CountDownLatch(1),
+    )
+
+    private class QueryHold {
+        private val activeGate = AtomicReference<QueryGate?>(null)
+        private val allGates = CopyOnWriteArrayList<QueryGate>()
+
+        private fun arm(match: (String) -> Boolean): QueryGate {
+            val gate = QueryGate(match)
+            allGates.add(gate)
+            activeGate.getAndSet(gate)?.release?.countDown()
+            return gate
+        }
+
+        fun armWrite(table: String): QueryGate {
+            val tableRegex = Regex("\\b${Regex.escape(table)}\\b", RegexOption.IGNORE_CASE)
+            return arm { sql ->
+                val normalized = sql.trimStart()
+                (normalized.startsWith("INSERT", ignoreCase = true) ||
+                    normalized.startsWith("UPDATE", ignoreCase = true)) &&
+                    tableRegex.containsMatchIn(normalized)
+            }
+        }
+
+        fun armSelect(table: String): QueryGate {
+            val tableRegex = Regex("\\b${Regex.escape(table)}\\b", RegexOption.IGNORE_CASE)
+            return arm { sql ->
+                val normalized = sql.trimStart()
+                normalized.startsWith("SELECT", ignoreCase = true) &&
+                    tableRegex.containsMatchIn(normalized)
+            }
+        }
+
+        fun onQuery(sql: String) {
+            if (Looper.myLooper() == Looper.getMainLooper()) return
+            val gate = activeGate.get() ?: return
+            if (gate.match(sql) && activeGate.compareAndSet(gate, null)) {
+                gate.entered.countDown()
+                gate.release.segura()
+            }
+        }
+
+        fun awaitEntered(gate: QueryGate, message: String) {
+            assertTrue(message, gate.entered.await(10, TimeUnit.SECONDS))
+        }
+
+        fun release(gate: QueryGate) {
+            activeGate.compareAndSet(gate, null)
+            gate.release.countDown()
+        }
+
+        fun releaseAll() {
+            activeGate.set(null)
+            allGates.forEach { it.release.countDown() }
+        }
+    }
+
+    private val activeHolds = CopyOnWriteArrayList<QueryHold>()
+    private val openedLocalDbs = CopyOnWriteArrayList<AppDatabase>()
+
+    private fun openQueryControlledDb(hold: QueryHold): AppDatabase {
+        activeHolds.add(hold)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        return Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ -> hold.onQuery(sql) },
+                Executor { it.run() },
+            )
+            .build()
+            .also {
+                it.openHelper.writableDatabase
+                openedLocalDbs.add(it)
+            }
+    }
+
+    private fun closeQueryControlledDb(dbLocal: AppDatabase, hold: QueryHold) {
+        hold.releaseAll()
+        activeHolds.remove(hold)
+        flowController?.let { runCatching { it.pause().stop().destroy() } }
+        shadowOf(Looper.getMainLooper()).idle()
+        flowController = null
+        BarbeariaDefectsFlowActivity.contentProvider = null
+        if (openedLocalDbs.remove(dbLocal)) {
+            dbLocal.close()
+        }
+    }
+
+    @After
+    fun tearDownLocalDbs() {
+        activeHolds.forEach { it.releaseAll() }
+        activeHolds.clear()
+        flowController?.let { runCatching { it.pause().stop().destroy() } }
+        shadowOf(Looper.getMainLooper()).idle()
+        flowController = null
+        BarbeariaDefectsFlowActivity.contentProvider = null
+        val pending = openedLocalDbs.toList()
+        openedLocalDbs.clear()
+        pending.forEach { it.close() }
+    }
+
+    private fun BarbeariaDefectsFlowActivity.flowAwaitContentDescription(description: String) {
+        fun present() = flowRoots(this).asReversed().flatMap { it.walk().toList() }.any { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription)
+                    .orEmpty()
+                    .any { it == description }
+        }
+        awaitFlowCondition("esperava descrição '$description' na tela") { present() }
+    }
+
+    private fun BarbeariaDefectsFlowActivity.flowAwaitEditableText(
+        label: String,
+        expected: String,
+    ): String {
+        awaitFlowCondition("esperava '$expected' no campo '$label'") {
+            flowEditableText(label) == expected
+        }
+        return flowEditableText(label)
+    }
+
+    private fun BarbeariaDefectsFlowActivity.flowIsChipSelected(description: String): Boolean =
+        flowRoots(this).asReversed().flatMap { it.walk().toList() }.any { node ->
+            node.config.getOrNull(SemanticsProperties.Selected) == true &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                        .any { desc -> desc == description || desc.startsWith("$description, ") }
+                }
+        }
 
     private fun ShellTestActivity.awaitContentDescription(description: String) {
         fun present() = roots(this).asReversed().flatMap { it.walk().toList() }.any { node ->
@@ -68,387 +200,507 @@ class BarbeariaRotationDefectsTest : BarbeariaDefectsBase() {
 
     @Test(timeout = 30_000)
     fun `rotating while the professional name is being saved finishes saving and preserves text typed afterwards`() {
-        runBlocking {
-            db.dao().saveProfessional(ProfessionalEntity("p-giro", "Bruno Lima", active = true))
-        }
-        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
-        activity.shows("Bruno Lima")
-        activity.click("Bruno Lima")
-        activity.shows("Salvar nome")
-        activity.setText("Nome do profissional", "Bruno Reis")
-
-        val rotated: ShellTestActivity
-        val segura = CountDownLatch(1)
-        val segurando = CountDownLatch(1)
-        val ocupado = thread { db.runInTransaction { segurando.countDown(); segura.segura() } }
+        val hold = QueryHold()
+        val dbLocal = openQueryControlledDb(hold)
         try {
-            assertTrue(segurando.await(10, TimeUnit.SECONDS))
-            activity.click("Salvar nome")
-            activity.setText("Nome do profissional", "Bruno Reis Neto")
-            Thread.sleep(100)
-            rotated = recreateActivity()
+            runBlocking {
+                dbLocal.dao().saveProfessional(
+                    ProfessionalEntity("p-giro", "Bruno Lima", active = true),
+                )
+            }
+            val activity = launchWithFlows(
+                state = AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)),
+                flows = OperationalDataFlows.from(dbLocal),
+                database = dbLocal,
+            )
+            activity.flowShows("Bruno Lima")
+            activity.flowClick("Bruno Lima")
+            activity.flowShows("Salvar nome")
+            activity.flowSetText("Nome do profissional", "Bruno Reis")
+
+            val rotated: BarbeariaDefectsFlowActivity
+            val gate = hold.armWrite("professionals")
+            try {
+                activity.flowClick("Salvar nome")
+                hold.awaitEntered(gate, "esperava a gravação do nome entrar no banco")
+                activity.flowSetText("Nome do profissional", "Bruno Reis Neto")
+                rotated = recreateFlowActivity()
+            } finally {
+                hold.release(gate)
+            }
+
+            assertEquals(
+                "a gravação do nome tem de sobreviver ao giro",
+                "Bruno Reis",
+                awaitFlowDb({ dbLocal.dao().professional("p-giro")?.name }, { it == "Bruno Reis" }),
+            )
+            rotated.flowShows("Bruno Reis", "Salvar nome")
+            flowSettle()
+            assertEquals(
+                "o que foi digitado depois de salvar não pode sumir ao girar",
+                "Bruno Reis Neto",
+                rotated.flowEditableText("Nome do profissional"),
+            )
+
+            // Depois que o nome salvo chegou, proNameBeingSaved foi limpo e trocas externas
+            // voltam a atualizar o campo.
+            runBlocking {
+                dbLocal.dao().saveProfessional(
+                    ProfessionalEntity("p-giro", "Otávio Prado", active = true),
+                )
+            }
+            rotated.flowShows("Otávio Prado")
+            assertEquals(
+                "Otávio Prado",
+                rotated.flowAwaitEditableText("Nome do profissional", "Otávio Prado"),
+            )
+            runBlocking {
+                dbLocal.dao().saveProfessional(
+                    ProfessionalEntity("p-giro", "Bruno Reis", active = true),
+                )
+            }
+            rotated.flowShows("Bruno Reis")
+            assertEquals(
+                "Bruno Reis",
+                rotated.flowAwaitEditableText("Nome do profissional", "Bruno Reis"),
+            )
         } finally {
-            segura.countDown()
-            ocupado.join(10_000)
+            closeQueryControlledDb(dbLocal, hold)
         }
-
-        assertEquals(
-            "a gravação do nome tem de sobreviver ao giro",
-            "Bruno Reis",
-            awaitDb({ db.dao().professional("p-giro")?.name }, { it == "Bruno Reis" }),
-        )
-        rotated.shows("Bruno Reis", "Salvar nome")
-        Thread.sleep(100)
-        settle()
-        assertEquals("o que foi digitado depois de salvar não pode sumir ao girar", "Bruno Reis Neto", rotated.editableText("Nome do profissional"))
-
-        // Depois que o nome salvo chegou, proNameBeingSaved foi limpo e trocas externas voltam a atualizar o campo.
-        runBlocking { db.dao().saveProfessional(ProfessionalEntity("p-giro", "Otávio Prado", active = true)) }
-        rotated.shows("Otávio Prado")
-        assertEquals("Otávio Prado", rotated.awaitEditableText("Nome do profissional", "Otávio Prado"))
-        runBlocking { db.dao().saveProfessional(ProfessionalEntity("p-giro", "Bruno Reis", active = true)) }
-        rotated.shows("Bruno Reis")
-        assertEquals("Bruno Reis", rotated.awaitEditableText("Nome do profissional", "Bruno Reis"))
     }
 
     @Test(timeout = 30_000)
     fun `rotating while saving a new or edited service finishes saving and closes the sheet`() {
-        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
-        activity.shows("Serviços")
-        activity.awaitContentDescription("Adicionar serviço")
-
-        // 1) Novo serviço: girar durante a gravação conclui o salvamento no banco e fecha a folha na tela recriada.
-        activity.clickByContentDescription("Adicionar serviço")
-        activity.shows("Novo serviço", "Adicionar serviço")
-        activity.setText("Nome do serviço", "Corte Navalhado")
-        activity.setText("Duração em minutos", "40")
-        activity.setText("Preço em reais", "55,00")
-
-        val rotatedAfterCreate: ShellTestActivity
-        val holdCreate = CountDownLatch(1)
-        val holdingCreate = CountDownLatch(1)
-        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); holdCreate.segura() } }
+        val hold = QueryHold()
+        val dbLocal = openQueryControlledDb(hold)
         try {
-            assertTrue(holdingCreate.await(10, TimeUnit.SECONDS))
-            activity.click("Adicionar serviço")
-            Thread.sleep(100)
-            rotatedAfterCreate = recreateActivity()
-        } finally {
-            holdCreate.countDown()
-            createBlocker.join(10_000)
-        }
+            val activity = launchWithFlows(
+                state = AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)),
+                flows = OperationalDataFlows.from(dbLocal),
+                database = dbLocal,
+            )
+            activity.flowShows("Serviços")
+            activity.flowAwaitContentDescription("Adicionar serviço")
 
-        val createdList = awaitDb({ db.dao().services().first() }, { it.size == 1 })
-        assertEquals("a gravação do novo serviço tem de sobreviver ao giro", 1, createdList.size)
-        val created = createdList.single()
-        assertEquals("Corte Navalhado", created.name)
-        assertEquals(40, created.durationMinutes)
-        assertEquals(5_500L, created.priceCents)
-        rotatedAfterCreate.shows("Corte Navalhado", "R$ 55")
-        assertTrue("a folha de novo serviço deve fechar após o dado salvo chegar", awaitCondition { texts(rotatedAfterCreate).none { it == "Novo serviço" } })
+            // 1) Novo serviço: girar durante a gravação conclui no banco e fecha a folha.
+            activity.flowClickByContentDescription("Adicionar serviço")
+            activity.flowShows("Novo serviço", "Adicionar serviço")
+            activity.flowSetText("Nome do serviço", "Corte Navalhado")
+            activity.flowSetText("Duração em minutos", "40")
+            activity.flowSetText("Preço em reais", "55,00")
 
-        // 2) Editar serviço: girar durante a gravação conclui o novo preço no banco e fecha a folha na tela recriada.
-        rotatedAfterCreate.click("Corte Navalhado")
-        rotatedAfterCreate.shows("Editar serviço", "Salvar serviço")
-        rotatedAfterCreate.setText("Preço em reais", "65,00")
+            val rotatedAfterCreate: BarbeariaDefectsFlowActivity
+            val createGate = hold.armWrite("services")
+            try {
+                activity.flowClick("Adicionar serviço")
+                hold.awaitEntered(
+                    createGate,
+                    "esperava a gravação do novo serviço entrar no banco",
+                )
+                rotatedAfterCreate = recreateFlowActivity()
+            } finally {
+                hold.release(createGate)
+            }
 
-        val rotatedAfterEdit: ShellTestActivity
-        val holdEdit = CountDownLatch(1)
-        val holdingEdit = CountDownLatch(1)
-        val editBlocker = thread { db.runInTransaction { holdingEdit.countDown(); holdEdit.segura() } }
-        try {
-            assertTrue(holdingEdit.await(10, TimeUnit.SECONDS))
-            rotatedAfterEdit = run {
-                rotatedAfterCreate.click("Salvar serviço")
-                Thread.sleep(100)
-                recreateActivity()
+            val createdList = awaitFlowDb({ dbLocal.dao().services().first() }, { it.size == 1 })
+            assertEquals(
+                "a gravação do novo serviço tem de sobreviver ao giro",
+                1,
+                createdList.size,
+            )
+            val created = createdList.single()
+            assertEquals("Corte Navalhado", created.name)
+            assertEquals(40, created.durationMinutes)
+            assertEquals(5_500L, created.priceCents)
+            rotatedAfterCreate.flowShows("Corte Navalhado", "R$ 55")
+            awaitFlowCondition("a folha de novo serviço deve fechar após o dado salvo chegar") {
+                flowTexts(rotatedAfterCreate).none { it == "Novo serviço" }
+            }
+
+            // 2) Editar serviço: girar durante a gravação conclui o preço e fecha a folha.
+            rotatedAfterCreate.flowClick("Corte Navalhado")
+            rotatedAfterCreate.flowShows("Editar serviço", "Salvar serviço")
+            rotatedAfterCreate.flowSetText("Preço em reais", "65,00")
+
+            val rotatedAfterEdit: BarbeariaDefectsFlowActivity
+            val editGate = hold.armWrite("services")
+            try {
+                rotatedAfterCreate.flowClick("Salvar serviço")
+                hold.awaitEntered(
+                    editGate,
+                    "esperava a edição do serviço entrar no banco",
+                )
+                rotatedAfterEdit = recreateFlowActivity()
+            } finally {
+                hold.release(editGate)
+            }
+
+            assertEquals(
+                "a edição do serviço tem de sobreviver ao giro",
+                6_500L,
+                awaitFlowDb({ dbLocal.dao().service(created.id)?.priceCents }, { it == 6_500L }),
+            )
+            rotatedAfterEdit.flowShows("Corte Navalhado", "R$ 65")
+            awaitFlowCondition("a folha de editar serviço deve fechar após o dado salvo chegar") {
+                flowTexts(rotatedAfterEdit).none { it == "Editar serviço" }
             }
         } finally {
-            holdEdit.countDown()
-            editBlocker.join(10_000)
+            closeQueryControlledDb(dbLocal, hold)
         }
-
-        assertEquals(
-            "a edição do serviço tem de sobreviver ao giro",
-            6_500L,
-            awaitDb({ db.dao().service(created.id)?.priceCents }, { it == 6_500L }),
-        )
-        rotatedAfterEdit.shows("Corte Navalhado", "R$ 65")
-        assertTrue("a folha de editar serviço deve fechar após o dado salvo chegar", awaitCondition { texts(rotatedAfterEdit).none { it == "Editar serviço" } })
     }
 
     @Test(timeout = 30_000)
     fun `rotating while saving an unchanged service closes the sheet on success and keeps it open with error on failure`() {
-        val original = ServiceEntity("s-unchanged-ok", "Corte clássico", 30, 4_000L, active = true)
-        runBlocking {
-            db.dao().saveService(original)
-        }
-        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
-        activity.shows("Corte clássico", "R$ 40")
-
-        // 1) Sucesso sem alterar nenhum campo nem vínculo: após rotação a folha precisa fechar com "Serviço salvo.".
-        activity.click("Corte clássico")
-        activity.shows("Editar serviço", "Salvar serviço")
-        val rotatedSuccess: ShellTestActivity
-        val holdOk = CountDownLatch(1)
-        val holdingOk = CountDownLatch(1)
-        val okBlocker = thread { db.runInTransaction { holdingOk.countDown(); holdOk.segura() } }
+        val hold = QueryHold()
+        val dbLocal = openQueryControlledDb(hold)
         try {
-            assertTrue(holdingOk.await(10, TimeUnit.SECONDS))
-            activity.click("Salvar serviço")
-            Thread.sleep(100)
-            rotatedSuccess = recreateActivity()
-        } finally {
-            holdOk.countDown()
-            okBlocker.join(10_000)
-        }
-        rotatedSuccess.shows("Serviço salvo.", "Corte clássico", "R$ 40")
-        assertTrue(
-            "a folha de editar serviço sem alterações deve fechar após rotação com sucesso",
-            awaitCondition { texts(rotatedSuccess).none { it == "Editar serviço" } },
-        )
-
-        // 2) Falha sem alterar nada (outro serviço recebe o mesmo nome antes do lock soltar): não fecha e exibe o erro na folha.
-        rotatedSuccess.click("Corte clássico")
-        rotatedSuccess.shows("Editar serviço", "Salvar serviço")
-        val rotatedFailure: ShellTestActivity
-        val holdFail = CountDownLatch(1)
-        val holdingFail = CountDownLatch(1)
-        val failBlocker = thread {
+            val original = ServiceEntity(
+                "s-unchanged-ok",
+                "Corte clássico",
+                30,
+                4_000L,
+                active = true,
+            )
             runBlocking {
-                db.withTransaction {
-                    holdingFail.countDown()
-                    holdFail.segura()
-                    db.dao().saveService(ServiceEntity("s-unchanged-dup", "Corte clássico", 45, 5_000L, active = true))
+                dbLocal.dao().saveService(original)
+            }
+            val flows = OperationalDataFlows(
+                services = { MutableStateFlow(listOf(original)) },
+                professionals = { MutableStateFlow(emptyList()) },
+                clients = { MutableStateFlow(emptyList()) },
+                appointments = { MutableStateFlow(emptyList()) },
+                workingHours = { MutableStateFlow(emptyList()) },
+                timeBlocks = { MutableStateFlow(emptyList()) },
+                messagingBindings = { MutableStateFlow(emptyList()) },
+                settings = { MutableStateFlow(null) },
+            )
+            val activity = launchWithFlows(
+                state = AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)),
+                flows = flows,
+                database = dbLocal,
+            )
+            activity.flowShows("Corte clássico", "R$ 40")
+
+            // 1) Sucesso sem alterar nada: após rotação a folha fecha com "Serviço salvo.".
+            activity.flowClick("Corte clássico")
+            activity.flowShows("Editar serviço", "Salvar serviço")
+            val rotatedSuccess: BarbeariaDefectsFlowActivity
+            val okGate = hold.armWrite("services")
+            try {
+                activity.flowClick("Salvar serviço")
+                hold.awaitEntered(
+                    okGate,
+                    "esperava a gravação do serviço entrar no banco",
+                )
+                rotatedSuccess = recreateFlowActivity()
+            } finally {
+                hold.release(okGate)
+            }
+            rotatedSuccess.flowShows("Serviço salvo.", "Corte clássico", "R$ 40")
+            awaitFlowCondition(
+                "a folha de editar serviço sem alterações deve fechar após rotação com sucesso",
+            ) { flowTexts(rotatedSuccess).none { it == "Editar serviço" } }
+
+            // 2) Falha por duplicidade já no banco (fora do Flow): intercepta SELECT e exibe erro.
+            rotatedSuccess.flowClick("Corte clássico")
+            rotatedSuccess.flowShows("Editar serviço", "Salvar serviço")
+            runBlocking {
+                dbLocal.dao().saveService(
+                    ServiceEntity("s-unchanged-dup", "Corte clássico", 45, 5_000L, active = true),
+                )
+            }
+            val rotatedFailure: BarbeariaDefectsFlowActivity
+            val failGate = hold.armSelect("services")
+            try {
+                rotatedSuccess.flowClick("Salvar serviço")
+                hold.awaitEntered(
+                    failGate,
+                    "esperava a checagem de duplicidade do serviço entrar na transação",
+                )
+                rotatedFailure = recreateFlowActivity()
+            } finally {
+                hold.release(failGate)
+            }
+
+            assertNotNull(awaitFlowDb({ dbLocal.dao().service("s-unchanged-dup") }, { it != null }))
+            val expectedError = "Já existe um serviço com esse nome."
+            rotatedFailure.flowAssertShownOnlyInsideOverlay(expectedError)
+            rotatedFailure.flowShows("Editar serviço", "Salvar serviço")
+            val errorCount = flowRoots(rotatedFailure).sumOf { root ->
+                root.walk().count { node ->
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty()
+                        .any { it.text == expectedError }
                 }
             }
-        }
-        try {
-            assertTrue(holdingFail.await(10, TimeUnit.SECONDS))
-            rotatedSuccess.click("Salvar serviço")
-            Thread.sleep(100)
-            rotatedFailure = recreateActivity()
+            assertEquals("o erro precisa aparecer uma vez só", 1, errorCount)
         } finally {
-            holdFail.countDown()
-            failBlocker.join(10_000)
+            closeQueryControlledDb(dbLocal, hold)
         }
-
-        assertNotNull(awaitDb({ db.dao().service("s-unchanged-dup") }, { it != null }))
-        val expectedError = "Já existe um serviço com esse nome."
-        rotatedFailure.assertShownOnlyInsideOverlay(expectedError)
-        rotatedFailure.shows("Editar serviço", "Salvar serviço")
-        val errorCount = roots(rotatedFailure).sumOf { root ->
-            root.walk().count { node ->
-                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == expectedError }
-            }
-        }
-        assertEquals("o erro precisa aparecer uma vez só", 1, errorCount)
     }
 
     @Test(timeout = 30_000)
     fun `rotating while saving working hours or a time block finishes saving and clears the draft`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val monday = LocalDate.of(2031, 2, 3)
-        val fakeNow = LocalDateTime.of(monday, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        val fakeNow = LocalDateTime.of(monday, LocalTime.of(9, 0))
+            .atZone(zone)
+            .toInstant()
+            .toEpochMilli()
+        val hold = QueryHold()
+        val dbLocal = openQueryControlledDb(hold)
         agendaNowEpochMs = { fakeNow }
         try {
             runBlocking {
-                db.dao().saveProfessional(ProfessionalEntity("p-jornada", "Fábio Neves", active = true))
+                dbLocal.dao().saveProfessional(
+                    ProfessionalEntity("p-jornada", "Fábio Neves", active = true),
+                )
             }
 
-            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
-            activity.shows("Fábio Neves")
-            activity.click("Fábio Neves")
-            activity.shows("Jornada semanal")
+            val activity = launchWithFlows(
+                state = AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)),
+                flows = OperationalDataFlows.from(dbLocal),
+                database = dbLocal,
+            )
+            activity.flowShows("Fábio Neves")
+            activity.flowClick("Fábio Neves")
+            activity.flowShows("Jornada semanal")
 
-            // 1) Salvar jornada: girar no meio conclui a gravação no banco, limpa o rascunho e sair não pergunta.
-            activity.clickByContentDescription("Quarta-feira")
-            assertTrue(activity.isChipSelected("Quarta-feira"))
+            // 1) Salvar jornada: girar no meio conclui, limpa rascunho e sair não pergunta.
+            activity.flowClickByContentDescription("Quarta-feira")
+            assertTrue(activity.flowIsChipSelected("Quarta-feira"))
 
-            val rotatedHours: ShellTestActivity
-            val holdHours = CountDownLatch(1)
-            val holdingHours = CountDownLatch(1)
-            val hoursBlocker = thread { db.runInTransaction { holdingHours.countDown(); holdHours.segura() } }
+            val rotatedHours: BarbeariaDefectsFlowActivity
+            val hoursGate = hold.armWrite("working_hours")
             try {
-                assertTrue(holdingHours.await(10, TimeUnit.SECONDS))
-                activity.click("Salvar jornada")
-                Thread.sleep(100)
-                rotatedHours = recreateActivity()
+                activity.flowClick("Salvar jornada")
+                hold.awaitEntered(hoursGate, "esperava a gravação da jornada entrar no banco")
+                rotatedHours = recreateFlowActivity()
             } finally {
-                holdHours.countDown()
-                hoursBlocker.join(10_000)
+                hold.release(hoursGate)
             }
 
-            val savedHours = awaitDb({ db.dao().allWorkingHours().filter { it.professionalId == "p-jornada" } }, { it.size == 1 })
+            val savedHours = awaitFlowDb(
+                { dbLocal.dao().allWorkingHours().filter { it.professionalId == "p-jornada" } },
+                { it.size == 1 },
+            )
             assertEquals("a gravação da jornada tem de sobreviver ao giro", 1, savedHours.size)
             assertEquals(3, savedHours.single().dayOfWeek)
-            rotatedHours.shows("Quarta-feira", "09:00–18:00")
-            assertTrue("o chip precisa desmarcar quando a jornada salva chega", awaitCondition { !rotatedHours.isChipSelected("Quarta-feira") })
+            rotatedHours.flowShows("Quarta-feira", "09:00–18:00")
+            awaitFlowCondition("o chip precisa desmarcar quando a jornada salva chega") {
+                !rotatedHours.flowIsChipSelected("Quarta-feira")
+            }
             rotatedHours.onBackPressedDispatcher.onBackPressed()
-            settle()
-            rotatedHours.shows("Serviços", "Equipe")
-            rotatedHours.doesNotShow("Sair sem salvar?")
+            flowSettle()
+            rotatedHours.flowShows("Serviços", "Equipe")
+            rotatedHours.flowDoesNotShow("Sair sem salvar?")
 
-            // 2) Salvar bloqueio: girar no meio conclui a gravação no banco, limpa o rascunho e sair não pergunta.
-            rotatedHours.click("Fábio Neves")
-            rotatedHours.click("Folgas e bloqueios")
-            rotatedHours.shows("Dia inteiro", "Salvar bloqueio")
-            rotatedHours.click("Dia inteiro")
-            rotatedHours.shows("Início", "Fim")
+            // 2) Salvar bloqueio: girar no meio conclui, limpa rascunho e sair não pergunta.
+            rotatedHours.flowClick("Fábio Neves")
+            rotatedHours.flowClick("Folgas e bloqueios")
+            rotatedHours.flowShows("Dia inteiro", "Salvar bloqueio")
+            rotatedHours.flowClick("Dia inteiro")
+            rotatedHours.flowShows("Início", "Fim")
 
-            val rotatedBlock: ShellTestActivity
-            val holdBlock = CountDownLatch(1)
-            val holdingBlock = CountDownLatch(1)
-            val blockBlocker = thread { db.runInTransaction { holdingBlock.countDown(); holdBlock.segura() } }
+            val rotatedBlock: BarbeariaDefectsFlowActivity
+            val blockGate = hold.armWrite("time_blocks")
             try {
-                assertTrue(holdingBlock.await(10, TimeUnit.SECONDS))
-                rotatedHours.click("Salvar bloqueio")
-                Thread.sleep(100)
-                rotatedBlock = recreateActivity()
+                rotatedHours.flowClick("Salvar bloqueio")
+                hold.awaitEntered(blockGate, "esperava a gravação do bloqueio entrar no banco")
+                rotatedBlock = recreateFlowActivity()
             } finally {
-                holdBlock.countDown()
-                blockBlocker.join(10_000)
+                hold.release(blockGate)
             }
 
-            val savedBlocks = awaitDb({ db.dao().allTimeBlocks().filter { it.professionalId == "p-jornada" } }, { it.size == 1 })
+            val savedBlocks = awaitFlowDb(
+                { dbLocal.dao().allTimeBlocks().filter { it.professionalId == "p-jornada" } },
+                { it.size == 1 },
+            )
             assertEquals("a gravação do bloqueio tem de sobreviver ao giro", 1, savedBlocks.size)
-            rotatedBlock.shows("09:00 até 03/02/2031 18:00", "Bloqueio salvo. Confira os agendamentos já marcados.")
-            assertTrue("os campos de período devem voltar para Dia inteiro após salvar", awaitCondition { texts(rotatedBlock).none { it == "Início" } })
+            rotatedBlock.flowShows(
+                "09:00 até 03/02/2031 18:00",
+                "Bloqueio salvo. Confira os agendamentos já marcados.",
+            )
+            awaitFlowCondition("os campos de período devem voltar para Dia inteiro após salvar") {
+                flowTexts(rotatedBlock).none { it == "Início" }
+            }
             rotatedBlock.onBackPressedDispatcher.onBackPressed()
-            settle()
-            rotatedBlock.shows("Serviços", "Equipe")
-            rotatedBlock.doesNotShow("Sair sem salvar?")
+            flowSettle()
+            rotatedBlock.flowShows("Serviços", "Equipe")
+            rotatedBlock.flowDoesNotShow("Sair sem salvar?")
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
+            closeQueryControlledDb(dbLocal, hold)
         }
     }
 
     @Test(timeout = 30_000)
     fun `rotating while a professional name save fails clears the pending marker so leaving warns and restoring the real name leaves directly`() {
-        runBlocking {
-            db.dao().saveProfessional(ProfessionalEntity("p-giro-falha", "Mateus Vieira", active = true))
-        }
-        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
-        activity.shows("Mateus Vieira")
-        activity.click("Mateus Vieira")
-        activity.shows("Salvar nome")
-        activity.setText("Nome do profissional", "Mateus Braga")
-
-        val rotated: ShellTestActivity
-        val hold = CountDownLatch(1)
-        val holding = CountDownLatch(1)
-        val blocker = thread {
-            runBlocking {
-                db.withTransaction {
-                    holding.countDown()
-                    hold.segura()
-                    // Outro profissional recebe o mesmo nome antes de o lock soltar -> a gravação em andamento falha por duplicidade após o giro.
-                    db.dao().saveProfessional(ProfessionalEntity("p-duplicado", "Mateus Braga", active = true))
-                }
-            }
-        }
+        val hold = QueryHold()
+        val dbLocal = openQueryControlledDb(hold)
         try {
-            assertTrue(holding.await(10, TimeUnit.SECONDS))
-            activity.click("Salvar nome")
-            Thread.sleep(100)
-            rotated = recreateActivity()
+            val original = ProfessionalEntity("p-giro-falha", "Mateus Vieira", active = true)
+            runBlocking {
+                dbLocal.dao().saveProfessional(original)
+            }
+            val flows = OperationalDataFlows(
+                services = { MutableStateFlow(emptyList()) },
+                professionals = { MutableStateFlow(listOf(original)) },
+                clients = { MutableStateFlow(emptyList()) },
+                appointments = { MutableStateFlow(emptyList()) },
+                workingHours = { MutableStateFlow(emptyList()) },
+                timeBlocks = { MutableStateFlow(emptyList()) },
+                messagingBindings = { MutableStateFlow(emptyList()) },
+                settings = { MutableStateFlow(null) },
+            )
+            val activity = launchWithFlows(
+                state = AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)),
+                flows = flows,
+                database = dbLocal,
+            )
+            activity.flowShows("Mateus Vieira")
+            activity.flowClick("Mateus Vieira")
+            activity.flowShows("Salvar nome")
+            activity.flowSetText("Nome do profissional", "Mateus Braga")
+
+            // Outro profissional já tem o nome no banco (fora do Flow): falha por duplicidade.
+            runBlocking {
+                dbLocal.dao().saveProfessional(
+                    ProfessionalEntity("p-duplicado", "Mateus Braga", active = true),
+                )
+            }
+            val rotated: BarbeariaDefectsFlowActivity
+            val gate = hold.armSelect("professionals")
+            try {
+                activity.flowClick("Salvar nome")
+                hold.awaitEntered(
+                    gate,
+                    "esperava a checagem de nome repetido entrar na transação",
+                )
+                rotated = recreateFlowActivity()
+            } finally {
+                hold.release(gate)
+            }
+
+            assertNotNull(
+                awaitFlowDb({ dbLocal.dao().professional("p-duplicado") }, { it != null }),
+            )
+            rotated.flowShows("Salvar nome", "Já existe um profissional com esse nome.")
+            flowSettle()
+            assertEquals(
+                "Mateus Vieira",
+                runBlocking { dbLocal.dao().professional("p-giro-falha")?.name },
+            )
+            assertEquals("Mateus Braga", rotated.flowEditableText("Nome do profissional"))
+
+            // 1) Sair com o nome não salvo precisa perguntar "Sair sem salvar?".
+            rotated.onBackPressedDispatcher.onBackPressed()
+            flowSettle()
+            rotated.flowShows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+            rotated.flowClick("Continuar editando")
+            rotated.flowDoesNotShow("Sair sem salvar?")
+            assertEquals("Mateus Braga", rotated.flowEditableText("Nome do profissional"))
+
+            // 2) Digitar de volta o nome verdadeiro do banco precisa sair direto sem perguntar.
+            rotated.flowSetText("Nome do profissional", "Mateus Vieira")
+            rotated.onBackPressedDispatcher.onBackPressed()
+            flowSettle()
+            rotated.flowShows("Serviços", "Equipe", "Mateus Vieira")
+            rotated.flowDoesNotShow("Sair sem salvar?")
         } finally {
-            hold.countDown()
-            blocker.join(10_000)
+            closeQueryControlledDb(dbLocal, hold)
         }
-
-        assertNotNull(awaitDb({ db.dao().professional("p-duplicado") }, { it != null }))
-        rotated.shows("Salvar nome")
-        Thread.sleep(200)
-        settle()
-        assertEquals("Mateus Vieira", runBlocking { db.dao().professional("p-giro-falha")?.name })
-        assertEquals("Mateus Braga", rotated.editableText("Nome do profissional"))
-
-        // 1) Sair com o nome não salvo precisa perguntar "Sair sem salvar?".
-        rotated.onBackPressedDispatcher.onBackPressed()
-        settle()
-        rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
-        rotated.click("Continuar editando")
-        rotated.doesNotShow("Sair sem salvar?")
-        assertEquals("Mateus Braga", rotated.editableText("Nome do profissional"))
-
-        // 2) Digitar de volta o nome verdadeiro do banco precisa sair direto sem perguntar.
-        rotated.setText("Nome do profissional", "Mateus Vieira")
-        rotated.onBackPressedDispatcher.onBackPressed()
-        settle()
-        rotated.shows("Serviços", "Equipe", "Mateus Vieira")
-        rotated.doesNotShow("Sair sem salvar?")
     }
 
     @Test(timeout = 30_000)
     fun `rotating while a professional name save succeeds still preserves extra typing and leaves directly when unchanged`() {
-        runBlocking {
-            db.dao().saveProfessional(ProfessionalEntity("p-giro-ok-1", "Marcos Silva", active = true))
-            db.dao().saveProfessional(ProfessionalEntity("p-giro-ok-2", "Renan Costa", active = true))
-        }
-        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
-        activity.shows("Marcos Silva", "Renan Costa")
-
-        // 1) Gira no meio da gravação com digitação extra: preserva o texto digitado e sai direto ao voltar para o nome salvo.
-        activity.click("Marcos Silva")
-        activity.shows("Salvar nome")
-        activity.setText("Nome do profissional", "Marcos Prado")
-
-        val rotated: ShellTestActivity
-        val holdFirst = CountDownLatch(1)
-        val holdingFirst = CountDownLatch(1)
-        val firstBlocker = thread { db.runInTransaction { holdingFirst.countDown(); holdFirst.segura() } }
+        val hold = QueryHold()
+        val dbLocal = openQueryControlledDb(hold)
         try {
-            assertTrue(holdingFirst.await(10, TimeUnit.SECONDS))
-            activity.click("Salvar nome")
-            activity.setText("Nome do profissional", "Marcos Prado Jr")
-            Thread.sleep(100)
-            rotated = recreateActivity()
-        } finally {
-            holdFirst.countDown()
-            firstBlocker.join(10_000)
-        }
+            runBlocking {
+                dbLocal.dao().saveProfessional(
+                    ProfessionalEntity("p-giro-ok-1", "Marcos Silva", active = true),
+                )
+                dbLocal.dao().saveProfessional(
+                    ProfessionalEntity("p-giro-ok-2", "Renan Costa", active = true),
+                )
+            }
+            val activity = launchWithFlows(
+                state = AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)),
+                flows = OperationalDataFlows.from(dbLocal),
+                database = dbLocal,
+            )
+            activity.flowShows("Marcos Silva", "Renan Costa")
 
-        assertEquals("Marcos Prado", awaitDb({ db.dao().professional("p-giro-ok-1")?.name }, { it == "Marcos Prado" }))
-        rotated.shows("Marcos Prado", "Salvar nome")
-        Thread.sleep(100)
-        settle()
-        assertEquals("Marcos Prado Jr", rotated.editableText("Nome do profissional"))
+            // 1) Gira no meio da gravação com digitação extra: preserva texto e sai direto.
+            activity.flowClick("Marcos Silva")
+            activity.flowShows("Salvar nome")
+            activity.flowSetText("Nome do profissional", "Marcos Prado")
 
-        rotated.onBackPressedDispatcher.onBackPressed()
-        settle()
-        rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
-        rotated.click("Continuar editando")
-        rotated.doesNotShow("Sair sem salvar?")
+            val rotated: BarbeariaDefectsFlowActivity
+            val firstGate = hold.armWrite("professionals")
+            try {
+                activity.flowClick("Salvar nome")
+                hold.awaitEntered(firstGate, "esperava a gravação do nome entrar no banco")
+                activity.flowSetText("Nome do profissional", "Marcos Prado Jr")
+                rotated = recreateFlowActivity()
+            } finally {
+                hold.release(firstGate)
+            }
 
-        rotated.setText("Nome do profissional", "Marcos Prado")
-        rotated.onBackPressedDispatcher.onBackPressed()
-        settle()
-        rotated.shows("Serviços", "Equipe", "Marcos Prado")
-        rotated.doesNotShow("Sair sem salvar?")
+            assertEquals(
+                "Marcos Prado",
+                awaitFlowDb(
+                    { dbLocal.dao().professional("p-giro-ok-1")?.name },
+                    { it == "Marcos Prado" },
+                ),
+            )
+            rotated.flowShows("Marcos Prado", "Salvar nome")
+            flowSettle()
+            assertEquals("Marcos Prado Jr", rotated.flowEditableText("Nome do profissional"))
 
-        // 2) Sem giro, enquanto a gravação ainda está em andamento, digitar e voltar ao nome em gravação continua saindo direto.
-        rotated.click("Renan Costa")
-        rotated.shows("Salvar nome")
-        rotated.setText("Nome do profissional", "Renan Souza")
-
-        val holdSecond = CountDownLatch(1)
-        val holdingSecond = CountDownLatch(1)
-        val secondBlocker = thread { db.runInTransaction { holdingSecond.countDown(); holdSecond.segura() } }
-        try {
-            assertTrue(holdingSecond.await(10, TimeUnit.SECONDS))
-            rotated.click("Salvar nome")
-            rotated.setText("Nome do profissional", "Renan Souza Neto")
-            rotated.setText("Nome do profissional", "Renan Souza")
             rotated.onBackPressedDispatcher.onBackPressed()
-            settle()
-            rotated.shows("Serviços", "Equipe")
-            rotated.doesNotShow("Sair sem salvar?")
+            flowSettle()
+            rotated.flowShows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+            rotated.flowClick("Continuar editando")
+            rotated.flowDoesNotShow("Sair sem salvar?")
+
+            rotated.flowSetText("Nome do profissional", "Marcos Prado")
+            rotated.onBackPressedDispatcher.onBackPressed()
+            flowSettle()
+            rotated.flowShows("Serviços", "Equipe", "Marcos Prado")
+            rotated.flowDoesNotShow("Sair sem salvar?")
+
+            // 2) Sem giro, enquanto grava, digitar e voltar ao nome em gravação sai direto.
+            rotated.flowClick("Renan Costa")
+            rotated.flowShows("Salvar nome")
+            rotated.flowSetText("Nome do profissional", "Renan Souza")
+
+            val secondGate = hold.armWrite("professionals")
+            try {
+                rotated.flowClick("Salvar nome")
+                hold.awaitEntered(
+                    secondGate,
+                    "esperava a segunda gravação do nome entrar no banco",
+                )
+                rotated.flowSetText("Nome do profissional", "Renan Souza Neto")
+                rotated.flowSetText("Nome do profissional", "Renan Souza")
+                rotated.onBackPressedDispatcher.onBackPressed()
+                flowSettle()
+                rotated.flowShows("Serviços", "Equipe")
+                rotated.flowDoesNotShow("Sair sem salvar?")
+            } finally {
+                hold.release(secondGate)
+            }
+            assertEquals(
+                "Renan Souza",
+                awaitFlowDb(
+                    { dbLocal.dao().professional("p-giro-ok-2")?.name },
+                    { it == "Renan Souza" },
+                ),
+            )
         } finally {
-            holdSecond.countDown()
-            secondBlocker.join(10_000)
+            closeQueryControlledDb(dbLocal, hold)
         }
-        assertEquals("Renan Souza", awaitDb({ db.dao().professional("p-giro-ok-2")?.name }, { it == "Renan Souza" }))
     }
 
     @Test(timeout = 30_000)
