@@ -303,6 +303,108 @@ class ContatosLeitorTest {
     }
 
     @Test
+    fun `the cut at 5000 keeps over-120 homonyms across an interleaved accented contact`() {
+        val base = (0 until 4999).map { i -> linha(i.toLong(), "k$i", "%04d".format(i), "(34) 9%08d".format(i)) }
+        val c1 = linha(9001, "k-a-1", "A".repeat(120), "(34) 99000-9001")
+        val c2 = linha(9002, "k-a-2", "A".repeat(119) + "Á", "(34) 99000-9002")
+        val c3 = linha(9003, "k-a-3", "A".repeat(120) + " Silva", "(34) 99000-9003")
+
+        // No Collator(pt-BR, SECONDARY), "A"*119+"Á" ordena entre "A"*120 e "A"*120+" Silva";
+        // mesmo assim c1 e c3 compartilham o contactNameKey120 e ficam juntos, enquanto c2 fica fora.
+        ContatosProviderFalso.linhas = (base + c1 + c2 + c3).reversed()
+        val lidos = lidos()
+
+        assertEquals(5001, lidos.contatos.size)
+        assertTrue(lidos.truncado)
+        assertTrue(lidos.contatos.any { it.chave == "k-a-1" })
+        assertTrue(lidos.contatos.any { it.chave == "k-a-3" })
+        assertTrue(lidos.contatos.none { it.chave == "k-a-2" })
+    }
+
+    @Test
+    fun `the cut at 5000 keeps 119-char emoji and trailing space homonyms across an interleaved accent`() {
+        val base = (0 until 4999).map { i -> linha(i.toLong(), "k$i", "Contato %04d".format(i), "(34) 9%08d".format(i)) }
+        val base119 = linha(9001, "k-z119", "Z".repeat(119), "(34) 99000-9001")
+        val acento = linha(9002, "k-z119-acento", "Z".repeat(119) + "Á", "(34) 99000-9002")
+        val emoji = linha(9003, "k-z119-emoji", "Z".repeat(119) + "\uD83D\uDE0E", "(34) 99000-9003")
+        val espacoB = linha(9004, "k-z119-b", "Z".repeat(119) + " B", "(34) 99000-9004")
+
+        ContatosProviderFalso.linhas = (base + base119 + acento + emoji).reversed()
+        val comEmoji = lidos()
+        assertEquals(5001, comEmoji.contatos.size)
+        assertTrue(comEmoji.truncado)
+        assertTrue(comEmoji.contatos.any { it.chave == "k-z119" })
+        assertTrue(comEmoji.contatos.any { it.chave == "k-z119-emoji" })
+        assertTrue(comEmoji.contatos.none { it.chave == "k-z119-acento" })
+
+        ContatosProviderFalso.linhas = (base + base119 + acento + espacoB).reversed()
+        val comEspacoB = lidos()
+        assertEquals(5001, comEspacoB.contatos.size)
+        assertTrue(comEspacoB.truncado)
+        assertTrue(comEspacoB.contatos.any { it.chave == "k-z119" })
+        assertTrue(comEspacoB.contatos.any { it.chave == "k-z119-b" })
+        assertTrue(comEspacoB.contatos.none { it.chave == "k-z119-acento" })
+    }
+
+    @Test
+    fun `the cut at 5000 keeps non-contiguous short homonyms outside collator folding`() {
+        val base = (0 until 4999).map { i -> linha(i.toLong(), "k$i", "Contato %04d".format(i), "(34) 9%08d".format(i)) }
+        val maiuscula = linha(9001, "k-o-mai", "\u00D8", "(34) 99000-9001")
+        val intermediaria = linha(9002, "k-o-a", "\u00D8a", "(34) 99000-9002")
+        val minuscula = linha(9003, "k-o-min", "\u00F8", "(34) 99000-9003")
+
+        // No Collator(pt-BR, SECONDARY), "Ø" < "Øa" < "ø", mas contactNameKey120("Ø") == contactNameKey120("ø").
+        ContatosProviderFalso.linhas = (base + maiuscula + intermediaria + minuscula).reversed()
+        val lidos = lidos()
+
+        assertEquals(5001, lidos.contatos.size)
+        assertTrue(lidos.truncado)
+        assertTrue(lidos.contatos.any { it.chave == "k-o-mai" })
+        assertTrue(lidos.contatos.any { it.chave == "k-o-min" })
+        assertTrue(lidos.contatos.none { it.chave == "k-o-a" })
+    }
+
+    @Test
+    fun `the cut at 5000 negative controls exclude contacts strictly past the ceiling and keep untruncated ties`() {
+        // (a) 5000 contatos antes do corte + homônimos após o teto: chaves fora do corte não entram.
+        val base5000 = (0 until 5000).map { i -> linha(i.toLong(), "k$i", "%04d".format(i), "(34) 9%08d".format(i)) }
+        val c2 = linha(9002, "k-a-2", "A".repeat(119) + "Á", "(34) 99000-9002")
+        val c3 = linha(9003, "k-a-3", "A".repeat(120) + " Silva", "(34) 99000-9003")
+        val c4 = linha(9004, "k-a-4", "A".repeat(120) + " Souza", "(34) 99000-9004")
+        ContatosProviderFalso.linhas = (base5000 + c2 + c3 + c4).reversed()
+
+        val aposTeto = lidos()
+        assertEquals(5000, aposTeto.contatos.size)
+        assertTrue(aposTeto.truncado)
+        assertTrue(aposTeto.contatos.none { it.chave in setOf("k-a-2", "k-a-3", "k-a-4") })
+
+        // (b) 4999 + "Zé Silva" + "zé silva": todos os 5001 entram e truncado permanece falso.
+        val base4999 = (0 until 4999).map { i -> linha(i.toLong(), "k$i", "%04d".format(i), "(34) 9%08d".format(i)) }
+        val ze1 = linha(9005, "k-ze-1", "Zé Silva", "(34) 99000-9005")
+        val ze2 = linha(9006, "k-ze-2", "zé silva", "(34) 99000-9006")
+        ContatosProviderFalso.linhas = (base4999 + ze1 + ze2).reversed()
+
+        val todosComEmpate = lidos()
+        assertEquals(5001, todosComEmpate.contatos.size)
+        assertFalse(todosComEmpate.truncado)
+        assertEquals(listOf("k-ze-1", "k-ze-2"), todosComEmpate.contatos.takeLast(2).map { it.chave })
+    }
+
+    @Test(timeout = 30_000)
+    fun `reading 10000 contacts completes within timeout and keeps ceiling`() {
+        ContatosProviderFalso.linhas = (0 until 10_000).map { i ->
+            linha(i.toLong(), "k$i", "Contato %05d".format(i), "(34) 9%08d".format(i))
+        }.reversed()
+
+        val lidos = lidos()
+
+        assertEquals(TETO_CONTATOS, lidos.contatos.size)
+        assertTrue(lidos.truncado)
+        assertEquals("Contato 00000", lidos.contatos.first().nome)
+        assertEquals("Contato 04999", lidos.contatos.last().nome)
+    }
+
+    @Test
     fun `operator code number is kept through the normalized number`() {
         ContatosProviderFalso.linhas = listOf(
             // O celular guarda o número com o código da operadora; o formato internacional vem limpo.

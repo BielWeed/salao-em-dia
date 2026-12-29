@@ -15,7 +15,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Quantos contatos a lista mostra, pelo menos (o corte só anda para frente, para não separar homônimos). Ficou gente de fora: [LeituraContatos.Lidos.truncado] avisa. */
+/** Quantos contatos a lista mostra, pelo menos (mantém os primeiros [TETO_CONTATOS] mais contatos posteriores com o mesmo [contactNameKey120], para não separar homônimos). Ficou gente de fora: [LeituraContatos.Lidos.truncado] avisa. */
 internal const val TETO_CONTATOS = 5000
 
 /** Um número de um contato, como o celular o guarda. */
@@ -180,7 +180,7 @@ internal fun juntarNumero(lista: MutableList<NumeroContato>, novo: NumeroContato
 }
 
 internal sealed interface LeituraContatos {
-    /** [truncado]: havia mais contatos que o corte em [TETO_CONTATOS] (que não separa homônimos); ficam os primeiros pelo nome. */
+    /** [truncado]: havia mais contatos que os mantidos pelo corte (os primeiros [TETO_CONTATOS] pelo nome mais contatos posteriores com o mesmo [contactNameKey120], para não separar homônimos). */
     data class Lidos(val contatos: List<ContatoCelular>, val truncado: Boolean) : LeituraContatos
 
     /** O celular negou a leitura dos contatos (a permissão não foi dada ou foi tirada). */
@@ -260,11 +260,26 @@ internal class AndroidContatosFonte(
             ContatoCelular(pessoa.contactId, pessoa.chave, nome, pessoa.numeros.toList())
         }
         val ordenados = ordenarContatosPorNome(todos)
-        // O corte nunca separa dois contatos com o mesmo nome: se visse só um, o reconhecimento ligaria o telefone dele
-        // à conversa que também é do outro.
-        var fim = minOf(TETO_CONTATOS, ordenados.size)
-        while (fim in 1 until ordenados.size && contactNameKey120(ordenados[fim].nome) == contactNameKey120(ordenados[fim - 1].nome)) fim++
-        return LeituraContatos.Lidos(ordenados.subList(0, fim).toList(), truncado = fim < ordenados.size)
+        if (ordenados.size <= TETO_CONTATOS) {
+            return LeituraContatos.Lidos(ordenados, truncado = false)
+        }
+        // Nunca separa contatos com o mesmo contactNameKey120 mesmo quando o Collator(pt-BR, SECONDARY)
+        // intercala um nome distinto (ex.: "A"*119 + "Á" entre "A"*120 e "A"*120 + " Silva", ou caixa fora da tabela):
+        // mantém os primeiros TETO_CONTATOS mais contatos posteriores com mesmo contactNameKey120.
+        val chavesNoCorte = HashSet<String>(TETO_CONTATOS * 2)
+        for (i in 0 until TETO_CONTATOS) {
+            chavesNoCorte += contactNameKey120(ordenados[i].nome)
+        }
+        val mantidos = ArrayList<ContatoCelular>(TETO_CONTATOS)
+        for (i in 0 until TETO_CONTATOS) {
+            mantidos += ordenados[i]
+        }
+        for (i in TETO_CONTATOS until ordenados.size) {
+            if (contactNameKey120(ordenados[i].nome) in chavesNoCorte) {
+                mantidos += ordenados[i]
+            }
+        }
+        return LeituraContatos.Lidos(mantidos, truncado = mantidos.size < ordenados.size)
     }
 
     private fun acumular(cursor: Cursor, pessoas: MutableMap<Long, PessoaEmLeitura>) {
