@@ -808,6 +808,7 @@ internal fun ClientesTela(
                 esperar = esperarAviso,
                 onDesfazer = {
                     val paraDesfazer = fotos
+                    if (aviso == null || paraDesfazer.isEmpty()) return@FabOuAvisoDesfazer
                     // A faixa só sai quando o host de fato RODA o bloco e a escrita termina sem exceção: se havia outra gravação
                     // em andamento ou o banco falhou, apagar a faixa antes deixaria a pessoa bloqueada sem aviso e sem como desfazer.
                     host.execute {

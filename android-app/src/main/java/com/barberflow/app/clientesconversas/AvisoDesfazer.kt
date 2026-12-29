@@ -101,10 +101,12 @@ internal fun AvisoDesfazer(
     val sumir by rememberUpdatedState(onSumir)
     val acessibilidade = LocalAccessibilityManager.current
     var usado by remember(mensagem) { mutableStateOf(false) }
+    var expirado by remember(mensagem, ocupado) { mutableStateOf(false) }
     // Um toque que o host recusou (ou que falhou na escrita do banco) deixa a faixa no ar: quando a fila esvazia ou
     // reabilitarDesfazer muda, o botão volta a valer sem reiniciar os 10 s da faixa.
     LaunchedEffect(ocupado, reabilitarDesfazer) { if (!ocupado) usado = false }
     LaunchedEffect(mensagem, ocupado) {
+        expirado = false
         if (!ocupado) {
             val espera = acessibilidade?.calculateRecommendedTimeoutMillis(
                 AVISO_DESFAZER_MS,
@@ -113,6 +115,7 @@ internal fun AvisoDesfazer(
                 containsControls = true,
             ) ?: AVISO_DESFAZER_MS
             esperar(espera)
+            expirado = true
             sumir()
         }
     }
@@ -148,9 +151,10 @@ internal fun AvisoDesfazer(
             Box(
                 modifier = Modifier
                     .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .clickable(enabled = !usado && !ocupado, role = Role.Button) {
-                        // Também aqui, não só no enabled: duas batidas no mesmo quadro chegam antes de a tela recompor.
-                        if (!usado && !ocupado) {
+                    .clickable(enabled = !usado && !ocupado && !expirado, role = Role.Button) {
+                        // Também aqui, não só no enabled: duas batidas no mesmo quadro ou um toque logo após o tempo vencer
+                        // chegam antes de a tela recompor.
+                        if (!usado && !ocupado && !expirado) {
                             usado = true
                             onDesfazer()
                         }
