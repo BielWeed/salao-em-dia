@@ -1110,7 +1110,9 @@ private fun BarbeariaScreenContent(
     BarbeariaSheetEffects(ctx, service, newPro, proDetail, nav, derived)
 
     val bottomBarBlocked = LocalBottomBarBlocked.current
-    val detailBackBlocked = derived.selectedProfessional != null &&
+    val detailActiveOnScreen = !derived.clearForSectionRequest &&
+        (derived.selectedProfessional != null || (proDetail.selectedId != null && !data.professionalsLoaded))
+    val detailBackBlocked = detailActiveOnScreen &&
         host.busy &&
         (proDetail.activeSaveInFlight || proDetail.servicesSaveInFlight || proDetail.scheduleActionInFlight)
     SideEffect { bottomBarBlocked?.value = detailBackBlocked }
@@ -1126,8 +1128,9 @@ private fun BarbeariaScreenContent(
         }
     }
 
-    // Mantém enabled durante host.busy: isBackBlocked não cobre a aba Salão, então desligar aqui vazaria o Voltar para AppShell.
-    BackHandler(enabled = derived.selectedProfessional != null) {
+    // Mantém enabled durante host.busy e no quadro 0 pós-rotação (professionalsLoaded == false):
+    // isBackBlocked não cobre a aba Salão, então desligar aqui vazaria o Voltar para AppShell.
+    BackHandler(enabled = detailActiveOnScreen) {
         requestCloseProfessionalDetail()
     }
 
@@ -1168,7 +1171,7 @@ private fun BarbeariaScreenContent(
             detailBackBlocked = detailBackBlocked,
             onBack = requestCloseProfessionalDetail,
         )
-    } else if (!derived.clearForSectionRequest && proDetail.selectedId != null && !data.professionalsLoaded) {
+    } else if (detailActiveOnScreen) {
         Box(Modifier.fillMaxSize())
     } else {
         BarbeariaMainListContent(

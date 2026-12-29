@@ -122,7 +122,11 @@ fun AppShell(
                             NavigationBarItem(
                                 selected = selected,
                                 enabled = !effectiveBottomBarBlocked,
-                                onClick = { if (!effectiveBottomBarBlocked) onStateChange(state.navigate(Destination.Tab(tab))) },
+                                onClick = {
+                                    if (!effectiveBottomBarBlocked && !localBottomBarBlocked.value) {
+                                        onStateChange(state.navigate(Destination.Tab(tab)))
+                                    }
+                                },
                                 icon = { Icon(tab.icon(), contentDescription = null) },
                                 label = {
                                     Text(tab.label, style = MaterialTheme.typography.labelMedium.copy(
