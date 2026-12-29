@@ -108,6 +108,7 @@ internal class OperationalEventDispatcher(
     private var cacheLoaded = cacheStore == null
     private var snapshotGeneration = 0L
     private var persistedGeneration = 0L
+    private var snapshotClearEpoch = cacheStore?.currentClearEpoch() ?: 0L
     // Guarded strictly by `lock` (never concurrent with `enqueue` redelivery checks or `requeueRetry`).
     private val pendingRetries = HashMap<String, PendingRetry>()
     private val closed = AtomicBoolean(false)
@@ -162,14 +163,38 @@ internal class OperationalEventDispatcher(
         }
     }
 
+    /** Costura de teste: expõe o job de persistência assíncrona do snapshot. */
+    internal fun currentPersistJobForTest(): Job? = persistJob
+
     private val persistJob: Job? = if (cacheStore == null) {
         null
     } else {
-        scope.launch(Dispatchers.IO) {
-            while (true) {
-                val closedChannel = persistWake.receiveCatching().isClosed
-                flushPersistSnapshot()
-                if (closedChannel) break
+        scope.launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+            var flushedAfterClose = false
+            try {
+                while (true) {
+                    val closedChannel = persistWake.receiveCatching().isClosed
+                    flushPersistSnapshot()
+                    if (closedChannel) {
+                        flushedAfterClose = true
+                        break
+                    }
+                }
+            } finally {
+                if (closed.get() && !flushedAfterClose) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        try {
+                            flushPersistSnapshot()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            Log.w(
+                                "BarberFlow",
+                                "falha ao persistir snapshot no encerramento: ${error.javaClass.simpleName.ifBlank { "Exception" }}",
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -396,7 +421,7 @@ internal class OperationalEventDispatcher(
                 null
             } else {
                 val gen = snapshotGeneration
-                val epoch = store.currentClearEpoch()
+                val epoch = snapshotClearEpoch
                 val snapshot = buildPersistSnapshotLocked(now())
                 Triple(gen, epoch, snapshot)
             }
@@ -492,6 +517,7 @@ internal class OperationalEventDispatcher(
                 if (remembered != null) ownMemory[id] = remembered
                 if (receiptAdded && cacheStore != null) {
                     snapshotGeneration += 1L
+                    snapshotClearEpoch = cacheStore.currentClearEpoch()
                     shouldWakePersist = true
                 }
                 return@synchronized false
@@ -524,6 +550,7 @@ internal class OperationalEventDispatcher(
             )
             if ((receiptAdded || carriedAdded || ownChanged) && cacheStore != null) {
                 snapshotGeneration += 1L
+                snapshotClearEpoch = cacheStore.currentClearEpoch()
                 shouldWakePersist = true
             }
             true
@@ -1059,6 +1086,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
     @Volatile private var pendingQueuePauseJob: Job? = null
     @Volatile private var pendingLegacyQueuePauseJob: Job? = null
     internal var databaseProvider: (() -> AppDatabase)? = null
+    internal var cacheStoreProvider: (() -> DispatcherCacheStore)? = null
     private val db by lazy { databaseProvider?.invoke() ?: AppDatabase.open(this) }
     internal var replyPacing: ReplyPacing = ReplyPacing.Default
     internal var profileSerialProvider: ((UserHandle) -> Long)? = null
@@ -1244,6 +1272,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
 
     /** Costura de teste: expõe o job atual da pausa assíncrona por erro de fila operacional. */
     internal fun currentQueuePauseJobForTest(): Job? = pendingQueuePauseJob
+
+    /** Costura de teste: expõe o job de persistência assíncrona do snapshot do despachante. */
+    internal fun currentPersistJobForTest(): Job? =
+        synchronized(dispatcherLock) { operationalDispatcher }?.currentPersistJobForTest()
 
     /** Costura de teste: aguarda o fim da pausa assíncrona disparada por erro de fila operacional. */
     internal fun awaitQueuePauseForTest(timeoutMs: Long = 5_000L) {
@@ -1952,7 +1984,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             }
         },
         keepAwake = { timeoutMs, block -> withCpuAwake(timeoutMs, block) },
-        cacheStore = FileDispatcherCacheStore.forContext(applicationContext),
+        cacheStore = cacheStoreProvider?.invoke() ?: FileDispatcherCacheStore.forContext(applicationContext),
         processAttempt = { work -> withCpuAwake { operationalAttemptHandler?.invoke(work) ?: processOperationalAttempt(work) } },
     )
 
