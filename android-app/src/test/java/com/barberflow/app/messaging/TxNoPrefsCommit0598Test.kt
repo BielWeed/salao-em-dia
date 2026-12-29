@@ -40,6 +40,7 @@ import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.time.Instant
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -628,7 +629,16 @@ class TxNoPrefsCommit0598Test {
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .setQueryCallback(
                 RoomDatabase.QueryCallback { sql, _ ->
-                    if (!sql.contains("room_table_modification_log", ignoreCase = true) && dbRef.inTransaction()) {
+                    val upper = sql.trim().uppercase(Locale.ROOT)
+                    val isTxMarker =
+                        upper == "TRANSACTION SUCCESSFUL" ||
+                            upper == "END TRANSACTION" ||
+                            (upper.startsWith("BEGIN ") && upper.endsWith(" TRANSACTION"))
+                    if (
+                        !sql.contains("room_table_modification", ignoreCase = true) &&
+                        !isTxMarker &&
+                        dbRef.inTransaction()
+                    ) {
                         firstTxSeq.compareAndSet(0L, seq.incrementAndGet())
                     }
                 },
