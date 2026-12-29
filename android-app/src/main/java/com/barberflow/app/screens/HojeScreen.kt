@@ -78,6 +78,7 @@ import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.activation.TRIAL_EXPIRED_MESSAGE
 import com.barberflow.app.activation.paidBannerText
 import com.barberflow.app.activation.paidExpiredMessage
+import com.barberflow.app.LocalStoreZoneLoaded
 import com.barberflow.app.OnboardingProgress
 import com.barberflow.app.robotLinkGapMessage
 import com.barberflow.app.activation.shareDeviceCode
@@ -135,6 +136,12 @@ internal var hojeNowEpochMs: () -> Long = System::currentTimeMillis
  */
 @Composable
 internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
+    val storeZoneLoaded = LocalStoreZoneLoaded.current
+    val appointmentsLoaded = data.appointmentsLoaded && storeZoneLoaded
+    val upcomingLoaded = appointmentsLoaded &&
+        data.clientsLoaded &&
+        data.professionalsLoaded &&
+        data.servicesLoaded
     val robot by rememberRobotStatus(db)
     val availableUpdate by rememberAvailableUpdate()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -255,8 +262,8 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         ) {
             item(key = "header") {
                 TabHeader(
-                    overline = view.dateHeader,
-                    title = view.greeting,
+                    overline = if (storeZoneLoaded) view.dateHeader else "—",
+                    title = if (storeZoneLoaded) view.greeting else "Hoje",
                     onOpenInstalacao = host::openInstalacao,
                     instalacaoEnabled = !host.busy,
                 )
@@ -266,6 +273,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 RobotStatusBanner(
                     status = robot,
                     zone = data.zone,
+                    storeZoneLoaded = storeZoneLoaded,
                     bookingGapMessage = bookingGapMessage,
                     onOpenAtivacao = openAtivacao,
                     onOpenBarbearia = openBarbearia,
@@ -278,13 +286,15 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             }
 
             // Teste grátis em andamento: faixa fixa com o dia em que termina (destaque faltando 2 dias ou menos).
-            buildTrialBanner(robot, data.zone)?.let { banner ->
-                item(key = "trial-banner") {
-                    TrialBanner(
-                        model = banner,
-                        onClick = openAtivacao,
-                        enabled = !host.busy,
-                    )
+            if (storeZoneLoaded) {
+                buildTrialBanner(robot, data.zone)?.let { banner ->
+                    item(key = "trial-banner") {
+                        TrialBanner(
+                            model = banner,
+                            onClick = openAtivacao,
+                            enabled = !host.busy,
+                        )
+                    }
                 }
             }
 
@@ -316,7 +326,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     totalAppointments = view.totalAppointments,
                     expectedRevenueLabel = view.expectedRevenueLabel,
                     progress = view.progress,
-                    appointmentsLoaded = data.appointmentsLoaded,
+                    appointmentsLoaded = appointmentsLoaded,
                     servicesLoaded = data.servicesLoaded,
                 )
             }
@@ -329,7 +339,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 )
             }
 
-            if (data.appointmentsLoaded) {
+            if (upcomingLoaded) {
                 if (view.upcoming.isEmpty()) {
                     item(key = "empty") {
                         EmptyUpcomingCard(hasAppointmentsToday = view.totalAppointments > 0)
@@ -399,6 +409,7 @@ internal fun buildRobotBannerModel(
     // Versão Play (app só de consumo): o banner não abre o "Enviar pelo WhatsApp"; leva à tela de Ativação.
     playDistribution: Boolean = BuildConfig.PLAY_DISTRIBUTION,
     bookingGapMessage: String? = null,
+    storeZoneLoaded: Boolean = true,
 ): RobotBannerModel {
     if (status == null) {
         return RobotBannerModel(
@@ -453,7 +464,7 @@ internal fun buildRobotBannerModel(
             val canShare = status.deviceCode != null && !playDistribution
             return RobotBannerModel(
                 kind = RobotBannerKind.MISSING_ACTIVATION,
-                text = paidExpiredMessage(status.paidEndsAt, zone),
+                text = paidExpiredMessage(if (storeZoneLoaded) status.paidEndsAt else null, zone),
                 actionLabel = if (canShare) "Enviar meu código" else "Ativar",
                 sharesDeviceCode = canShare,
             )
@@ -505,6 +516,7 @@ internal fun buildRobotBannerModel(
 private fun RobotStatusBanner(
     status: RobotStatus?,
     zone: ZoneId,
+    storeZoneLoaded: Boolean,
     bookingGapMessage: String?,
     onOpenAtivacao: () -> Unit,
     onOpenBarbearia: () -> Unit,
@@ -514,7 +526,12 @@ private fun RobotStatusBanner(
     onEnableAlerts: () -> Unit,
     enabled: Boolean,
 ) {
-    val model = buildRobotBannerModel(status, zone, bookingGapMessage = bookingGapMessage)
+    val model = buildRobotBannerModel(
+        status = status,
+        zone = zone,
+        bookingGapMessage = bookingGapMessage,
+        storeZoneLoaded = storeZoneLoaded,
+    )
     val context = LocalContext.current
     val shareTapGuard = remember { AtomicLong(-1L) }
     when (model.kind) {

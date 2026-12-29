@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.barberflow.app.LocalStoreZoneLoaded
 import com.barberflow.app.agenda.AGENDA_LOCALE
 import com.barberflow.app.agenda.AGENDA_WEEK_PAGE_COUNT
 import com.barberflow.app.agenda.AgendaDatePickerDialog
@@ -136,6 +137,7 @@ private const val CLOCK_REFRESH_MS = 30_000L
 @Composable
 internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     val zone = data.zone
+    val storeZoneLoaded = LocalStoreZoneLoaded.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var nowEpochMs by remember { mutableLongStateOf(agendaNowEpochMs()) }
     LaunchedEffect(lifecycleOwner) {
@@ -151,7 +153,9 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     var viewModeName by rememberSaveable { mutableStateOf(AgendaViewMode.DAY.name) }
     var userSelectedDate by rememberSaveable { mutableStateOf(false) }
     var selectedDateText by rememberSaveable { mutableStateOf(today.toString()) }
-    LaunchedEffect(zone, today) {
+    LaunchedEffect(zone, today, storeZoneLoaded) {
+        // Sem fuso salvo ainda, o fallback de São Paulo não pode descartar o dia escolhido nem mover selectedDateText.
+        if (!storeZoneLoaded) return@LaunchedEffect
         // O dia escolhido virou hoje: volta a acompanhar o relógio, senão amanhã a tela fica presa em ontem.
         if (selectedDateText == today.toString()) userSelectedDate = false
         if (!userSelectedDate) {
@@ -189,6 +193,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     }
 
     val currentToday by rememberUpdatedState(today)
+    val currentStoreZoneLoaded by rememberUpdatedState(storeZoneLoaded)
     val targetWeekPage = weekPageForDate(selectedDate)
     val weekPagerState = rememberPagerState(
         initialPage = targetWeekPage,
@@ -204,6 +209,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             .distinctUntilChanged()
             .drop(1)
             .collect { settledPage ->
+                if (!currentStoreZoneLoaded) return@collect
                 val currentSelected = parseIsoDateOrDefault(selectedDateText, currentToday)
                 if (weekPageForDate(currentSelected) != settledPage) {
                     val newMonday = weekMondayForPage(settledPage)
@@ -215,7 +221,9 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             }
     }
 
+    val zoneAppointmentsLoaded = storeZoneLoaded && data.appointmentsLoaded
     val periodAppointments = remember(
+        zoneAppointmentsLoaded,
         data.appointments,
         data.clients,
         data.professionals,
@@ -226,21 +234,29 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         nowEpochMs,
         effectiveFilterId,
     ) {
-        filterAgendaAppointments(
-            appointments = data.appointments,
-            clients = data.clients,
-            professionals = data.professionals,
-            services = data.services,
-            selectedDate = selectedDate,
-            mode = viewMode,
-            zone = zone,
-            nowEpochMs = nowEpochMs,
-            professionalFilterId = effectiveFilterId,
-        )
+        if (!zoneAppointmentsLoaded) {
+            emptyList()
+        } else {
+            filterAgendaAppointments(
+                appointments = data.appointments,
+                clients = data.clients,
+                professionals = data.professionals,
+                services = data.services,
+                selectedDate = selectedDate,
+                mode = viewMode,
+                zone = zone,
+                nowEpochMs = nowEpochMs,
+                professionalFilterId = effectiveFilterId,
+            )
+        }
     }
 
     val permitirEncaixe by rememberPermitirEncaixe()
-    val canShowFreeSlots = data.workingHoursLoaded && data.timeBlocksLoaded
+    val canShowFreeSlots = storeZoneLoaded &&
+        data.workingHoursLoaded &&
+        data.timeBlocksLoaded &&
+        data.servicesLoaded &&
+        data.professionalServicesLoaded
     val dayTimeline = remember(
         periodAppointments,
         viewMode,
@@ -252,11 +268,11 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         data.workingHours,
         data.timeBlocks,
         data.appointments,
-        data.appointmentsLoaded,
+        zoneAppointmentsLoaded,
         canShowFreeSlots,
         permitirEncaixe,
     ) {
-        if (viewMode == AgendaViewMode.DAY && data.appointmentsLoaded) {
+        if (viewMode == AgendaViewMode.DAY && zoneAppointmentsLoaded) {
             buildDayTimeline(
                 dayAppointments = periodAppointments,
                 date = selectedDate,
@@ -274,8 +290,8 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         }
     }
 
-    val weekGroups = remember(periodAppointments, viewMode) {
-        if (viewMode == AgendaViewMode.WEEK) {
+    val weekGroups = remember(periodAppointments, viewMode, zoneAppointmentsLoaded) {
+        if (viewMode == AgendaViewMode.WEEK && zoneAppointmentsLoaded) {
             periodAppointments.groupBy { it.date }.entries.toList()
         } else {
             emptyList()
@@ -303,7 +319,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         ) {
             item(key = "header", contentType = "header") {
                 TabHeader(
-                    overline = agendaHeaderOverline(selectedDate),
+                    overline = if (storeZoneLoaded) agendaHeaderOverline(selectedDate) else "—",
                     title = "Agenda",
                     onOpenInstalacao = host::openInstalacao,
                     instalacaoEnabled = !host.busy,
@@ -334,17 +350,22 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                         ) { page ->
                             val weekStart = weekMondayForPage(page)
                             val datesWithConfirmed = remember(
+                                zoneAppointmentsLoaded,
                                 weekStart,
                                 data.appointments,
                                 zone,
                                 effectiveFilterId,
                             ) {
-                                confirmedDatesInWeek(
-                                    weekStart = weekStart,
-                                    appointments = data.appointments,
-                                    zone = zone,
-                                    professionalFilterId = effectiveFilterId,
-                                )
+                                if (!zoneAppointmentsLoaded) {
+                                    emptySet()
+                                } else {
+                                    confirmedDatesInWeek(
+                                        weekStart = weekStart,
+                                        appointments = data.appointments,
+                                        zone = zone,
+                                        professionalFilterId = effectiveFilterId,
+                                    )
+                                }
                             }
                             val weekChips = remember(
                                 weekStart,
@@ -426,7 +447,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 }
             }
 
-            if (selectedDate != today) {
+            if (storeZoneLoaded && selectedDate != today) {
                 item(key = "back-to-today", contentType = "back-to-today") {
                     AoLadoOuEmbaixo(
                         principal = {
@@ -461,7 +482,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                         recuoEmbaixo = (-12).dp,
                     )
                 }
-            } else if (viewMode == AgendaViewMode.WEEK) {
+            } else if (storeZoneLoaded && viewMode == AgendaViewMode.WEEK) {
                 item(key = "week-range", contentType = "week-range") {
                     Text(
                         text = formatWeekRangeLabel(selectedDate),
@@ -498,7 +519,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             }
 
             if (viewMode == AgendaViewMode.DAY) {
-                if (!data.appointmentsLoaded || (dayTimeline.isEmpty() && !canShowFreeSlots)) {
+                if (!zoneAppointmentsLoaded || (dayTimeline.isEmpty() && !canShowFreeSlots)) {
                     item(key = "loading-day", contentType = "status-card") {
                         EmptyAgendaCard("Carregando…", liveRegion = LiveRegionMode.Polite)
                     }
@@ -546,7 +567,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     }
                 }
             } else {
-                if (!data.appointmentsLoaded) {
+                if (!zoneAppointmentsLoaded) {
                     item(key = "loading-week", contentType = "status-card") {
                         EmptyAgendaCard("Carregando…", liveRegion = LiveRegionMode.Polite)
                     }
