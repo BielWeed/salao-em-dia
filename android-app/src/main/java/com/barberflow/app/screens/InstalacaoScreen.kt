@@ -59,7 +59,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.BuildConfig
-import com.barberflow.app.CopiaLimpezaPendente
 import com.barberflow.app.LocalStoreZoneLoaded
 import com.barberflow.app.OnboardingPanel
 import com.barberflow.app.OperationsHistoryPanel
@@ -94,7 +93,6 @@ import com.barberflow.app.instalacao.summarizeInstallation
 import com.barberflow.app.instalacao.totalEtapasInstalacao
 import com.barberflow.app.mensagens.isUnpayableSavedPhone
 import com.barberflow.app.mensagens.mayBeMissing55
-import com.barberflow.app.messaging.LIGAR_ROBO_DESCONECTADO_MESSAGE
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotStatus
 import com.barberflow.app.messaging.desligarRobo
@@ -418,11 +416,7 @@ internal fun InstalacaoScreen(
         host.execute {
             val resultado = finishDespiteRotation {
                 if (turnOn) {
-                    ligarRobo(appContext).also { res ->
-                        if (!res.aviso || res.mensagem == LIGAR_ROBO_DESCONECTADO_MESSAGE) {
-                            CopiaLimpezaPendente.dispensarPendenciaRobo(db)
-                        }
-                    }
+                    ligarRobo(appContext, db)
                 } else {
                     desligarRobo(appContext)
                 }

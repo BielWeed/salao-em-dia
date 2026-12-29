@@ -332,7 +332,7 @@ class A11yAndInstalacao0589Test : ClientesHarness() {
         val toggleBlock = src.substringAfter("val toggleRobot").substringBefore("Column(Modifier.fillMaxSize())")
         assertTrue("toggleRobot deve usar applicationContext", toggleBlock.contains("context.applicationContext ?: context"))
         assertTrue("toggleRobot deve envolver ligar/desligar em finishDespiteRotation", toggleBlock.contains("finishDespiteRotation {"))
-        assertTrue("toggleRobot deve chamar ligarRobo(appContext)", toggleBlock.contains("ligarRobo(appContext)"))
+        assertTrue("toggleRobot deve chamar ligarRobo(appContext, db)", toggleBlock.contains("ligarRobo(appContext, db)"))
         assertTrue("toggleRobot deve chamar desligarRobo(appContext)", toggleBlock.contains("desligarRobo(appContext)"))
     }
 
