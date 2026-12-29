@@ -805,8 +805,15 @@ class PersistentConversationCoordinator(
                 Step.SERVICE -> servicesMenu(conversationId, now, menusOnly)
                     .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
                 Step.PROFESSIONAL -> invalidSelectedServiceTransition(conversationId, clientId, now, back.session, menu, menusOnly)
-                    ?: professionalsMenu(conversationId, now, back.session, menu?.service, menusOnly, header = text("professional_question"))
-                        .let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
+                    ?: professionalsMenu(
+                        conversationId,
+                        now,
+                        back.session,
+                        menu?.service,
+                        menusOnly,
+                        header = text("professional_question"),
+                        excludedProfessionalIds = menu?.excludedProfessionalIds.orEmpty(),
+                    ).let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
                 Step.DATE, Step.TIME -> invalidSelectedServiceTransition(conversationId, clientId, now, back.session, menu, menusOnly)
                     ?: inactiveSelectedProfessionalId(back.session)?.let { inactiveId ->
                         inactiveProfessionalTransition(conversationId, now, back.session, menu, inactiveId, menusOnly, withEmojis)
