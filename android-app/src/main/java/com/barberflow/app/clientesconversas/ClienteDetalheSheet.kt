@@ -528,10 +528,12 @@ internal fun ClienteDetalheSheet(
     sessoesCarregadas: Boolean = true,
     onErroMudou: (String?) -> Unit = {},
 ) {
+    val executionState = LocalOperationalExecutionState.current
+    val currentExecutionState by rememberUpdatedState(executionState)
     val ocupadoAgora by rememberUpdatedState(host.busy)
     val dadosCarregadosAgora by rememberUpdatedState(dadosCarregados)
     val sessoesCarregadasAgora by rememberUpdatedState(sessoesCarregadas)
-    val acoesBloqueadas = host.busy || !dadosCarregados
+    val acoesBloqueadas = host.busy || executionState?.busy == true || !dadosCarregados
     val devolverBloqueado = acoesBloqueadas || !sessoesCarregadas
     val onErroMudouAgora by rememberUpdatedState(onErroMudou)
     val sheetMounted = remember { AtomicBoolean(true) }
@@ -539,8 +541,6 @@ internal fun ClienteDetalheSheet(
         sheetMounted.set(true)
         onDispose { sheetMounted.set(false) }
     }
-    val executionState = LocalOperationalExecutionState.current
-    val currentExecutionState by rememberUpdatedState(executionState)
     fun isBusyNow(): Boolean = ocupadoAgora || currentExecutionState?.busy == true || currentExecutionState?.inFlight?.get() == true
     fun isAcoesBloqueadasAgora(): Boolean = isBusyNow() || !dadosCarregadosAgora
     fun isDevolverBloqueadoAgora(): Boolean = isAcoesBloqueadasAgora() || !sessoesCarregadasAgora
@@ -604,9 +604,22 @@ internal fun ClienteDetalheSheet(
         }
     }
 
-    LaunchedEffect(dadosCarregados, sessoesCarregadas, host.busy, acaoEmCurso, acaoAlvos, detalhe, falhaSeqAoIniciar, executionFailureSeq) {
+    LaunchedEffect(
+        dadosCarregados,
+        sessoesCarregadas,
+        host.busy,
+        executionState?.busy,
+        acaoEmCurso,
+        acaoAlvos,
+        detalhe,
+        falhaSeqAoIniciar,
+        executionFailureSeq,
+    ) {
         val acao = acaoEmCurso ?: return@LaunchedEffect
-        if (host.busy) return@LaunchedEffect
+        val emExecucao = host.busy ||
+            executionState?.busy == true ||
+            executionState?.inFlight?.get() == true
+        if (emExecucao) return@LaunchedEffect
         if (executionFailureSeq > falhaSeqAoIniciar) {
             acaoEmCurso = null
             acaoAlvos = null

@@ -297,6 +297,8 @@ internal fun ClientesTela(
     val currentExecutionState by rememberUpdatedState(executionState)
     val busyNow by rememberUpdatedState(host.busy)
     fun isBusyNow(): Boolean = busyNow || currentExecutionState?.busy == true || currentExecutionState?.inFlight?.get() == true
+    val executionBusy = executionState?.busy == true
+    val hostOrExecBusy = host.busy || executionBusy
     var filtro by rememberSaveable { mutableStateOf(FiltroClientes.TODOS) }
     var query by rememberSaveable { mutableStateOf("") }
     var detalheChave by rememberSaveable { mutableStateOf<String?>(null) }
@@ -305,9 +307,12 @@ internal fun ClientesTela(
     var erroNaFolhaDetalhe by rememberSaveable { mutableStateOf<String?>(null) }
     var erroNaFolhaEditar by rememberSaveable { mutableStateOf<String?>(null) }
     var erroPendenteAoFechar by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(erroPendenteAoFechar, host.busy) {
+    LaunchedEffect(erroPendenteAoFechar, host.busy, executionBusy) {
         val mensagem = erroPendenteAoFechar ?: return@LaunchedEffect
-        if (host.busy) return@LaunchedEffect
+        val emExecucao = host.busy ||
+            currentExecutionState?.busy == true ||
+            currentExecutionState?.inFlight?.get() == true
+        if (emExecucao) return@LaunchedEffect
         erroPendenteAoFechar = null
         host.execute { throw FeedbackNotice(mensagem) }
     }
@@ -623,7 +628,7 @@ internal fun ClientesTela(
                     onLigar = { if (!isBusyNow()) alternarRobo(true) },
                     onDesligar = { if (!isBusyNow()) alternarRobo(false) },
                     onResolver = { destination -> if (!isBusyNow()) host.navigate(destination) },
-                    busy = host.busy,
+                    busy = hostOrExecBusy,
                     onConfirmando = { confirmandoDesligar = it },
                     fecharConfirmacaoSeq = dismissOverlaysSeq,
                     modifier = lateral.padding(top = 4.dp),
@@ -819,7 +824,7 @@ internal fun ClientesTela(
             FabOuAvisoDesfazer(
                 aviso = aviso,
                 avisoId = avisoId,
-                ocupado = host.busy,
+                ocupado = hostOrExecBusy,
                 reabilitarDesfazer = reabilitarDesfazer,
                 esperar = esperarAviso,
                 onDesfazer = {

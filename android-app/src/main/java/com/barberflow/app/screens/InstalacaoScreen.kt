@@ -261,6 +261,7 @@ internal fun InstalacaoScreen(
     val executionState = LocalOperationalExecutionState.current
     val currentExecutionState by rememberUpdatedState(executionState)
     val busyNow by rememberUpdatedState(host.busy)
+    val hostOrExecBusy = host.busy || executionState?.busy == true
     fun isBusyNow(): Boolean = busyNow || currentExecutionState?.busy == true || currentExecutionState?.inFlight?.get() == true
 
     val robotPoll = rememberRobotStatusSamples(db)
@@ -453,10 +454,10 @@ internal fun InstalacaoScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        SubHeader("Instalação", { if (!isBusyNow()) onBack() }, backEnabled = !host.busy) {
+        SubHeader("Instalação", { if (!isBusyNow()) onBack() }, backEnabled = !hostOrExecBusy) {
             OutlinedButton(
                 onClick = { if (!isBusyNow()) onOpen(InstallItem.AJUDA) },
-                enabled = !host.busy,
+                enabled = !hostOrExecBusy,
                 modifier = Modifier.heightIn(min = 48.dp),
                 shape = CircleShape,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -489,7 +490,7 @@ internal fun InstalacaoScreen(
                 ) {
                     GuiaPrimaryStepButton(
                         label = rotuloBotao(pendentes, total = totalEtapasInstalacao(androidSuportado)),
-                        enabled = !host.busy,
+                        enabled = !hostOrExecBusy,
                         onClick = {
                             if (!isBusyNow()) {
                                 when (pendentes.first()) {
@@ -512,7 +513,7 @@ internal fun InstalacaoScreen(
                 InstalacaoSummaryCard(
                     summary = summary,
                     onAction = { destination -> if (!isBusyNow()) host.navigate(destination) },
-                    enabled = !host.busy,
+                    enabled = !hostOrExecBusy,
                 )
             }
 
@@ -530,7 +531,7 @@ internal fun InstalacaoScreen(
                     ChecklistItemRow(
                         item = item,
                         onClick = { if (!isBusyNow()) host.navigate(item.target) },
-                        enabled = !host.busy,
+                        enabled = !hostOrExecBusy,
                     )
                 }
                 Spacer(Modifier.height(4.dp))
@@ -540,7 +541,7 @@ internal fun InstalacaoScreen(
             InstalacaoCard {
                 RobotToggleRow(
                     state = switchState,
-                    busy = host.busy,
+                    busy = hostOrExecBusy,
                     onToggle = toggleRobot,
                     onFix = { destination -> if (!isBusyNow()) host.navigate(destination) },
                     onForcePause = { toggleRobot(false) },
@@ -553,7 +554,7 @@ internal fun InstalacaoScreen(
                     trailingLabel = pixKeyWarning?.let { "Atenção" },
                     trailingColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     onClick = { if (!isBusyNow()) onOpen(InstallItem.MENSAGENS) },
-                    enabled = !host.busy,
+                    enabled = !hostOrExecBusy,
                 )
                 InstalacaoDivider()
                 InstalacaoActionRow(
@@ -561,13 +562,13 @@ internal fun InstalacaoScreen(
                     title = InstallItem.HISTORICO.label,
                     subtitle = "Lembretes locais e registro da agenda",
                     onClick = { if (!isBusyNow()) onOpen(InstallItem.HISTORICO) },
-                    enabled = !host.busy,
+                    enabled = !hostOrExecBusy,
                 )
             }
 
             ConversasEmClientesCard(
                 onClick = { if (!isBusyNow()) host.navigate(Destination.Tab(MainTab.CLIENTES)) },
-                enabled = !host.busy,
+                enabled = !hostOrExecBusy,
             )
 
             InstalacaoSectionHeader("Este aparelho")
@@ -579,7 +580,7 @@ internal fun InstalacaoScreen(
                     trailingLabel = funcionamentoRow.trailingLabel,
                     trailingColor = funcionamentoStatusColor,
                     onClick = { if (!isBusyNow()) onOpen(InstallItem.FUNCIONAMENTO) },
-                    enabled = !host.busy,
+                    enabled = !hostOrExecBusy,
                 )
                 InstalacaoDivider()
                 InstalacaoActionRow(
@@ -587,7 +588,7 @@ internal fun InstalacaoScreen(
                     title = InstallItem.COPIA.label,
                     subtitle = "Exportar, restaurar ou apagar dados locais",
                     onClick = { if (!isBusyNow()) onOpen(InstallItem.COPIA) },
-                    enabled = !host.busy,
+                    enabled = !hostOrExecBusy,
                 )
                 InstalacaoDivider()
                 InstalacaoActionRow(
@@ -595,7 +596,7 @@ internal fun InstalacaoScreen(
                     title = InstallItem.ATUALIZACOES.label,
                     subtitle = "Versão ${BuildConfig.VERSION_NAME} instalada",
                     onClick = { if (!isBusyNow()) onOpen(InstallItem.ATUALIZACOES) },
-                    enabled = !host.busy,
+                    enabled = !hostOrExecBusy,
                 )
             }
 
@@ -609,7 +610,7 @@ internal fun InstalacaoScreen(
                         }
                     }
                 },
-                enabled = !host.busy,
+                enabled = !hostOrExecBusy,
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .heightIn(min = 48.dp),
@@ -687,6 +688,7 @@ internal fun InstalacaoItemScreen(
     val executionState = LocalOperationalExecutionState.current
     val currentExecutionState by rememberUpdatedState(executionState)
     val busyNow by rememberUpdatedState(host.busy)
+    val hostOrExecBusy = host.busy || executionState?.busy == true
     val blocksBackOnHostBusy = item == InstallItem.COPIA ||
         item == InstallItem.FUNCIONAMENTO ||
         item == InstallItem.MENSAGENS ||
@@ -694,7 +696,7 @@ internal fun InstalacaoItemScreen(
     val effectiveBackBlocked = backBlocked ||
         (item == InstallItem.COPIA && copia.isFilePickerInFlight()) ||
         (item == InstallItem.ATIVACAO && (activationBusy || ActivationUiAttemptState.isInFlight)) ||
-        (blocksBackOnHostBusy && (host.busy || executionState?.busy == true))
+        (blocksBackOnHostBusy && hostOrExecBusy)
     val isBlockedNow: () -> Boolean = {
         effectiveBackBlocked ||
             (item == InstallItem.COPIA && copia.isFilePickerInFlight()) ||
@@ -730,11 +732,25 @@ internal fun InstalacaoItemScreen(
                             onActivationBusyChange(busy)
                         },
                     )
-                    InstallItem.MENSAGENS -> SettingsPanel(db, onBack = safeOnBack, hostBusy = host.busy, hostExecute = host.execute)
-                    InstallItem.FUNCIONAMENTO -> FuncionamentoPanel(db, data.zone, host.busy, host.execute)
+                    InstallItem.MENSAGENS -> SettingsPanel(
+                        db,
+                        onBack = safeOnBack,
+                        hostBusy = hostOrExecBusy,
+                        hostExecute = host.execute,
+                    )
+                    InstallItem.FUNCIONAMENTO -> FuncionamentoPanel(
+                        db,
+                        data.zone,
+                        hostOrExecBusy,
+                        host.execute,
+                    )
                     InstallItem.ATUALIZACOES -> UpdatePanel()
-                    InstallItem.COPIA -> CopiaPanel(host.busy, copia)
-                    InstallItem.HISTORICO -> OperationsHistoryPanel(db, hostBusy = host.busy, hostExecute = host.execute)
+                    InstallItem.COPIA -> CopiaPanel(hostOrExecBusy, copia)
+                    InstallItem.HISTORICO -> OperationsHistoryPanel(
+                        db,
+                        hostBusy = hostOrExecBusy,
+                        hostExecute = host.execute,
+                    )
                     InstallItem.AJUDA -> OnboardingPanel(
                         db,
                         onNavigate = onboardingNavigate,

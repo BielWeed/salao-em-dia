@@ -162,6 +162,7 @@ internal fun ClienteEditarSheet(
     }
     val executionState = LocalOperationalExecutionState.current
     val currentExecutionState by rememberUpdatedState(executionState)
+    val hostOrExecBusy = host.busy || executionState?.busy == true
     fun isBusyNow(): Boolean = ocupadoAgora || currentExecutionState?.busy == true || currentExecutionState?.inFlight?.get() == true
     val pendingNotificationNavigationNow by rememberUpdatedState(LocalPendingNotificationNavigation.current)
     val executionFailureSeq = executionState?.failureSeq ?: 0
@@ -197,9 +198,18 @@ internal fun ClienteEditarSheet(
     var salvandoSemMudanca by rememberSaveable { mutableStateOf(false) }
     var falhaSeqAoIniciar by rememberSaveable { mutableIntStateOf(0) }
 
-    LaunchedEffect(host.busy, salvandoAcao, falhaSeqAoIniciar, executionFailureSeq) {
+    LaunchedEffect(
+        host.busy,
+        executionState?.busy,
+        salvandoAcao,
+        falhaSeqAoIniciar,
+        executionFailureSeq,
+    ) {
         val acao = salvandoAcao ?: return@LaunchedEffect
-        if (host.busy) return@LaunchedEffect
+        val emExecucao = host.busy ||
+            executionState?.busy == true ||
+            executionState?.inFlight?.get() == true
+        if (emExecucao) return@LaunchedEffect
         if (executionFailureSeq < falhaSeqAoIniciar) {
             // O Android matou o app e o contador recomeçou: ainda não se sabe se gravou, quem responde é o banco.
             falhaSeqAoIniciar = executionFailureSeq
@@ -224,10 +234,25 @@ internal fun ClienteEditarSheet(
             }
         }
     }
-    LaunchedEffect(host.busy, clientsLoaded, salvandoAcao, salvandoAlvoId, clientes, cliente, falhaSeqAoIniciar, executionFailureSeq) {
+    LaunchedEffect(
+        host.busy,
+        executionState?.busy,
+        clientsLoaded,
+        salvandoAcao,
+        salvandoAlvoId,
+        clientes,
+        cliente,
+        falhaSeqAoIniciar,
+        executionFailureSeq,
+    ) {
         val acao = salvandoAcao ?: return@LaunchedEffect
         val alvoId = salvandoAlvoId ?: return@LaunchedEffect
-        if (host.busy || !clientsLoaded || executionFailureSeq != falhaSeqAoIniciar) return@LaunchedEffect
+        val emExecucao = host.busy ||
+            executionState?.busy == true ||
+            executionState?.inFlight?.get() == true
+        if (emExecucao || !clientsLoaded || executionFailureSeq != falhaSeqAoIniciar) {
+            return@LaunchedEffect
+        }
         val concluida = when (acao) {
             "novo" -> clientes.any { it.id == alvoId }
             "editar" -> {
@@ -384,7 +409,7 @@ internal fun ClienteEditarSheet(
                     erro = null
                     onErroMudouAgora(null)
                 },
-                readOnly = host.busy,
+                readOnly = hostOrExecBusy,
                 label = { Text(ClientesTextos.CAMPO_NOME) },
                 singleLine = true,
                 isError = erroNome,
@@ -409,7 +434,7 @@ internal fun ClienteEditarSheet(
                     erro = null
                     onErroMudouAgora(null)
                 },
-                readOnly = host.busy,
+                readOnly = hostOrExecBusy,
                 label = { Text(ClientesTextos.CAMPO_TELEFONE) },
                 // Na edição, telefone vazio mostra "Sem telefone" já no campo (04g). O texto vem de uma transformação visual, e
                 // não de um placeholder, porque o placeholder só aparece com o campo em foco e com a etiqueta levantada.
@@ -452,13 +477,13 @@ internal fun ClienteEditarSheet(
                             color = cores.onPrimaryContainer,
                         )
                         Button(
-                            enabled = !host.busy && clientsLoaded,
+                            enabled = !hostOrExecBusy && clientsLoaded,
                             onClick = { if (!isBusyNow() && clientsLoadedAgora) onUsarCliente(duplicado.name) },
                             shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) { Text(ClientesTextos.USAR_ESSE_CLIENTE, style = MaterialTheme.typography.labelLarge) }
                         OutlinedButton(
-                            enabled = !host.busy && clientsLoaded,
+                            enabled = !hostOrExecBusy && clientsLoaded,
                             onClick = { salvar() },
                             shape = MaterialTheme.shapes.medium,
                             border = BorderStroke(1.dp, cores.primary),
@@ -477,7 +502,7 @@ internal fun ClienteEditarSheet(
                     )
                 }
                 Button(
-                    enabled = !host.busy && clientsLoaded && !duplicadoAguardandoCarga,
+                    enabled = !hostOrExecBusy && clientsLoaded && !duplicadoAguardandoCarga,
                     onClick = { salvarConferindoTelefone() },
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
@@ -493,7 +518,7 @@ internal fun ClienteEditarSheet(
                 if (recusa == null) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                         TextButton(
-                            enabled = !host.busy && remocaoCarregada,
+                            enabled = !hostOrExecBusy && remocaoCarregada,
                             onClick = { if (!isBusyNow() && remocaoCarregadaAgora) confirmandoRemocao = true },
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
@@ -520,7 +545,7 @@ internal fun ClienteEditarSheet(
             }
 
             TextButton(
-                enabled = canDismissClientesSheet(host.busy),
+                enabled = canDismissClientesSheet(hostOrExecBusy),
                 onClick = { if (canDismissClientesSheet(isBusyNow())) onFechar() },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) { Text(ClientesTextos.CANCELAR, style = MaterialTheme.typography.labelLarge) }
