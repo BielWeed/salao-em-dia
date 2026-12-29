@@ -121,6 +121,13 @@ internal class RobotAlerts(
                 return@synchronized false
             }
 
+            // Avisos de licença (ATIVACAO, TESTE_VENCIDO, PLANO_VENCIDO) têm precedência sobre avisos operacionais
+            // (ex.: PERMISSAO em onListenerDisconnected sem licença): se sobrescritos, clearIfRunning(..., licensed = false)
+            // apagaria o aviso na volta do ouvinte e deixaria o robô sem licença e sem notificação.
+            if (!isActivationKind(kind.name) && isActivationKind(snapshot.kind)) {
+                return@synchronized false
+            }
+
             if (stillValid != null && !stillValid()) return@synchronized false
 
             val wantsSound = kind != RobotAlertKind.PAUSA_HORA

@@ -4,9 +4,11 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.Person
 import android.content.Context
+import android.content.Intent
 import android.os.Process
 import android.provider.Settings
 import android.service.notification.StatusBarNotification
+import com.barberflow.app.MainActivity
 import com.barberflow.app.data.AppDatabase
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -831,6 +833,95 @@ class RobotAlertTriggersTest {
         } finally {
             robotSdkIntProvider = originalSdk
             controller.destroy()
+        }
+    }
+
+    @Test fun `onListenerDisconnected with revoked permission and onListenerConnected without license preserve every active license alert`() {
+        val licenseKinds = listOf(
+            RobotAlertKind.ATIVACAO to RobotAlerts.TEXT_ATIVACAO,
+            RobotAlertKind.TESTE_VENCIDO to RobotAlerts.TEXT_TESTE_VENCIDO,
+            RobotAlertKind.PLANO_VENCIDO to RobotAlerts.TEXT_PLANO_VENCIDO,
+        )
+
+        for ((licenseKind, expectedText) in licenseKinds) {
+            manager.cancelAll()
+            context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
+            settings().apply { setListenerConnected(false); operationalEnabled = true; paused = false }
+            val realAlerts = RobotAlerts(context, zone = { zone })
+            assertTrue("$licenseKind deve ser postado", realAlerts.raise(licenseKind))
+            assertTrue("$licenseKind deve tocar e gravar lastSoundAt", RobotWatchState(context).lastSoundAt > 0L)
+            // Recua lastSoundAt além da guarda de 30 min: se PERMISSAO sobrescrevesse, tocaria e atualizaria o carimbo.
+            val seededSoundAt = System.currentTimeMillis() - 40 * minute
+            RobotWatchState(context).lastSoundAt = seededSoundAt
+            val originalNotification = requireNotNull(posted())
+            val originalPending = requireNotNull(originalNotification.contentIntent)
+            val originalIntent = Intent(shadowOf(originalPending).savedIntent)
+            val originalRequestCode = shadowOf(originalPending).requestCode
+            assertEquals(expectedText, originalNotification.bigText())
+            assertTrue(MainActivity.wantsOpenActivation(originalIntent))
+            assertFalse(MainActivity.wantsOpenRoboGuia(originalIntent))
+
+            val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+            try {
+                val service = controller.get()
+                var rebinds = 0
+                service.rebindRequester = { rebinds++ }
+                service.listenerAccessReader = { false }
+                service.activeNotificationsProvider = { emptyArray() }
+
+                service.onListenerDisconnected()
+
+                assertEquals(0, rebinds)
+                val afterDisconnect = requireNotNull(posted())
+                assertSame(originalNotification, afterDisconnect)
+                assertEquals(expectedText, afterDisconnect.bigText())
+                assertEquals(licenseKind.name, RobotWatchState(context).activeAlertKind)
+                assertEquals(seededSoundAt, RobotWatchState(context).lastSoundAt)
+                val afterDisconnectPending = requireNotNull(afterDisconnect.contentIntent)
+                val afterDisconnectIntent = shadowOf(afterDisconnectPending).savedIntent
+                assertEquals(originalIntent.dataString, afterDisconnectIntent.dataString)
+                assertEquals(originalRequestCode, shadowOf(afterDisconnectPending).requestCode)
+                assertTrue(MainActivity.wantsOpenActivation(afterDisconnectIntent))
+                assertFalse(MainActivity.wantsOpenRoboGuia(afterDisconnectIntent))
+
+                service.onListenerConnected()
+
+                assertTrue(settings().listenerConnected)
+                val afterConnect = requireNotNull(posted())
+                assertSame(originalNotification, afterConnect)
+                assertEquals(expectedText, afterConnect.bigText())
+                assertEquals(licenseKind.name, RobotWatchState(context).activeAlertKind)
+                assertEquals(seededSoundAt, RobotWatchState(context).lastSoundAt)
+                val afterConnectPending = requireNotNull(afterConnect.contentIntent)
+                val afterConnectIntent = shadowOf(afterConnectPending).savedIntent
+                assertEquals(originalIntent.dataString, afterConnectIntent.dataString)
+                assertEquals(originalRequestCode, shadowOf(afterConnectPending).requestCode)
+                assertTrue(MainActivity.wantsOpenActivation(afterConnectIntent))
+                assertFalse(MainActivity.wantsOpenRoboGuia(afterConnectIntent))
+            } finally {
+                controller.destroy()
+            }
+        }
+
+        // Controle negativo: sem aviso de licença, onListenerDisconnected posta PERMISSAO e onListenerConnected limpa.
+        manager.cancelAll()
+        context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
+        settings().apply { setListenerConnected(false); operationalEnabled = true; paused = false }
+        val controlController = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controlController.get()
+            service.listenerAccessReader = { false }
+            service.activeNotificationsProvider = { emptyArray() }
+
+            service.onListenerDisconnected()
+            assertEquals(RobotAlerts.TEXT_PERMISSAO, requireNotNull(posted()).bigText())
+            assertEquals(RobotAlertKind.PERMISSAO.name, RobotWatchState(context).activeAlertKind)
+
+            service.onListenerConnected()
+            assertNull("sem licença ativa, PERMISSAO sai na volta do ouvinte", posted())
+            assertNull(RobotWatchState(context).activeAlertKind)
+        } finally {
+            controlController.destroy()
         }
     }
 }
