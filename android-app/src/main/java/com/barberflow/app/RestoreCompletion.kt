@@ -43,6 +43,8 @@ internal suspend fun restoreWithCompletionThenClearPreferences(
         afterPreferencesAttempt(finalCompletion)
     } catch (cancelled: CancellationException) {
         throw cancelled
+    } catch (vm: VirtualMachineError) {
+        throw vm
     } catch (_: Throwable) {
         // O banco já foi trocado e a limpeza já foi tentada; falha no pós-passo nunca altera o resultado.
     }
