@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -58,6 +59,22 @@ private val toggleWriteMutex = Mutex()
 private class EncaixeToggleSync {
     val latestSeq = AtomicLong(0L)
     val pendingWrites = AtomicInteger(0)
+}
+
+private val encaixeToggleSyncs = ConcurrentHashMap<String, EncaixeToggleSync>()
+
+private fun encaixeToggleSync(prefsName: String = PREFS_NAME): EncaixeToggleSync =
+    encaixeToggleSyncs.computeIfAbsent(prefsName) { EncaixeToggleSync() }
+
+/** Gancho mínimo para testes determinísticos de corrida; em produção fica `null`. */
+@Volatile
+internal var beforeToggleWriteLockForTest: (suspend (Boolean) -> Unit)? = null
+
+internal fun pendingEncaixeToggleWritesForTest(prefsName: String = PREFS_NAME): Int =
+    encaixeToggleSyncs[prefsName]?.pendingWrites?.get() ?: 0
+
+internal fun resetEncaixeToggleSyncForTest() {
+    encaixeToggleSyncs.clear()
 }
 
 @Composable
@@ -106,7 +123,7 @@ internal fun rememberPermitirEncaixe(): State<Boolean> {
 internal fun rememberPermitirEncaixeControl(db: AppDatabase? = null): Pair<Boolean, (Boolean) -> Unit> {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext ?: context }
-    val sync = remember(appContext) { EncaixeToggleSync() }
+    val sync = remember { encaixeToggleSync(PREFS_NAME) }
     val scope = rememberCoroutineScope()
     val state = rememberPermitirEncaixeMutableState(appContext, sync)
     return state.value to { novoValor ->
@@ -117,6 +134,7 @@ internal fun rememberPermitirEncaixeControl(db: AppDatabase? = null): Pair<Boole
             state.value = novoValor
             withContext(NonCancellable + Dispatchers.IO) {
                 try {
+                    beforeToggleWriteLockForTest?.invoke(novoValor)
                     toggleWriteMutex.withLock {
                         if (seq == sync.latestSeq.get()) {
                             CopiaLimpezaPendente.dispensarPendenciaEncaixeSe(
@@ -130,9 +148,9 @@ internal fun rememberPermitirEncaixeControl(db: AppDatabase? = null): Pair<Boole
                     sync.pendingWrites.decrementAndGet()
                 }
             }
-            // Reconcilia sempre com o disco ao concluir a última escrita (se a tela não foi cancelada),
-            // cobrindo gravações externas ocorridas enquanto pendingWrites > 0.
-            if (seq == sync.latestSeq.get() && sync.pendingWrites.get() == 0) {
+            // Reconcilia sempre com o disco ao concluir a escrita mais recente (se a tela não foi cancelada),
+            // cobrindo gravações externas e falhas de commit mesmo com escrita obsoleta ainda pendente.
+            if (seq == sync.latestSeq.get()) {
                 state.value = permitirEncaixe(appContext)
             }
         }
