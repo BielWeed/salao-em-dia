@@ -1,6 +1,5 @@
 package com.barberflow.app.ui
 
-import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -45,7 +44,6 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowToast
 import java.time.Duration
 
@@ -477,15 +475,6 @@ class ShellFluxosERotacaoInteractionTest : ShellInteractionTestBase() {
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
         activity.awaitContentDescriptionContaining("livre até")
         activity.doesNotShow("Nenhum agendamento neste dia.")
-    }
-
-    @OptIn(InternalComposeUiApi::class)
-    private fun unmergedTexts(activity: ShellTestActivity): List<String> {
-        val windows = listOf(activity.window.decorView) +
-            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
-        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
-            .flatMap { it.walk().toList() }
-            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
     }
 
     private fun ShellTestActivity.awaitContentDescriptionContaining(substring: String) {
