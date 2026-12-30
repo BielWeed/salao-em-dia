@@ -310,4 +310,51 @@ class BuscaPorNomeTest {
         for (text in listOf("menu", "1", "unha")) send(text)
         assertTrue(send("voltar").contains("1️⃣ *Agendar horário*"))
     }
+
+    private suspend fun assertGreeted(step: String) {
+        for ((text, answer) in listOf("opa" to "Olá!", "e aí" to "Olá!", "tudo bem?" to "Olá!", "tá aí?" to "Olá! Estou por aqui.", "valeu" to "De nada!")) {
+            val before = session()
+            val menu = MenuSnapshot.read(db.menus().get("chat"))
+            val answered = result(text)
+            val reply = requireNotNull(answered.reply)
+            assertTrue("$step, $text: $reply", reply.startsWith("$answer\n\n") && "1️⃣" in reply)
+            for (wrong in listOf("Não encontrei", "Não consegui entender", "Você quis dizer", "Encontrei estas")) assertFalse("$step, $text: $reply", wrong in reply)
+            assertTrue("continua contando no freio de 3", answered.unrecognizedInput)
+            val after = session()
+            assertEquals("$step, $text", before.copy(updatedAt = 0), after.copy(updatedAt = 0))
+            assertEquals("$step, $text", menu?.items, MenuSnapshot.read(db.menus().get("chat"))?.items)
+        }
+    }
+
+    @Test fun `a greeting repeats the question of every step and decides nothing`() = runBlocking {
+        send("oi"); assertGreeted("menu")
+        send("1"); assertGreeted("servico")
+        send("manicure"); assertGreeted("profissional")
+        send("carla"); assertGreeted("dia")
+        send("2"); assertGreeted("hora")
+        send("1"); assertGreeted("conferencia")
+        assertTrue(bookings().isEmpty())
+        send("1")
+        assertEquals(1, bookings().size)
+        send("0"); send("2"); assertGreeted("meus horarios")
+        send("1"); assertGreeted("remarcar ou cancelar")
+        send("2"); assertGreeted("conferencia do cancelamento")
+        assertEquals("CONFIRMED", bookings().single().status)
+    }
+
+    @Test fun `a greeting repeats did you mean and yes still answers it`() = runBlocking {
+        for (text in listOf("oi", "1")) send(text)
+        val question = send("manicuri")
+        assertTrue(question, question.startsWith("Você quis dizer *Manicure*"))
+        assertEquals("Olá!\n\n$question", send("opa"))
+        assertNull(session().service)
+        send("sim")
+        assertEquals("manicure", session().service)
+    }
+
+    @Test fun `the request after a greeting goes on to the service`() = runBlocking {
+        for (text in listOf("oi", "1")) send(text)
+        val list = send("Opa, quero fazer a unha")
+        assertTrue(list, list.startsWith("Encontrei estas opções:") && "Manicure" in list && "Pedicure" in list)
+    }
 }

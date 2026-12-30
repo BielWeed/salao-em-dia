@@ -233,7 +233,7 @@ internal fun parseClientName(raw: String): String? {
     if (cleaned.codePointCount(0, cleaned.length) !in 2..40) return null
     if (!hasNameLetterAndNoDigit(cleaned)) return null
     val rawWords = cleaned.split(" ")
-    if (rawWords.size > 4) return null
+    if (rawWords.size > 4 || splitGreeting(cleaned).whole != null) return null
     val words = rawWords.map { word -> word.trim { it == '-' || it == '\'' } }
     if (words.any { word -> !isValidNameWord(word) }) {
         return null
@@ -397,10 +397,11 @@ class PersistentConversationCoordinator(
                     } else if (operational && handoffOnUnrecognized) {
                         engine.handle(current, "atendente").copy(unrecognizedInput = true)
                     } else {
+                        val greeting = splitGreeting(text).whole
                         Transition(
                             Session(step = Step.ASK_NAME),
-                            "",
-                            messageKey = "name_invalid",
+                            greeting?.let { "${it.answer}\n\nAntes de começarmos, qual é o seu *nome*?" }.orEmpty(),
+                            messageKey = "name_invalid".takeIf { greeting == null },
                             unrecognizedInput = true,
                         )
                     }
@@ -516,6 +517,7 @@ class PersistentConversationCoordinator(
             expired -> mainMenu(conversationId, now, engine).let { it.copy(messageKey = "expired") }
             else -> validatedTransition(current, text, now, engine, conversationId, clientId, menusOnly, withEmojis, menuUndelivered, clearYes)
         }
+        if (attendant == null && !expired) transition = greeted(transition, text)
         if (!timedOut && !restart && wasComplete && transition.session.step != Step.COMPLETE) {
             bookingKey = UUID.randomUUID().toString()
         }
@@ -2425,6 +2427,28 @@ class PersistentConversationCoordinator(
 
     private fun named(choices: List<MenuChoice>): List<NamedOption> = choices.map { NamedOption(it.id, it.label) }
 
+    /** "Opa", "valeu" sozinhos. Serviço ou profissional com esse nome ganha. */
+    private suspend fun greetingOf(text: String): Greeting? {
+        if (splitGreeting(text).whole == null) return null
+        val names = db.dao().activeServices().map { it.name } + db.dao().activeProfessionals().map { it.name }
+        return splitGreeting(text, names).whole
+    }
+
+    /**
+     * Cumprimento no lugar da resposta: o robô cumprimenta e repete a pergunta do passo, sem "não entendi". Continua contando no freio
+     * de 3 mensagens, porque outro robô também cumprimenta.
+     */
+    private suspend fun greeted(transition: Transition, text: String): Transition {
+        if (!transition.unrecognizedInput) return transition
+        val greeting = greetingOf(text) ?: return transition
+        val question = if (transition.messageKey == "invalid") {
+            transition.reply.removePrefix(ConversationPreferencesEntity().invalidInput).trimStart()
+        } else {
+            transition.reply
+        }
+        return transition.copy(reply = joinBlocks(greeting.answer, question), messageKey = null)
+    }
+
     private suspend fun searchServices(text: String): NameSearch =
         if (menuOptionNumber(text) != null) NameSearch.NotASearch
         else searchService(text, named(offerableActiveServices().map(::serviceChoice)))
@@ -2475,6 +2499,10 @@ class PersistentConversationCoordinator(
         menuUndelivered: Boolean,
     ): Transition? {
         if (menu.query != null) {
+            // "Opa" diante de "Você quis dizer Manicure?": repete a mesma pergunta.
+            if (!menuUndelivered && greetingOf(text) != null) {
+                serviceSearchMenu(id, now, menu.query, menu.page)?.let { return it.copy(unrecognizedInput = true) }
+            }
             val page = searchPage(menu, text, menuUndelivered)
             if (page != null) serviceSearchMenu(id, now, menu.query, page)?.let { return it }
             if (page != null || menu.isBackChoice(text) || deniesSuggestion(menu, text)) {
@@ -2497,6 +2525,9 @@ class PersistentConversationCoordinator(
         menuUndelivered: Boolean,
     ): Transition? {
         if (menu.query != null) {
+            if (!menuUndelivered && greetingOf(text) != null) {
+                professionalSearchMenu(id, now, current, menu, menu.query, menu.page)?.let { return it.copy(unrecognizedInput = true) }
+            }
             val page = searchPage(menu, text, menuUndelivered)
             if (page != null) professionalSearchMenu(id, now, current, menu, menu.query, page)?.let { return it }
             if (page != null || menu.isBackChoice(text) || deniesSuggestion(menu, text)) {

@@ -22,6 +22,7 @@ import com.barberflow.app.messaging.OperationalMessageProcessor
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -218,6 +219,22 @@ class ConversaDaClienteTranscriptTest {
                 picks("10:00")
                 picks("Confirmar")
                 assertTrue(last, db.dao().appointments().first().any { it.clientId == "c8" })
+            }
+
+            known(db, chat(11), "c11", "Lia Teste")
+            talks["Cumprimentos no meio da conversa"] = Talk(db, chat(11), "Lia Teste", start).apply {
+                says("oi")
+                picks("Agendar")
+                says("opa")
+                says("opa, quero fazer a unha")
+                says("sim")
+                says("tá aí?")
+                picks("18/09")
+                picks("11:00")
+                says("valeu")
+                assertFalse(last, db.dao().appointments().first().any { it.clientId == "c11" })
+                says("ok")
+                assertTrue(last, db.dao().appointments().first().any { it.clientId == "c11" })
             }
 
             for (day in 0L..6L) for (hour in 9..12) {

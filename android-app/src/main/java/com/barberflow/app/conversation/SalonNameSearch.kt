@@ -102,9 +102,10 @@ internal fun searchProfessional(text: String, people: List<NamedOption>, nicknam
     if ('?' !in text && REFUSAL_SIGNS.none { it in text } && writtenWords(text).joinToString(" ") in ANYONE) {
         people.firstOrNull { it.id == ANY_PROFESSIONAL_ID }?.let { return NameSearch.Found(it.id) }
     }
+    val plain = splitGreeting(text, people.map { it.name }).rest
     val found = search(text, people, PERSON_WORDS, people.map { NameEntry(it.id, it.name, group = "") }, showRelated = false)
     if (found == NameSearch.Found(ANY_PROFESSIONAL_ID)) return NameSearch.Suggest(ANY_PROFESSIONAL_ID)
-    val query = recognizedQuery(text, PERSON_WORDS)
+    val query = recognizedQuery(plain, PERSON_WORDS)
     if (found != NameSearch.NotFound || !nicknames || ' ' in query || query.length < 2) return found
     return suggestion(people.filter { person -> person.id != ANY_PROFESSIONAL_ID && writtenWords(person.name).any { it.startsWith(query) } }.map { it.id })
 }
@@ -121,7 +122,15 @@ internal fun isAppointmentCommand(text: String): Boolean {
     return words.size <= MAX_SEARCH_WORDS && words.any { it in APPOINTMENT_COMMANDS }
 }
 
+/** "Opa, quero manicure" procura só "quero manicure", e "opa" sozinho não procura nada. */
 private fun search(text: String, options: List<NamedOption>, support: Set<String>, entries: List<NameEntry>, showRelated: Boolean): NameSearch {
+    val split = splitGreeting(text, options.map { it.name })
+    if (split.whole != null || (split.greeting != null && '\n' in text.trim())) return NameSearch.NotASearch
+    val found = searchPlain(split.rest, options, support, entries, showRelated)
+    return if (split.greeting != null && found is NameSearch.Found) NameSearch.Suggest(found.id) else found
+}
+
+private fun searchPlain(text: String, options: List<NamedOption>, support: Set<String>, entries: List<NameEntry>, showRelated: Boolean): NameSearch {
     val query = searchableQuery(text, support) ?: return NameSearch.NotASearch
     val spoken = writtenWords(text)
     val literal = options.any { writtenWords(it.name) == spoken }
