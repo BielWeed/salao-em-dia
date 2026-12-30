@@ -164,9 +164,14 @@ class BuscaPorNomeTest {
         assertTrue(refused.reply!!, refused.reply!!.contains("1️⃣ Ana Souza\n2️⃣ Carla"))
         assertEquals("PROFESSIONAL", step())
         assertNull(session().professional)
-        // "Escova" na lista de pessoas é um serviço, não o apelido de alguém.
-        db.dao().saveProfessional(ProfessionalEntity("cortez", "Cortez"))
-        link("cortez", listOf("manicure"))
+        // Só o primeiro nome ou uma pergunta: ela existe, então o robô não diz que não encontrou.
+        db.dao().saveProfessional(ProfessionalEntity("bia", "Bia Lima"))
+        for (text in listOf("bia", "Bia?", "tem horário com a Bia")) {
+            assertTrue(text, send(text).startsWith("*Bia Lima* não faz *Manicure*."))
+        }
+        // "Corte" na lista de pessoas é um serviço, não o apelido de alguém.
+        db.dao().saveProfessional(ProfessionalEntity("corteline", "Corteline"))
+        link("corteline", listOf("manicure"))
         assertTrue(send("corte").startsWith("Não encontrei esse profissional."))
     }
 
@@ -174,6 +179,7 @@ class BuscaPorNomeTest {
         for (text in listOf("oi", "1", "corte")) send(text)
         val shown = requireNotNull(MenuSnapshot.read(db.menus().get("chat")))
         db.menus().save(shown.copy(items = shown.items.filter { it.id != "bia" }, excludedProfessionalIds = listOf("bia")).entity("chat", now))
+        for (day in 1..7) db.dao().deleteWorkingHours("bia-$day")
         val reply = send("bia")
         assertTrue(reply, reply.startsWith("*Bia* não tem horário livre nos próximos 7 dias."))
         assertNull(session().professional)
@@ -284,5 +290,24 @@ class BuscaPorNomeTest {
         for (text in listOf("1", "1", "menu", "2", "1")) send(text)
         for (word in listOf("cancela", "ok", "corte")) { send(word); assertEquals(word, "ACTION", db.menus().get("chat")?.kind) }
         assertEquals("CONFIRMED", bookings().single().status)
+    }
+
+    @Test fun `a colleague who got a free time again is asked about instead of denied`() = runBlocking {
+        for (text in listOf("oi", "1", "corte")) send(text)
+        val shown = requireNotNull(MenuSnapshot.read(db.menus().get("chat")))
+        db.menus().save(shown.copy(items = shown.items.filter { it.id != "bia" }, excludedProfessionalIds = listOf("bia")).entity("chat", now))
+        assertTrue(send("com a Bia").startsWith("Você quis dizer *Bia*?"))
+        send("sim")
+        assertEquals("DATE", step())
+        assertEquals("bia", session().professional)
+    }
+
+    @Test fun `a menu saved before the search existed accepts the written name and voltar leaves the short list`() = runBlocking {
+        for (text in listOf("oi", "1")) send(text)
+        assertFalse("menu antigo nao tem o campo", requireNotNull(db.menus().get("chat")).itemsJson.contains("query"))
+        send("manicure")
+        assertEquals("manicure", session().service)
+        for (text in listOf("menu", "1", "unha")) send(text)
+        assertTrue(send("voltar").contains("1️⃣ *Agendar horário*"))
     }
 }

@@ -163,7 +163,7 @@ class MenuDigitsAndMarks0592Test {
         assertTrue(confirmed.command is Command.ConfirmBooking)
     }
 
-    @Test fun `PersistentConversationCoordinator handles full-width wrappers invisible marks and locks REVIEW to numbers`() = runBlocking {
+    @Test fun `PersistentConversationCoordinator handles full-width wrappers invisible marks and only a number or a clear yes leaves REVIEW`() = runBlocking {
         val main = send("oi")
         assertEquals(Step.SERVICE, main.session.step)
         assertEquals("MAIN", MenuSnapshot.read(db.menus().get("chat"))?.kind)
@@ -190,11 +190,11 @@ class MenuDigitsAndMarks0592Test {
         assertNotNull(review.session.time)
 
         listOf(
-            "confirmar",
-            "sim",
-            "sim!",
+            "pode ser",
+            "acho que sim",
+            "sim?",
             "nao",
-            "ok",
+            "não confirma",
             "cancela",
             "1*2",
             "-1",

@@ -1,5 +1,6 @@
 package com.barberflow.app.messaging
 
+import android.content.Context
 import com.barberflow.app.conversation.ConversationMenuEntity
 import com.barberflow.app.conversation.MenuSnapshot
 import com.barberflow.app.conversation.PersistentConversationCoordinator
@@ -2123,5 +2124,134 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         assertTrue(sent().last(), sent().last().startsWith("Você quis dizer *Corte*"))
         clientSays("u5", "1", 4)
         assertEquals("cut", db.dao().conversation(chat)?.service)
+    }
+
+    @Test fun `a request to change followed by ok in the same batch never books`() = runBlocking {
+        for ((i, text) in listOf("oi", "1", "1", "1", "1", "1").withIndex()) clientSays("chg$i", text, i.toLong())
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        t = clock + 7 * 60_000L
+        proc().process(batch(event("chg-ask", "só muda o horário pra 16h", t - 1_000L), event("chg-ok", "ok", t)))
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertTrue(db.dao().appointments().first().isEmpty())
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Confirmar*"))
+        clientSays("chg-yes", "ok", 8)
+        assertEquals("depois da nova pergunta, o ok vale", "COMPLETE", db.dao().conversation(chat)?.step)
+    }
+
+    @Test fun `ok to a summary sent by the previous version never books and the number does`() = runBlocking {
+        for ((i, text) in listOf("oi", "1", "1", "1", "1", "1").withIndex()) clientSays("old$i", text, i.toLong())
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        db.openHelper.writableDatabase.execSQL("UPDATE outbox SET nextAttemptAt = 0")
+        t = clock + 7 * 60_000L
+        proc().process(batch(event("old-ok", "ok", t)))
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        clientSays("old-one", "1", 8)
+        assertEquals("COMPLETE", db.dao().conversation(chat)?.step)
+    }
+
+    @Test fun `ok right after asking for a change in another batch before the reply leaves never books`() = runBlocking {
+        for ((i, text) in listOf("oi", "1", "1", "1", "1").withIndex()) clientSays("two$i", text, i.toLong())
+        clientSays("two-time", "1", 6)
+        t = clock + 8 * 60_000L
+        var valid = true
+        val ask = event("two-ask", "só muda o horário pra 16h", t)
+        proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(batch(ask))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:two-ask")?.state)
+        t += 1_000L
+        proc().process(batch(ask, event("two-ok", "ok", t)))
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertTrue(db.dao().appointments().first().isEmpty())
+    }
+
+    /** Leva a conversa ate o resumo entregue e devolve quantas mensagens ja sairam. */
+    private suspend fun untilReview(tag: String): Int {
+        for ((i, text) in listOf("oi", "1", "1", "1", "1", "1").withIndex()) clientSays("$tag$i", text, i.toLong())
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        return sent().size
+    }
+
+    private suspend fun assertOkRefusedAndNextOkBooks(tag: String) {
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertTrue("o ok nao marca", db.dao().appointments().first().isEmpty())
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Confirmar*"))
+        clientSays("$tag-next", "ok", 20)
+        assertEquals("COMPLETE", db.dao().conversation(chat)?.step)
+        assertEquals(1, db.dao().appointments().first().size)
+    }
+
+    private suspend fun okAfterLostReply(state: String) {
+        untilReview("lost")
+        t = clock + 8 * 60_000L
+        proc(adapter = FakeMessagingAdapter(fail = true)).process(batch(event("lost-ask", "só muda o horário pra 16h", t)))
+        assertEquals("FAILED", db.dao().outboxMessage("reply:lost-ask")?.state)
+        db.openHelper.writableDatabase.execSQL("UPDATE outbox SET state = '$state' WHERE id = 'reply:lost-ask'")
+        clientSays("lost-ok", "ok", 10)
+        assertOkRefusedAndNextOkBooks("lost")
+    }
+
+    @Test fun `ok after a change whose reply failed never books the old time`() = runBlocking { okAfterLostReply("FAILED") }
+
+    @Test fun `ok after a change whose reply was cancelled never books the old time`() = runBlocking { okAfterLostReply("CANCELLED") }
+
+    @Test fun `ok after a change swallowed by the hourly limit never books`() = runBlocking {
+        untilReview("lim")
+        t = clock + 7 * 60_000L
+        var n = 0
+        while (settings.checkOperationalQuota("chat-$n", t, 0L) == OperationalQuotaResult.ALLOWED) {
+            settings.claimOperationalReplyOutcome("chat-$n", t)
+            n++
+        }
+        clientSays("lim-ask", "só muda o horário pra 16h", 8)
+        assertNull("engolida pelo limite", db.dao().outboxMessage("reply:lim-ask"))
+        context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+        settings.operationalEnabled = true
+        settings.paused = false
+        settings.setListenerConnected(true)
+        clientSays("lim-ok", "ok", 9)
+        assertOkRefusedAndNextOkBooks("lim")
+    }
+
+    @Test fun `ok after an audio in the same batch never books`() = runBlocking {
+        untilReview("aud")
+        t = clock + 8 * 60_000L
+        proc().process(batch(OperationalEvent("aud-media", "🎤 Áudio", t - 1_000L, own = false, media = true), event("aud-ok", "ok", t)))
+        assertOkRefusedAndNextOkBooks("aud")
+    }
+
+    @Test fun `ok after an audio in an earlier batch never books`() = runBlocking {
+        val before = untilReview("old")
+        t = clock + 8 * 60_000L
+        proc().process(batch(OperationalEvent("old-media", "🎤 Áudio", t, own = false, media = true)))
+        assertEquals("o robo nao responde audio", before, sent().size)
+        // A notificacao do audio ja sumiu: so o "ok" chega.
+        clientSays("old-ok", "ok", 9)
+        assertOkRefusedAndNextOkBooks("old")
+    }
+
+    @Test fun `sticker sent after the ok does not undo the ok`() = runBlocking {
+        untilReview("stk")
+        t = clock + 8 * 60_000L
+        proc().process(batch(event("stk-ok", "ok", t - 1_000L), OperationalEvent("stk-media", "Figurinha", t, own = false, media = true)))
+        assertEquals("COMPLETE", db.dao().conversation(chat)?.step)
+        assertEquals(1, db.dao().appointments().first().size)
+    }
+
+    @Test fun `ok after a change written while the robot was off never books`() = runBlocking {
+        untilReview("off")
+        settings.paused = true
+        clientSays("off-ask", "só muda o horário pra 16h", 8)
+        settings.paused = false
+        clientSays("off-ok", "ok", 9)
+        assertTrue(db.dao().appointments().first().isEmpty())
+    }
+
+
+    @Test fun `ok after the owner spoke never books the summary that was on screen`() = runBlocking {
+        untilReview("own")
+        t = clock + 8 * 60_000L
+        proc().process(batch(OperationalEvent("own-talk", "pode ser às 16h?", t, own = true, media = false)))
+        t += 61 * 60_000L
+        proc().process(batch(event("own-ok", "ok", t)))
+        assertTrue(db.dao().appointments().first().isEmpty())
     }
 }

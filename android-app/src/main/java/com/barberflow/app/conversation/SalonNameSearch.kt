@@ -41,16 +41,21 @@ private const val MAX_SEARCH_WORDS = 5
 private val ASKING_WORDS = setOf(
     "oi", "ola", "bom dia", "boa tarde", "boa noite", "tem", "teria", "faz", "fazem", "voce", "voces", "vc", "vcs", "ai", "posso", "quer",
     "quanto", "custa", "qual", "valor", "preco", "disponivel",
+    // "Meu agendamento de manicure" pode ser um horário já marcado.
+    "meu", "minha", "meus", "minhas", "agendamento",
 )
 
 /** Palavras de apoio, que não dizem o que a cliente procura. */
 private val SUPPORT_WORDS = ASKING_WORDS + setOf(
-    "quero", "queria", "gostaria", "gostaria de", "preciso", "vou", "pode ser", "fazer", "marcar", "agendar", "agenda", "agendamento",
-    "me", "eu", "um", "uma", "meu", "minha", "meus", "minhas", "por favor", "favor", "pfv", "pf", "servico", "horario",
+    "quero", "queria", "gostaria", "gostaria de", "preciso", "vou", "pode ser", "fazer", "marcar", "agendar", "agenda",
+    "me", "eu", "um", "uma", "por favor", "favor", "pfv", "pf", "servico", "horario",
 )
 private val PERSON_WORDS = SUPPORT_WORDS + setOf("profissional", "atendente", "dona", "ser", "prefiro")
-private val APPOINTMENT_COMMANDS = setOf("cancelar", "desmarcar", "remarcar", "reagendar")
+private val APPOINTMENT_COMMANDS = setOf(
+    "cancelar", "cancela", "desmarcar", "desmarca", "remarcar", "remarca", "reagendar", "reagenda",
+)
 private val REFUSALS = setOf("nao", "nem", "nunca", "menos", "exceto")
+private val REFUSAL_SIGNS = listOf("\uD83D\uDC4E", "❌", "🚫")
 private const val EITHER = "ou"
 private const val WITHOUT = "sem"
 
@@ -74,6 +79,7 @@ private val RELATIONS = listOf(
         listOf("corte", "escova", "colorac", "tintur", "hidratac", "progressiva", "selagem", "luzes", "mecha", "penteado", "capilar"),
         NOT_HAIR,
     ),
+    Relation("cortar", listOf("corte"), NOT_HAIR),
     Relation("alisar alisamento", listOf("progressiva", "selagem"), NOT_HAIR),
     Relation("pintar tinta", listOf("colorac", "tintur", "luzes", "mecha"), NOT_HAIR),
 )
@@ -99,8 +105,8 @@ internal fun searchProfessional(text: String, people: List<NamedOption>, nicknam
     val found = search(text, people, PERSON_WORDS, people.map { NameEntry(it.id, it.name, group = "") }, showRelated = false)
     if (found == NameSearch.Found(ANY_PROFESSIONAL_ID)) return NameSearch.Suggest(ANY_PROFESSIONAL_ID)
     val query = recognizedQuery(text, PERSON_WORDS)
-    if (found != NameSearch.NotFound || !nicknames || ' ' in query) return found
-    return suggestion(people.filter { person -> writtenWords(person.name).any { it.startsWith(query) } }.map { it.id })
+    if (found != NameSearch.NotFound || !nicknames || ' ' in query || query.length < 2) return found
+    return suggestion(people.filter { person -> person.id != ANY_PROFESSIONAL_ID && writtenWords(person.name).any { it.startsWith(query) } }.map { it.id })
 }
 
 internal const val ANY_PROFESSIONAL_ID = "qualquer"
@@ -119,7 +125,7 @@ private fun search(text: String, options: List<NamedOption>, support: Set<String
     val query = searchableQuery(text, support) ?: return NameSearch.NotASearch
     val spoken = writtenWords(text)
     val literal = options.any { writtenWords(it.name) == spoken }
-    if (!literal && spoken.any { it in REFUSALS }) return NameSearch.NotASearch
+    if (REFUSAL_SIGNS.any { it in text } || (!literal && spoken.any { it in REFUSALS })) return NameSearch.NotASearch
     val either = !literal && EITHER in spoken
     val match = findByName(query, entries)
     val words = query.split(" ")
@@ -130,7 +136,7 @@ private fun search(text: String, options: List<NamedOption>, support: Set<String
     } else {
         match.ids()
     }
-    val same = (match as? NameMatch.Clear)?.id?.takeIf { id -> recognizedQuery(options.first { it.id == id }.name, support) == query }
+    val same = (match as? NameMatch.Clear)?.id?.takeIf { id -> recognizedQuery(options.first { it.id == id }.name) in setOf(query, recognizedQuery(text)) }
         ?: return suggestion(ids)
     val others = if (showRelated) strongIds(findByName(query, entries.filterNot { it.id == same })) else emptyList()
     // Pergunta ("Bia?", "e a escova"), saudação ("bom dia, Bia") e alternativa nunca escolhem: o robô confirma antes.

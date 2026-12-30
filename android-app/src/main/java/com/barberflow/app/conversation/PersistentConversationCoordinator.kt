@@ -469,8 +469,9 @@ class PersistentConversationCoordinator(
         val commandInput = trimCommandFormatting(normalizedInput)
         val optionNumber = menuOptionNumber(text)
         val initialMenu = MenuSnapshot.read(db.menus().get(conversationId))
-        // "Sim" escrito só vale como resposta ao que a cliente já recebeu. O número 1 continua com a regra dele.
-        val clearYes = isClearYes(text) &&
+        // "Sim" escrito só vale como resposta ao que a cliente já recebeu. O número 1 continua com a regra dele. Com algo dela ainda
+        // sem resposta ("só muda o horário" e "ok" em dois balões), o "ok" não é um sim à conferência.
+        val clearYes = isClearYes(text) && pendingPrompt == null &&
             (!preservePendingPrompt || answersShownMessage(conversationId, initialMenu?.rebuiltOutboxId, sentAt))
         if (pendingPrompt != null) {
             if (!isEffectiveInputForCurrentStep(conversationId, current, text, normalizedInput, initialMenu, menusOnly, clearYes)) {
@@ -673,14 +674,16 @@ class PersistentConversationCoordinator(
     /**
      * A resposta escrita em [sentAt] é ao que está na tela? A mensagem [shownId] (resumo ou "Você quis dizer?") tem de ter saído,
      * depois dela só podem ter saído respostas comuns do robô, e a resposta tem de ser mais nova que a última delas.
+     * A linha mais nova da conversa tem de ter saído: na fila, com falha ou cancelada, a cliente disse algo que ficou sem resposta
+     * ("só muda o horário" + "ok"). O que o robô viu e não respondeu zera a hora do envio ([BarberDao.forgetOutboxSentAt]).
      */
     private suspend fun answersShownMessage(conversationId: String, shownId: String?, sentAt: Long): Boolean {
         val rows = db.dao().outboxForConversation(conversationId, 100)
         val shown = rows.indexOfFirst { it.id == shownId }
         if (shown < 0 || rows[shown].state != "SENT") return false
-        val arrived = rows.take(shown + 1).filter { it.podeTerChegado }
-        val last = arrived.first()
-        return last.state == "SENT" && last.nextAttemptAt in 1..sentAt && arrived.all { it.deduplicationKey == it.id }
+        val last = rows.first()
+        return last.state == "SENT" && last.nextAttemptAt in 1..sentAt &&
+            rows.take(shown + 1).filter { it.podeTerChegado }.all { it.deduplicationKey == it.id }
     }
 
     /** Compara o antes com o depois: só devolve mudança quando a loja realmente mudou (reserve/cancel/reschedule são idempotentes). */
@@ -2482,6 +2485,8 @@ class PersistentConversationCoordinator(
             val page = searchPage(menu, text, menuUndelivered)
             if (page != null) professionalSearchMenu(id, now, current, menu, menu.query, page)?.let { return it }
             if (page != null || menu.isBackChoice(text) || deniesSuggestion(menu, text)) {
+                // Se a lista toda não puder sair agora, o nome recusado não fica salvo à espera de um "ok".
+                saveMenu(id, now, MenuSnapshot("PROFESSIONALS", service = menu.service, excludedProfessionalIds = menu.excludedProfessionalIds))
                 return professionalsMenu(
                     id,
                     now,
@@ -2494,7 +2499,10 @@ class PersistentConversationCoordinator(
             }
         }
         if (menuUndelivered || writtenProfessional(current, menu, text, clearYes = false) != null) return null
-        return professionalSearchMenu(id, now, current, menu, text.trim(), 0)?.copy(unrecognizedInput = true)
+        // Colega tirada da lista por falta de vaga e que voltou a ter: pergunta por ela, em vez de negar um horário que existe.
+        val shown = excludedColleague(current, menu, text)?.takeIf { hasFreeDay(current, menu, it, now) }
+            ?.let { back -> menu.copy(excludedProfessionalIds = menu.excludedProfessionalIds - back) } ?: menu
+        return professionalSearchMenu(id, now, current, shown, text.trim(), 0)?.copy(unrecognizedInput = true)
     }
 
     /** Refaz a busca a cada página: o catálogo pode ter mudado. Nulo = nada mais combina. */
@@ -2556,15 +2564,44 @@ class PersistentConversationCoordinator(
     private fun notFound(current: Session, notice: String, instructions: String) =
         Transition(current, joinBlocks(notice, instructions), unrecognizedInput = true)
 
-    /** Nulo = o texto não era um nome. Colega que não faz este serviço, ou sem vaga, é dita pelo nome; o resto não é repetido de volta. */
+    /** A colega que a cliente citou, quando é uma só e ninguém da lista mostrada combina. */
+    private suspend fun colleagueOutsideList(current: Session, menu: MenuSnapshot, text: String): ProfessionalEntity? {
+        val people = searchablePeople(current.service ?: menu.service?.id.orEmpty(), menu.excludedProfessionalIds)
+        if (people.isEmpty() || searchPeople(text, people) != NameSearch.NotFound) return null
+        val everyone = db.dao().activeProfessionals()
+        val known = searchPeople(text, everyone.map(::professionalChoice)).ids().singleOrNull()
+        return everyone.firstOrNull { it.id == known }
+    }
+
+    private suspend fun excludedColleague(current: Session, menu: MenuSnapshot, text: String): String? {
+        if (menu.excludedProfessionalIds.isEmpty()) return null
+        val id = colleagueOutsideList(current, menu, text)?.id ?: return null
+        val doesService = eligibleProfessionalsForService(current.service ?: menu.service?.id.orEmpty()).any { it.id == id }
+        return id.takeIf { doesService && it in menu.excludedProfessionalIds }
+    }
+
+    private suspend fun hasFreeDay(current: Session, menu: MenuSnapshot, professionalId: String, now: Long): Boolean {
+        val zone = businessZone() ?: return false
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val probe = current.copy(service = current.service ?: menu.service?.id, professional = professionalId)
+        val durationMs = sessionDurationMs(probe)
+        if (durationMs <= 0L) return false
+        val slots = slotSnapshot(probe, today, today.plusDays(6), zone, enforceServiceLink = true)
+        return (0..6L).any { slots.hasAnySlotForProfessional(professionalId, today.plusDays(it), durationMs, now, zone) }
+    }
+
+    /**
+     * Nulo = o texto não era um nome, ou a lista mudou toda. Colega que não faz este serviço, ou sem vaga (já conferida na agenda por
+     * [professionalSearchTransition]), é dita pelo nome; o resto não é repetido de volta.
+     */
     private suspend fun professionalNotFoundNotice(current: Session, menu: MenuSnapshot, text: String): String? {
         val serviceId = current.service ?: menu.service?.id.orEmpty()
-        if (searchPeople(text, searchablePeople(serviceId, menu.excludedProfessionalIds)) != NameSearch.NotFound) return null
-        val everyone = db.dao().activeProfessionals()
-        val known = (searchProfessional(text, everyone.map { NamedOption(it.id, it.name) }) as? NameSearch.Found)?.id
-        val name = everyone.firstOrNull { it.id == known }?.let { boldCatalogName(it.name) }.orEmpty()
+        val people = searchablePeople(serviceId, menu.excludedProfessionalIds)
+        if (people.isEmpty() || searchPeople(text, people) != NameSearch.NotFound) return null
+        val colleague = colleagueOutsideList(current, menu, text)
+        val name = colleague?.let { boldCatalogName(it.name) }.orEmpty()
         if (name.isEmpty()) return "Não encontrei esse profissional."
-        if (eligibleProfessionalsForService(serviceId).any { it.id == known }) return "$name não tem horário livre nos próximos 7 dias."
+        if (eligibleProfessionalsForService(serviceId).any { it.id == colleague?.id }) return "$name não tem horário livre nos próximos 7 dias."
         val service = boldCatalogName(db.dao().service(serviceId)?.name.orEmpty())
         return "$name não faz ${service.ifEmpty { "esse serviço" }}."
     }
@@ -2637,20 +2674,14 @@ class PersistentConversationCoordinator(
         val probeSession = current.copy(service = serviceId, professional = "qualquer")
         val durationMs = sessionDurationMs(probeSession)
         val enforceLink = probeSession.mode == ConversationMode.BOOK
-        val candidateSnapshot = if (durationMs > 0L) {
-            slotSnapshot(probeSession, week.first(), week.last(), zone, enforceLink)
+        val reopenedIds = if (durationMs > 0L) {
+            val candidateSnapshot = slotSnapshot(probeSession, week.first(), week.last(), zone, enforceLink)
+            allEligible.map { it.id }
+                .filter { pid -> week.any { day -> candidateSnapshot.hasAnySlotForProfessional(pid, day, durationMs, now, zone) } }
+                .toSet()
         } else {
-            null
+            emptySet()
         }
-        suspend fun hasFreeDay(pid: String): Boolean = if (candidateSnapshot != null) {
-            week.any { day -> candidateSnapshot.hasAnySlotForProfessional(pid, day, durationMs, now, zone) }
-        } else {
-            false
-        }
-        val reopenedIds = allEligible
-            .filter { hasFreeDay(it.id) }
-            .map { it.id }
-            .toSet()
         if (reopenedIds.isEmpty()) {
             return EligibleProfessionalsResolution.NoDaysInNext7Days
         }

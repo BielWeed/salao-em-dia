@@ -768,8 +768,9 @@ class OperationalMessageProcessor(
         dao.cancelPendingOutbox(ctx.batch.identityHash)
         var newInbound = false
         for (event in ctx.eventsAndCarried) {
-            if (dao.insertEvent(InboundEventEntity(event.eventKey, ctx.currentTime)) != -1L && !event.own && !event.media) {
-                newInbound = true
+            if (dao.insertEvent(InboundEventEntity(event.eventKey, ctx.currentTime)) != -1L && !event.own) {
+                dao.forgetOutboxSentAt(ctx.batch.identityHash)
+                if (!event.media) newInbound = true
             }
         }
         return if (newInbound) {
@@ -860,6 +861,7 @@ class OperationalMessageProcessor(
             for (event in unseenCandidateOwn) {
                 dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
             }
+            dao.forgetOutboxSentAt(conversationId)
             suppressedExpiredOwnExpiry = expiredOwnExpiry
         }
         // A volta cancela a fila: confirmação de horário que sobrou nela avisa o dono antes de sumir.
@@ -899,9 +901,11 @@ class OperationalMessageProcessor(
                     ) {
                         ownSeen = true
                         ownSpeechAt = maxOf(ownSpeechAt, event.timestamp)
+                        dao.forgetOutboxSentAt(conversationId)
                     }
-                } else if (!event.media) {
-                    newInbound = true
+                } else {
+                    dao.forgetOutboxSentAt(conversationId)
+                    if (!event.media) newInbound = true
                 }
             }
         }
@@ -968,6 +972,7 @@ class OperationalMessageProcessor(
             }
         }
         if (unseenOwn) {
+            dao.forgetOutboxSentAt(conversationId)
             val withinPause = currentTime - unseenOwnAt < PAUSE_AUTO_RESUME_MS
             val ownExpiry = if (unseenOwnAt <= Long.MAX_VALUE - PAUSE_AUTO_RESUME_MS) {
                 unseenOwnAt + PAUSE_AUTO_RESUME_MS
@@ -1018,6 +1023,7 @@ class OperationalMessageProcessor(
             for (event in suppressedByExpiredOwnEvents) {
                 dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
             }
+            dao.forgetOutboxSentAt(conversationId)
             val suppressedOutboxIds = suppressedByExpiredOwnKeys.mapTo(HashSet()) { "reply:$it" }
             val pendingToCancel = dao.pendingConfirmations(conversationId)
                 .filter { it.id in suppressedOutboxIds }
@@ -1185,7 +1191,7 @@ class OperationalMessageProcessor(
         val currentTime = ctx.currentTime
         val existingClient = initialBinding.clientId
         if (existingClient == null) {
-            recordIgnoredInbound(classified.ignoredInbound, currentTime)
+            recordIgnoredInbound(conversationId, classified.ignoredInbound, currentTime)
             return TransactionOutcome.Nothing
         }
         val nextProcessedAt = if (classified.repeatedInbound.isNotEmpty()) {
@@ -1237,7 +1243,7 @@ class OperationalMessageProcessor(
         )
         val pendingRows = pendingResult.pendingRows
         if (pendingRows.isEmpty()) {
-            recordIgnoredInbound(classified.ignoredInbound, currentTime, advancedBinding)
+            recordIgnoredInbound(conversationId, classified.ignoredInbound, currentTime, advancedBinding)
             return TransactionOutcome.Nothing
         }
         val bodiesById = pendingRows.associate { (row, _) -> row.id to row.body }
@@ -1250,7 +1256,7 @@ class OperationalMessageProcessor(
             CombinedNoticeOutcome(rawItems, emptyList())
         }
         if (dispatchItems.isEmpty()) {
-            recordIgnoredInbound(classified.ignoredInbound, currentTime, advancedBinding)
+            recordIgnoredInbound(conversationId, classified.ignoredInbound, currentTime, advancedBinding)
             cancelUncombinableConfirmationsInTx(uncombinableConfirmationIds, existingClient, collectors)
             return TransactionOutcome.Nothing
         }
@@ -1259,7 +1265,7 @@ class OperationalMessageProcessor(
             ?: OperationalQuotaResult.ALLOWED
         return when (quota) {
             OperationalQuotaResult.ALLOWED -> {
-                recordIgnoredInbound(classified.ignoredInbound, currentTime, advancedBinding)
+                recordIgnoredInbound(conversationId, classified.ignoredInbound, currentTime, advancedBinding)
                 cancelUncombinableConfirmationsInTx(uncombinableConfirmationIds, existingClient, collectors)
                 val idsToDispatch = buildSet {
                     for (item in dispatchItems) {
@@ -1281,13 +1287,13 @@ class OperationalMessageProcessor(
             }
             OperationalQuotaResult.CONVERSATION_MINUTE_LIMIT,
             OperationalQuotaResult.CONVERSATION_HOURLY_LIMIT -> {
-                recordIgnoredInbound(classified.ignoredInbound, currentTime)
+                recordIgnoredInbound(conversationId, classified.ignoredInbound, currentTime)
                 pauseForConversationQuota(effectiveBinding, currentTime)
                 cancelAllPendingInTx(conversationId, collectors)
                 TransactionOutcome.ConversationQuotaPaused(quota, effectiveBinding.automationSince)
             }
             OperationalQuotaResult.GLOBAL_HOURLY_LIMIT -> {
-                recordIgnoredInbound(classified.ignoredInbound, currentTime, advancedBinding)
+                recordIgnoredInbound(conversationId, classified.ignoredInbound, currentTime, advancedBinding)
                 TransactionOutcome.GlobalQuotaPaused
             }
             OperationalQuotaResult.REJECTED ->
@@ -1309,7 +1315,7 @@ class OperationalMessageProcessor(
     ): WatermarkFallbackResult {
         val dao = db.dao()
         val conversationId = ctx.batch.identityHash
-        recordIgnoredInbound(ignoredInbound, ctx.currentTime, advancedBinding)
+        recordIgnoredInbound(conversationId, ignoredInbound, ctx.currentTime, advancedBinding)
         // Confirmação de horário já gravado cuja mensagem de origem segue intacta na notificação: sai mesmo quando um
         // balão POSTERIOR foi apagado (toque duplo e o 2º apagado). Só confirmações: o prompt do balão velho pode já
         // não casar com o estado da conversa.
@@ -1509,6 +1515,7 @@ class OperationalMessageProcessor(
             cancelAllPendingInTx(conversationId, collectors)
             for (event in classified.ignoredInbound) dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
             for (event in classified.eligibleInbound) dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
+            dao.forgetOutboxSentAt(conversationId)
             val maxInboundTimestamp = maxOf(
                 classified.eligibleInbound.maxOf { it.timestamp },
                 classified.repeatedInbound.maxOfOrNull { it.timestamp } ?: 0L,
@@ -1534,6 +1541,7 @@ class OperationalMessageProcessor(
                 pauseForConversationQuota(initialBinding, currentTime)
                 cancelAllPendingInTx(conversationId, collectors)
                 for (event in ctx.events) dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
+                dao.forgetOutboxSentAt(conversationId)
                 return PrepareEligibleResult.Stop(
                     TransactionOutcome.ConversationQuotaPaused(
                         quota,
@@ -1544,6 +1552,7 @@ class OperationalMessageProcessor(
             OperationalQuotaResult.GLOBAL_HOURLY_LIMIT -> {
                 if (!snapshotCurrent()) throw StaleBatchException()
                 for (event in ctx.events) dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
+                dao.forgetOutboxSentAt(conversationId)
                 return PrepareEligibleResult.Stop(TransactionOutcome.GlobalQuotaPaused)
             }
             OperationalQuotaResult.REJECTED ->
@@ -1553,7 +1562,14 @@ class OperationalMessageProcessor(
                     ),
                 )
         }
-        recordIgnoredInbound(classified.ignoredInbound, currentTime)
+        // Figurinha depois do "ok" não desfaz o "ok"; áudio antes dele, sim.
+        val lastText = ctx.events.indexOf(classified.eligibleInbound.last())
+        recordIgnoredInbound(
+            conversationId,
+            classified.ignoredInbound,
+            currentTime,
+            unanswered = classified.ignoredInbound.filter { ctx.events.indexOf(it) < lastText },
+        )
         val activeBinding = if (initialBinding.clientId == null) {
             val provisionalId = UUID.randomUUID().toString()
             val cleanLabel = contactDisplayName(ctx.batch.displayLabel)
@@ -2455,6 +2471,7 @@ class OperationalMessageProcessor(
                 }
             }
             if (ownerSpoke) {
+                dao.forgetOutboxSentAt(conversationId)
                 // `pause()` cancela toda a fila PENDING da conversa: recolhe antes as confirmações de horário
                 // ainda não avisadas para o dono saber, uma vez só, que a confirmação não foi enviada.
                 val unwarned = dao.pendingConfirmations(conversationId)
@@ -2682,15 +2699,17 @@ class OperationalMessageProcessor(
     }
 
     private suspend fun recordIgnoredInbound(
+        conversationId: String,
         ignoredInbound: List<OperationalEvent>,
         currentTime: Long,
         bindingToSave: ConversationBinding? = null,
+        unanswered: List<OperationalEvent> = ignoredInbound,
     ) {
         if (ignoredInbound.isEmpty() && bindingToSave == null) return
         if (!snapshotCurrent()) throw StaleBatchException()
         val dao = db.dao()
         for (event in ignoredInbound) {
-            dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
+            if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L && event in unanswered) dao.forgetOutboxSentAt(conversationId)
         }
         if (bindingToSave != null) {
             dao.saveMessagingBinding(bindingToSave)

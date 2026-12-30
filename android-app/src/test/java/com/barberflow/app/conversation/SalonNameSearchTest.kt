@@ -41,7 +41,7 @@ class SalonNameSearchTest {
         check(suggest("Design de sobrancelha"), "sombrancelha", "sobrancelha")
         check(suggest("Escova progressiva"), "progressiva", "alisar", "alisamento")
         check(suggest("Limpeza de pele"), "pele")
-        check(suggest("Corte"), "corte masculino")
+        check(suggest("Corte"), "corte masculino", "cortar")
         check(suggest("Manicure"), "unha", from = options("Corte", "Manicure"))
     }
 
@@ -121,18 +121,20 @@ class SalonNameSearchTest {
     @Test fun `questions and greetings ask before choosing`() {
         check(
             suggest("Manicure"), "manicure?", "bom dia, queria marcar uma manicure", "quanto custa a manicure", "quanto é a manicure",
-            "vocês fazem manicure", "tem manicure", "e a manicure", "qual o valor da manicure",
+            "vocês fazem manicure", "tem manicure", "e a manicure", "qual o valor da manicure", "meu agendamento de manicure", "minha manicure",
         )
         val people = options("Bia", "Carla")
-        for (text in listOf("Bia?", "bom dia Bia", "tem horário com a Bia", "e a Bia", "a Bia está disponível")) {
+        for (text in listOf("Bia?", "bom dia Bia", "tem horário com a Bia", "e a Bia", "a Bia está disponível", "meu horário com a Bia")) {
             assertEquals(text, suggest("Bia"), searchProfessional(text, people))
         }
         check(found("Tem de tudo"), "tem de tudo", from = options("Tem de tudo", "Escova"))
+        check(suggest("Horário VIP"), "vip", from = options("Horário VIP", "Escova"))
+        check(found("Horário VIP"), "horário vip", from = options("Horário VIP", "Escova"))
         check(suggest("Tem de tudo"), "tem de tudo?", from = options("Tem de tudo", "Escova"))
     }
 
     @Test fun `refusals never choose and alternatives are listed`() {
-        check(NameSearch.NotASearch, "não quero manicure", "nem manicure", "nem manicure nem pedicure", "menos manicure", "tudo exceto manicure")
+        check(NameSearch.NotASearch, "não quero manicure", "nem manicure", "nem manicure nem pedicure", "menos manicure", "tudo exceto manicure", "manicure 👎", "manicure ❌")
         check(list("Manicure", "Pedicure"), "manicure ou pedicure")
         check(suggest("Manicure"), "manicure ou")
         val combo = options("Corte", "Corte + Escova", "Escova")
@@ -159,6 +161,7 @@ class SalonNameSearchTest {
         for (text in listOf("qualquer", "Qualquer uma", "qualquer um!", "tanto faz", "qualquer disponível")) {
             assertEquals(text, found("qualquer"), searchProfessional(text, people))
         }
+        for (text in listOf("di", "q", "s")) assertEquals(text, NameSearch.NotFound, searchProfessional(text, people))
         for (text in listOf("qualquer horário", "qualquer dia", "qualquer uma?", "qualquer uma menos a Bia", "tanto faz?")) {
             assertTrue(text, searchProfessional(text, people) !is NameSearch.Found)
         }
@@ -168,10 +171,10 @@ class SalonNameSearchTest {
     @Test fun `plain no and appointment words come before the search`() {
         for (text in listOf("não", "Não!", "nao.")) assertTrue(text, isPlainNo(text))
         for (text in listOf("não quero", "nem", "")) assertTrue(text, !isPlainNo(text))
-        for (text in listOf("cancelar", "quero remarcar", "reagendar meu horário", "desmarcar", "quero cancelar minha escova", "remarcar com a Bia")) {
+        for (text in listOf("cancelar", "cancela minha escova", "remarca pra mim", "quero remarcar", "reagendar meu horário", "desmarcar", "quero cancelar minha escova", "remarcar com a Bia")) {
             assertTrue(text, isAppointmentCommand(text))
         }
-        for (text in listOf("escova", "cancela", "não quero cancelar", "")) assertTrue(text, !isAppointmentCommand(text))
+        for (text in listOf("escova", "não cancela", "não quero cancelar", "")) assertTrue(text, !isAppointmentCommand(text))
     }
 
     @Test fun `without shows only what says without and never what has it`() {

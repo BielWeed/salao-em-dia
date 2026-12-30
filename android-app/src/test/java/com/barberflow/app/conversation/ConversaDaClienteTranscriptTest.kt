@@ -19,6 +19,7 @@ import com.barberflow.app.messaging.OperationalBatch
 import com.barberflow.app.messaging.OperationalEvent
 import com.barberflow.app.messaging.OperationalIdentitySource
 import com.barberflow.app.messaging.OperationalMessageProcessor
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -201,7 +202,7 @@ class ConversaDaClienteTranscriptTest {
                 picks("17/09")
                 picks("15:00")
                 says("ok")
-                assertTrue(last, last.contains("*Horário confirmado*"))
+                assertTrue(last, db.dao().appointments().first().any { it.clientId == "c7" })
             }
 
             known(db, chat(8), "c8", "Jana Teste")
@@ -216,7 +217,7 @@ class ConversaDaClienteTranscriptTest {
                 picks("18/09")
                 picks("10:00")
                 picks("Confirmar")
-                assertTrue(last, last.contains("*Horário confirmado*"))
+                assertTrue(last, db.dao().appointments().first().any { it.clientId == "c8" })
             }
 
             for (day in 0L..6L) for (hour in 9..12) {
@@ -249,7 +250,7 @@ class ConversaDaClienteTranscriptTest {
                 picks("17/09")
                 picks("16:00")
                 says("pode confirmar")
-                assertTrue(last, last.contains("*Horário confirmado*"))
+                assertTrue(last, db.dao().appointments().first().any { it.clientId == "c9" })
             }
             return talks
         } finally {
