@@ -1953,4 +1953,28 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         assertTrue(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
         assertEquals(0, bindings.get(chat)?.invalidStreak)
     }
+
+    @Test fun `nothing booked - 1 sent in the same burst does not open the services before the client reads the message`() = runBlocking {
+        clientSays("na1", "oi", 0)
+        val before = sent().size
+        t = clock + 60_000L
+        proc().process(batch(event("na2", "2", t - 1), event("na3", "1", t)))
+        assertEquals("START", db.dao().conversation(chat)?.step)
+        assertEquals("uma resposta só", before + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("Você ainda não tem próximos horários marcados."))
+
+        clientSays("na4", "1", 2)
+        assertEquals("depois de ler, o 1 vale", "SERVICES", MenuSnapshot.read(db.menus().get(chat))?.kind)
+    }
+
+    @Test fun `nothing booked - when the message was not delivered 1 opens the main menu`() = runBlocking {
+        clientSays("nb1", "oi", 0)
+        t = clock + 60_000L
+        assertTrue(proc(adapter = FakeMessagingAdapter(fail = true)).process(batch(event("nb2", "2", t))) is SendResult.Failed)
+        assertEquals("NO_APPOINTMENTS", MenuSnapshot.read(db.menus().get(chat))?.kind)
+
+        clientSays("nb3", "1", 2)
+        assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertEquals(0, bindings.get(chat)?.invalidStreak)
+    }
 }

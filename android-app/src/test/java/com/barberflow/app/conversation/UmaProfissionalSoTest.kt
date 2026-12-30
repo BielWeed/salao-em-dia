@@ -257,6 +257,30 @@ class UmaProfissionalSoTest {
         assertEquals("nada mudou na agenda", before, db.dao().appointments().first().single())
     }
 
+    @Test fun `a colleague added in the middle keeps the chosen one and back shows both`() = runBlocking {
+        for (text in listOf("oi", "1", "1")) send(text)
+        db.dao().saveProfessional(ProfessionalEntity("rafa", "Rafa"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("rafa", "cut"))
+        val both = send("voltar")
+        assertEquals("PROFESSIONAL", step())
+        assertTrue(both, both.contains("1️⃣ Leo"))
+        assertTrue(both, both.contains("2️⃣ Rafa"))
+        for (text in listOf("1", "2", "1", "1")) send(text)
+        assertEquals("COMPLETE", step())
+        assertEquals("leo", db.dao().appointments().first().single().professionalId)
+    }
+
+    @Test fun `a booking list saved before the weekday existed still accepts its number`() = runBlocking {
+        for (text in listOf("oi", "1", "1", "2", "1", "1", "menu", "2")) send(text)
+        val saved = requireNotNull(MenuSnapshot.read(db.menus().get("chat")))
+        val old = saved.items.map { it.copy(label = it.label.replace("quinta, ", "")) }
+        assertTrue("o rótulo antigo era outro", old != saved.items)
+        db.menus().save(saved.copy(items = old).entity("chat", now))
+        val card = send("1")
+        assertTrue(card, card.contains("1️⃣ *Reagendar*"))
+        assertTrue(card, card.contains("quinta, 17/09/2026"))
+    }
+
     private companion object {
         const val DAY = 24 * 60 * 60_000L
     }
