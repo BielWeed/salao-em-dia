@@ -1886,9 +1886,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
     }
 
-    /** Grava a fala do dono de um item que a bandeja não confirma (ou que o ouvinte caído não deixa conferir). Nunca responde. */
+    /**
+     * Grava a fala do dono de um item que a bandeja não confirma (ou que o ouvinte caído não deixa conferir) e anota que a cliente
+     * ficou sem resposta, para um "ok" posterior não marcar o horário que ela pediu para mudar. Nunca responde.
+     */
     private suspend fun recordOwnerSpeechOfStaleWork(work: QueuedOperationalWork) {
-        if (work.batch.events.none { it.own } && work.carriedOwnEvents.isEmpty()) return
         // Lido ANTES de gravar: reler dentro do catch acusa o estado de depois da falha, e o ouvinte pode ter mudado no meio.
         val wasConnected = settings.listenerConnected
         val activation = ActivationRuntime.get(this)

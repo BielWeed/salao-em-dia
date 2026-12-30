@@ -2280,4 +2280,21 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         clientSays("gone-ok", "ok", 9)
         assertOkRefusedAndNextOkBooks("gone")
     }
+
+    @Test fun `ok after a request the service dropped from the queue never books`() = runBlocking {
+        untilReview("drop")
+        t = clock + 8 * 60_000L
+        proc().recordOwnerSpeechOfStaleBatch(batch(event("drop-ask", "só muda o horário pra 16h", t)))
+        clientSays("drop-ok", "ok", 9)
+        assertOkRefusedAndNextOkBooks("drop")
+    }
+
+    @Test fun `ok dropped with a sticker behind it still books when the notification comes back`() = runBlocking {
+        untilReview("back")
+        t = clock + 8 * 60_000L
+        val ok = event("back-ok", "ok", t - 1_000L)
+        proc().recordOwnerSpeechOfStaleBatch(batch(ok))
+        proc().process(batch(ok, OperationalEvent("back-media", "Figurinha", t, own = false, media = true)))
+        assertEquals("COMPLETE", db.dao().conversation(chat)?.step)
+    }
 }
