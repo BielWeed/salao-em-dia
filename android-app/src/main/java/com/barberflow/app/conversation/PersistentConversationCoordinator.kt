@@ -1451,7 +1451,7 @@ class PersistentConversationCoordinator(
                 if (otherWish != null) {
                     reviewTransition.copy(reply = joinBlocks(otherWish, reviewCta), messageKey = null)
                 } else if (menusOnly && reviewTransition.unrecognizedInput) {
-                    engine.invalid(reviewTransition.session, reviewCta)
+                    engine.invalid(reviewTransition.session, joinBlocks(notDoneYet(current.mode), reviewCta))
                 } else {
                     reviewTransition
                 }
@@ -2490,15 +2490,17 @@ class PersistentConversationCoordinator(
         } else {
             transition.reply
         }
-        // "De nada!" na conferência pareceria que já está resolvido: diz antes que ainda falta confirmar. E diz o que o 1 faz: um
-        // "cancelar" mandado logo depois do "opa" fica sem resposta própria, e "confirmar" pareceria confirmar o cancelamento.
-        val pending = when {
-            transition.session.step != Step.REVIEW -> ""
-            transition.session.mode == ConversationMode.CANCEL -> "Seu horário ainda *não foi cancelado*. Para cancelar, responda *1*."
-            transition.session.mode == ConversationMode.RESCHEDULE -> "Seu horário ainda *não foi mudado*. Para *mudar* o horário, responda *1*."
-            else -> "Seu horário ainda *não está marcado*. Para *marcar*, responda *1*."
-        }
-        return transition.copy(reply = joinBlocks(greeting.answer, pending, question), messageKey = null)
+        return transition.copy(reply = joinBlocks(greeting.answer, question), messageKey = null)
+    }
+
+    /**
+     * Toda resposta que não decide, na conferência, diz que nada foi feito e o que o 1 faz: "valeu" não parece que já marcou, e quem
+     * escreve de um jeito que o robô não conhece ("surgiu um imprevisto") não responde 1 achando que desistiu.
+     */
+    private fun notDoneYet(mode: ConversationMode): String = when (mode) {
+        ConversationMode.CANCEL -> "Seu horário ainda *não foi cancelado*. Para cancelar, responda *1*."
+        ConversationMode.RESCHEDULE -> "Seu horário ainda *não foi mudado*. Para *mudar* o horário, responda *1*."
+        ConversationMode.BOOK -> "Seu horário ainda *não está marcado*. Para *marcar*, responda *1*."
     }
 
     /**
@@ -2511,7 +2513,7 @@ class PersistentConversationCoordinator(
             mode == ConversationMode.CANCEL && speaksOfRescheduling(text) ->
                 "Seu horário ainda *não foi cancelado*.\n\nPara *remarcar*, $inMainMenu\n\nPara *cancelar* mesmo:"
             !speaksOfCancelling(text) -> null
-            mode == ConversationMode.CANCEL -> "Seu horário ainda *não foi cancelado*. Para cancelar, responda *1*."
+            mode == ConversationMode.CANCEL -> notDoneYet(mode)
             mode == ConversationMode.RESCHEDULE ->
                 "Seu horário ainda *não foi mudado*.\n\nPara *cancelar* o agendamento, $inMainMenu\n\nPara ficar com o *novo horário*:"
             else -> "Este horário ainda *não está marcado*.\n\nSe não quer mais, responda *0*.\n\nPara *marcar* este horário:"

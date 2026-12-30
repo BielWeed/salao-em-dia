@@ -54,6 +54,11 @@ private val PERSON_WORDS = SUPPORT_WORDS + setOf("profissional", "atendente", "d
 private val CANCEL_COMMANDS = setOf("cancelar", "cancela", "desmarcar", "desmarca")
 /** Só na conferência, onde mudam apenas o texto: nas telas de busca não abrem a lista de agendamentos. */
 private val OTHER_CANCEL_WORDS = setOf("cancele", "cancelamento", "desmarque", "desisti", "desisto", "desistir")
+private val WHOLE_GIVING_UP = setOf("nao quero mais", "nao quero", "deixa", "esquece")
+private val GIVING_UP = listOf(
+    "deixa pra la", "deixa para la", "deixa quieto", "nao vou mais", "nao vou poder", "nao vou conseguir", "nao posso mais",
+    "nao consigo mais", "nao da mais", "mudei de ideia",
+)
 private val RESCHEDULE_COMMANDS = setOf("remarcar", "remarca", "reagendar", "reagenda")
 private val APPOINTMENT_COMMANDS = CANCEL_COMMANDS + RESCHEDULE_COMMANDS
 private val REFUSALS = setOf("nao", "nem", "nunca", "menos", "exceto")
@@ -126,7 +131,9 @@ internal fun isAppointmentCommand(text: String): Boolean {
 
 /** Fala em cancelar ou em remarcar, mesmo com "não" junto: só muda o texto da conferência, que nunca decide por escrito. */
 internal fun speaksOfCancelling(text: String): Boolean = writtenWords(text).let { words ->
-    words.any { it in CANCEL_COMMANDS || it in OTHER_CANCEL_WORDS } || words == listOf("nao", "quero", "mais")
+    words.any { it in CANCEL_COMMANDS || it in OTHER_CANCEL_WORDS } || words.joinToString(" ").let { said ->
+        said in WHOLE_GIVING_UP || GIVING_UP.any { it in said }
+    }
 }
 internal fun speaksOfRescheduling(text: String): Boolean = writtenWords(text).any { it in RESCHEDULE_COMMANDS }
 

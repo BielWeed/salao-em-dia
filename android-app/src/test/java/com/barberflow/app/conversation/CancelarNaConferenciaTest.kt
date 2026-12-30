@@ -78,7 +78,8 @@ class CancelarNaConferenciaTest {
     private suspend fun rescheduleReview() { says("0", "2", "1", "1", "3", "2"); assertEquals("REVIEW/RESCHEDULE", session().step + "/" + session().mode) }
     private suspend fun cancelReview() { says("0", "2", "1", "2"); assertEquals("REVIEW/CANCEL", session().step + "/" + session().mode) }
 
-    private val wantsToCancel = listOf("cancelar", "Cancelar!", "quero cancelar", "não quero remarcar, quero cancelar", "pode desmarcar", "cancele por favor", "desisti", "não quero mais")
+    private val wantsToCancel = listOf("cancelar", "Cancelar!", "quero cancelar", "não quero remarcar, quero cancelar", "pode desmarcar", "cancele por favor", "desisti", "não quero mais",
+        "deixa pra lá", "Deixa para lá, obrigada", "não vou mais poder ir", "não vou poder ir")
 
     @Test fun `cancelling at the reschedule review says that 1 only changes the time`() = runBlocking {
         book()
@@ -152,14 +153,34 @@ class CancelarNaConferenciaTest {
 
     @Test fun `cancelling a booking not made yet says that 1 books`() = runBlocking {
         says("oi", "1", "manicure", "carla", "2", "1")
-        assertEquals("REVIEW", session().step)
-        assertEquals(
+        for (text in wantsToCancel) assertEquals(
+            text,
             "Este horário ainda *não está marcado*.\n\nSe não quer mais, responda *0*.\n\nPara *marcar* este horário:\n\n" +
                 "1️⃣ *Confirmar*\n2️⃣ *Corrigir*\n0️⃣ Menu principal",
-            says("cancelar"),
+            says(text),
         )
+        assertEquals("REVIEW", session().step)
+        assertEquals("nada marcado", emptyList<Any>(), db.dao().appointments().first())
         says("0")
         assertEquals(emptyList<Any>(), db.dao().appointments().first())
+    }
+
+    @Test fun `any text the robot does not know also says that nothing was done and what 1 does`() = runBlocking {
+        val sorry = "*Não consegui entender sua escolha.* Vamos tentar de novo?\n\n"
+        val options = "\n\n1️⃣ *Confirmar*\n2️⃣ *Corrigir*\n0️⃣ Menu principal"
+        says("oi", "1", "manicure", "carla", "2", "1")
+        assertEquals("${sorry}Seu horário ainda *não está marcado*. Para *marcar*, responda *1*.$options", says("surgiu um imprevisto"))
+        assertEquals(emptyList<Any>(), db.dao().appointments().first())
+        says("1")
+        val before = booking()
+        rescheduleReview()
+        assertEquals("${sorry}Seu horário ainda *não foi mudado*. Para *mudar* o horário, responda *1*.$options", says("surgiu um imprevisto"))
+        cancelReview()
+        assertEquals(
+            "${sorry}Seu horário ainda *não foi cancelado*. Para cancelar, responda *1*.\n\n1️⃣ *Confirmar cancelamento*\n2️⃣ *Voltar ao menu*",
+            says("surgiu um imprevisto"),
+        )
+        assertEquals(before, booking())
     }
 
     @Test fun `it still counts against another robot and other texts keep the usual answer`() = runBlocking {
@@ -169,7 +190,7 @@ class CancelarNaConferenciaTest {
         assertTrue(result("para remarcar ou cancelar, ligue").unrecognizedInput)
         val usual = says("azul")
         assertTrue(usual, usual.startsWith("*Não consegui entender sua escolha.*"))
-        assertFalse(usual, usual.contains("não foi mudado"))
+        assertFalse(usual, usual.contains("Para *cancelar* o agendamento"))
         says("1")
         assertEquals("COMPLETE", session().step)
     }
