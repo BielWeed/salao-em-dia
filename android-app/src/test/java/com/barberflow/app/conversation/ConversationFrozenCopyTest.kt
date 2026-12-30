@@ -51,10 +51,10 @@ class ConversationFrozenCopyTest {
             "*Olá, Maria!* Que bom ter você por aqui. ✨\n\nComo podemos ajudar?\n\n1️⃣ *Agendar horário*\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n\nResponda com o *número* da opção.",
             send("oi", menusOnly = true).reply)
         assertEquals(
-            "✨ *Vamos agendar seu horário*\n\nQual serviço você deseja?\n\n1️⃣ Corte — R$ 19,90 · 30 min\n\nResponda com o *número* do serviço.\n0️⃣ Menu principal",
+            "✨ *Vamos agendar seu horário*\n\nQual serviço você deseja?\n\n1️⃣ Corte — R$ 19,90 · 30 min\n\nResponda com o *número* do serviço. Ou só escreva o que você quer, que a gente verifica.\n0️⃣ Menu principal",
             send("1", menusOnly = true).reply)
         assertEquals(
-            "*Boa escolha!* Agora vamos escolher o profissional.\n\nCom quem você quer agendar?\n\n1️⃣ João\n2️⃣ Pedro\n3️⃣ Qualquer disponível\n\nResponda com o *número* do profissional.\n4️⃣ Voltar\n0️⃣ Menu principal",
+            "*Boa escolha!* Agora vamos escolher o profissional.\n\nCom quem você quer agendar?\n\n1️⃣ João\n2️⃣ Pedro\n3️⃣ Qualquer disponível\n\nResponda com o *número* do profissional. Ou só escreva o nome.\n4️⃣ Voltar\n0️⃣ Menu principal",
             send("1", menusOnly = true).reply)
         assertEquals(
             "📅 *Qual dia fica melhor para você?*\n\n1️⃣ Hoje 16/09\n\nResponda com o *número* do dia.\n2️⃣ Voltar\n0️⃣ Menu principal",
@@ -76,10 +76,10 @@ class ConversationFrozenCopyTest {
             "*Olá, Maria!* Que bom ter você por aqui. ✨\n\nComo podemos ajudar?\n\n1️⃣ *Agendar horário*\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n\nResponda com o *número* da opção.",
             send("oi", menusOnly = false).reply)
         assertEquals(
-            "✨ *Vamos agendar seu horário*\n\nQual serviço você deseja?\n\n1️⃣ Corte — R$ 19,90 · 30 min\n\nResponda com o *número* do serviço.\n0️⃣ Menu principal",
+            "✨ *Vamos agendar seu horário*\n\nQual serviço você deseja?\n\n1️⃣ Corte — R$ 19,90 · 30 min\n\nResponda com o *número* do serviço. Ou só escreva o que você quer, que a gente verifica.\n0️⃣ Menu principal",
             send("1", menusOnly = false).reply)
         assertEquals(
-            "*Boa escolha!* Agora vamos escolher o profissional.\n\nCom quem você quer agendar?\n\n1️⃣ João\n2️⃣ Pedro\n3️⃣ Qualquer disponível\n\nResponda com o *número* do profissional.\n4️⃣ Voltar\n0️⃣ Menu principal",
+            "*Boa escolha!* Agora vamos escolher o profissional.\n\nCom quem você quer agendar?\n\n1️⃣ João\n2️⃣ Pedro\n3️⃣ Qualquer disponível\n\nResponda com o *número* do profissional. Ou só escreva o nome.\n4️⃣ Voltar\n0️⃣ Menu principal",
             send("1", menusOnly = false).reply)
         assertEquals(
             "📅 *Qual dia fica melhor para você?*\n\n1️⃣ Hoje 16/09\n\nResponda com o *número* do dia.\n2️⃣ Voltar\n0️⃣ Menu principal",

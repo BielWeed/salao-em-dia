@@ -82,8 +82,8 @@ class ConversationMenusModeTest {
     @Test fun `free text is refused with the numbered menu repeated`() = runBlocking {
         send("oi")
         send("1")
-        val service = send("Corte").reply!!
-        assertTrue(service.contains("Escolha um serviço pelo *número*:"))
+        val service = send("abc").reply!!
+        assertTrue(service.contains("Escolha um serviço pelo *número* ou escreva o nome:"))
         assertTrue(service.contains("1️⃣ Corte"))
         send("1")
         send("1")
@@ -143,9 +143,9 @@ class ConversationMenusModeTest {
         val services = send("1")
         assertTrue(services.reply!!.contains("0️⃣ Menu principal"))
 
-        val freeTextService = send("Corte")
+        val freeTextService = send("abc")
         assertEquals(Step.SERVICE, freeTextService.session.step)
-        assertTrue(freeTextService.reply!!.contains("Escolha um serviço pelo *número*:"))
+        assertTrue(freeTextService.reply!!.contains("Escolha um serviço pelo *número* ou escreva o nome:"))
 
         send("1")
         val dates = send("1")

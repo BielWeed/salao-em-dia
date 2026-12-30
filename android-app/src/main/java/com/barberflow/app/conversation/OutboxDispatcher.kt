@@ -271,6 +271,7 @@ class OutboxDispatcher(
                         if (bodyOverwritten && result is SendResult.Unavailable) dao.setClaimedOutboxBody(id, message.body)
                         dao.finishOutbox(id, terminalState)
                         for (partner in partners) dao.finishOutbox(partner.id, terminalState)
+                        if (terminalState == "SENT") dao.recordOutboxSentAt(id, now())
                         null
                     }
                 }

@@ -192,6 +192,33 @@ class ConversaDaClienteTranscriptTest {
                 picks("Confirmar")
             }
 
+            known(db, chat(7), "c7", "Ivi Teste")
+            talks["Escrevendo o que quer, em vez do número"] = Talk(db, chat(7), "Ivi Teste", start).apply {
+                says("oi")
+                picks("Agendar")
+                says("quero fazer escova")
+                says("com a Bia")
+                picks("17/09")
+                picks("15:00")
+                says("ok")
+                assertTrue(last, last.contains("*Horário confirmado*"))
+            }
+
+            known(db, chat(8), "c8", "Jana Teste")
+            talks["Nome errado e algo que o salão não faz"] = Talk(db, chat(8), "Jana Teste", start).apply {
+                says("oi")
+                picks("Agendar")
+                says("manicuri")
+                says("não")
+                says("massagem")
+                says("quero fazer a unha")
+                says("sim")
+                picks("18/09")
+                picks("10:00")
+                picks("Confirmar")
+                assertTrue(last, last.contains("*Horário confirmado*"))
+            }
+
             for (day in 0L..6L) for (hour in 9..12) {
                 val at = at(today.plusDays(day), hour, 0)
                 if (at <= start || today.plusDays(day).dayOfWeek.value !in 2..6) continue
@@ -209,6 +236,20 @@ class ConversaDaClienteTranscriptTest {
                 assertTrue(last, last.contains("Nenhum dia disponível"))
                 says("0")
                 picks("atendente")
+            }
+
+            db.dao().saveService(ServiceEntity("pedicure", "Pedicure", 60, 5000L))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("bia", "pedicure"))
+            known(db, chat(9), "c9", "Kika Teste")
+            talks["Palavra que serve para mais de um serviço"] = Talk(db, chat(9), "Kika Teste", start).apply {
+                says("oi")
+                picks("Agendar")
+                says("quero fazer a unha")
+                picks("Pedicure")
+                picks("17/09")
+                picks("16:00")
+                says("pode confirmar")
+                assertTrue(last, last.contains("*Horário confirmado*"))
             }
             return talks
         } finally {

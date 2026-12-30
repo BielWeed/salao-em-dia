@@ -168,7 +168,7 @@ fun exemploConversa(
         rendered("choose_service", clientValues),
         rendered("service_question"),
         servicesMenu.lines(),
-        "Responda com o *número* do serviço.${MenuCopy.menusFooter(true)}",
+        "${MenuCopy.SERVICE_INSTRUCTION}${MenuCopy.menusFooter(true)}",
     )
     val dateReply = joinBlocks(
         rendered("choose_date", professionalValues),

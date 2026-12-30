@@ -318,6 +318,7 @@ class PersistentConversationCoordinator(
         paused: Boolean = false,
         preservePendingPrompt: Boolean = false,
         handoffOnUnrecognized: Boolean = false,
+        sentAt: Long = now,
     ): ProcessResult {
         var enqueuedId: String? = null
         val result = db.withTransaction {
@@ -468,8 +469,11 @@ class PersistentConversationCoordinator(
         val commandInput = trimCommandFormatting(normalizedInput)
         val optionNumber = menuOptionNumber(text)
         val initialMenu = MenuSnapshot.read(db.menus().get(conversationId))
+        // "Sim" escrito só vale como resposta ao que a cliente já recebeu. O número 1 continua com a regra dele.
+        val clearYes = isClearYes(text) &&
+            (!preservePendingPrompt || answersShownMessage(conversationId, initialMenu?.rebuiltOutboxId, sentAt))
         if (pendingPrompt != null) {
-            if (!isEffectiveInputForCurrentStep(conversationId, current, text, normalizedInput, initialMenu, menusOnly)) {
+            if (!isEffectiveInputForCurrentStep(conversationId, current, text, normalizedInput, initialMenu, menusOnly, clearYes)) {
                 return@withTransaction ProcessResult(
                     session = current,
                     reply = null,
@@ -505,7 +509,7 @@ class PersistentConversationCoordinator(
             attendant != null -> engine.handle(current, attendant)
             action != null -> action
             expired -> mainMenu(conversationId, now, engine).let { it.copy(messageKey = "expired") }
-            else -> validatedTransition(current, text, now, engine, conversationId, clientId, menusOnly, withEmojis, menuUndelivered)
+            else -> validatedTransition(current, text, now, engine, conversationId, clientId, menusOnly, withEmojis, menuUndelivered, clearYes)
         }
         if (!timedOut && !restart && wasComplete && transition.session.step != Step.COMPLETE) {
             bookingKey = UUID.randomUUID().toString()
@@ -666,6 +670,19 @@ class PersistentConversationCoordinator(
         }
     }
 
+    /**
+     * A resposta escrita em [sentAt] é ao que está na tela? A mensagem [shownId] (resumo ou "Você quis dizer?") tem de ter saído,
+     * depois dela só podem ter saído respostas comuns do robô, e a resposta tem de ser mais nova que a última delas.
+     */
+    private suspend fun answersShownMessage(conversationId: String, shownId: String?, sentAt: Long): Boolean {
+        val rows = db.dao().outboxForConversation(conversationId, 100)
+        val shown = rows.indexOfFirst { it.id == shownId }
+        if (shown < 0 || rows[shown].state != "SENT") return false
+        val arrived = rows.take(shown + 1).filter { it.podeTerChegado }
+        val last = arrived.first()
+        return last.state == "SENT" && last.nextAttemptAt in 1..sentAt && arrived.all { it.deduplicationKey == it.id }
+    }
+
     /** Compara o antes com o depois: só devolve mudança quando a loja realmente mudou (reserve/cancel/reschedule são idempotentes). */
     private suspend fun realBookingChange(command: Command?, before: AppointmentEntity?, completedId: String?): BookingChange? = when (command) {
         is Command.ConfirmBooking ->
@@ -704,6 +721,7 @@ class PersistentConversationCoordinator(
         input: String,
         menu: MenuSnapshot?,
         menusOnly: Boolean,
+        clearYes: Boolean,
     ): Boolean {
         val optionNumber = menuOptionNumber(text)
         val commandInput = trimCommandFormatting(input)
@@ -727,19 +745,25 @@ class PersistentConversationCoordinator(
                 null -> true
                 "MAIN" -> rebuiltMenuReachedClient(conversationId, menu) &&
                     (optionNumber == 1 || optionNumber == 2 || optionNumber == 3 || commandInput == "agendar")
-                "SERVICES" -> rebuiltMenuReachedClient(conversationId, menu) && (
+                "SERVICES" -> isAppointmentCommand(text) || rebuiltMenuReachedClient(conversationId, menu) && (
                     (menu.hasMore && menu.isMoreChoice(text)) ||
                         (menu.hasPrevious && menu.isPreviousChoice(text)) ||
-                        menu.choice(text) != null
+                        menu.isBackChoice(text) ||
+                        menu.choice(text) != null ||
+                        writtenService(menu, text, clearYes) != null ||
+                        deniesSuggestion(menu, text)
                     )
                 else -> false
             }
-            Step.PROFESSIONAL -> menu?.kind == "PROFESSIONALS" &&
-                rebuiltMenuReachedClient(conversationId, menu) && (
-                (menu.hasMore && menu.isMoreChoice(text)) ||
-                    (menu.hasPrevious && menu.isPreviousChoice(text)) ||
-                    menu.isBackChoice(text) ||
-                    menu.choice(text) != null
+            Step.PROFESSIONAL -> menu?.kind == "PROFESSIONALS" && (
+                isAppointmentCommand(text) || rebuiltMenuReachedClient(conversationId, menu) && (
+                    (menu.hasMore && menu.isMoreChoice(text)) ||
+                        (menu.hasPrevious && menu.isPreviousChoice(text)) ||
+                        menu.isBackChoice(text) ||
+                        menu.choice(text) != null ||
+                        writtenProfessional(current, menu, text, clearYes) != null ||
+                        deniesSuggestion(menu, text)
+                    )
                 )
             Step.DATE -> businessZone() == null || (
                 menu?.kind == "DATE" &&
@@ -756,10 +780,15 @@ class PersistentConversationCoordinator(
                     )
                 )
             Step.REVIEW -> rebuiltMenuReachedClient(conversationId, menu) &&
-                (if (menusOnly) optionNumber == 1 || optionNumber == 2 else input == "confirmar")
+                (if (menusOnly) optionNumber == 1 || optionNumber == 2 || confirmsBooking(current, clearYes) else input == "confirmar")
             Step.START, Step.HUMAN -> false
         }
     }
+
+    /** O "sim" escrito confirma só o agendamento novo. Remarcação e cancelamento continuam exigindo o número. */
+    private fun confirmsBooking(current: Session, clearYes: Boolean): Boolean = clearYes && current.mode == ConversationMode.BOOK
+
+    private fun deniesSuggestion(menu: MenuSnapshot, text: String): Boolean = menu.suggestion != null && isPlainNo(text)
 
     private suspend fun validatedTransition(
         current: Session,
@@ -771,6 +800,7 @@ class PersistentConversationCoordinator(
         menusOnly: Boolean,
         withEmojis: Boolean,
         menuUndelivered: Boolean = false,
+        clearYes: Boolean,
     ): Transition {
         val input = normalize(text)
         val commandInput = trimCommandFormatting(input)
@@ -780,7 +810,8 @@ class PersistentConversationCoordinator(
         attendantCommand(input)?.let { return engine.handle(current, it) }
         if (menusOnly && optionNumber == 0) return mainMenu(conversationId, now, engine)
         // O número de "Voltar" só vale na etapa da lista que o mostrou (a revisão guarda a lista de horários) e depois que ela chegou.
-        val choseBack = !menuUndelivered && menu != null && menu.kind == BACK_MENU_KINDS[current.step] && menu.isBackChoice(text)
+        val choseBack = !menuUndelivered && menu != null && menu.query == null &&
+            menu.kind == BACK_MENU_KINDS[current.step] && menu.isBackChoice(text)
         if (commandInput == "voltar" || choseBack) {
             val back = engine.handle(current, "voltar")
             if (current.step == Step.COMPLETE) return back
@@ -859,6 +890,7 @@ class PersistentConversationCoordinator(
                     }
                 }
                 val serviceSnapshot = menu?.takeIf { it.kind == "SERVICES" }
+                serviceSnapshot?.let { serviceSearchTransition(conversationId, now, it, text, menusOnly, menuUndelivered) }?.let { return it }
                 if (serviceSnapshot != null && menuUndelivered) {
                     return servicesMenu(conversationId, now, menusOnly, page = serviceSnapshot.page)
                         .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
@@ -887,11 +919,12 @@ class PersistentConversationCoordinator(
                 val services = offerableActiveServices()
                 val selected = if (menuOptionNumber(text) != null) {
                     if (serviceSnapshot == null || !canSelectFromMenu) null else serviceSnapshot.choice(text)
-                } else if (menusOnly) null
+                } else if (menusOnly) serviceSnapshot?.takeIf { canSelectFromMenu }?.let { writtenService(it, text, clearYes) }
                 else services.filter { it.id == text.trim() || normalize(it.name) == input }.singleOrNull()?.let(::serviceChoice)
                 if (selected == null) {
                     val servicesById = services.associateBy { it.id }
                     val displayedStillValid = serviceSnapshot != null &&
+                        serviceSnapshot.query == null &&
                         serviceSnapshot.items.isNotEmpty() &&
                         serviceSnapshot.items.all { item ->
                             val service = servicesById[item.id]
@@ -910,7 +943,7 @@ class PersistentConversationCoordinator(
                     val effectiveMenu = if (paginationStillValid && serviceSnapshot != null) {
                         serviceSnapshot
                     } else {
-                        val page = serviceSnapshot?.page ?: 0
+                        val page = serviceSnapshot?.takeIf { it.query == null }?.page ?: 0
                         val rebuilt = buildServicesSnapshot(services, page)
                             ?: return servicesMenu(conversationId, now, menusOnly)
                         if (serviceSnapshot == null || !menuSnapshotsIdentical(serviceSnapshot, rebuilt)) {
@@ -920,29 +953,32 @@ class PersistentConversationCoordinator(
                         rebuilt
                     }
                     val shown = joinBlocks(effectiveMenu.lines(), if (menusOnly) "0️⃣ Menu principal" else "")
-                    engine.invalid(
-                        current,
-                        if (menusOnly) joinBlocks("Escolha um serviço pelo *número*:", shown)
-                        else joinBlocks("Escolha um serviço cadastrado pelo *número* ou nome:", shown),
-                    ).copy(menuRebuilt = rebuiltChanged || !canSelectFromMenu)
+                    val instructions = joinBlocks("Escolha um serviço pelo *número* ou escreva o nome:", shown)
+                    val nothingFound = serviceSnapshot != null && searchServices(text) == NameSearch.NotFound
+                    (if (nothingFound) notFound(current, "Não encontrei esse serviço.", instructions) else engine.invalid(current, instructions))
+                        .copy(menuRebuilt = rebuiltChanged || !canSelectFromMenu)
                 } else if (services.none { serviceChoice(it) == selected }) {
                     staleServiceTransition(conversationId, now, menusOnly)
                 } else {
                     val chosen = engine.handle(current, selected.id).session
                     val only = onlyProfessionalFor(selected.id)
-                    if (only == null) {
+                    val next = if (only == null) {
                         professionalsMenu(conversationId, now, chosen, selected, menusOnly)
                     } else {
                         // Só uma pessoa faz: perguntar "Ana ou Qualquer disponível" não muda nada. O nome aparece na conferência.
                         saveMenu(conversationId, now, MenuSnapshot("ACTIVE", service = selected, professional = professionalChoice(only)))
                         engine.handle(chosen, only.id)
                     }
+                    // Escolheu escrevendo: um número junto na rajada ainda é da lista anterior, não da próxima.
+                    if (optionNumber == null) next.copy(menuRebuilt = true) else next
                 }
             }
             Step.PROFESSIONAL -> {
                 invalidSelectedServiceTransition(conversationId, clientId, now, current, menu, menusOnly)?.let { return it }
                 val professionalSnapshot = menu?.takeIf { it.kind == "PROFESSIONALS" }
                 val excludedProfessionalIds = professionalSnapshot?.excludedProfessionalIds.orEmpty()
+                professionalSnapshot?.let { professionalSearchTransition(conversationId, now, current, it, text, menusOnly, menuUndelivered) }
+                    ?.let { return it }
                 if (professionalSnapshot != null && menuUndelivered) {
                     return professionalsMenu(
                         conversationId,
@@ -988,7 +1024,7 @@ class PersistentConversationCoordinator(
                 val effectiveExcludedIds = availableResolution?.excludedProfessionalIds ?: excludedProfessionalIds
                 val selected = if (menuOptionNumber(text) != null) {
                     if (professionalSnapshot != null && canSelectFromMenu) professionalSnapshot.choice(text) else null
-                } else if (menusOnly) null
+                } else if (menusOnly) professionalSnapshot?.takeIf { canSelectFromMenu }?.let { writtenProfessional(current, it, text, clearYes) }
                 else if (input == "qualquer") ANY_PROFESSIONAL_CHOICE
                 else professionals.filter { it.id == text.trim() || normalize(it.name) == input }.singleOrNull()?.let(::professionalChoice)
                 when {
@@ -997,6 +1033,7 @@ class PersistentConversationCoordinator(
                         val professionalsById = professionals.associateBy { it.id }
                         val displayedStillValid = availableResolution?.reopened != true &&
                             professionalSnapshot != null &&
+                            professionalSnapshot.query == null &&
                             professionalSnapshot.items.isNotEmpty() &&
                             professionalSnapshot.service == selectedService &&
                             professionalSnapshot.items.all { item ->
@@ -1024,7 +1061,7 @@ class PersistentConversationCoordinator(
                         val effectiveMenu = if (paginationStillValid && professionalSnapshot != null) {
                             professionalSnapshot
                         } else {
-                            val page = if (availableResolution?.reopened == true) 0 else professionalSnapshot?.page ?: 0
+                            val page = if (availableResolution?.reopened == true) 0 else professionalSnapshot?.takeIf { it.query == null }?.page ?: 0
                             val rebuilt = buildProfessionalsSnapshot(
                                 professionals,
                                 selectedService,
@@ -1039,11 +1076,10 @@ class PersistentConversationCoordinator(
                             rebuilt
                         }
                         val shown = joinBlocks(effectiveMenu.lines(), menusFooter(menusOnly, effectiveMenu).trimStart())
-                        engine.invalid(
-                            current,
-                            if (menusOnly) joinBlocks("Escolha um profissional pelo *número*:", shown)
-                            else joinBlocks("Escolha um profissional pelo *número* ou nome:", shown),
-                        ).copy(menuRebuilt = rebuiltChanged || !canSelectFromMenu)
+                        val instructions = joinBlocks("Escolha um profissional pelo *número* ou escreva o nome:", shown)
+                        val notice = professionalSnapshot?.let { professionalNotFoundNotice(current, it, text) }
+                        (if (notice != null) notFound(current, notice, instructions) else engine.invalid(current, instructions))
+                            .copy(menuRebuilt = rebuiltChanged || !canSelectFromMenu)
                     }
                     (selected.id == "qualquer" && professionals.isEmpty()) || (selected.id != "qualquer" && professionals.none { professionalChoice(it) == selected }) ->
                         if (selected.id == "qualquer" && resolution == EligibleProfessionalsResolution.NoDaysInNext7Days) {
@@ -1081,7 +1117,7 @@ class PersistentConversationCoordinator(
                                 excludedProfessionalIds = effectiveExcludedIds,
                             ),
                         )
-                        engine.handle(current, selected.id)
+                        engine.handle(current, selected.id).copy(menuRebuilt = optionNumber == null)
                     }
                 }
             }
@@ -1337,7 +1373,7 @@ class PersistentConversationCoordinator(
                     }
                 }
                 val reviewTransition = when {
-                    menusOnly && optionNumber == 1 -> engine.handle(current, "confirmar")
+                    menusOnly && (optionNumber == 1 || confirmsBooking(current, clearYes)) -> engine.handle(current, "confirmar")
                     menusOnly && optionNumber == 2 -> if (current.mode == ConversationMode.CANCEL) {
                         mainMenu(conversationId, now, engine)
                     } else {
@@ -1390,6 +1426,13 @@ class PersistentConversationCoordinator(
         }
         if (attendantCommand(input) != null || commandInput in setOf("menu", "reiniciar")) return null
         val snapshot = MenuSnapshot.read(db.menus().get(conversationId))
+        // Nas telas de busca, "cancelar" e "remarcar" abrem a lista de agendamentos; o resto é decidido lá, por número.
+        if (isAppointmentCommand(text) &&
+            ((current.step == Step.SERVICE && snapshot?.kind == "SERVICES") || (current.step == Step.PROFESSIONAL && snapshot?.kind == "PROFESSIONALS"))
+        ) {
+            // Um número junto na rajada ainda é da lista de antes, não desta.
+            return appointmentsMenu(conversationId, clientId, now, menusOnly).let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
+        }
         if (snapshot?.kind == "APPOINTMENTS") {
             if (commandInput == "voltar") return null
             if (menusOnly && optionNumber == 0) return mainMenu(conversationId, now, engine)
@@ -2362,6 +2405,173 @@ class PersistentConversationCoordinator(
         return Transition(Session(step = Step.START), joinBlocks(notice, MenuCopy.BOOKING_LIMIT_OPTIONS + menusFooter(true)))
     }
 
+    private fun named(choices: List<MenuChoice>): List<NamedOption> = choices.map { NamedOption(it.id, it.label) }
+
+    private suspend fun searchServices(text: String): NameSearch =
+        if (menuOptionNumber(text) != null) NameSearch.NotASearch
+        else searchService(text, named(offerableActiveServices().map(::serviceChoice)))
+
+    /** Salão: só quem faz o serviço escolhido e não foi tirado desta lista por falta de vaga. */
+    private suspend fun searchablePeople(serviceId: String, excludedIds: List<String>): List<MenuChoice> {
+        val people = eligibleProfessionalsForService(serviceId).filterNot { it.id in excludedIds }
+        return if (people.isEmpty()) emptyList() else people.map(::professionalChoice) + ANY_PROFESSIONAL_CHOICE
+    }
+
+    private suspend fun searchPeople(text: String, people: List<MenuChoice>): NameSearch =
+        // "Escova" na lista de pessoas é um serviço, não o apelido de alguém.
+        if (menuOptionNumber(text) != null) NameSearch.NotASearch
+        else searchProfessional(text, named(people), nicknames = searchServices(text).ids().isEmpty())
+
+    /**
+     * O serviço que a cliente escolheu escrevendo: um sim claro ao "Você quis dizer?" ou o nome igual de um item que está na tela, com o
+     * preço que ela viu. Nome igual fora da tela (outra página) vira pergunta, que mostra o preço antes.
+     */
+    private suspend fun writtenService(menu: MenuSnapshot, text: String, clearYes: Boolean): MenuChoice? {
+        if (clearYes) return menu.suggestion
+        val found = searchServices(text) as? NameSearch.Found ?: return null
+        return menu.items.firstOrNull { it.id == found.id }
+    }
+
+    private suspend fun writtenProfessional(current: Session, menu: MenuSnapshot, text: String, clearYes: Boolean): MenuChoice? {
+        if (clearYes) return menu.suggestion
+        val people = searchablePeople(current.service ?: menu.service?.id.orEmpty(), menu.excludedProfessionalIds)
+        val found = searchPeople(text, people) as? NameSearch.Found ?: return null
+        return menu.items.firstOrNull { it.id == found.id } ?: people.first { it.id == found.id }
+    }
+
+    /** Página da lista curta a mostrar de novo: a mesma quando não chegou, a seguinte ou a anterior; nulo quando não é isso. */
+    private fun searchPage(menu: MenuSnapshot, text: String, menuUndelivered: Boolean): Int? = when {
+        menuUndelivered -> menu.page
+        menu.hasMore && menu.isMoreChoice(text) -> menu.page + 1
+        menu.hasPrevious && menu.isPreviousChoice(text) -> (menu.page - 1).coerceAtLeast(0)
+        else -> null
+    }
+
+    /** Lista curta e nome escrito na tela de serviços. Nulo: a tela segue como sempre. */
+    private suspend fun serviceSearchTransition(
+        id: String,
+        now: Long,
+        menu: MenuSnapshot,
+        text: String,
+        menusOnly: Boolean,
+        menuUndelivered: Boolean,
+    ): Transition? {
+        if (menu.query != null) {
+            val page = searchPage(menu, text, menuUndelivered)
+            if (page != null) serviceSearchMenu(id, now, menu.query, page)?.let { return it }
+            if (page != null || menu.isBackChoice(text) || deniesSuggestion(menu, text)) {
+                return servicesMenu(id, now, menusOnly).let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
+            }
+        }
+        // Lista que não chegou é reenviada pelo caminho de sempre, sem escolher nem contar erro.
+        if (menuUndelivered || writtenService(menu, text, clearYes = false) != null) return null
+        // Achar com dúvida conta no freio de 3 mensagens: outro robô também acharia para sempre.
+        return serviceSearchMenu(id, now, text.trim(), 0)?.copy(unrecognizedInput = true)
+    }
+
+    private suspend fun professionalSearchTransition(
+        id: String,
+        now: Long,
+        current: Session,
+        menu: MenuSnapshot,
+        text: String,
+        menusOnly: Boolean,
+        menuUndelivered: Boolean,
+    ): Transition? {
+        if (menu.query != null) {
+            val page = searchPage(menu, text, menuUndelivered)
+            if (page != null) professionalSearchMenu(id, now, current, menu, menu.query, page)?.let { return it }
+            if (page != null || menu.isBackChoice(text) || deniesSuggestion(menu, text)) {
+                return professionalsMenu(
+                    id,
+                    now,
+                    current,
+                    menu.service,
+                    menusOnly,
+                    header = text("professional_question"),
+                    excludedProfessionalIds = menu.excludedProfessionalIds,
+                ).let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
+            }
+        }
+        if (menuUndelivered || writtenProfessional(current, menu, text, clearYes = false) != null) return null
+        return professionalSearchMenu(id, now, current, menu, text.trim(), 0)?.copy(unrecognizedInput = true)
+    }
+
+    /** Refaz a busca a cada página: o catálogo pode ter mudado. Nulo = nada mais combina. */
+    private suspend fun serviceSearchMenu(id: String, now: Long, query: String, page: Int): Transition? {
+        val services = offerableActiveServices().associateBy { it.id }
+        val choices = searchServices(query).ids().mapNotNull { services[it]?.let(::serviceChoice) }
+        val menu = searchSnapshot("SERVICES", choices, query, page) ?: return null
+        return searchMenu(id, now, menu, Session(step = Step.SERVICE), "Responda com o *número* do serviço.", "Ver todos os serviços")
+    }
+
+    private suspend fun professionalSearchMenu(
+        id: String,
+        now: Long,
+        current: Session,
+        shown: MenuSnapshot,
+        query: String,
+        page: Int,
+    ): Transition? {
+        val people = searchablePeople(current.service ?: shown.service?.id.orEmpty(), shown.excludedProfessionalIds)
+        val choices = searchPeople(query, people).ids().mapNotNull { id -> people.firstOrNull { it.id == id } }
+        val menu = searchSnapshot("PROFESSIONALS", choices, query, page)
+            ?.copy(service = shown.service, excludedProfessionalIds = shown.excludedProfessionalIds) ?: return null
+        return searchMenu(
+            id,
+            now,
+            menu,
+            current.copy(step = Step.PROFESSIONAL, professional = null, date = null, time = null),
+            "Responda com o *número* do profissional.",
+            "Ver todos os profissionais",
+        )
+    }
+
+    private fun searchSnapshot(kind: String, choices: List<MenuChoice>, query: String, page: Int): MenuSnapshot? {
+        if (choices.isEmpty()) return null
+        val pages = paginateMenuItems(choices, withBack = true)
+        val effectivePage = page.coerceIn(0, pages.lastIndex)
+        return MenuSnapshot(
+            kind = kind,
+            items = pages[effectivePage],
+            page = effectivePage,
+            hasMore = effectivePage < pages.lastIndex,
+            hasPrevious = effectivePage > 0,
+            hasBack = true,
+            query = query,
+        )
+    }
+
+    /** Os números mudam de sentido na lista curta: `menuRebuilt` faz valer só a resposta a ela, nunca à lista anterior. */
+    private suspend fun searchMenu(id: String, now: Long, menu: MenuSnapshot, session: Session, instruction: String, showAll: String): Transition {
+        saveMenu(id, now, menu)
+        val exits = "${MenuCopy.numberPrefix(requireNotNull(menu.backOptionNumber()))} $showAll\n0️⃣ Menu principal"
+        val body = menu.suggestion?.let { choice ->
+            val name = boldCatalogName(choice.label).ifEmpty { "este" }
+            joinBlocks("Você quis dizer ${listOf(name, choice.detail).filter { it.isNotBlank() }.joinToString(" ")}?", "1️⃣ Sim\n$exits")
+        } ?: joinBlocks("Encontrei estas opções:", menu.lines(), "$instruction\n$exits")
+        return Transition(session, body, menuRebuilt = true)
+    }
+
+    private fun notFound(current: Session, notice: String, instructions: String) =
+        Transition(current, joinBlocks(notice, instructions), unrecognizedInput = true)
+
+    /** Nulo = o texto não era um nome. Colega que não faz este serviço, ou sem vaga, é dita pelo nome; o resto não é repetido de volta. */
+    private suspend fun professionalNotFoundNotice(current: Session, menu: MenuSnapshot, text: String): String? {
+        val serviceId = current.service ?: menu.service?.id.orEmpty()
+        if (searchPeople(text, searchablePeople(serviceId, menu.excludedProfessionalIds)) != NameSearch.NotFound) return null
+        val everyone = db.dao().activeProfessionals()
+        val known = (searchProfessional(text, everyone.map { NamedOption(it.id, it.name) }) as? NameSearch.Found)?.id
+        val name = everyone.firstOrNull { it.id == known }?.let { boldCatalogName(it.name) }.orEmpty()
+        if (name.isEmpty()) return "Não encontrei esse profissional."
+        if (eligibleProfessionalsForService(serviceId).any { it.id == known }) return "$name não tem horário livre nos próximos 7 dias."
+        val service = boldCatalogName(db.dao().service(serviceId)?.name.orEmpty())
+        return "$name não faz ${service.ifEmpty { "esse serviço" }}."
+    }
+
+    private fun boldCatalogName(name: String): String =
+        whatsappBold(truncateWithEllipsis(sanitizeInlineTemplateValue(name), MAX_CATALOG_NAME_DISPLAY_LENGTH))
+
     private suspend fun servicesMenu(
         id: String,
         now: Long,
@@ -2384,7 +2594,7 @@ class PersistentConversationCoordinator(
         saveMenu(id, now, menu)
         val lines = menu.lines()
         val instruction = if (menusOnly) {
-            "Responda com o *número* do serviço." + menusFooter(true)
+            MenuCopy.SERVICE_INSTRUCTION + menusFooter(true)
         } else {
             "Responda com o *número* ou digite *menu* para voltar."
         }
@@ -2515,7 +2725,7 @@ class PersistentConversationCoordinator(
         saveMenu(id, now, menu)
         val lines = menu.lines()
         val instruction = if (menusOnly) {
-            "Responda com o *número* do profissional." + menusFooter(true, menu)
+            MenuCopy.PROFESSIONAL_INSTRUCTION + menusFooter(true, menu)
         } else {
             "Responda com o *número* ou digite *voltar*."
         }

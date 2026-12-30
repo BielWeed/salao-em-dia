@@ -228,7 +228,11 @@ internal data class MenuSnapshot(
     val rebuiltOutboxId: String? = null,
     val outboxId: String? = null,
     val excludedProfessionalIds: List<String> = emptyList(),
+    /** O que a cliente escreveu, quando esta lista é o resultado de uma busca por nome. */
+    val query: String? = null,
 ) {
+    /** "Você quis dizer X?": a busca achou um nome só. */
+    val suggestion: MenuChoice? get() = items.singleOrNull()?.takeIf { query != null && !hasMore && !hasPrevious }
     fun lines(): String {
         val optionLines = items.mapIndexed { index, item ->
             val prefix = "${MenuCopy.numberPrefix(index + 1)} "
@@ -300,6 +304,7 @@ internal data class MenuSnapshot(
                 excludedProfessionalIds.distinct().forEach { array.put(it) }
             })
         }
+        query?.let { json.put("query", it) }
         return ConversationMenuEntity(id, kind, json.toString(), now)
     }
     companion object {
@@ -329,6 +334,7 @@ internal data class MenuSnapshot(
                     if (json.isNull("rebuiltOutboxId")) null else json.optString("rebuiltOutboxId", "").ifEmpty { null },
                     if (json.isNull("outboxId")) null else json.optString("outboxId", "").ifEmpty { null },
                     excludedProfessionalIds,
+                    if (json.isNull("query")) null else json.optString("query", "").ifEmpty { null },
                 )
             } catch (_: JSONException) { null }
         }

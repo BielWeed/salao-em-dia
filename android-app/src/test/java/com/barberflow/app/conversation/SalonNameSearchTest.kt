@@ -21,7 +21,7 @@ class SalonNameSearchTest {
     }
 
     @Test fun `the whole name goes straight on`() {
-        check(found("Manicure"), "manicure", "MANICURE", "Quero fazer manicure, por favor", "bom dia, queria marcar uma manicure")
+        check(found("Manicure"), "manicure", "MANICURE", "Quero fazer manicure, por favor", "queria marcar uma manicure")
         check(found("Escova progressiva"), "escova progressiva")
         check(found("Design de sobrancelha"), "design de sobrancelha", "design sobrancelha")
         check(found("Coloração"), "coloracao")
@@ -57,7 +57,7 @@ class SalonNameSearchTest {
     }
 
     @Test fun `what is not registered is not found`() {
-        check(NameSearch.NotFound, "massagem", "cortesia", "cor", "cancelar", "remarcar", "voltar", "menu", "sim", "ok")
+        check(NameSearch.NotFound, "massagem", "cortesia", "cor", "cancelar", "remarcar", "voltar", "menu")
         check(NameSearch.NotFound, "unha", "pé", "mão", from = options("Corte", "Limpeza de pele", "Penteado"))
         check(NameSearch.NotFound, "cabelo", from = options("Manicure", "Depilação de axila", "Hidratação facial", "Alongamento de cílios"))
         check(NameSearch.NotFound, "unha", from = options("Botox capilar", "Alongamento capilar", "Alongamento de cílios"))
@@ -73,7 +73,7 @@ class SalonNameSearchTest {
     @Test fun `numbers support words links and long texts are not a search`() {
         check(
             NameSearch.NotASearch, "", "2", "quero 2", "às 2", "10:00", "17/09", "quero", "quero marcar", "por favor", "👍", "?",
-            "https://site.com/manicure", "manicure\npedicure", "corte escova luzes manicure pedicure depilação",
+            "https://site.com/manicure", "manicure\npedicure", "sim", "ok", "pode confirmar", "corte escova luzes manicure pedicure depilação",
             "oi tudo bem eu queria saber se voces conseguem me encaixar amanha cedo para manicure",
         )
     }
@@ -91,8 +91,8 @@ class SalonNameSearchTest {
         person(found("Adriana"), "adriana")
         person(list("Fernanda", "Fernando"), "fernandaa", from = options("Fernanda", "Fernando"))
         person(suggest("Ana Paula"), "ana", "paula", from = options("Ana Paula", "Bia"))
-        person(NameSearch.NotFound, "carlos", "jo", "manicure", "unha", "sim", "cancelar")
-        person(NameSearch.NotASearch, "2", "quero", "")
+        person(NameSearch.NotFound, "carlos", "manicure", "unha", "cancelar", "sem ser a bia")
+        person(NameSearch.NotASearch, "2", "quero", "", "sim")
     }
 
     @Test fun `two with the same name become a list`() {
@@ -115,6 +115,70 @@ class SalonNameSearchTest {
                 assertEquals("\"$text\"", ids.distinct(), ids)
                 assertTrue("\"$text\"", offered.map { it.id }.containsAll(ids))
             }
+        }
+    }
+
+    @Test fun `questions and greetings ask before choosing`() {
+        check(
+            suggest("Manicure"), "manicure?", "bom dia, queria marcar uma manicure", "quanto custa a manicure", "quanto é a manicure",
+            "vocês fazem manicure", "tem manicure", "e a manicure", "qual o valor da manicure",
+        )
+        val people = options("Bia", "Carla")
+        for (text in listOf("Bia?", "bom dia Bia", "tem horário com a Bia", "e a Bia", "a Bia está disponível")) {
+            assertEquals(text, suggest("Bia"), searchProfessional(text, people))
+        }
+        check(found("Tem de tudo"), "tem de tudo", from = options("Tem de tudo", "Escova"))
+        check(suggest("Tem de tudo"), "tem de tudo?", from = options("Tem de tudo", "Escova"))
+    }
+
+    @Test fun `refusals never choose and alternatives are listed`() {
+        check(NameSearch.NotASearch, "não quero manicure", "nem manicure", "nem manicure nem pedicure", "menos manicure", "tudo exceto manicure")
+        check(list("Manicure", "Pedicure"), "manicure ou pedicure")
+        check(suggest("Manicure"), "manicure ou")
+        val combo = options("Corte", "Corte + Escova", "Escova")
+        check(list("Corte + Escova", "Corte", "Escova"), "corte ou escova", from = combo)
+        check(found("Corte + Escova"), "corte e escova", from = combo)
+        val people = options("Ana", "Bia", "Carla")
+        for (text in listOf("não quero a Bia", "nem Bia", "menos a Bia", "a Bia não")) {
+            assertEquals(text, NameSearch.NotASearch, searchProfessional(text, people))
+        }
+        assertEquals(list("Ana", "Bia"), searchProfessional("Ana ou Bia", people))
+    }
+
+    @Test fun `a nickname asks and never chooses`() {
+        val people = options("Fernanda", "Fernando", "Rafaela", "José")
+        assertEquals(list("Fernanda", "Fernando"), searchProfessional("fer", people))
+        assertEquals(suggest("Rafaela"), searchProfessional("com a Rafa", people))
+        assertEquals(suggest("José"), searchProfessional("jo", people))
+        assertEquals(NameSearch.NotFound, searchProfessional("com a Rafa", people, nicknames = false))
+        assertEquals(NameSearch.NotFound, searchProfessional("aela", people))
+    }
+
+    @Test fun `anyone is chosen only by the closed phrases`() {
+        val people = options("Ana", "Bia") + NamedOption("qualquer", "Qualquer disponível")
+        for (text in listOf("qualquer", "Qualquer uma", "qualquer um!", "tanto faz", "qualquer disponível")) {
+            assertEquals(text, found("qualquer"), searchProfessional(text, people))
+        }
+        for (text in listOf("qualquer horário", "qualquer dia", "qualquer uma?", "qualquer uma menos a Bia", "tanto faz?")) {
+            assertTrue(text, searchProfessional(text, people) !is NameSearch.Found)
+        }
+        assertEquals(emptyList<String>(), searchProfessional("tanto faz", options("Ana", "Bia")).ids())
+    }
+
+    @Test fun `plain no and appointment words come before the search`() {
+        for (text in listOf("não", "Não!", "nao.")) assertTrue(text, isPlainNo(text))
+        for (text in listOf("não quero", "nem", "")) assertTrue(text, !isPlainNo(text))
+        for (text in listOf("cancelar", "quero remarcar", "reagendar meu horário", "desmarcar", "quero cancelar minha escova", "remarcar com a Bia")) {
+            assertTrue(text, isAppointmentCommand(text))
+        }
+        for (text in listOf("escova", "cancela", "não quero cancelar", "")) assertTrue(text, !isAppointmentCommand(text))
+    }
+
+    @Test fun `without shows only what says without and never what has it`() {
+        val from = options("Progressiva", "Progressiva sem formol", "Coloração sem amônia", "Coloração")
+        for (text in listOf("progressiva sem formol", "progressiva sem formol/amônia", "progressiva sem formol e amônia", "coloração sem amônia")) {
+            val ids = searchService(text, from).ids()
+            assertTrue("$text: $ids", "Progressiva" !in ids && "Coloração" !in ids)
         }
     }
 }

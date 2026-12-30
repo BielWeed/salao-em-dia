@@ -1652,6 +1652,7 @@ class OperationalMessageProcessor(
                 currentTime,
                 preservePendingPrompt = true,
                 handoffOnUnrecognized = streak + 1 >= LOOP_BREAKER_LIMIT,
+                sentAt = event.timestamp,
             )
             if (!result.duplicate && result.reply != null) {
                 if (result.robotGaveUp) {

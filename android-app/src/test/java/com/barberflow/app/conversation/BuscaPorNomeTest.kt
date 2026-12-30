@@ -1,0 +1,288 @@
+package com.barberflow.app.conversation
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.AppointmentEntity
+import com.barberflow.app.data.BotSettingsEntity
+import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
+import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.time.Instant
+
+/** Regra do dono (29/12/2026): procurar serviço e profissional é flexível; dia, hora, remarcar e cancelar continuam exatos. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class BuscaPorNomeTest {
+    private lateinit var db: AppDatabase
+    private val now = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+    private var event = 0
+    private val all = listOf("cut", "brow", "brush", "progressive", "manicure", "pedicure")
+
+    @Before fun setup() = runBlocking {
+        db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).build()
+        val dao = db.dao()
+        dao.saveSettings(BotSettingsEntity(paused = false))
+        dao.saveClient(ClientEntity("client", "Maria", ""))
+        dao.saveService(ServiceEntity("cut", "Corte", 30, 4000))
+        dao.saveService(ServiceEntity("brow", "Design de sobrancelha", 30, 3500))
+        dao.saveService(ServiceEntity("brush", "Escova", 60, 7000))
+        dao.saveService(ServiceEntity("progressive", "Escova progressiva", 60, 20000))
+        dao.saveService(ServiceEntity("manicure", "Manicure", 60, 4500))
+        dao.saveService(ServiceEntity("pedicure", "Pedicure", 60, 5000))
+        dao.saveProfessional(ProfessionalEntity("ana", "Ana Souza"))
+        dao.saveProfessional(ProfessionalEntity("bia", "Bia"))
+        dao.saveProfessional(ProfessionalEntity("carla", "Carla"))
+        link("ana", all)
+        link("bia", listOf("cut", "brow", "brush", "progressive"))
+        link("carla", listOf("manicure", "pedicure"))
+        for (day in 1..7) for (id in listOf("ana", "bia", "carla")) dao.saveWorkingHours(WorkingHoursEntity("$id-$day", id, day, 540, 1080))
+    }
+
+    @After fun cleanup() { db.close() }
+
+    private suspend fun link(professional: String, services: List<String>) {
+        for (service in services) db.dao().saveProfessionalService(ProfessionalServiceEntity(professional, service))
+    }
+
+    private suspend fun result(text: String) = PersistentConversationCoordinator(db).process("b-${event++}", "chat", "client", text, now)
+    private suspend fun send(text: String): String = requireNotNull(result(text).reply) { "sem resposta para \"$text\"" }
+    private suspend fun step() = db.dao().conversation("chat")?.step
+    private suspend fun session() = requireNotNull(db.dao().conversation("chat"))
+    private suspend fun bookings() = db.dao().appointments().first()
+    private suspend fun toReview() { for (text in listOf("oi", "1", "manicure", "carla", "2", "1")) send(text) }
+
+    @Test fun `the lists invite to write and the same name works like the number`() = runBlocking {
+        send("oi")
+        val services = send("1")
+        assertTrue(services, services.contains("Responda com o *número* do serviço. Ou só escreva o que você quer, que a gente verifica."))
+        val professionals = send("Manicure")
+        assertEquals("PROFESSIONAL", step())
+        assertEquals("manicure", session().service)
+        assertTrue(professionals, professionals.contains("Responda com o *número* do profissional. Ou só escreva o nome."))
+        send("com a Carla")
+        assertEquals("DATE", step())
+        assertEquals("carla", session().professional)
+    }
+
+    @Test fun `a related word lists everything and the number follows the short list`() = runBlocking {
+        for (text in listOf("oi", "1")) send(text)
+        val found = result("quero fazer a unha")
+        assertTrue("busca com varios conta no freio de 3", found.unrecognizedInput)
+        val list = found.reply!!
+        assertTrue(list, list.startsWith("Encontrei estas opções:\n\n1️⃣ Manicure — R$ 45 · 60 min\n2️⃣ Pedicure — R$ 50 · 60 min\n\n"))
+        assertTrue(list, list.endsWith("Responda com o *número* do serviço.\n3️⃣ Ver todos os serviços\n0️⃣ Menu principal"))
+        assertNull(session().service)
+        assertFalse(result("2").unrecognizedInput)
+        assertEquals("pedicure", session().service)
+    }
+
+    @Test fun `an equal name shows the related service too because the price is different`() = runBlocking {
+        for (text in listOf("oi", "1")) send(text)
+        val list = send("escova")
+        assertTrue(list, list.contains("1️⃣ Escova — R$ 70") && list.contains("2️⃣ Escova progressiva — R$ 200"))
+        assertNull(session().service)
+    }
+
+    @Test fun `see all brings the whole list back with its own numbers`() = runBlocking {
+        for (text in listOf("oi", "1", "unha")) send(text)
+        val whole = send("3")
+        assertEquals("SERVICE", step())
+        assertTrue(whole, whole.contains("3️⃣ Escova — R$ 70"))
+        send("3")
+        assertEquals("brush", session().service)
+    }
+
+    @Test fun `one similar name asks with the price and only a clear yes or the number accepts it`() = runBlocking {
+        for (text in listOf("oi", "1")) send(text)
+        val question = send("sombrancelha")
+        assertEquals(
+            "Você quis dizer *Design de sobrancelha* — R$ 35 · 30 min?\n\n1️⃣ Sim\n2️⃣ Ver todos os serviços\n0️⃣ Menu principal",
+            question,
+        )
+        assertNull(session().service)
+        send("sim")
+        assertEquals("brow", session().service)
+        assertEquals("PROFESSIONAL", step())
+        assertEquals("Você quis dizer *Ana Souza*?\n\n1️⃣ Sim\n2️⃣ Ver todos os profissionais\n0️⃣ Menu principal", send("ana"))
+        assertNull(session().professional)
+        send("1")
+        assertEquals("ana", session().professional)
+    }
+
+    @Test fun `no and unclear answers to the question never choose`() = runBlocking {
+        for (answer in listOf("não", "Não!", "2", "simm", "acho que sim", "sim?", "pode ser")) {
+            for (text in listOf("menu", "1", "sombrancelha")) send(text)
+            val reply = send(answer)
+            assertEquals(answer, "SERVICE", step())
+            assertNull(answer, session().service)
+            assertTrue("$answer: $reply", reply.contains("1️⃣ Corte —"))
+            assertTrue("$answer: $reply", reply.contains("5️⃣ Manicure"))
+        }
+    }
+
+    @Test fun `seeing all professionals from a search does not go back to the services`() = runBlocking {
+        for (text in listOf("oi", "1", "manicure", "ana")) send(text)
+        val whole = send("2")
+        assertEquals("PROFESSIONAL", step())
+        assertTrue(whole, whole.contains("1️⃣ Ana Souza\n2️⃣ Carla\n3️⃣ Qualquer disponível"))
+        assertEquals("manicure", session().service)
+        send("2")
+        assertEquals("carla", session().professional)
+    }
+
+    @Test fun `anyone can be written and a question about the price asks first`() = runBlocking {
+        for (text in listOf("oi", "1")) send(text)
+        assertTrue(send("quanto custa a manicure").startsWith("Você quis dizer *Manicure* — R$ 45"))
+        assertNull(session().service)
+        send("1")
+        send("tanto faz")
+        assertEquals("DATE", step())
+        assertEquals("qualquer", session().professional)
+    }
+
+    @Test fun `a colleague who does not do the service is refused by name`() = runBlocking {
+        for (text in listOf("oi", "1", "manicure")) send(text)
+        val refused = result("com a Bia")
+        assertTrue(refused.unrecognizedInput)
+        assertTrue(refused.reply!!, refused.reply!!.startsWith("*Bia* não faz *Manicure*.\n\nEscolha um profissional pelo *número* ou escreva o nome:"))
+        assertTrue(refused.reply!!, refused.reply!!.contains("1️⃣ Ana Souza\n2️⃣ Carla"))
+        assertEquals("PROFESSIONAL", step())
+        assertNull(session().professional)
+        // "Escova" na lista de pessoas é um serviço, não o apelido de alguém.
+        db.dao().saveProfessional(ProfessionalEntity("cortez", "Cortez"))
+        link("cortez", listOf("manicure"))
+        assertTrue(send("corte").startsWith("Não encontrei esse profissional."))
+    }
+
+    @Test fun `a colleague taken out of the list for lack of time is not offered by the search`() = runBlocking {
+        for (text in listOf("oi", "1", "corte")) send(text)
+        val shown = requireNotNull(MenuSnapshot.read(db.menus().get("chat")))
+        db.menus().save(shown.copy(items = shown.items.filter { it.id != "bia" }, excludedProfessionalIds = listOf("bia")).entity("chat", now))
+        val reply = send("bia")
+        assertTrue(reply, reply.startsWith("*Bia* não tem horário livre nos próximos 7 dias."))
+        assertNull(session().professional)
+        assertFalse(reply, reply.contains("2️⃣ Bia"))
+        assertTrue(send("ana").startsWith("Você quis dizer *Ana Souza*?"))
+        assertEquals(listOf("bia"), MenuSnapshot.read(db.menus().get("chat"))?.excludedProfessionalIds)
+    }
+
+    @Test fun `nothing similar says so and shows the list and counts as not understood`() = runBlocking {
+        // Cadastrada, mas ninguém faz: não pode aparecer.
+        db.dao().saveService(ServiceEntity("massage", "Massagem", 60, 9000))
+        for (text in listOf("oi", "1")) send(text)
+        val none = result("massagem")
+        assertTrue(none.unrecognizedInput)
+        assertTrue(none.reply!!, none.reply!!.startsWith("Não encontrei esse serviço.\n\nEscolha um serviço pelo *número* ou escreva o nome:\n\n1️⃣ Corte"))
+        assertFalse(none.reply!!, none.reply!!.contains("Massagem"))
+        send("1")
+        assertTrue(send("astrogildo").startsWith("Não encontrei esse profissional."))
+    }
+
+    @Test fun `a searched service that changed is not chosen in silence`() = runBlocking {
+        for (written in listOf("sombrancelha", null)) {
+            for (text in listOfNotNull("menu", "1", written)) send(text)
+            db.dao().saveService(ServiceEntity("brow", "Design de sobrancelha", 30, if (written == null) 8800 else 9900))
+            val reply = send(if (written == null) "design de sobrancelha" else "sim")
+            assertNull(session().service)
+            assertTrue(reply, reply.contains(if (written == null) "R$ 88" else "R$ 99"))
+        }
+    }
+
+    @Test fun `many results are paged and a name from another page asks with the price`() = runBlocking {
+        for (i in 10..29) {
+            db.dao().saveService(ServiceEntity("s$i", "Luzes $i", 30, 1000))
+            link("ana", listOf("s$i"))
+            link("bia", listOf("s$i"))
+        }
+        for (text in listOf("oi", "1")) send(text)
+        assertTrue(send("manicure").startsWith("Você quis dizer *Manicure* — R$ 45"))
+        assertNull(session().service)
+        send("manicure")
+        assertEquals("manicure", session().service)
+
+        for (text in listOf("menu", "1")) send(text)
+        val first = send("luzes")
+        assertTrue(first, first.contains("9️⃣ Ver mais"))
+        val second = send("9")
+        assertFalse(second, second.contains("Corte"))
+        val shown = requireNotNull(MenuSnapshot.read(db.menus().get("chat")))
+        assertEquals(1, shown.page)
+        send("1")
+        assertEquals(shown.items.first().id, session().service)
+    }
+
+    @Test fun `cancel and reschedule words open the bookings and cancel nothing`() = runBlocking {
+        val start = now + 24 * 60 * 60_000L
+        db.dao().insertAppointment(AppointmentEntity("mine", "client", "bia", "cut", start, start + 30 * 60_000L, "CONFIRMED"))
+        for (path in listOf(listOf("menu", "1"), listOf("menu", "1", "1"))) {
+            for (word in listOf("cancelar", "quero remarcar")) {
+                for (text in path) send(text)
+                assertTrue(word, send(word).contains("1️⃣ Corte com Bia"))
+                assertEquals("APPOINTMENTS", db.menus().get("chat")?.kind)
+                assertEquals("CONFIRMED", db.dao().appointment("mine")?.status)
+            }
+        }
+    }
+
+    @Test fun `a clear yes confirms the new booking`() = runBlocking {
+        for (word in listOf("ok", "👍")) {
+            toReview()
+            assertEquals("REVIEW", step())
+            send(word)
+            assertEquals(word, "COMPLETE", step())
+            send("menu")
+        }
+        assertEquals(2, bookings().size)
+    }
+
+    @Test fun `anything less than a clear yes never confirms the booking`() = runBlocking {
+        toReview()
+        for (word in listOf("simm", "pode ser", "acho que sim", "ok, mas mais tarde", "sim, só muda o horário", "não confirma", "sim?", "manicure")) {
+            val reply = send(word)
+            assertEquals(word, "REVIEW", step())
+            assertTrue("$word: $reply", reply.contains("1️⃣ *Confirmar*"))
+        }
+        assertTrue(bookings().isEmpty())
+    }
+
+    @Test fun `yes never cancels nor reschedules`() = runBlocking {
+        val start = now + 24 * 60 * 60_000L
+        val mine = AppointmentEntity("mine", "client", "bia", "cut", start, start + 30 * 60_000L, "CONFIRMED")
+        db.dao().insertAppointment(mine)
+        for (path in listOf(listOf("menu", "2", "1", "2"), listOf("menu", "2", "1", "1", "3", "1"))) {
+            for (text in path) send(text)
+            assertEquals("REVIEW", step())
+            for (word in listOf("ok", "sim", "confirmar", "pode confirmar", "👍")) {
+                send(word)
+                assertEquals("$path $word", "REVIEW", step())
+                assertEquals("$path $word", mine, db.dao().appointment("mine"))
+            }
+        }
+    }
+
+    @Test fun `day time and booking card never accept names nor yes`() = runBlocking {
+        for (text in listOf("oi", "1", "manicure", "carla")) send(text)
+        for (word in listOf("amanha", "hoje", "ok", "carla", "manicure")) { send(word); assertEquals(word, "DATE", step()) }
+        send("2")
+        for (word in listOf("9h", "09:00", "ok", "corte")) { send(word); assertEquals(word, "TIME", step()) }
+        for (text in listOf("1", "1", "menu", "2", "1")) send(text)
+        for (word in listOf("cancela", "ok", "corte")) { send(word); assertEquals(word, "ACTION", db.menus().get("chat")?.kind) }
+        assertEquals("CONFIRMED", bookings().single().status)
+    }
+}

@@ -459,6 +459,8 @@ data class ConversationSessionEntity(
     @Query("UPDATE outbox SET state='PENDING', attempts=CASE WHEN attempts>0 THEN attempts-1 ELSE 0 END, nextAttemptAt=:next WHERE id=:id AND state='UNCERTAIN'") suspend fun unclaimOutboxForRetry(id: String, next: Long): Int
     @Query("UPDATE outbox SET state='PENDING', nextAttemptAt=:next WHERE id=:id AND state='UNCERTAIN' AND attempts<3") suspend fun retryOutbox(id: String, next: Long): Int
     @Query("UPDATE outbox SET state=:state WHERE id=:id AND state='UNCERTAIN'") suspend fun finishOutbox(id: String, state: String)
+    /** A linha que saiu não tem próxima tentativa: a coluna passa a guardar a hora do envio, para um "ok" escrito antes do resumo não valer. */
+    @Query("UPDATE outbox SET nextAttemptAt=:at WHERE id=:id AND state='SENT'") suspend fun recordOutboxSentAt(id: String, at: Long)
     @Query("UPDATE outbox SET state='FAILED', nextAttemptAt=-1 WHERE state='UNCERTAIN'") suspend fun acknowledgeUncertainOutbox(): Int
     @Query(
         "SELECT " +

@@ -37,6 +37,9 @@ class NumbersOnlyConversationTest {
             "\\*(menu|voltar|atendente|agendamentos|confirmar)\\*",
     )
 
+    /** Única exceção (dono, 29/12/2026): na lista de serviços e na de profissionais dá para escrever o nome. */
+    private val nameInvitation = Regex(" Ou só escreva o que você quer, que a gente verifica\\.| Ou só escreva o nome\\.| ou escreva o nome:")
+
     private val seen = mutableListOf<String>()
     private val steps = mutableSetOf<Step>()
 
@@ -51,7 +54,7 @@ class NumbersOnlyConversationTest {
         inputs.forEach { send(it, chat, client) }
 
     private fun assertNoTypedWord(replies: List<String>, where: String) {
-        val bad = replies.filter { typedWordInstruction.containsMatchIn(it) }
+        val bad = replies.filter { typedWordInstruction.containsMatchIn(it.replace(nameInvitation, "")) }
         assertTrue("$where: mensagem pede para digitar palavra:\n${bad.joinToString("\n---\n")}", bad.isEmpty())
     }
 

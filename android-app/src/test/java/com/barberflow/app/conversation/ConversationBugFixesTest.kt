@@ -491,7 +491,7 @@ class ConversationBugFixesTest {
     fun `defect 9 - invalid input at review repeats numbered options for booking reschedule and cancel`() = runBlocking {
         // Subcaso A: BOOK em estilo PADRAO.
         listOf("oi", "1", "1", "1", "1", "1").forEach { send(it, chat = "rev-book") }
-        val invalidBook = send("sim", chat = "rev-book")
+        val invalidBook = send("talvez", chat = "rev-book")
         assertEquals(Step.REVIEW, invalidBook.session.step)
         assertTrue(invalidBook.unrecognizedInput)
         assertTrue(invalidBook.reply!!.contains(MessageTemplates.defaultBody("invalid")))
