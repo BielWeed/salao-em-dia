@@ -386,7 +386,7 @@ object OperationalNotificationParser {
 
     /** Reação que não traz pedido nenhum ("Reagiu com 👍 a: ..."). A de recusa (👎, ❌) conta como fala da cliente. */
     internal fun isPlainReaction(body: String): Boolean {
-        val normalized = stripInvisibleChars(body.trim { it.isWhitespace() || isInvisibleChar(it) }).lowercase(Locale.ROOT)
+        val normalized = stripNonTextProbeCodePoints(body).trim(::isBlankOrVariation).lowercase(Locale.ROOT)
         val reaction = REACTION_PREFIX.find(normalized) ?: MEDIA_REACTION_PREFIX.find(normalized) ?: return false
         return REFUSAL_SIGNS.none { it in reaction.value }
     }
