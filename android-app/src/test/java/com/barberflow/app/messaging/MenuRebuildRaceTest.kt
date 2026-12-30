@@ -2456,4 +2456,25 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         clientSays("mv-next", "1", 10)
         assertTrue(db.dao().appointment("bk-mv")?.startsAtEpochMs != start)
     }
+
+    private suspend fun likeThen(yes: String) {
+        untilReview("like")
+        t = clock + 8 * 60_000L
+        proc().process(batch(OperationalEvent("like-media", "Reagiu com 👍 a: \"Confira seu horário\"", t, own = false, media = true)))
+        clientSays("like-yes", yes, 9)
+        assertEquals("COMPLETE", db.dao().conversation(chat)?.step)
+        assertEquals(1, db.dao().appointments().first().size)
+    }
+
+    @Test fun `a thumbs up reaction to the summary does not get in the way of 1`() = runBlocking { likeThen("1") }
+
+    @Test fun `a thumbs up reaction to the summary does not get in the way of ok`() = runBlocking { likeThen("ok") }
+
+    @Test fun `a thumbs down reaction to the summary makes 1 show it again`() = runBlocking {
+        untilReview("dislike")
+        t = clock + 8 * 60_000L
+        proc().process(batch(OperationalEvent("dislike-media", "Reagiu com 👎 a: \"Confira seu horário\"", t, own = false, media = true)))
+        clientSays("dislike-one", "1", 9)
+        assertOneShowsSummaryAgainAndNextOneBooks("dislike")
+    }
 }

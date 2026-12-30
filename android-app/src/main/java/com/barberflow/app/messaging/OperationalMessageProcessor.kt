@@ -775,7 +775,7 @@ class OperationalMessageProcessor(
         var newInbound = false
         for (event in ctx.eventsAndCarried) {
             if (dao.insertEvent(InboundEventEntity(event.eventKey, ctx.currentTime)) != -1L && !event.own) {
-                dao.forgetOutboxSentAt(ctx.batch.identityHash)
+                if (clientSpoke(event)) dao.forgetOutboxSentAt(ctx.batch.identityHash)
                 if (!event.media) newInbound = true
             }
         }
@@ -910,7 +910,7 @@ class OperationalMessageProcessor(
                         dao.forgetOutboxSentAt(conversationId)
                     }
                 } else {
-                    dao.forgetOutboxSentAt(conversationId)
+                    if (clientSpoke(event)) dao.forgetOutboxSentAt(conversationId)
                     if (!event.media) newInbound = true
                 }
             }
@@ -2705,6 +2705,10 @@ class OperationalMessageProcessor(
             snapshot.status in setOf("CONFIRMED", "CANCELLED")
     }
 
+    /** A cliente disse algo que pode mudar o combinado? Reagir com 👍 ao resumo não é pedir mudança. */
+    private fun clientSpoke(event: OperationalEvent): Boolean =
+        !event.own && !(event.media && OperationalNotificationParser.isPlainReaction(event.body))
+
     private fun confirms(event: OperationalEvent): Boolean = isClearYes(event.body) || menuOptionNumber(event.body) == 1
 
     /**
@@ -2712,7 +2716,7 @@ class OperationalMessageProcessor(
      * notificação) não conta. Um "sim" claro ou o 1 também não, nem a figurinha depois dele: ele mesmo ainda pode valer.
      */
     private suspend fun forgetSentBeforeUnanswered(conversationId: String, dropped: List<OperationalEvent>) {
-        val clientEvents = dropped.filter { !it.own }
+        val clientEvents = dropped.filter(::clientSpoke)
         if (clientEvents.isEmpty()) return
         val seen = loadInboundReceivedAtByKeys(db, clientEvents.map { it.eventKey })
         val unseen = clientEvents.filter { it.eventKey !in seen }.sortedBy { it.timestamp }
@@ -2732,7 +2736,8 @@ class OperationalMessageProcessor(
         if (!snapshotCurrent()) throw StaleBatchException()
         val dao = db.dao()
         for (event in ignoredInbound) {
-            if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L && event in unanswered) dao.forgetOutboxSentAt(conversationId)
+            val isNew = dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L
+            if (isNew && event in unanswered && clientSpoke(event)) dao.forgetOutboxSentAt(conversationId)
         }
         if (bindingToSave != null) {
             dao.saveMessagingBinding(bindingToSave)

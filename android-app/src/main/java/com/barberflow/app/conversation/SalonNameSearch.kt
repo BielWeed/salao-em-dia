@@ -55,7 +55,7 @@ private val APPOINTMENT_COMMANDS = setOf(
     "cancelar", "cancela", "desmarcar", "desmarca", "remarcar", "remarca", "reagendar", "reagenda",
 )
 private val REFUSALS = setOf("nao", "nem", "nunca", "menos", "exceto")
-private val REFUSAL_SIGNS = listOf("\uD83D\uDC4E", "❌", "🚫")
+internal val REFUSAL_SIGNS = listOf("\uD83D\uDC4E", "❌", "🚫", "🙅")
 private const val EITHER = "ou"
 private const val WITHOUT = "sem"
 
