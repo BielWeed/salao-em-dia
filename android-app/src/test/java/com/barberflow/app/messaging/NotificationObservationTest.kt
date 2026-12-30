@@ -43,6 +43,9 @@ class NotificationObservationTest {
 
     @After fun restoreListenerBackground() {
         WhatsAppNotificationService.background = originalListenerBackground
+        // Fechar o banco enquanto a corrotina do serviço ainda o abre trava as duas threads para sempre (impasse do Room; o CI
+        // estourou 25 min em 29/12/2026). Pedir o banco aqui espera a abertura em curso terminar antes de fechar.
+        AppDatabase.openInstanceOrNull()?.let { runCatching { it.openHelper.writableDatabase } }
         AppDatabase.resetForTest()
     }
 
