@@ -158,6 +158,8 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         assertTrue("a pausa de 1 hora volta como estava", volta.paused)
         assertEquals(at("08:58"), volta.pausedAt)
         esperar("os números voltaram") { nodeWithDescriptionOrNull("Com você, 3") != null && nodeWithDescriptionOrNull("Bloqueados, 2") != null }
+        // O app apaga a faixa logo depois de gravar: os números podem voltar um instante antes.
+        esperar("a faixa saiu") { !texts().contains("Desfazer") }
         naoMostra("Desfazer", "Bruno Lima bloqueado.")
         mostra("Novo cliente")
         mostraUnmerged("Com você · volta 09:58")

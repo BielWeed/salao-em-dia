@@ -230,7 +230,7 @@ class ConversaDaClienteTranscriptTest {
                 says("sim")
                 says("tá aí?")
                 picks("18/09")
-                picks("11:00")
+                picks("12:00")
                 says("valeu")
                 assertFalse(last, db.dao().appointments().first().any { it.clientId == "c11" })
                 says("ok")
