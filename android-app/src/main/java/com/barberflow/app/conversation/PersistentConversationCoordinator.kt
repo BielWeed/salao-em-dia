@@ -59,6 +59,8 @@ private val REJECTED_NAME_PREFIXES = listOf(
     "sim", "nao", "ok",
 )
 
+private val PEOPLE_ADDRESSED = setOf("amiga", "amigo", "gente", "pessoal", "menina", "meninas", "moca", "moco", "todos", "todas", "a todos", "a todas", "sumida", "sumido")
+
 /** Voto de festa na resposta à pergunta do nome ("Feliz ano novo!"). "Feliz" ou "Natal" sozinhos podem ser sobrenome. */
 private val HOLIDAY_WISH = Regex("""\b(?:feliz (?:ano|novo ano|virada|natal|pascoa|aniversario|dia)|(?:boas|otimas) festas|boas entradas|(?:bom|abencoado) natal|(?:bom|otimo|prospero) ano|boa virada)\b""")
 
@@ -233,7 +235,7 @@ internal fun parseClientName(raw: String): String? {
     if (cleaned.codePointCount(0, cleaned.length) !in 2..40) return null
     if (!hasNameLetterAndNoDigit(cleaned)) return null
     val rawWords = cleaned.split(" ")
-    if (rawWords.size > 4 || splitGreeting(cleaned).whole != null) return null
+    if (rawWords.size > 4) return null
     val words = rawWords.map { word -> word.trim { it == '-' || it == '\'' } }
     if (words.any { word -> !isValidNameWord(word) }) {
         return null
@@ -241,6 +243,8 @@ internal fun parseClientName(raw: String): String? {
     val joined = words.joinToString(" ")
     if (joined.codePointCount(0, joined.length) !in 2..40) return null
     val normalized = trimStartToFirstLetter(stripAccentsLower(joined))
+    // "Fala" sozinho pode ser sobrenome; "oi, amiga" e "oi, gente" falam com o salão. "Flor" e "Linda" são nomes.
+    if (normalized != "fala" && splitGreeting(joined).whole != null || normalized in PEOPLE_ADDRESSED) return null
     if (REJECTED_NAME_PREFIXES.any { prefix ->
             if (normalized == prefix) {
                 true
@@ -2446,7 +2450,14 @@ class PersistentConversationCoordinator(
         } else {
             transition.reply
         }
-        return transition.copy(reply = joinBlocks(greeting.answer, question), messageKey = null)
+        // "De nada!" na conferência pareceria que já está resolvido: diz antes que ainda falta confirmar.
+        val pending = when {
+            transition.session.step != Step.REVIEW -> ""
+            transition.session.mode == ConversationMode.CANCEL -> "Seu horário ainda *não foi cancelado*. Para cancelar, responda *1*."
+            transition.session.mode == ConversationMode.RESCHEDULE -> "Seu horário ainda *não foi mudado*. Para confirmar, responda *1*."
+            else -> "Seu horário ainda *não está marcado*. Para confirmar, responda *1*."
+        }
+        return transition.copy(reply = joinBlocks(greeting.answer, pending, question), messageKey = null)
     }
 
     private suspend fun searchServices(text: String): NameSearch =

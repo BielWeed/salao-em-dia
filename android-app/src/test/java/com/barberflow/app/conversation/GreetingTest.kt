@@ -32,6 +32,7 @@ class GreetingTest {
         assertEquals(NameSearch.Options(listOf("Manicure", "Pedicure")), searchService("Opa, quero fazer a unha", services))
         assertEquals(NameSearch.Suggest("Bia"), searchProfessional("opa, a Bia", people))
         assertEquals(NameSearch.NotFound, searchService("opa, quero massagem", services))
+        assertEquals(NameSearch.NotASearch, searchService("❌ opa manicure", services))
     }
 
     @Test fun `a service or a person with that name wins over the greeting`() {
@@ -46,8 +47,9 @@ class GreetingTest {
     }
 
     @Test fun `a greeting is not a client name`() {
-        for (text in listOf("tá aí?", "alô", "hey", "oie", "tchau", "opa, tudo bem?")) assertNull(text, parseClientName(text))
-        assertEquals("Flor", parseClientName("Flor"))
+        for (text in listOf("tá aí?", "alô", "hey", "oie", "tchau", "opa, tudo bem?", "oi, amiga", "oi gente", "bom dia a todos")) assertNull(text, parseClientName(text))
+        for (name in listOf("Flor", "Linda", "Fala")) assertEquals(name, parseClientName(name))
+        assertEquals("Flor", parseClientName("oi, Flor"))
         assertEquals("Maria", parseClientName("Opa, Maria"))
     }
 }

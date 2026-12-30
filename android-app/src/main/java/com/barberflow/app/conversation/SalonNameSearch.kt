@@ -125,7 +125,9 @@ internal fun isAppointmentCommand(text: String): Boolean {
 /** "Opa, quero manicure" procura só "quero manicure", e "opa" sozinho não procura nada. */
 private fun search(text: String, options: List<NamedOption>, support: Set<String>, entries: List<NameEntry>, showRelated: Boolean): NameSearch {
     val split = splitGreeting(text, options.map { it.name })
-    if (split.whole != null || (split.greeting != null && '\n' in text.trim())) return NameSearch.NotASearch
+    // Vale para a mensagem inteira: "❌ opa manicure" também recusa.
+    val refused = split.greeting != null && ('\n' in text.trim() || REFUSAL_SIGNS.any { it in text })
+    if (split.whole != null || refused) return NameSearch.NotASearch
     val found = searchPlain(split.rest, options, support, entries, showRelated)
     return if (split.greeting != null && found is NameSearch.Found) NameSearch.Suggest(found.id) else found
 }

@@ -311,13 +311,13 @@ class BuscaPorNomeTest {
         assertTrue(send("voltar").contains("1️⃣ *Agendar horário*"))
     }
 
-    private suspend fun assertGreeted(step: String) {
+    private suspend fun assertGreeted(step: String, option: String = "1️⃣", says: String = "") {
         for ((text, answer) in listOf("opa" to "Olá!", "e aí" to "Olá!", "tudo bem?" to "Olá!", "tá aí?" to "Olá! Estou por aqui.", "valeu" to "De nada!")) {
             val before = session()
             val menu = MenuSnapshot.read(db.menus().get("chat"))
             val answered = result(text)
             val reply = requireNotNull(answered.reply)
-            assertTrue("$step, $text: $reply", reply.startsWith("$answer\n\n") && "1️⃣" in reply)
+            assertTrue("$step, $text: $reply", reply.startsWith("$answer\n\n$says") && option in reply)
             for (wrong in listOf("Não encontrei", "Não consegui entender", "Você quis dizer", "Encontrei estas")) assertFalse("$step, $text: $reply", wrong in reply)
             assertTrue("continua contando no freio de 3", answered.unrecognizedInput)
             val after = session()
@@ -332,13 +332,15 @@ class BuscaPorNomeTest {
         send("manicure"); assertGreeted("profissional")
         send("carla"); assertGreeted("dia")
         send("2"); assertGreeted("hora")
-        send("1"); assertGreeted("conferencia")
+        send("1"); assertGreeted("conferencia", says = "Seu horário ainda *não está marcado*. Para confirmar, responda *1*.\n\n")
+        send("obrigada")
         assertTrue(bookings().isEmpty())
         send("1")
         assertEquals(1, bookings().size)
         send("0"); send("2"); assertGreeted("meus horarios")
-        send("1"); assertGreeted("remarcar ou cancelar")
-        send("2"); assertGreeted("conferencia do cancelamento")
+        send("1"); assertGreeted("remarcar ou cancelar", option = "*1*")
+        send("2"); assertGreeted("conferencia do cancelamento", says = "Seu horário ainda *não foi cancelado*. Para cancelar, responda *1*.\n\n")
+        send("obrigada")
         assertEquals("CONFIRMED", bookings().single().status)
     }
 
@@ -356,5 +358,15 @@ class BuscaPorNomeTest {
         for (text in listOf("oi", "1")) send(text)
         val list = send("Opa, quero fazer a unha")
         assertTrue(list, list.startsWith("Encontrei estas opções:") && "Manicure" in list && "Pedicure" in list)
+    }
+
+    @Test fun `a greeting on the reschedule summary says nothing changed yet`() = runBlocking {
+        toReview()
+        send("1")
+        val before = bookings().single()
+        for (text in listOf("0", "2", "1", "1", "3", "2")) send(text)
+        assertEquals("REVIEW", step())
+        assertGreeted("conferencia da mudanca", says = "Seu horário ainda *não foi mudado*. Para confirmar, responda *1*.\n\n")
+        assertEquals(before, bookings().single())
     }
 }
