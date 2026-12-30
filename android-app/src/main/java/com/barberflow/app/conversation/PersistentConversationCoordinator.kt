@@ -1447,7 +1447,10 @@ class PersistentConversationCoordinator(
                     menusOnly -> engine.invalid(current, reviewCta)
                     else -> engine.handle(current, text)
                 }
-                if (menusOnly && reviewTransition.unrecognizedInput) {
+                val otherWish = if (menusOnly && reviewTransition.unrecognizedInput) otherWishAtReview(current.mode, text) else null
+                if (otherWish != null) {
+                    reviewTransition.copy(reply = joinBlocks(otherWish, reviewCta), messageKey = null)
+                } else if (menusOnly && reviewTransition.unrecognizedInput) {
                     engine.invalid(reviewTransition.session, reviewCta)
                 } else {
                     reviewTransition
@@ -2495,6 +2498,23 @@ class PersistentConversationCoordinator(
             else -> "Seu horário ainda *não está marcado*. Para confirmar, responda *1*."
         }
         return transition.copy(reply = joinBlocks(greeting.answer, pending, question), messageKey = null)
+    }
+
+    /**
+     * "Cancelar" na conferência da remarcação: o 1 logo abaixo muda o horário, não cancela, e o robô tem de dizer isso. O mesmo vale para
+     * "remarcar" na conferência do cancelamento. Nada é decidido aqui. Nulo: a resposta de sempre.
+     */
+    private fun otherWishAtReview(mode: ConversationMode, text: String): String? {
+        val inMainMenu = "responda *0* e escolha *2* no menu principal."
+        return when {
+            mode == ConversationMode.CANCEL && speaksOfRescheduling(text) ->
+                "Seu horário ainda *não foi cancelado*.\n\nPara *remarcar*, $inMainMenu\n\nPara *cancelar* mesmo:"
+            !speaksOfCancelling(text) -> null
+            mode == ConversationMode.CANCEL -> "Seu horário ainda *não foi cancelado*. Para cancelar, responda *1*."
+            mode == ConversationMode.RESCHEDULE ->
+                "Seu horário ainda *não foi mudado*.\n\nPara *cancelar* o agendamento, $inMainMenu\n\nPara ficar com o *novo horário*:"
+            else -> "Este horário ainda *não está marcado*.\n\nSe não quer mais, responda *0*.\n\nPara *marcar* este horário:"
+        }
     }
 
     private suspend fun searchServices(text: String): NameSearch =

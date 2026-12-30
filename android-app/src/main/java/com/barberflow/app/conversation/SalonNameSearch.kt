@@ -51,9 +51,9 @@ private val SUPPORT_WORDS = ASKING_WORDS + setOf(
     "me", "eu", "um", "uma", "por favor", "favor", "pfv", "pf", "servico", "horario",
 )
 private val PERSON_WORDS = SUPPORT_WORDS + setOf("profissional", "atendente", "dona", "ser", "prefiro")
-private val APPOINTMENT_COMMANDS = setOf(
-    "cancelar", "cancela", "desmarcar", "desmarca", "remarcar", "remarca", "reagendar", "reagenda",
-)
+private val CANCEL_COMMANDS = setOf("cancelar", "cancela", "desmarcar", "desmarca")
+private val RESCHEDULE_COMMANDS = setOf("remarcar", "remarca", "reagendar", "reagenda")
+private val APPOINTMENT_COMMANDS = CANCEL_COMMANDS + RESCHEDULE_COMMANDS
 private val REFUSALS = setOf("nao", "nem", "nunca", "menos", "exceto")
 internal val REFUSAL_SIGNS = listOf("\uD83D\uDC4E", "❌", "🚫", "🙅")
 private const val EITHER = "ou"
@@ -121,6 +121,10 @@ internal fun isAppointmentCommand(text: String): Boolean {
     val words = recognizedQuery(text, SUPPORT_WORDS).split(' ')
     return words.size <= MAX_SEARCH_WORDS && words.any { it in APPOINTMENT_COMMANDS }
 }
+
+/** Fala em cancelar ou em remarcar, mesmo com "não" junto: só muda o texto da conferência, que nunca decide por escrito. */
+internal fun speaksOfCancelling(text: String): Boolean = writtenWords(text).any { it in CANCEL_COMMANDS }
+internal fun speaksOfRescheduling(text: String): Boolean = writtenWords(text).any { it in RESCHEDULE_COMMANDS }
 
 /** "Opa, quero manicure" procura só "quero manicure", e "opa" sozinho não procura nada. */
 private fun search(text: String, options: List<NamedOption>, support: Set<String>, entries: List<NameEntry>, showRelated: Boolean): NameSearch {
