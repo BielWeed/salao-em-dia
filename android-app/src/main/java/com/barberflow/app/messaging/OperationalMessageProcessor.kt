@@ -1568,8 +1568,8 @@ class OperationalMessageProcessor(
                     ),
                 )
         }
-        // Figurinha depois do "ok" não desfaz o "ok"; áudio antes dele, sim.
-        val lastText = ctx.events.indexOf(classified.eligibleInbound.last())
+        // Figurinha depois do "ok" (ou do 1) não o desfaz; áudio antes dele, sim.
+        val lastText = ctx.events.indexOf(classified.eligibleInbound.lastOrNull(::confirms) ?: classified.eligibleInbound.last())
         recordIgnoredInbound(
             conversationId,
             classified.ignoredInbound,
@@ -2705,10 +2705,12 @@ class OperationalMessageProcessor(
             snapshot.status in setOf("CONFIRMED", "CANCELLED")
     }
 
-    /** A cliente escreveu algo que não vai ter resposta. Um "sim" claro e o que veio depois dele não contam: ele mesmo ainda pode valer. */
+    private fun confirms(event: OperationalEvent): Boolean = isClearYes(event.body) || menuOptionNumber(event.body) == 1
+
+    /** A cliente escreveu algo que não vai ter resposta. Um "sim" claro (ou o 1) e o que veio depois dele não contam: ele mesmo ainda pode valer. */
     private suspend fun forgetSentBeforeUnanswered(conversationId: String, dropped: List<OperationalEvent>) {
         val clientEvents = dropped.filter { !it.own }.sortedBy { it.timestamp }
-        val yes = clientEvents.indexOfLast { !it.media && isClearYes(it.body) }
+        val yes = clientEvents.indexOfLast { !it.media && confirms(it) }
         val last = (if (yes < 0) clientEvents else clientEvents.take(yes)).lastOrNull() ?: return
         db.dao().forgetOutboxSentBefore(conversationId, last.timestamp)
     }
