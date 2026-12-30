@@ -14,6 +14,7 @@ import com.barberflow.app.conversas.safeConversationName
 import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.OutboxDispatcher
 import com.barberflow.app.conversation.PersistentConversationCoordinator
+import com.barberflow.app.conversation.isClearYes
 import com.barberflow.app.conversation.menuOptionNumber
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
@@ -255,6 +256,8 @@ class OperationalMessageProcessor(
             .filter { !it.own && !it.media && it.eventKey !in answerableKeys }
             .map { "reply:${it.eventKey}" }
             .toSet()
+        // Chegou atrasada (celular do salão sem internet) e fica sem resposta: o "ok" que vier junto não vale para o que saiu antes dela.
+        forgetSentBeforeUnanswered(batch.identityHash, batch.events.filter { it.eventKey !in answerableKeys })
         // Falas próprias de uma versão antiga da notificação que a fila substituiu: não estão em batch.events (que tem de
         // bater com a notificação ao vivo), mas o robô precisa vê-las para pausar por "Você" e checar o eco como sempre.
         val batchKeys = batch.events.mapTo(HashSet()) { it.eventKey }
@@ -314,6 +317,7 @@ class OperationalMessageProcessor(
         if (!snapshotCurrent()) {
             // Notificação dispensada ou trocada: o lote não responde, mas a fala do dono nele é fato e precisa pausar a conversa.
             pauseForOwnerSpeechOfStaleBatch(batch.identityHash, batch.displayLabel, eventsAndCarried.filter { it.own }, currentTime)
+            forgetSentBeforeUnanswered(batch.identityHash, events)
             return@phaseALock PhaseAResult.Step(DispatchStep.Finished(null))
         }
         if (!isAndroidSupportedForRobot(sdkInt)) {
@@ -342,6 +346,7 @@ class OperationalMessageProcessor(
         // reconexão a traz de volta), mas a fala do dono no lote é fato e precisa pausar a conversa.
         if (!wasEnabled && listenerDroppedWhileOn()) {
             pauseForOwnerSpeechOfStaleBatch(batch.identityHash, batch.displayLabel, eventsAndCarried.filter { it.own }, currentTime)
+            forgetSentBeforeUnanswered(batch.identityHash, events)
             return@phaseALock PhaseAResult.Step(DispatchStep.Finished(null))
         }
         // Só cria vínculo novo quando o cliente mandou texto: contatos que enviam só mídia/reação não podem ocupar o teto de 100 desconhecidos.
@@ -609,6 +614,7 @@ class OperationalMessageProcessor(
             // valer (a notificação sumiu no meio): sem gravá-la, uma queda do serviço (a fila é só RAM) deixa o robô responder
             // por cima da dona na próxima mensagem. É a mesma gravação do ramo "notificação já sumiu" mais acima.
             pauseForOwnerSpeechOfStaleBatch(batch.identityHash, batch.displayLabel, eventsAndCarried.filter { it.own }, currentTime)
+            forgetSentBeforeUnanswered(batch.identityHash, events)
             TransactionOutcome.Nothing
         }
 
@@ -2516,6 +2522,7 @@ class OperationalMessageProcessor(
                 // Teto de 25: ficam as MAIS RECENTES (a última fala da dona é a que conta; ver a mesma regra em [process]).
                 .takeLast(25)
             pauseForOwnerSpeechOfStaleBatch(batch.identityHash, batch.displayLabel, own, currentTime)
+            forgetSentBeforeUnanswered(batch.identityHash, batch.events)
         }
     }
 
@@ -2696,6 +2703,14 @@ class OperationalMessageProcessor(
             current.clientId == snapshot.clientId &&
             current.status == snapshot.status &&
             snapshot.status in setOf("CONFIRMED", "CANCELLED")
+    }
+
+    /** A cliente escreveu algo que não vai ter resposta. Um "sim" claro e o que veio depois dele não contam: ele mesmo ainda pode valer. */
+    private suspend fun forgetSentBeforeUnanswered(conversationId: String, dropped: List<OperationalEvent>) {
+        val clientEvents = dropped.filter { !it.own }.sortedBy { it.timestamp }
+        val yes = clientEvents.indexOfLast { !it.media && isClearYes(it.body) }
+        val last = (if (yes < 0) clientEvents else clientEvents.take(yes)).lastOrNull() ?: return
+        db.dao().forgetOutboxSentBefore(conversationId, last.timestamp)
     }
 
     private suspend fun recordIgnoredInbound(

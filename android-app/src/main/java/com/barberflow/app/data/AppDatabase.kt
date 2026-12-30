@@ -463,6 +463,8 @@ data class ConversationSessionEntity(
     @Query("UPDATE outbox SET nextAttemptAt=:at WHERE id=:id AND state='SENT'") suspend fun recordOutboxSentAt(id: String, at: Long)
     /** Alguém falou e o robô viu sem responder (áudio, foto, robô pausado, a dona): o "ok" que vier depois não vale para o que já tinha saído. */
     @Query("UPDATE outbox SET nextAttemptAt=0 WHERE conversationId=:conversationId AND state='SENT' AND nextAttemptAt<>0") suspend fun forgetOutboxSentAt(conversationId: String)
+    /** O mesmo, só para o que saiu antes da mensagem escrita em [writtenAt]: a mensagem velha que segue na notificação não apaga a hora da resposta nova. */
+    @Query("UPDATE outbox SET nextAttemptAt=0 WHERE conversationId=:conversationId AND state='SENT' AND nextAttemptAt>0 AND nextAttemptAt<:writtenAt") suspend fun forgetOutboxSentBefore(conversationId: String, writtenAt: Long)
     @Query("UPDATE outbox SET state='FAILED', nextAttemptAt=-1 WHERE state='UNCERTAIN'") suspend fun acknowledgeUncertainOutbox(): Int
     @Query(
         "SELECT " +

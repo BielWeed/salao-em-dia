@@ -9,6 +9,7 @@ import com.barberflow.app.conversation.menuOptionNumber
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.TimeBlockEntity
@@ -2247,11 +2248,36 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
 
 
     @Test fun `ok after the owner spoke never books the summary that was on screen`() = runBlocking {
+        db.dao().saveConversationPreferences(ConversationPreferencesEntity(timeoutMinutes = 120))
         untilReview("own")
         t = clock + 8 * 60_000L
         proc().process(batch(OperationalEvent("own-talk", "pode ser às 16h?", t, own = true, media = false)))
         t += 61 * 60_000L
         proc().process(batch(event("own-ok", "ok", t)))
         assertTrue(db.dao().appointments().first().isEmpty())
+    }
+
+    @Test fun `ok that arrives with an older request to change never books`() = runBlocking {
+        untilReview("late")
+        t = clock + 15 * 60_000L
+        // O celular do salao ficou sem internet: o pedido de 7 minutos atras chega junto com o ok.
+        proc().process(batch(event("late-ask", "só muda o horário pra 16h", t - 7 * 60_000L), event("late-ok2", "ok", t - 1_000L)))
+        assertOkRefusedAndNextOkBooks("late")
+    }
+
+    @Test fun `ok still books with answered old messages in the notification`() = runBlocking {
+        untilReview("hist")
+        t = clock + 15 * 60_000L
+        proc().process(batch(event("hist4", "1", clock + 4 * 60_000L), event("hist5", "1", clock + 5 * 60_000L), event("hist-ok", "ok", t)))
+        assertEquals("COMPLETE", db.dao().conversation(chat)?.step)
+        assertEquals(1, db.dao().appointments().first().size)
+    }
+
+    @Test fun `ok after a request whose notification was dismissed never books`() = runBlocking {
+        untilReview("gone")
+        t = clock + 8 * 60_000L
+        proc(snapshotCurrent = { false }).process(batch(event("gone-ask", "só muda o horário pra 16h", t)))
+        clientSays("gone-ok", "ok", 9)
+        assertOkRefusedAndNextOkBooks("gone")
     }
 }

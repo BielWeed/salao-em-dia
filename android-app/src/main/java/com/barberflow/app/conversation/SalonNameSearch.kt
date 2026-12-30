@@ -99,7 +99,7 @@ internal fun searchService(text: String, services: List<NamedOption>): NameSearc
  * Adriana e Adriano são iguais para a comparação, e "Ana" acha "Ana Paula": só o nome igual segue direto.
  */
 internal fun searchProfessional(text: String, people: List<NamedOption>, nicknames: Boolean = true): NameSearch {
-    if ('?' !in text && writtenWords(text).joinToString(" ") in ANYONE) {
+    if ('?' !in text && REFUSAL_SIGNS.none { it in text } && writtenWords(text).joinToString(" ") in ANYONE) {
         people.firstOrNull { it.id == ANY_PROFESSIONAL_ID }?.let { return NameSearch.Found(it.id) }
     }
     val found = search(text, people, PERSON_WORDS, people.map { NameEntry(it.id, it.name, group = "") }, showRelated = false)

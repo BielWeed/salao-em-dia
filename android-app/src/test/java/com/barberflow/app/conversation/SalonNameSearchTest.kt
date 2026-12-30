@@ -162,6 +162,7 @@ class SalonNameSearchTest {
             assertEquals(text, found("qualquer"), searchProfessional(text, people))
         }
         for (text in listOf("di", "q", "s")) assertEquals(text, NameSearch.NotFound, searchProfessional(text, people))
+        assertEquals(NameSearch.NotASearch, searchProfessional("qualquer uma 👎", people))
         for (text in listOf("qualquer horário", "qualquer dia", "qualquer uma?", "qualquer uma menos a Bia", "tanto faz?")) {
             assertTrue(text, searchProfessional(text, people) !is NameSearch.Found)
         }

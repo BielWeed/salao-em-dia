@@ -555,7 +555,8 @@ class StyleJourneyTranscriptTest {
         val expectedInvalidIntro = ConversationStyles.body("invalid", spec.id, spec.emojis, spec.formal, spec.concise)
 
         val afterAbc = requireNotNull(driver.send("abc"))
-        assertTrue("[${spec.id} J4] Deve usar introdução de erro do estilo:\n$afterAbc", afterAbc.contains(expectedInvalidIntro))
+        // Texto na lista é procura: diz que não achou, em vez do erro geral.
+        assertTrue("[${spec.id} J4] Deve dizer que não achou:\n$afterAbc", afterAbc.startsWith("Não encontrei esse serviço."))
         assertTrue(afterAbc.contains("1️⃣ Barba"))
         assertTrue(afterAbc.contains("2️⃣ Corte"))
         assertEquals("SERVICE", db.dao().conversation(driver.chatId)?.step)
