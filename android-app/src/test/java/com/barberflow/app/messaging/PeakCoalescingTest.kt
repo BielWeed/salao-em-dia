@@ -652,7 +652,8 @@ class PeakCoalescingTest {
             assertTrue(hasInboundEvent("human-e2e"))
             assertEquals("nenhuma resposta nova", 1, fake.sent.size)
             val after = requireNotNull(db.dao().outboxMessage("reply:m1"))
-            assertEquals("a resposta já enviada não muda", before, after)
+            // A fala do dono zera só a hora do envio: um "ok" posterior não vale para o que estava na tela.
+            assertEquals("a resposta já enviada não muda", before.copy(nextAttemptAt = 0L), after)
         } finally {
             dispatcher.stopAndJoin()
             scope.cancel()

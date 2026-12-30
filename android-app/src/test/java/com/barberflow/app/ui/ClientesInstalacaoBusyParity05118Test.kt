@@ -439,10 +439,9 @@ class ClientesInstalacaoBusyParity05118Test : ClientesSheetHarness() {
         clicarLinha("Bruno Lima")
         clicar(ClientesTextos.BOTAO_BLOQUEAR)
         clicar(ClientesTextos.BOTAO_BLOQUEAR)
-        esperar("faixa Desfazer apareceu") {
-            binding(conversaBruno.conversationId)?.blocked == true &&
-                nodeWithTextOrNull(ClientesTextos.DESFAZER) != null
-        }
+        // Duas esperas: quando falhar de novo, a mensagem diz se faltou gravar no banco ou desenhar a faixa.
+        esperar("bloqueio gravado no banco") { binding(conversaBruno.conversationId)?.blocked == true }
+        esperar("faixa Desfazer apareceu") { nodeWithTextOrNull(ClientesTextos.DESFAZER) != null }
 
         exec.onBusyChange(true)
         Snapshot.sendApplyNotifications()
