@@ -412,11 +412,11 @@ class ConversationRobotDefectsTest {
             db.dao().deleteWorkingHours("wed")
             val empty = send("1", chat = chat)
             assertEquals("[$style] Deve voltar para Step.START sem dias livres", Step.START, empty.session.step)
-            assertNull("[$style] Não pode salvar menu DATE vazio", db.menus().get(chat))
+            assertEquals("[$style] Não pode salvar menu DATE vazio", "NO_AVAILABILITY", db.menus().get(chat)?.kind)
             val reply = requireNotNull(empty.reply)
             assertEquals(
                 "[$style] Deve enviar só o aviso de 7 dias indisponíveis sem choose_date",
-                "Nenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
+                "Nenhum dia disponível nos próximos 7 dias.\n\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n0️⃣ Menu principal",
                 reply,
             )
             assertFalse("[$style] Não pode conter pergunta choose_date:\n$reply", reply.contains("Qual dia", ignoreCase = true))
@@ -452,9 +452,9 @@ class ConversationRobotDefectsTest {
         )
         val emptyFromDate = send("1", chat = "chat-r2-from-date")
         assertEquals(Step.START, emptyFromDate.session.step)
-        assertNull(db.menus().get("chat-r2-from-date"))
+        assertEquals("NO_AVAILABILITY", db.menus().get("chat-r2-from-date")?.kind)
         assertEquals(
-            "Nenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
+            "Nenhum dia disponível nos próximos 7 dias.\n\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n0️⃣ Menu principal",
             emptyFromDate.reply,
         )
 
@@ -479,9 +479,9 @@ class ConversationRobotDefectsTest {
         )
         val emptyFromTime = send("1", chat = "chat-r2-from-time")
         assertEquals(Step.START, emptyFromTime.session.step)
-        assertNull(db.menus().get("chat-r2-from-time"))
+        assertEquals("NO_AVAILABILITY", db.menus().get("chat-r2-from-time")?.kind)
         assertEquals(
-            "Esse horário acabou de ser ocupado.\n\nNenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
+            "Esse horário acabou de ser ocupado.\n\nNenhum dia disponível nos próximos 7 dias.\n\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n0️⃣ Menu principal",
             emptyFromTime.reply,
         )
 
@@ -534,7 +534,7 @@ class ConversationRobotDefectsTest {
         send("1", chat = "chat-m2-empty", clientId = "other", at = now)
         val emptyAfterTimeout = send("agendamentos", chat = "chat-m2-empty", clientId = "other", at = now + 40 * minute)
         assertEquals(Step.START, emptyAfterTimeout.session.step)
-        assertNull(db.menus().get("chat-m2-empty"))
+        assertEquals("NO_APPOINTMENTS", db.menus().get("chat-m2-empty")?.kind)
         assertTrue(emptyAfterTimeout.reply!!.contains("Você ainda não tem próximos horários marcados."))
         assertFalse(emptyAfterTimeout.reply!!.contains("Faz um tempinho"))
     }
@@ -662,11 +662,11 @@ class ConversationRobotDefectsTest {
             val empty = send("1", chat = chat)
             assertEquals("[$style] Sem serviços deve voltar a Step.START", Step.START, empty.session.step)
             assertFalse("[$style] Sem serviços não deve marcar erro", empty.unrecognizedInput)
-            assertNull("[$style] Não pode salvar menu SERVICES vazio", db.menus().get(chat))
+            assertEquals("[$style] Não pode salvar menu SERVICES vazio", "NO_AVAILABILITY", db.menus().get(chat)?.kind)
             val reply = requireNotNull(empty.reply)
             assertEquals(
                 "[$style] Deve enviar só aviso de serviços vazios + rodapé 0",
-                "Nenhum serviço disponível no momento. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
+                "Nenhum serviço disponível no momento.\n\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n0️⃣ Menu principal",
                 reply,
             )
             assertFalse("[$style] Não pode incluir introdução/pergunta choose_service:\n$reply", reply.contains("Qual serviço", ignoreCase = true))
@@ -687,6 +687,7 @@ class ConversationRobotDefectsTest {
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         for (style in ConversationStyles.presetIds) {
+            db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro"))
             db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = style))
             val chat = "chat-t2-prof-$style"
 
@@ -695,14 +696,15 @@ class ConversationRobotDefectsTest {
             send("1", chat = chat)
             send("1", chat = chat)
             db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = false))
+            db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = false))
             val empty = send("1", chat = chat)
             assertEquals("[$style] Sem profissionais deve voltar a Step.START", Step.START, empty.session.step)
             assertFalse("[$style] Sem profissionais não deve marcar erro", empty.unrecognizedInput)
-            assertNull("[$style] Não pode salvar menu PROFESSIONALS vazio", db.menus().get(chat))
+            assertEquals("[$style] Não pode salvar menu PROFESSIONALS vazio", "NO_AVAILABILITY", db.menus().get(chat)?.kind)
             val reply = requireNotNull(empty.reply)
             assertEquals(
                 "[$style] Deve enviar só aviso de profissionais vazios + rodapé 0",
-                "Esse profissional mudou ou não está disponível.\n\nNenhum profissional disponível no momento. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
+                "Esse profissional mudou ou não está disponível.\n\nNenhum profissional disponível no momento.\n\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n0️⃣ Menu principal",
                 reply,
             )
             assertFalse("[$style] Não pode incluir pergunta de profissional:\n$reply", reply.contains("Com quem", ignoreCase = true))
@@ -746,11 +748,11 @@ class ConversationRobotDefectsTest {
             send("oi", chat = chat)
             val empty = send("2", chat = chat)
             assertEquals(Step.START, empty.session.step)
-            assertNull(db.menus().get(chat))
+            assertEquals("NO_APPOINTMENTS", db.menus().get(chat)?.kind)
             val reply = requireNotNull(empty.reply)
             assertEquals(
                 "[$style] Menu de agendamentos vazio não deve ter cabeçalho de lista",
-                "Você ainda não tem próximos horários marcados.\n\nPara agendar, volte ao menu principal.\n0️⃣ Menu principal",
+                "Você ainda não tem próximos horários marcados.\n\n1️⃣ *Agendar horário*\n0️⃣ Menu principal",
                 reply,
             )
             assertFalse("[$style] Não pode anunciar 'Seus próximos horários':\n$reply", reply.contains("Seus próximos horários"))
@@ -940,9 +942,9 @@ class ConversationRobotDefectsTest {
 
     @Test
     fun `Salao - free professional who does not do the service is not offered when the chosen one has no days`() = runBlocking {
-        // Pedro tem horário livre, mas NÃO faz o corte: sem vínculo, o robô não pode mandar o cliente escolher outro profissional.
-        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
-        db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber2", 3, 9 * 60, 18 * 60))
+        // Caio tem horário livre, mas NÃO faz o corte: sem vínculo, o robô não pode mandar o cliente escolher outro profissional.
+        db.dao().saveProfessional(ProfessionalEntity("barber3", "Caio", active = true))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber3", 3, 9 * 60, 18 * 60))
         val dayMs = 24 * 60 * minute
         db.dao().saveTimeBlock(TimeBlockEntity("vac-joao", "barber", now - dayMs, now + 8 * dayMs, "Férias"))
 
@@ -951,7 +953,7 @@ class ConversationRobotDefectsTest {
         val profMenu = send("1", chat = "chat-unlinked-prof")
         assertEquals(Step.PROFESSIONAL, profMenu.session.step)
         val profReply = requireNotNull(profMenu.reply)
-        assertFalse("Pedro não faz o corte e não pode ser listado:\n$profReply", profReply.contains("Pedro"))
+        assertFalse("Caio não faz o corte e não pode ser listado:\n$profReply", profReply.contains("Caio"))
 
         val blocked = send("1", chat = "chat-unlinked-prof")
         assertEquals(Step.START, blocked.session.step)
@@ -973,9 +975,9 @@ class ConversationRobotDefectsTest {
         listOf("oi", "1", "1").forEach { send(it, chat = "chat-all-blocked") }
         val allBlocked = send("1", chat = "chat-all-blocked")
         assertEquals(Step.START, allBlocked.session.step)
-        assertNull(db.menus().get("chat-all-blocked"))
+        assertEquals("NO_AVAILABILITY", db.menus().get("chat-all-blocked")?.kind)
         assertEquals(
-            "Nenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
+            "Nenhum dia disponível nos próximos 7 dias.\n\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n0️⃣ Menu principal",
             allBlocked.reply,
         )
 
@@ -990,9 +992,9 @@ class ConversationRobotDefectsTest {
         send("1", chat = "chat-resched-blocked")
         val reschedBlocked = send("1", chat = "chat-resched-blocked")
         assertEquals(Step.START, reschedBlocked.session.step)
-        assertNull(db.menus().get("chat-resched-blocked"))
+        assertEquals("NO_AVAILABILITY", db.menus().get("chat-resched-blocked")?.kind)
         assertEquals(
-            "Nenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
+            "Nenhum dia disponível nos próximos 7 dias.\n\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n0️⃣ Menu principal",
             reschedBlocked.reply,
         )
     }
@@ -1337,9 +1339,9 @@ class ConversationRobotDefectsTest {
         db.dao().deleteWorkingHours("wed")
         val noDays = send("1", chat = "chat-date-none")
         assertEquals(Step.START, noDays.session.step)
-        assertNull(db.menus().get("chat-date-none"))
+        assertEquals("NO_AVAILABILITY", db.menus().get("chat-date-none")?.kind)
         assertEquals(
-            "Esse dia não está mais disponível.\n\nNenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
+            "Esse dia não está mais disponível.\n\nNenhum dia disponível nos próximos 7 dias.\n\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n0️⃣ Menu principal",
             noDays.reply,
         )
     }

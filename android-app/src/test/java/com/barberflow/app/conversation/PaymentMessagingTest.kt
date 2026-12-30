@@ -78,7 +78,7 @@ class PaymentMessagingTest {
         val expectedMenusDetails = expectedDetails.mapValues { (preset, hybrid) -> hybrid.substringBeforeLast("\n\n") + "\n\n" + menusClosing.getValue(preset) }
 
         val baseValues = mapOf(
-            "date" to "16/09/2026",
+            "date" to "quarta, 16/09/2026",
             "time" to "09:30",
             "service" to "Corte",
             "price" to "R$ 35",

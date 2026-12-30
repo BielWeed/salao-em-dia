@@ -541,7 +541,7 @@ class ConversationBugFixesTest {
         send("oi", chat = "empty-appts")
         val empty = send("2", chat = "empty-appts")
         assertEquals(Step.START, empty.session.step)
-        assertNull(db.menus().get("empty-appts"))
+        assertEquals("NO_APPOINTMENTS", db.menus().get("empty-appts")?.kind)
         assertTrue(empty.reply!!.contains("Você ainda não tem próximos horários marcados."))
 
         val next = send("ok", chat = "empty-appts")

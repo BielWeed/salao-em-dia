@@ -148,7 +148,7 @@ class NumbersOnlyConversationTest {
         val again = send("oi")
         assertEquals(Step.COMPLETE, again.session.step)
         val reply = again.reply!!
-        assertTrue(reply, reply.contains("Essa ação já foi concluída."))
+        assertTrue(reply, reply.contains("*Tudo certo por aqui!*"))
         assertFalse(reply, reply.contains("*menu*"))
         assertFalse(reply, reply.contains("*agendamentos*"))
         assertTrue(reply, reply.endsWith(zero))

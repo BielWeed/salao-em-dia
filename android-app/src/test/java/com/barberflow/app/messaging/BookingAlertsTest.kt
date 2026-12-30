@@ -480,6 +480,7 @@ class BookingAlertsTest {
             dbRace.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dbRace.dao().saveProfessional(ProfessionalEntity("barber", "Marcos"))
             dbRace.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+            dbRace.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro"))
             dbRace.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
             dbRace.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
             val at = epoch("2026-09-16", "14:00")

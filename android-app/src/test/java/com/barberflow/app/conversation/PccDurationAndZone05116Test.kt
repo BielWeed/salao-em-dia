@@ -91,7 +91,7 @@ class PccDurationAndZone05116Test {
     }
 
     private fun expectedNoDays(): String =
-        "Nenhum dia disponível nos próximos 7 dias. ${MenuCopy.helpHint(true)}${MenuCopy.menusFooter(true)}"
+        "Nenhum dia disponível nos próximos 7 dias.\n\n${MenuCopy.BOOKING_LIMIT_OPTIONS}${MenuCopy.menusFooter(true)}"
 
     private fun expectedZoneError(): String =
         "Não consegui consultar os horários agora. ${MenuCopy.helpHint(true)}${MenuCopy.menusFooter(true)}"
@@ -235,7 +235,7 @@ class PccDurationAndZone05116Test {
         assertEquals(Step.START, result.session.step)
         assertEquals(expectedNoDays(), result.reply)
         assertFalse(result.unrecognizedInput)
-        assertNull(db.menus().get(chat))
+        assertEquals("NO_AVAILABILITY", db.menus().get(chat)?.kind)
 
         val stored = requireNotNull(db.dao().appointment("legacy-zero"))
         assertEquals("CONFIRMED", stored.status)
@@ -264,7 +264,7 @@ class PccDurationAndZone05116Test {
         assertEquals(Step.START, result.session.step)
         assertEquals(expectedNoDays(), result.reply)
         assertFalse(result.unrecognizedInput)
-        assertNull(db.menus().get(chat))
+        assertEquals("NO_AVAILABILITY", db.menus().get(chat)?.kind)
 
         val stored = requireNotNull(db.dao().appointment("legacy-neg"))
         assertEquals("CONFIRMED", stored.status)
@@ -340,7 +340,7 @@ class PccDurationAndZone05116Test {
         assertEquals(Step.START, result.session.step)
         assertEquals(expectedNoDays(), result.reply)
         assertFalse(result.unrecognizedInput)
-        assertNull(db.menus().get(chat))
+        assertEquals("NO_AVAILABILITY", db.menus().get(chat)?.kind)
     }
 
     // --- Achado 2: businessZone() == null em Step.TIME ---

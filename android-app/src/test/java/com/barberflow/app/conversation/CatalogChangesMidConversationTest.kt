@@ -191,7 +191,7 @@ class CatalogChangesMidConversationTest {
         db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = false))
         val dateResult = send("1", chat = "c3-date")
         assertEquals(Step.START, dateResult.session.step)
-        assertNull(db.menus().get("c3-date"))
+        assertEquals("NO_AVAILABILITY", db.menus().get("c3-date")?.kind)
         val dateReply = requireNotNull(dateResult.reply)
         assertTrue("Deve avisar indisponibilidade do profissional:\n$dateReply", dateReply.contains("Esse profissional não está mais disponível."))
         assertTrue("Deve informar que não há profissional disponível:\n$dateReply", dateReply.contains("Nenhum profissional disponível no momento."))
@@ -211,7 +211,7 @@ class CatalogChangesMidConversationTest {
         db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = false))
         val timeResult = send("1", chat = "c3-time")
         assertEquals(Step.START, timeResult.session.step)
-        assertNull(db.menus().get("c3-time"))
+        assertEquals("NO_AVAILABILITY", db.menus().get("c3-time")?.kind)
         val timeReply = requireNotNull(timeResult.reply)
         assertTrue("Deve avisar indisponibilidade do profissional:\n$timeReply", timeReply.contains("Esse profissional não está mais disponível."))
         assertTrue("Deve informar que não há profissional disponível:\n$timeReply", timeReply.contains("Nenhum profissional disponível no momento."))
@@ -231,7 +231,7 @@ class CatalogChangesMidConversationTest {
         db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = false))
         val reviewResult = send("1", chat = "c3-review")
         assertEquals(Step.START, reviewResult.session.step)
-        assertNull(db.menus().get("c3-review"))
+        assertEquals("NO_AVAILABILITY", db.menus().get("c3-review")?.kind)
         assertTrue(db.dao().upcoming("client", now).isEmpty())
         val reviewReply = requireNotNull(reviewResult.reply)
         assertTrue("Deve avisar indisponibilidade do profissional:\n$reviewReply", reviewReply.contains("O profissional mudou ou não está mais disponível."))
@@ -359,11 +359,11 @@ class CatalogChangesMidConversationTest {
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 3500L, active = false))
         val confirmRefused = send("1", chat = "c2-only-confirm")
         assertEquals(Step.START, confirmRefused.session.step)
-        assertNull(db.menus().get("c2-only-confirm"))
+        assertEquals("NO_AVAILABILITY", db.menus().get("c2-only-confirm")?.kind)
         assertTrue(db.dao().upcoming("client", now).isEmpty())
         val confirmReply = requireNotNull(confirmRefused.reply)
         assertEquals(
-            "O serviço mudou ou não está mais disponível.\n\nNenhum serviço disponível no momento. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
+            "O serviço mudou ou não está mais disponível.\n\nNenhum serviço disponível no momento.\n\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n0️⃣ Menu principal",
             confirmReply,
         )
         assertFalse("Não pode prefixar 'Confira novamente antes de confirmar.' sem serviços:\n$confirmReply", confirmReply.contains("Confira novamente antes de confirmar."))
@@ -380,10 +380,10 @@ class CatalogChangesMidConversationTest {
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 3500L, active = false))
         val timeRefused = send("1", chat = "c2-only-time")
         assertEquals(Step.START, timeRefused.session.step)
-        assertNull(db.menus().get("c2-only-time"))
+        assertEquals("NO_AVAILABILITY", db.menus().get("c2-only-time")?.kind)
         val timeReply = requireNotNull(timeRefused.reply)
         assertEquals(
-            "Esse serviço mudou ou não está disponível.\n\nNenhum serviço disponível no momento. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
+            "Esse serviço mudou ou não está disponível.\n\nNenhum serviço disponível no momento.\n\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n0️⃣ Menu principal",
             timeReply,
         )
         assertFalse(timeReply.contains("Confira a lista atualizada."))
@@ -444,7 +444,7 @@ class CatalogChangesMidConversationTest {
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 5000L, active = false))
         val emptyRetry = send("9", chat = "h2-empty")
         assertEquals(Step.START, emptyRetry.session.step)
-        assertNull(db.menus().get("h2-empty"))
+        assertEquals("NO_AVAILABILITY", db.menus().get("h2-empty")?.kind)
         assertTrue(emptyRetry.reply!!.contains("Nenhum serviço disponível no momento."))
         assertFalse(emptyRetry.reply!!.contains("Corte"))
     }
@@ -489,13 +489,15 @@ class CatalogChangesMidConversationTest {
         assertEquals("barber2", db.dao().appointment(requireNotNull(confirmed.bookingId))?.professionalId)
 
         // Caso B: todos os profissionais pausados antes de entrada inválida -> limpa menu e volta a START.
+        db.dao().saveProfessional(ProfessionalEntity("barber", "Joao", active = true))
         send("oi", chat = "h3-empty")
         send("1", chat = "h3-empty")
         assertEquals(Step.PROFESSIONAL, send("1", chat = "h3-empty").session.step)
         db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = false))
+        db.dao().saveProfessional(ProfessionalEntity("barber", "Joao", active = false))
         val emptyRetry = send("9", chat = "h3-empty")
         assertEquals(Step.START, emptyRetry.session.step)
-        assertNull(db.menus().get("h3-empty"))
+        assertEquals("NO_AVAILABILITY", db.menus().get("h3-empty")?.kind)
         assertTrue(emptyRetry.reply!!.contains("Nenhum profissional disponível no momento."))
         assertFalse(emptyRetry.reply!!.contains("Pedro"))
     }
@@ -541,7 +543,7 @@ class CatalogChangesMidConversationTest {
         assertTrue(BookingStore(db).cancel("h6-bk-2"))
         val emptyRetry = send("sim", chat = "h6-empty")
         assertEquals(Step.START, emptyRetry.session.step)
-        assertNull(db.menus().get("h6-empty"))
+        assertEquals("NO_APPOINTMENTS", db.menus().get("h6-empty")?.kind)
         assertTrue(emptyRetry.reply!!.contains("Você ainda não tem próximos horários marcados."))
         assertFalse(emptyRetry.reply!!.contains("11:00"))
 
@@ -554,7 +556,7 @@ class CatalogChangesMidConversationTest {
         assertTrue(send("agendamentos", chat = "h6-past", at = now).reply!!.contains("09:10"))
         val pastRetry = send("99", chat = "h6-past", at = now + 15 * minute)
         assertEquals(Step.START, pastRetry.session.step)
-        assertNull(db.menus().get("h6-past"))
+        assertEquals("NO_APPOINTMENTS", db.menus().get("h6-past")?.kind)
         assertTrue(pastRetry.reply!!.contains("Você ainda não tem próximos horários marcados."))
         assertFalse(pastRetry.reply!!.contains("09:10"))
         assertTrue(BookingStore(db).cancel("h6-past"))

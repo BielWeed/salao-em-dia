@@ -112,7 +112,7 @@ class ConcurrentClientsTest {
         date.atTime(LocalTime.parse(time)).atZone(zone).toInstant().toEpochMilli()
 
     private fun displayDate(date: LocalDate): String =
-        date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+        com.barberflow.app.conversation.dateWithWeekday(date)
 
     private fun optionNumberForLabel(reply: String, target: String): String {
         val prefixes = listOf("1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟")
@@ -1793,6 +1793,7 @@ class ConcurrentClientsTest {
                     db2.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
                     db2.dao().saveProfessional(ProfessionalEntity("barber", "João"))
                     db2.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+                    db2.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro"))
                     db2.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
                     db2.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
                     db2.dao().saveClient(ClientEntity("t45-iso-c2", "Cliente Isolado 2", ""))
@@ -1923,6 +1924,7 @@ class ConcurrentClientsTest {
                 db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
                 db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
                 db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+                db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro"))
                 db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
 

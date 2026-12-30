@@ -322,7 +322,7 @@ class PersistentConversationVoltar05110Test {
 
         val resDeact = send(chatDeact, "voltar")
         assertEquals(Step.START, resDeact.session.step)
-        assertNull(db.menus().get(chatDeact))
+        assertEquals("NO_AVAILABILITY", db.menus().get(chatDeact)?.kind)
         assertFalse(resDeact.unrecognizedInput)
         assertTrue(resDeact.reply!!, resDeact.reply!!.contains("Nenhum dia disponível nos próximos 7 dias."))
         assertFalse(resDeact.reply!!, resDeact.reply!!.contains("Nenhum profissional disponível no momento."))
@@ -336,7 +336,7 @@ class PersistentConversationVoltar05110Test {
 
         val resUnlink = send(chatUnlink, backNumber.toString())
         assertEquals(Step.START, resUnlink.session.step)
-        assertNull(db.menus().get(chatUnlink))
+        assertEquals("NO_AVAILABILITY", db.menus().get(chatUnlink)?.kind)
         assertFalse(resUnlink.unrecognizedInput)
         assertTrue(resUnlink.reply!!, resUnlink.reply!!.contains("Nenhum dia disponível nos próximos 7 dias."))
         assertFalse(resUnlink.reply!!, resUnlink.reply!!.contains("Nenhum profissional disponível no momento."))

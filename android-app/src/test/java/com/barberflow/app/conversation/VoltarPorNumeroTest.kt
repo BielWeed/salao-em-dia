@@ -59,8 +59,8 @@ class VoltarPorNumeroTest {
         assertFalse("na primeira lista, voltar seria o 0", services.reply!!.contains("Voltar"))
 
         val professionals = send("1")
-        assertFooter(professionals.reply, "3️⃣")
-        val backToServices = send("3")
+        assertFooter(professionals.reply, "4️⃣")
+        val backToServices = send("4")
         assertEquals(Step.SERVICE, backToServices.session.step)
         assertTrue(backToServices.reply!!.contains("1️⃣ Corte"))
 
@@ -72,7 +72,7 @@ class VoltarPorNumeroTest {
         assertEquals("cut", backToProfessionals.session.service)
         assertTrue(backToProfessionals.reply!!.startsWith("Com quem você quer agendar?"))
         assertFalse("voltar não é uma escolha nova", backToProfessionals.reply.contains("escolha!"))
-        assertFooter(backToProfessionals.reply, "3️⃣")
+        assertFooter(backToProfessionals.reply, "4️⃣")
 
         val times = sendAll("1", "1")
         assertEquals(Step.TIME, times.session.step)
@@ -106,6 +106,7 @@ class VoltarPorNumeroTest {
     }
 
     @Test fun `ten professionals split the list instead of showing an eleventh option`() = runBlocking {
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = false))
         for (i in 1..9) {
             db.dao().saveProfessional(ProfessionalEntity("p$i", "Prof $i"))
             db.dao().saveProfessionalService(ProfessionalServiceEntity("p$i", "cut")) // Salão: profissional só atende o serviço vinculado
@@ -123,13 +124,13 @@ class VoltarPorNumeroTest {
         // Nove pessoas a mais que não fazem o serviço: nem aparecem, nem empurram o número de Voltar, nem criam outra página.
         for (i in 1..9) db.dao().saveProfessional(ProfessionalEntity("p$i", "Prof $i"))
         val list = sendAll("oi", "1", "1")
-        assertTrue(list.reply!!.contains("1️⃣ João\n2️⃣ Qualquer disponível"))
+        assertTrue(list.reply!!.contains("1️⃣ João\n2️⃣ Pedro\n3️⃣ Qualquer disponível"))
         assertFalse(list.reply.contains("Ver mais"))
-        assertFooter(list.reply, "3️⃣")
+        assertFooter(list.reply, "4️⃣")
         val again = send("8")
         assertFalse(again.reply!!.contains("Prof 1"))
-        assertFooter(again.reply, "3️⃣")
-        assertEquals(Step.SERVICE, send("3").session.step)
+        assertFooter(again.reply, "4️⃣")
+        assertEquals(Step.SERVICE, send("4").session.step)
     }
 
     @Test fun `appointment card and reschedule steps go back by number`() = runBlocking {
@@ -163,8 +164,8 @@ class VoltarPorNumeroTest {
     @Test fun `an unknown number repeats the list with the same back number`() = runBlocking {
         val again = sendAll("oi", "1", "1", "8")
         assertEquals(Step.PROFESSIONAL, again.session.step)
-        assertFooter(again.reply, "3️⃣")
-        assertEquals(Step.SERVICE, send("3").session.step)
+        assertFooter(again.reply, "4️⃣")
+        assertEquals(Step.SERVICE, send("4").session.step)
     }
 
     @Test fun `a list saved before the update has no back number until it is shown again`() = runBlocking {
@@ -172,7 +173,7 @@ class VoltarPorNumeroTest {
         val old = MenuSnapshot.read(db.menus().get("chat"))!!.copy(hasBack = false)
         assertNull(old.backOptionNumber())
         db.menus().save(old.entity("chat", now))
-        assertEquals("o cliente não viu esse número", Step.PROFESSIONAL, send("3").session.step)
+        assertEquals("o cliente não viu esse número", Step.PROFESSIONAL, send("4").session.step)
         assertEquals(Step.DATE, send("1").session.step)
     }
 

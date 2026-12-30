@@ -206,11 +206,11 @@ class CoordinatorExcludedOnInactiveConfirm05112Test {
         expectedNotice: String,
     ) {
         assertEquals(Step.START, result.session.step)
-        assertNull(db.menus().get(chat))
+        assertEquals("NO_AVAILABILITY", db.menus().get(chat)?.kind)
         assertFalse(result.unrecognizedInput)
         val expectedReply =
-            "$expectedNotice\n\nNenhum dia disponível nos próximos 7 dias. " +
-                "Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal"
+            "$expectedNotice\n\nNenhum dia disponível nos próximos 7 dias.\n\n" +
+                "2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n0️⃣ Menu principal"
         assertEquals(expectedReply, result.reply)
     }
 

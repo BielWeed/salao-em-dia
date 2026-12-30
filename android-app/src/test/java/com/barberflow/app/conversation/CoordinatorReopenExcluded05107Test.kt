@@ -332,7 +332,7 @@ class CoordinatorReopenExcluded05107Test {
         db.dao().saveProfessional(ProfessionalEntity("bia", "Bia", active = false))
         val resOpt1 = send(chatOpt1, "1")
         assertEquals(Step.START, resOpt1.session.step)
-        assertNull(db.menus().get(chatOpt1))
+        assertEquals("NO_AVAILABILITY", db.menus().get(chatOpt1)?.kind)
         assertFalse(resOpt1.unrecognizedInput)
         assertTrue(resOpt1.reply!!, resOpt1.reply!!.contains("Nenhum dia disponível nos próximos 7 dias."))
         assertFalse(resOpt1.reply!!, resOpt1.reply!!.contains("Nenhum profissional disponível no momento."))
@@ -344,10 +344,10 @@ class CoordinatorReopenExcluded05107Test {
         replaceServicesForProfessional(db, "bia", emptyList())
         val resAny = send(chatAny, "2")
         assertEquals(Step.START, resAny.session.step)
-        assertNull(db.menus().get(chatAny))
+        assertEquals("NO_AVAILABILITY", db.menus().get(chatAny)?.kind)
         assertFalse(resAny.unrecognizedInput)
         assertEquals(
-            "Nenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
+            "Nenhum dia disponível nos próximos 7 dias.\n\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n0️⃣ Menu principal",
             resAny.reply,
         )
 
@@ -358,10 +358,10 @@ class CoordinatorReopenExcluded05107Test {
         db.dao().saveProfessional(ProfessionalEntity("bia", "Bia", active = false))
         val resInvalid = send(chatInvalid, "abc")
         assertEquals(Step.START, resInvalid.session.step)
-        assertNull(db.menus().get(chatInvalid))
+        assertEquals("NO_AVAILABILITY", db.menus().get(chatInvalid)?.kind)
         assertFalse(resInvalid.unrecognizedInput)
         assertEquals(
-            "Nenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
+            "Nenhum dia disponível nos próximos 7 dias.\n\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n0️⃣ Menu principal",
             resInvalid.reply,
         )
 
@@ -373,10 +373,10 @@ class CoordinatorReopenExcluded05107Test {
         db.dao().saveProfessional(ProfessionalEntity("bia", "Bia", active = false))
         val resUndelivered = send(chatUndelivered, "1", preservePendingPrompt = true)
         assertEquals(Step.START, resUndelivered.session.step)
-        assertNull(db.menus().get(chatUndelivered))
+        assertEquals("NO_AVAILABILITY", db.menus().get(chatUndelivered)?.kind)
         assertFalse(resUndelivered.unrecognizedInput)
         assertEquals(
-            "Nenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
+            "Nenhum dia disponível nos próximos 7 dias.\n\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n0️⃣ Menu principal",
             resUndelivered.reply,
         )
 
@@ -398,7 +398,7 @@ class CoordinatorReopenExcluded05107Test {
         db.dao().saveProfessional(ProfessionalEntity("bia", "Bia", active = false))
         val resOpt1 = send(chatOpt1, "1")
         assertEquals(Step.START, resOpt1.session.step)
-        assertNull(db.menus().get(chatOpt1))
+        assertEquals("NO_AVAILABILITY", db.menus().get(chatOpt1)?.kind)
         assertFalse(resOpt1.unrecognizedInput)
         assertTrue(resOpt1.reply!!, resOpt1.reply!!.contains("Nenhum profissional disponível no momento."))
         assertFalse(resOpt1.reply!!, resOpt1.reply!!.contains("Nenhum dia disponível nos próximos 7 dias."))
@@ -412,7 +412,7 @@ class CoordinatorReopenExcluded05107Test {
         db.dao().saveProfessional(ProfessionalEntity("bia", "Bia", active = false))
         val resAny = send(chatAny, "2")
         assertEquals(Step.START, resAny.session.step)
-        assertNull(db.menus().get(chatAny))
+        assertEquals("NO_AVAILABILITY", db.menus().get(chatAny)?.kind)
         assertFalse(resAny.unrecognizedInput)
         assertTrue(resAny.reply!!, resAny.reply!!.contains("Nenhum profissional disponível no momento."))
         assertFalse(resAny.reply!!, resAny.reply!!.contains("Nenhum dia disponível nos próximos 7 dias."))
@@ -426,7 +426,7 @@ class CoordinatorReopenExcluded05107Test {
         db.dao().saveProfessional(ProfessionalEntity("bia", "Bia", active = false))
         val resInvalid = send(chatInvalid, "abc")
         assertEquals(Step.START, resInvalid.session.step)
-        assertNull(db.menus().get(chatInvalid))
+        assertEquals("NO_AVAILABILITY", db.menus().get(chatInvalid)?.kind)
         assertFalse(resInvalid.unrecognizedInput)
         assertTrue(resInvalid.reply!!, resInvalid.reply!!.contains("Nenhum profissional disponível no momento."))
         assertFalse(resInvalid.reply!!, resInvalid.reply!!.contains("Nenhum dia disponível nos próximos 7 dias."))
@@ -441,7 +441,7 @@ class CoordinatorReopenExcluded05107Test {
         db.dao().saveProfessional(ProfessionalEntity("bia", "Bia", active = false))
         val resUndelivered = send(chatUndelivered, "1", preservePendingPrompt = true)
         assertEquals(Step.START, resUndelivered.session.step)
-        assertNull(db.menus().get(chatUndelivered))
+        assertEquals("NO_AVAILABILITY", db.menus().get(chatUndelivered)?.kind)
         assertFalse(resUndelivered.unrecognizedInput)
         assertTrue(resUndelivered.reply!!, resUndelivered.reply!!.contains("Nenhum profissional disponível no momento."))
         assertFalse(resUndelivered.reply!!, resUndelivered.reply!!.contains("Nenhum dia disponível nos próximos 7 dias."))

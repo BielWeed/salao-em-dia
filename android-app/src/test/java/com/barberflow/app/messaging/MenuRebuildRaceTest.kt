@@ -335,6 +335,7 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
 
     @Test fun `professionals pagination - burst more or previous then 1 does not select unseen page item until sent`() = runBlocking {
         db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = false))
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = false))
         for (i in 1..10) {
             val code = "%02d".format(Locale.ROOT, i)
             db.dao().saveProfessional(ProfessionalEntity("prof-$code", "Barbeiro $code", active = true))
@@ -1913,5 +1914,43 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         clientSays("mmd2", "3", 12, chatId = chatD)
         assertEquals("HUMAN", db.dao().conversation(chatD)?.step)
         assertNotNull(posted(chatD))
+    }
+
+    /** Só uma pessoa faz o corte e está de férias: do serviço a conversa cai em "nenhum dia". */
+    private suspend fun onlyProfessionalOnVacation() {
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = false))
+        db.dao().saveTimeBlock(TimeBlockEntity("ferias", "barber", clock - 86_400_000L, clock + 9 * 86_400_000L, "Férias"))
+    }
+
+    @Test fun `no free days - 3 sent in the same burst does not call the owner before the client reads the message`() = runBlocking {
+        onlyProfessionalOnVacation()
+        clientSays("nd1", "oi", 0)
+        clientSays("nd2", "1", 1)
+        val before = sent().size
+        t = clock + 2 * 60_000L
+        proc().process(batch(event("nd3", "1", t - 1), event("nd4", "3", t)))
+        assertEquals("START", db.dao().conversation(chat)?.step)
+        assertEquals("uma resposta so", before + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("Nenhum dia disponível nos próximos 7 dias."))
+        assertEquals(0, bindings.get(chat)?.invalidStreak)
+
+        clientSays("nd5", "3", 3)
+        assertEquals("depois de ler, o 3 vale", "HUMAN", db.dao().conversation(chat)?.step)
+    }
+
+    @Test fun `no free days - when the message was not delivered 3 opens the main menu instead of calling the owner`() = runBlocking {
+        onlyProfessionalOnVacation()
+        clientSays("nf1", "oi", 0)
+        clientSays("nf2", "1", 1)
+        t = clock + 2 * 60_000L
+        assertTrue(proc(adapter = FakeMessagingAdapter(fail = true)).process(batch(event("nf3", "1", t))) is SendResult.Failed)
+        assertEquals("NO_AVAILABILITY", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertEquals("FAILED", db.dao().outboxMessage("reply:nf3")?.state)
+
+        clientSays("nf4", "3", 3)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
+        assertEquals(0, bindings.get(chat)?.invalidStreak)
     }
 }

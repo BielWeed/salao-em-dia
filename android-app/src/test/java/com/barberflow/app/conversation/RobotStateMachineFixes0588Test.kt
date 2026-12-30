@@ -265,7 +265,7 @@ class RobotStateMachineFixes0588Test {
         dao.saveTimeBlock(TimeBlockEntity("vac-duda", "duda", now - dayMs, now + 8 * dayMs, "Férias"))
         val noneAvailable = send(chatKeep, "1") // Duda -> dateMenu sem ninguém
         assertEquals(Step.START, noneAvailable.session.step)
-        assertNull(db.menus().get(chatKeep))
+        assertEquals("NO_AVAILABILITY", db.menus().get(chatKeep)?.kind)
         assertTrue(noneAvailable.reply!!.contains("Nenhum dia disponível nos próximos 7 dias."))
     }
 

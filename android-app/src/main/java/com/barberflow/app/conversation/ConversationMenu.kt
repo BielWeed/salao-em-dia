@@ -17,6 +17,8 @@ import org.json.JSONObject
 
 /** Limite de caracteres por linha exibida no menu numerado (evita mensagens acima de 4096 com nomes longos). */
 internal const val MAX_MENU_LINE_LENGTH = 80
+/** Espaço do número da opção na linha ("1️⃣ ", "*11.* "). */
+internal const val MENU_NUMBER_PREFIX_LENGTH = 6
 private val MENU_LINE_BREAKS = Regex("[\r\n\t\\u000B\\u000C\\u0085\\u2028\\u2029]+")
 private val MENU_DISPLAY_INVISIBLE_MARKS = Regex("[\\u00AD\\u061C\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2063\\u2066-\\u2069\\uFEFF]+")
 private val MENU_CONTROL_CHARS = Regex("[\\u0000-\\u0008\\u000E-\\u001F\\u007F-\\u0084\\u0086-\\u009F]+")
