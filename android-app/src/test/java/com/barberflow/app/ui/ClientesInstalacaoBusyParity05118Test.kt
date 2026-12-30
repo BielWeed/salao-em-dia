@@ -47,10 +47,12 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -408,7 +410,24 @@ class ClientesInstalacaoBusyParity05118Test : ClientesSheetHarness() {
                     data = appData(clients = listOf(bruno)),
                     host = ScreenHost(
                         busy = false,
-                        execute = hostAgora().execute,
+                        // Como no app, avisa que está gravando. Sem isso a ficha confere o banco no meio da gravação e às
+                        // vezes se fecha antes de acender a faixa Desfazer (era a falha intermitente deste teste).
+                        execute = { bloco ->
+                            exec.inFlight.set(true)
+                            exec.onBusyChange(true)
+                            hostAgora().execute {
+                                try {
+                                    val result = bloco()
+                                    exec.markCommitted()
+                                    result
+                                } finally {
+                                    withContext(NonCancellable + Dispatchers.Main.immediate) {
+                                        exec.inFlight.set(false)
+                                        exec.onBusyChange(false)
+                                    }
+                                }
+                            }
+                        },
                         navigate = {},
                         onOpenAppointment = {},
                     ),
@@ -442,6 +461,7 @@ class ClientesInstalacaoBusyParity05118Test : ClientesSheetHarness() {
         // Duas esperas: quando falhar de novo, a mensagem diz se faltou gravar no banco ou desenhar a faixa.
         esperar("bloqueio gravado no banco") { binding(conversaBruno.conversationId)?.blocked == true }
         esperar("faixa Desfazer apareceu") { nodeWithTextOrNull(ClientesTextos.DESFAZER) != null }
+        esperar("gravação do bloqueio terminou") { !exec.inFlight.get() && !exec.busy }
 
         exec.onBusyChange(true)
         Snapshot.sendApplyNotifications()
