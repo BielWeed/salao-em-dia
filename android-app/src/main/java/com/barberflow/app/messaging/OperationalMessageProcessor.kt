@@ -1682,7 +1682,8 @@ class OperationalMessageProcessor(
                     nextPausedAt = currentTime
                     robotGaveUpInBatch = true
                 } else if (result.unrecognizedInput) {
-                    streak += 1
+                    // Uma mensagem só sai para a cliente: a que passou na frente fica com a contagem da que ela substituiu.
+                    streak = if (result.aheadOfQueue) maxOf(streak, 1) else streak + 1
                 } else if (!result.humanRequested && !leftWaiting) {
                     // Pedir o barbeiro e mandar "0" não zeram o contador anti-laço: alternar os dois não o contorna.
                     streak = 0

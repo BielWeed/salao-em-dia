@@ -47,6 +47,8 @@ data class ProcessResult(
     val bookingChange: BookingChange? = null,
     /** O robô desistiu na 3ª mensagem não entendida (transição para HUMAN). Só no robô de verdade. */
     val robotGaveUp: Boolean = false,
+    /** Tomou o lugar de uma resposta que ainda não tinha saído e já contava no freio de 3 mensagens: não conta de novo. */
+    val aheadOfQueue: Boolean = false,
 )
 
 private val REJECTED_NAME_PREFIXES = listOf(
@@ -473,12 +475,15 @@ class PersistentConversationCoordinator(
         val normalizedInput = normalize(text)
         val commandInput = trimCommandFormatting(normalizedInput)
         val optionNumber = menuOptionNumber(text)
-        val initialMenu = MenuSnapshot.read(db.menus().get(conversationId))
+        val initialMenu = menuInUse(conversationId, current, text, pendingPrompt, now)
+        // "Opa" e, no balão seguinte, "quero fazer a unha": o pedido passa na frente da resposta do "opa" ainda na fila.
+        val aheadOfQueue = pendingPrompt != null && initialMenu != null &&
+            menuWasShown(conversationId, initialMenu) && asksByName(current, initialMenu, text)
         // "Sim" escrito só vale como resposta ao que a cliente já recebeu. O número 1 continua com a regra dele. Com algo dela ainda
         // sem resposta ("só muda o horário" e "ok" em dois balões), o "ok" não é um sim à conferência.
         val clearYes = isClearYes(text) && pendingPrompt == null &&
             (!preservePendingPrompt || answersShownMessage(conversationId, initialMenu?.rebuiltOutboxId, sentAt))
-        if (pendingPrompt != null) {
+        if (pendingPrompt != null && !aheadOfQueue) {
             if (!isEffectiveInputForCurrentStep(conversationId, current, text, normalizedInput, initialMenu, menusOnly, clearYes)) {
                 return@withTransaction ProcessResult(
                     session = current,
@@ -554,7 +559,7 @@ class PersistentConversationCoordinator(
                 }
             else -> transition
         }
-        if (operational && handoffOnUnrecognized && transition.unrecognizedInput) {
+        if (operational && handoffOnUnrecognized && !aheadOfQueue && transition.unrecognizedInput) {
             transition = engine.handle(current, "atendente").copy(unrecognizedInput = true)
         }
         val next = transition.session
@@ -609,8 +614,9 @@ class PersistentConversationCoordinator(
                 } else {
                     saved.outboxId
                 }
+                val before = if (aheadOfQueue && saved.query != null) initialMenu?.copy(before = null) else saved.before
                 if (nextRebuilt != saved.rebuiltOutboxId || nextOutbox != saved.outboxId) {
-                    saveMenu(conversationId, now, saved.copy(rebuiltOutboxId = nextRebuilt, outboxId = nextOutbox))
+                    saveMenu(conversationId, now, saved.copy(rebuiltOutboxId = nextRebuilt, outboxId = nextOutbox, before = before))
                 }
             }
         }
@@ -626,6 +632,7 @@ class PersistentConversationCoordinator(
             humanRequested = humanRequested,
             bookingChange = bookingChange,
             robotGaveUp = robotGaveUp,
+            aheadOfQueue = aheadOfQueue,
         )
         }
         enqueuedId?.let { enqueuedOutboxIds += it }
@@ -811,6 +818,33 @@ class PersistentConversationCoordinator(
 
     /** O "sim" escrito confirma só o agendamento novo. Remarcação e cancelamento continuam exigindo o número. */
     private fun confirmsBooking(current: Session, clearYes: Boolean): Boolean = clearYes && current.mode == ConversationMode.BOOK
+
+    /**
+     * A lista que vale para esta mensagem. "Manicuri" e logo "manicure", com o "Você quis dizer?" ainda na fila: o segundo nome é lido
+     * na lista que a cliente já viu, como se a busca não tivesse existido. Número continua esperando a lista nova chegar.
+     */
+    private suspend fun menuInUse(conversationId: String, current: Session, text: String, pending: OutboxEntity?, now: Long): MenuSnapshot? {
+        val saved = MenuSnapshot.read(db.menus().get(conversationId))
+        val before = saved?.before ?: return saved
+        if (pending == null || pending.id != saved.rebuiltOutboxId || !asksByName(current, before, text)) return saved
+        saveMenu(conversationId, now, before)
+        return before
+    }
+
+    /** A cliente já recebeu esta lista? Se não, a lista na fila sai primeiro. */
+    private suspend fun menuWasShown(conversationId: String, menu: MenuSnapshot): Boolean =
+        rebuiltMenuReachedClient(conversationId, menu) && menu.outboxId?.let { db.dao().outboxMessage(it)?.podeTerChegado } == true
+
+    /** Diz o nome (certo, parecido ou de mais de um) de um serviço ou profissional da lista [menu]. Cumprimento não é pedido. */
+    private suspend fun asksByName(current: Session, menu: MenuSnapshot, text: String): Boolean {
+        val found = when {
+            current.step == Step.SERVICE && menu.kind == "SERVICES" -> searchServices(text)
+            current.step == Step.PROFESSIONAL && menu.kind == "PROFESSIONALS" ->
+                searchPeople(text, searchablePeople(current.service ?: menu.service?.id.orEmpty(), menu.excludedProfessionalIds))
+            else -> return false
+        }
+        return found.ids().isNotEmpty() && !isAppointmentCommand(text) && greetingOf(text) == null
+    }
 
     private fun deniesSuggestion(menu: MenuSnapshot, text: String): Boolean = menu.suggestion != null && isPlainNo(text)
 
@@ -2155,7 +2189,7 @@ class PersistentConversationCoordinator(
     }
 
     private fun menuSnapshotsIdentical(first: MenuSnapshot, second: MenuSnapshot): Boolean =
-        first.copy(rebuiltOutboxId = null, outboxId = null) == second.copy(rebuiltOutboxId = null, outboxId = null) &&
+        first.copy(rebuiltOutboxId = null, outboxId = null, before = null) == second.copy(rebuiltOutboxId = null, outboxId = null, before = null) &&
             first.items.map { it.detail } == second.items.map { it.detail }
 
     private data class MenuPageSlice(

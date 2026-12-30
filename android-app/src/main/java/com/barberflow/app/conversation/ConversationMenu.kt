@@ -230,6 +230,8 @@ internal data class MenuSnapshot(
     val excludedProfessionalIds: List<String> = emptyList(),
     /** O que a cliente escreveu, quando esta lista é o resultado de uma busca por nome. */
     val query: String? = null,
+    /** A lista que a cliente já viu, enquanto o resultado da busca que passou na frente da fila ([query]) ainda não saiu. */
+    val before: MenuSnapshot? = null,
 ) {
     /** "Você quis dizer X?": a busca achou um nome só. */
     val suggestion: MenuChoice? get() = items.singleOrNull()?.takeIf { query != null && !hasMore && !hasPrevious }
@@ -305,38 +307,43 @@ internal data class MenuSnapshot(
             })
         }
         query?.let { json.put("query", it) }
+        before?.let { json.put("before", JSONObject(it.entity(id, now).itemsJson)) }
         return ConversationMenuEntity(id, kind, json.toString(), now)
     }
     companion object {
         fun read(value: ConversationMenuEntity?): MenuSnapshot? {
             if (value == null) return null
             return try {
-                val json = JSONObject(value.itemsJson)
-                val items = json.getJSONArray("items")
-                val excludedProfessionalIds = json.optJSONArray("excludedProfessionalIds")?.let { array ->
-                    buildList(array.length()) {
-                        for (index in 0 until array.length()) {
-                            val item = array.optString(index, "")
-                            if (item.isNotEmpty()) add(item)
-                        }
-                    }.distinct()
-                }.orEmpty()
-                MenuSnapshot(
-                    value.kind,
-                    (0 until items.length()).map { MenuChoice.read(items.getJSONObject(it)) },
-                    json.optJSONObject("service")?.let(MenuChoice::read),
-                    json.optJSONObject("professional")?.let(MenuChoice::read),
-                    json.optJSONObject("target")?.let(MenuChoice::read),
-                    json.optInt("page", 0).coerceAtLeast(0),
-                    json.optBoolean("hasMore", false),
-                    json.optBoolean("hasPrevious", false),
-                    json.optBoolean("hasBack", false),
-                    if (json.isNull("rebuiltOutboxId")) null else json.optString("rebuiltOutboxId", "").ifEmpty { null },
-                    if (json.isNull("outboxId")) null else json.optString("outboxId", "").ifEmpty { null },
-                    excludedProfessionalIds,
-                    if (json.isNull("query")) null else json.optString("query", "").ifEmpty { null },
-                )
+                read(value.kind, JSONObject(value.itemsJson))
             } catch (_: JSONException) { null }
+        }
+
+        private fun read(kind: String, json: JSONObject): MenuSnapshot {
+            val items = json.getJSONArray("items")
+            val excludedProfessionalIds = json.optJSONArray("excludedProfessionalIds")?.let { array ->
+                buildList(array.length()) {
+                    for (index in 0 until array.length()) {
+                        val item = array.optString(index, "")
+                        if (item.isNotEmpty()) add(item)
+                    }
+                }.distinct()
+            }.orEmpty()
+            return MenuSnapshot(
+                kind,
+                (0 until items.length()).map { MenuChoice.read(items.getJSONObject(it)) },
+                json.optJSONObject("service")?.let(MenuChoice::read),
+                json.optJSONObject("professional")?.let(MenuChoice::read),
+                json.optJSONObject("target")?.let(MenuChoice::read),
+                json.optInt("page", 0).coerceAtLeast(0),
+                json.optBoolean("hasMore", false),
+                json.optBoolean("hasPrevious", false),
+                json.optBoolean("hasBack", false),
+                if (json.isNull("rebuiltOutboxId")) null else json.optString("rebuiltOutboxId", "").ifEmpty { null },
+                if (json.isNull("outboxId")) null else json.optString("outboxId", "").ifEmpty { null },
+                excludedProfessionalIds,
+                if (json.isNull("query")) null else json.optString("query", "").ifEmpty { null },
+                json.optJSONObject("before")?.let { read(kind, it) },
+            )
         }
     }
 }
