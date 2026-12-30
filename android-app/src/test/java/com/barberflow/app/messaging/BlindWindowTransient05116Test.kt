@@ -305,7 +305,8 @@ class BlindWindowTransient05116Test {
         val rawAntes = checkNotNull(blindPrefs.getString(KEY_ENTRIES, null))
         val recordedAtAntes = blindPrefs.getLong(BlindWindowNotice.KEY_PENDING_RECORDED_AT, 0L)
         assertTrue(rawAntes.startsWith(BlindWindowNotice.ENCRYPTED_PREFIX))
-        assertFalse(rawAntes.contains("Ana"))
+        // Com aspas: o texto cifrado (Base64) traz "Ana" por acaso cerca de 1 vez em 1.850 e derrubou o CI em 29/12/2026.
+        assertFalse(rawAntes.contains("\"Ana\""))
         assertTrue(blindPrefs.getBoolean(KEY_POST_PENDING, false))
 
         val encryptBefore = bridge.encryptInitCalls.get()
