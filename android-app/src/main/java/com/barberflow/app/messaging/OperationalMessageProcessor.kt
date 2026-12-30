@@ -2707,11 +2707,17 @@ class OperationalMessageProcessor(
 
     private fun confirms(event: OperationalEvent): Boolean = isClearYes(event.body) || menuOptionNumber(event.body) == 1
 
-    /** A cliente escreveu algo que não vai ter resposta. Um "sim" claro (ou o 1) e o que veio depois dele não contam: ele mesmo ainda pode valer. */
+    /**
+     * A cliente escreveu algo que não vai ter resposta. O histórico que o robô já viu (o 1 de uma etapa anterior segue na
+     * notificação) não conta. Um "sim" claro ou o 1 também não, nem a figurinha depois dele: ele mesmo ainda pode valer.
+     */
     private suspend fun forgetSentBeforeUnanswered(conversationId: String, dropped: List<OperationalEvent>) {
-        val clientEvents = dropped.filter { !it.own }.sortedBy { it.timestamp }
-        val yes = clientEvents.indexOfLast { !it.media && confirms(it) }
-        val last = (if (yes < 0) clientEvents else clientEvents.take(yes)).lastOrNull() ?: return
+        val clientEvents = dropped.filter { !it.own }
+        if (clientEvents.isEmpty()) return
+        val seen = loadInboundReceivedAtByKeys(db, clientEvents.map { it.eventKey })
+        val unseen = clientEvents.filter { it.eventKey !in seen }.sortedBy { it.timestamp }
+        val confirmation = unseen.indexOfLast { !it.media && confirms(it) }
+        val last = unseen.filterIndexed { i, event -> if (event.media) confirmation < 0 || i < confirmation else !confirms(event) }.lastOrNull() ?: return
         db.dao().forgetOutboxSentBefore(conversationId, last.timestamp)
     }
 

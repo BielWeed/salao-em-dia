@@ -2402,4 +2402,58 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         proc().process(batch(one, OperationalEvent("again1-media", "Figurinha", t - 2_000L, own = false, media = true), event("again1-thx", "obrigada", t)))
         assertEquals(1, db.dao().appointments().first().size)
     }
+
+    /** O 1 da hora, já respondido, segue na notificação: não pode esconder o pedido de mudança que veio depois dele. */
+    private fun answered(tag: String) = event("${tag}5", "1", clock + 5 * 60_000L)
+
+    @Test fun `answered 1 in the history does not hide a late request to change`() = runBlocking {
+        untilReview("hl")
+        t = clock + 15 * 60_000L
+        proc().process(batch(answered("hl"), event("hl-ask", "só muda o horário pra 16h", t - 7 * 60_000L), event("hl-one", "1", t - 1_000L)))
+        assertOneShowsSummaryAgainAndNextOneBooks("hl")
+    }
+
+    @Test fun `answered 1 in the history does not hide a late request before ok`() = runBlocking {
+        untilReview("ho")
+        t = clock + 15 * 60_000L
+        proc().process(batch(answered("ho"), event("ho-ask", "só muda o horário pra 16h", t - 7 * 60_000L), event("ho-ok", "ok", t - 1_000L)))
+        assertOkRefusedAndNextOkBooks("ho")
+    }
+
+    @Test fun `answered 1 in the history does not hide a dismissed request`() = runBlocking {
+        untilReview("hg")
+        t = clock + 8 * 60_000L
+        proc(snapshotCurrent = { false }).process(batch(answered("hg"), event("hg-ask", "só muda o horário pra 16h", t)))
+        clientSays("hg-one", "1", 9)
+        assertOneShowsSummaryAgainAndNextOneBooks("hg")
+    }
+
+    @Test fun `answered 1 in the history does not hide a request the service dropped`() = runBlocking {
+        untilReview("hd")
+        t = clock + 8 * 60_000L
+        proc().recordOwnerSpeechOfStaleBatch(batch(answered("hd"), event("hd-ask", "só muda o horário pra 16h", t)))
+        clientSays("hd-ok", "ok", 9)
+        assertOkRefusedAndNextOkBooks("hd")
+    }
+
+    @Test fun `request written after a dropped 1 also counts`() = runBlocking {
+        untilReview("hp")
+        t = clock + 8 * 60_000L
+        proc().recordOwnerSpeechOfStaleBatch(batch(event("hp-one", "1", t - 2_000L), event("hp-ask", "pera, muda pra 16h", t)))
+        clientSays("hp-ok", "beleza", 9)
+        assertOkRefusedAndNextOkBooks("hp")
+    }
+
+    @Test fun `1 after a question on the reschedule summary never moves the booking at once`() = runBlocking {
+        val start = clock + 2 * 60 * 60_000L
+        db.dao().insertAppointment(AppointmentEntity("bk-mv", "client", "barber", "cut", start, start + 30 * 60_000L, "CONFIRMED"))
+        for ((i, text) in listOf("oi", "2", "1", "1", "1", "1").withIndex()) clientSays("mv$i", text, i.toLong())
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        t = clock + 8 * 60_000L
+        proc(adapter = FakeMessagingAdapter(fail = true)).process(batch(event("mv-ask", "melhor outro horário", t)))
+        clientSays("mv-one", "1", 9)
+        assertEquals(start, db.dao().appointment("bk-mv")?.startsAtEpochMs)
+        clientSays("mv-next", "1", 10)
+        assertTrue(db.dao().appointment("bk-mv")?.startsAtEpochMs != start)
+    }
 }
