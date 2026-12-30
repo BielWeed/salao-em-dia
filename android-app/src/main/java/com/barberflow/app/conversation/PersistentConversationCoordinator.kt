@@ -601,6 +601,9 @@ class PersistentConversationCoordinator(
                     "$CONFIRMATION_DEDUP_PREFIX$eventId$CONFIRMATION_APPOINTMENT_MARKER$completedAppointmentId"
                 else -> "$CONFIRMATION_DEDUP_PREFIX$eventId"
             }
+            // A busca sai na linha da resposta que esperava: se a cliente apagar o balão do pedido antes do envio, não fica sem nada.
+            val queued = pendingPrompt?.takeIf { aheadOfQueue && transition.unrecognizedInput && deduplicationKey == id && it.deduplicationKey == it.id }
+            if (queued != null && dao.replaceQueuedReply(queued.id, it) == 1) return@let queued.id
             check(dao.enqueue(OutboxEntity(id, conversationId, it, deduplicationKey)) != -1L) { "Reply key already exists" }
             enqueuedId = id
             id
@@ -820,8 +823,8 @@ class PersistentConversationCoordinator(
     private fun confirmsBooking(current: Session, clearYes: Boolean): Boolean = clearYes && current.mode == ConversationMode.BOOK
 
     /**
-     * A lista que vale para esta mensagem. "Manicuri" e logo "manicure", com o "Você quis dizer?" ainda na fila: o segundo nome é lido
-     * na lista que a cliente já viu, como se a busca não tivesse existido. Número continua esperando a lista nova chegar.
+     * A lista que vale para esta mensagem. "Opa", "manicuri" e "manicure" em seguida: a busca de "manicuri" passou na frente do "opa" e
+     * ainda não saiu, então "manicure" é lido na lista que a cliente já viu. Número continua esperando a lista nova chegar.
      */
     private suspend fun menuInUse(conversationId: String, current: Session, text: String, pending: OutboxEntity?, now: Long): MenuSnapshot? {
         val saved = MenuSnapshot.read(db.menus().get(conversationId))

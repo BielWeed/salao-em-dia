@@ -32,6 +32,45 @@ class PedidoNaRajadaTest : BarberWaitingTestBase() {
         assertEquals("cut", db.dao().conversation(chat)?.service)
     }
 
+    /** "Opa" e o pedido com a resposta esperando os segundos antes do envio; [delete]: a cliente apaga o pedido nessa espera. */
+    private suspend fun answersOnceAfterWaiting(key: String, oneByOne: Boolean, delete: Boolean) {
+        openServices()
+        val before = sent().size
+        var valid = true
+        val events = listOf(event("$key-1", "opa", t + 1_000L), event("$key-2", "quero cortar o cabelo", t + 2_000L))
+        for (seen in if (oneByOne) listOf(events.take(1), events) else listOf(events)) {
+            t = seen.last().timestamp
+            valid = true
+            proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(batch(*seen.toTypedArray()))
+        }
+        assertEquals("nada saiu ainda", before, sent().size)
+        t += 1_000L
+        val request = if (!delete) events[1] else
+            OperationalEvent("$key-2-del", "🚫 Mensagem apagada", events[1].timestamp, own = false, media = true, mediaFromBodyOnly = true)
+        proc().process(batch(events[0], request))
+        assertEquals("$key: uma resposta", before + 1, sent().size)
+        assertTrue(sent().last(), sent().last().startsWith("Você quis dizer *Corte*"))
+        t += 5_000L
+        proc().process(batch(events[0], request, event("$key-3", "corte", t)))
+        assertEquals("$key: o próximo pedido é ouvido", "cut", db.dao().conversation(chat)?.service)
+    }
+
+    @Test fun `request deleted before the send still gets one answer, same batch`() = runBlocking {
+        answersOnceAfterWaiting("d1", oneByOne = false, delete = true)
+    }
+
+    @Test fun `request deleted before the send still gets one answer, two batches`() = runBlocking {
+        answersOnceAfterWaiting("d2", oneByOne = true, delete = true)
+    }
+
+    @Test fun `request kept during the wait gets one answer, same batch`() = runBlocking {
+        answersOnceAfterWaiting("k1", oneByOne = false, delete = false)
+    }
+
+    @Test fun `request kept during the wait gets one answer, two batches`() = runBlocking {
+        answersOnceAfterWaiting("k2", oneByOne = true, delete = false)
+    }
+
     @Test fun `one message sent counts once so the request is served and the limit stays`() = runBlocking {
         openServices()
         clientSays("b1", "opa", 2)
