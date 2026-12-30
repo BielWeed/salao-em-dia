@@ -111,7 +111,7 @@ class PccDurationAndZone05116Test {
 
     private fun bookingChoice(apt: AppointmentEntity) = MenuChoice(
         apt.id,
-        "Corte com Ana, 16/09/2026 às 10:00",
+        "Corte com Ana, quarta, 16/09/2026 às 10:00",
         JSONArray(
             listOf(
                 apt.id,

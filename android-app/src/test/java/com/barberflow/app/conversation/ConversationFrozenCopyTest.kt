@@ -96,16 +96,16 @@ class ConversationFrozenCopyTest {
         db.dao().saveConversationPreferences(ConversationPreferencesEntity(menusOnly = true))
         listOf("oi", "1", "1", "1", "1", "1", "1").forEach { send(it, menusOnly = true) }
         assertEquals(
-            "📅 *Seus próximos horários*\n\n1️⃣ Corte com João, 16/09/2026 às 09:30\n\nResponda com o *número* para reagendar ou cancelar.\n0️⃣ Menu principal",
+            "📅 *Seus próximos horários*\n\n1️⃣ Corte com João, quarta, 16/09/2026 às 09:30\n\nResponda com o *número* para reagendar ou cancelar.\n0️⃣ Menu principal",
             send("menu", menusOnly = true).let { send("2", menusOnly = true).reply })
         assertEquals(
-            "*Corte com João, 16/09/2026 às 09:30*\n\n1️⃣ *Reagendar*\n2️⃣ *Cancelar*\n\nResponda com o *número*.\n3️⃣ Voltar\n0️⃣ Menu principal",
+            "*Corte com João, quarta, 16/09/2026 às 09:30*\n\n1️⃣ *Reagendar*\n2️⃣ *Cancelar*\n\nResponda com o *número*.\n3️⃣ Voltar\n0️⃣ Menu principal",
             send("1", menusOnly = true).reply)
         assertEquals(
-            "📅 *Confira os detalhes antes de confirmar:*\n\nCancelar *Corte com João, 16/09/2026 às 09:30*?\n\n1️⃣ *Confirmar cancelamento*\n2️⃣ *Voltar ao menu*",
+            "📅 *Confira os detalhes antes de confirmar:*\n\nCancelar *Corte com João, quarta, 16/09/2026 às 09:30*?\n\n1️⃣ *Confirmar cancelamento*\n2️⃣ *Voltar ao menu*",
             send("2", menusOnly = true).reply)
         assertEquals(
-            "*Agendamento cancelado*, *Maria*. Quando quiser, podemos marcar outro horário.\n\n*Corte* com *João*, 16/09/2026 às 09:30.\n\nPara marcar outro horário, volte ao menu principal.\n0️⃣ Menu principal",
+            "*Agendamento cancelado*, *Maria*. Quando quiser, podemos marcar outro horário.\n\n*Corte* com *João*, quarta, 16/09/2026 às 09:30.\n\nPara marcar outro horário, volte ao menu principal.\n0️⃣ Menu principal",
             send("1", menusOnly = true).reply)
     }
 

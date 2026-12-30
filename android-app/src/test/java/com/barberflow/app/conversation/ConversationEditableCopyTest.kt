@@ -86,7 +86,7 @@ class ConversationEditableCopyTest {
         val cancelled = send("1").reply!!
         assertFalse(cancelled.contains("Foi um prazer, Maria!"))
         assertTrue(cancelled.endsWith("Para marcar outro horário, volte ao menu principal.\n0️⃣ Menu principal"))
-        assertTrue(cancelled.contains("*Corte* com *João*, 16/09/2026 às 09:30."))
+        assertTrue(cancelled.contains("*Corte* com *João*, quarta, 16/09/2026 às 09:30."))
     }
 
     @Test fun `review and action ctas and occupied warnings ignore saved edits`() = runBlocking {

@@ -78,13 +78,13 @@ class CatalogChangesMidConversationTest {
         )
 
         val list = send("agendamentos", chat = "c4-cancel")
-        assertTrue(list.reply!!.contains("1️⃣ Corte com Joao, 16/09/2026 às 10:00"))
+        assertTrue(list.reply!!.contains("1️⃣ Corte com Joao, quarta, 16/09/2026 às 10:00"))
 
         // Renomeia profissional entre APPOINTMENTS e escolha do item.
         db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = true))
         val action = send("1", chat = "c4-cancel")
         assertEquals("ACTION", db.menus().get("c4-cancel")?.kind)
-        assertTrue(action.reply!!.contains("*Corte com João, 16/09/2026 às 10:00*"))
+        assertTrue(action.reply!!.contains("*Corte com João, quarta, 16/09/2026 às 10:00*"))
         assertTrue(action.reply.contains("2️⃣ *Cancelar*"))
         assertFalse(action.reply.contains("mudou ou não está disponível"))
 
@@ -93,7 +93,7 @@ class CatalogChangesMidConversationTest {
         val review = send("2", chat = "c4-cancel")
         assertEquals(Step.REVIEW, review.session.step)
         assertEquals(ConversationMode.CANCEL, review.session.mode)
-        assertTrue(review.reply!!.contains("Cancelar *Corte Social com João, 16/09/2026 às 10:00*?"))
+        assertTrue(review.reply!!.contains("Cancelar *Corte Social com João, quarta, 16/09/2026 às 10:00*?"))
         assertFalse(review.reply.contains("mudou ou não está disponível"))
 
         // Renomeia profissional novamente antes de confirmar o cancelamento.
@@ -115,13 +115,13 @@ class CatalogChangesMidConversationTest {
         )
 
         val list = send("agendamentos", chat = "c4-resched")
-        assertTrue(list.reply!!.contains("1️⃣ Corte com Joao, 16/09/2026 às 11:00"))
+        assertTrue(list.reply!!.contains("1️⃣ Corte com Joao, quarta, 16/09/2026 às 11:00"))
 
         // Renomeia profissional antes de selecionar o agendamento em APPOINTMENTS.
         db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = true))
         val action = send("1", chat = "c4-resched")
         assertEquals("ACTION", db.menus().get("c4-resched")?.kind)
-        assertTrue(action.reply!!.contains("*Corte com João, 16/09/2026 às 11:00*"))
+        assertTrue(action.reply!!.contains("*Corte com João, quarta, 16/09/2026 às 11:00*"))
 
         // Renomeia serviço antes de escolher Reagendar em ACTION.
         db.dao().saveService(ServiceEntity("cut", "Corte Social", 30, 3500L, active = true))
@@ -510,8 +510,8 @@ class CatalogChangesMidConversationTest {
         )
 
         val initial = send("agendamentos", chat = "h6-two")
-        assertTrue(initial.reply!!.contains("1️⃣ Corte com Joao, 16/09/2026 às 10:00"))
-        assertTrue(initial.reply!!.contains("2️⃣ Corte com Joao, 16/09/2026 às 11:00"))
+        assertTrue(initial.reply!!.contains("1️⃣ Corte com Joao, quarta, 16/09/2026 às 10:00"))
+        assertTrue(initial.reply!!.contains("2️⃣ Corte com Joao, quarta, 16/09/2026 às 11:00"))
 
         assertTrue(BookingStore(db).cancel("h6-bk-1"))
         val retry = send("99", chat = "h6-two")
@@ -519,7 +519,7 @@ class CatalogChangesMidConversationTest {
         assertTrue(retry.unrecognizedInput)
         val retryReply = requireNotNull(retry.reply)
         assertFalse("Não pode reexibir agendamento cancelado (10:00):\n$retryReply", retryReply.contains("10:00"))
-        assertTrue("Deve exibir o horário restante (11:00) como opção 1:\n$retryReply", retryReply.contains("1️⃣ Corte com Joao, 16/09/2026 às 11:00"))
+        assertTrue("Deve exibir o horário restante (11:00) como opção 1:\n$retryReply", retryReply.contains("1️⃣ Corte com Joao, quarta, 16/09/2026 às 11:00"))
         assertTrue(retryReply.contains("0️⃣ Menu principal"))
         val savedMenu = requireNotNull(MenuSnapshot.read(db.menus().get("h6-two")))
         assertEquals("APPOINTMENTS", savedMenu.kind)
@@ -566,7 +566,7 @@ class CatalogChangesMidConversationTest {
         assertEquals(Step.SERVICE, movedRetry.session.step)
         assertTrue(movedRetry.unrecognizedInput)
         assertFalse(movedRetry.reply!!.contains("10:00"))
-        assertTrue(movedRetry.reply!!.contains("1️⃣ Corte com Joao, 16/09/2026 às 14:00"))
+        assertTrue(movedRetry.reply!!.contains("1️⃣ Corte com Joao, quarta, 16/09/2026 às 14:00"))
         val movedAction = send("1", chat = "h6-moved")
         assertEquals("ACTION", db.menus().get("h6-moved")?.kind)
         assertTrue(movedAction.reply!!.contains("14:00"))
@@ -817,7 +817,7 @@ class CatalogChangesMidConversationTest {
 
         val rebuiltAppts = sendOp("cancelar", "race-appts")
         assertEquals("APPOINTMENTS", db.menus().get("race-appts")?.kind)
-        assertTrue(rebuiltAppts.reply!!.contains("1️⃣ Corte com Joao, 16/09/2026 às 11:00"))
+        assertTrue(rebuiltAppts.reply!!.contains("1️⃣ Corte com Joao, quarta, 16/09/2026 às 11:00"))
         assertFalse(rebuiltAppts.reply.contains("10:00"))
 
         val blockedAppts = sendOp("1", "race-appts")

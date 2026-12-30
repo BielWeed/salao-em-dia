@@ -314,7 +314,7 @@ class BookingActionsConversationTest {
 
         val listReply = requireNotNull(send("agendamentos").reply)
         val line1 = listReply.lineSequence().first { it.startsWith("1️⃣ ") }
-        assertEquals("1️⃣ Corte Premium com João Silva, 16/09/2026 às 10:00", line1)
+        assertEquals("1️⃣ Corte Premium com João Silva, quarta, 16/09/2026 às 10:00", line1)
         assertTrue(line1.contains("Corte Premium com João Silva"))
         assertFalse(line1.contains("*"))
         assertFalse(line1.contains("\r") || line1.contains("\n"))
@@ -323,13 +323,13 @@ class BookingActionsConversationTest {
 
         val actionReply = requireNotNull(send("1").reply)
         val header = actionReply.lineSequence().first()
-        assertEquals("*Corte Premium com João Silva, 16/09/2026 às 10:00*", header)
+        assertEquals("*Corte Premium com João Silva, quarta, 16/09/2026 às 10:00*", header)
         assertFalse(header.removeSurrounding("*").contains("*"))
         assertFalse(header.contains("\r") || header.contains("\n"))
         assertFalse(header.contains("  "))
         assertFalse(header.contains("…"))
         assertEquals(
-            "Corte Premium com João Silva, 16/09/2026 às 10:00",
+            "Corte Premium com João Silva, quarta, 16/09/2026 às 10:00",
             MenuSnapshot.read(db.menus().get("chat"))?.target?.label,
         )
 
@@ -339,7 +339,7 @@ class BookingActionsConversationTest {
             coordinator.process("noise-list", "chat-noise", "client", "agendamentos", now).reply,
         )
         val noiseLine1 = noiseListReply.lineSequence().first { it.startsWith("1️⃣ ") }
-        assertEquals("1️⃣ Serviço com João Silva, 16/09/2026 às 10:00", noiseLine1)
+        assertEquals("1️⃣ Serviço com João Silva, quarta, 16/09/2026 às 10:00", noiseLine1)
         assertFalse(noiseLine1.contains("*"))
         assertFalse(noiseLine1.contains("\r") || noiseLine1.contains("\n"))
         assertFalse(noiseLine1.contains("  "))
@@ -349,13 +349,13 @@ class BookingActionsConversationTest {
             coordinator.process("noise-pick", "chat-noise", "client", "1", now).reply,
         )
         val noiseHeader = noiseActionReply.lineSequence().first()
-        assertEquals("*Serviço com João Silva, 16/09/2026 às 10:00*", noiseHeader)
+        assertEquals("*Serviço com João Silva, quarta, 16/09/2026 às 10:00*", noiseHeader)
         assertFalse(noiseHeader.removeSurrounding("*").contains("*"))
         assertFalse(noiseHeader.contains("\r") || noiseHeader.contains("\n"))
         assertFalse(noiseHeader.contains("  "))
         assertFalse(noiseHeader.contains("…"))
         assertEquals(
-            "Serviço com João Silva, 16/09/2026 às 10:00",
+            "Serviço com João Silva, quarta, 16/09/2026 às 10:00",
             MenuSnapshot.read(db.menus().get("chat-noise"))?.target?.label,
         )
     }

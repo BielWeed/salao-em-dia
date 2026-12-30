@@ -514,7 +514,7 @@ class ConversationRobotDefectsTest {
             val reply = requireNotNull(result.reply)
             assertTrue(
                 "[$command] Deve listar o agendamento futuro do cliente:\n$reply",
-                reply.contains("1️⃣ Corte com João, 16/09/2026 às 11:00"),
+                reply.contains("1️⃣ Corte com João, quarta, 16/09/2026 às 11:00"),
             )
             assertFalse("[$command] Não pode enviar aviso de conversa expirada:\n$reply", reply.contains("Faz um tempinho"))
             assertFalse("[$command] Não pode enviar texto de recomeçar:\n$reply", reply.contains("Vamos começar novamente"))
@@ -862,7 +862,7 @@ class ConversationRobotDefectsTest {
         val action = send("1", chat = "chat-t7")
         val actionReply = requireNotNull(action.reply)
         val actionHeader = actionReply.lineSequence().first()
-        assertEquals("*Corte VIP com João Master, 16/09/2026 às 10:00*", actionHeader)
+        assertEquals("*Corte VIP com João Master, quarta, 16/09/2026 às 10:00*", actionHeader)
         val parsedActionHeader = parseWhatsAppMarkdown(actionHeader)
         assertFalse("Cabeçalho ACTION não pode vazar '*': ${parsedActionHeader.text}", parsedActionHeader.text.contains('*'))
         assertEquals(1, parsedActionHeader.spanStyles.size)
@@ -871,7 +871,7 @@ class ConversationRobotDefectsTest {
         assertEquals(Step.REVIEW, cancelReview.session.step)
         val reviewReply = requireNotNull(cancelReview.reply)
         val cancelPromptLine = reviewReply.lineSequence().first { it.startsWith("Cancelar ") }
-        assertEquals("Cancelar *Corte VIP com João Master, 16/09/2026 às 10:00*?", cancelPromptLine)
+        assertEquals("Cancelar *Corte VIP com João Master, quarta, 16/09/2026 às 10:00*?", cancelPromptLine)
         val parsedCancelPrompt = parseWhatsAppMarkdown(cancelPromptLine)
         assertFalse("Pergunta de cancelamento não pode vazar '*': ${parsedCancelPrompt.text}", parsedCancelPrompt.text.contains('*'))
         assertEquals(1, parsedCancelPrompt.spanStyles.size)
@@ -880,7 +880,7 @@ class ConversationRobotDefectsTest {
         assertEquals(Step.COMPLETE, cancelled.session.step)
         val cancelledReply = requireNotNull(cancelled.reply)
         val summaryLine = cancelledReply.lineSequence().first { it.contains("16/09/2026 às 10:00.") }
-        assertEquals("*Corte VIP* com *João Master*, 16/09/2026 às 10:00.", summaryLine)
+        assertEquals("*Corte VIP* com *João Master*, quarta, 16/09/2026 às 10:00.", summaryLine)
         val parsedSummary = parseWhatsAppMarkdown(summaryLine)
         assertFalse("Resumo de cancelamento não pode vazar '*': ${parsedSummary.text}", parsedSummary.text.contains('*'))
         assertEquals(2, parsedSummary.spanStyles.size)

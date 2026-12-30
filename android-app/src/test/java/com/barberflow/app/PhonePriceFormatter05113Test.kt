@@ -141,7 +141,7 @@ class PhonePriceFormatter05113Test {
             "client",
             prefs,
         )
-        assertTrue(cancelled, cancelled.contains("*Corte* com *Ana*, 16/09/2026 às 12:00."))
+        assertTrue(cancelled, cancelled.contains("*Corte* com *Ana*, quarta, 16/09/2026 às 12:00."))
 
         val confirmed = formatter.format(
             Transition(

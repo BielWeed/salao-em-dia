@@ -112,7 +112,7 @@ class LoteDConversationTest {
         dao.insertAppointment(apt)
         val aptChoice = MenuChoice(
             apt.id,
-            "Corte com Ana, 16/09/2026 às 13:00",
+            "Corte com Ana, quarta, 16/09/2026 às 13:00",
             org.json.JSONArray(listOf(apt.id, apt.clientId, apt.serviceId, apt.professionalId, apt.startsAtEpochMs, apt.endsAtEpochMs, apt.status)).toString(),
         )
 

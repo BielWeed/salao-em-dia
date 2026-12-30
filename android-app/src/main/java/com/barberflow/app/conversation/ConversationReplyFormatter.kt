@@ -199,7 +199,7 @@ class ConversationReplyFormatter(private val db: AppDatabase) {
             try { LocalDate.parse(it) }
             catch (_: java.time.DateTimeException) { null }
         } ?: targetTime?.toLocalDate()
-        val date = localDate?.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+        val date = localDate?.let(::dateWithWeekday)
         val confirmedClient = db.dao().client(clientId)?.takeIf { it.nameConfirmed }?.name
         val firstName = confirmedClient?.let(::extractFirstName)
         val values = buildMap {

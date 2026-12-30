@@ -478,7 +478,7 @@ class BotCommunicationPolishTest {
         // Cancel
         listOf("menu", "2", "1", "2").forEach { send(it) }
         val cancelled = send("1").reply!!
-        val summaryIndex = cancelled.indexOf("*Corte* com *Rafa*, 17/09/2026 às 09:00.")
+        val summaryIndex = cancelled.indexOf("*Corte* com *Rafa*, quinta, 17/09/2026 às 09:00.")
         val ctaIndex = cancelled.indexOf("Para marcar outro horário, volte ao menu principal.")
         assertTrue("Cancelamento deve conter o resumo:\n$cancelled", summaryIndex >= 0)
         assertTrue("Cancelamento deve conter orientação de novo agendamento:\n$cancelled", ctaIndex >= 0)
@@ -635,9 +635,9 @@ class BotCommunicationPolishTest {
         assertFalse(apptPage1.contains("*11.*"))
 
         val apptPage2 = send("10", chat = "chat-appt").reply!!
-        assertTrue(apptPage2.contains("1️⃣ Serviço 01 com Barbeiro 01, 16/09/2026 às 19:00"))
-        assertTrue(apptPage2.contains("2️⃣ Serviço 01 com Barbeiro 01, 16/09/2026 às 20:00"))
-        assertTrue(apptPage2.contains("3️⃣ Serviço 01 com Barbeiro 01, 16/09/2026 às 21:00"))
+        assertTrue(apptPage2.contains("1️⃣ Serviço 01 com Barbeiro 01, quarta, 16/09/2026 às 19:00"))
+        assertTrue(apptPage2.contains("2️⃣ Serviço 01 com Barbeiro 01, quarta, 16/09/2026 às 20:00"))
+        assertTrue(apptPage2.contains("3️⃣ Serviço 01 com Barbeiro 01, quarta, 16/09/2026 às 21:00"))
         assertTrue(apptPage2.contains("4️⃣ Anteriores"))
         assertFalse(apptPage2.contains("10:00"))
         assertFalse(apptPage2.contains("Ver mais"))

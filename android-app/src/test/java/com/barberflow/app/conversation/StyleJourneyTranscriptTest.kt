@@ -647,7 +647,7 @@ class StyleJourneyTranscriptTest {
 
         // 2 = Consultar ou alterar agendamento
         val listing = requireNotNull(driver.send("2"))
-        assertTrue(listing.contains("1️⃣ Corte com Rafa, 15/09/2026 às 16:00"))
+        assertTrue(listing.contains("1️⃣ Corte com Rafa, terça, 15/09/2026 às 16:00"))
 
         // 1 = Seleciona o agendamento
         val actions = requireNotNull(driver.send("1"))
@@ -702,7 +702,7 @@ class StyleJourneyTranscriptTest {
 
         // 2 = Consultar ou alterar agendamento
         val listing = requireNotNull(driver.send("2"))
-        assertTrue(listing.contains("1️⃣ Barba com Rafa, 15/09/2026 às 17:00"))
+        assertTrue(listing.contains("1️⃣ Barba com Rafa, terça, 15/09/2026 às 17:00"))
 
         // 1 = Seleciona o agendamento
         val actions = requireNotNull(driver.send("1"))

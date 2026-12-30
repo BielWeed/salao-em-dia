@@ -3017,7 +3017,7 @@ class PersistentConversationCoordinator(
         )
         return MenuChoice(
             value.id,
-            "$service com $professional, ${at.format(DateTimeFormatter.ofPattern("dd/MM/yyyy 'às' HH:mm"))}",
+            "$service com $professional, ${dateWithWeekday(at.toLocalDate())} às ${at.format(DateTimeFormatter.ofPattern("HH:mm"))}",
             bookingRevision(value),
         )
     }
