@@ -203,7 +203,10 @@ class WhatsAppStaleConfirm05102Test {
         dao.saveClient(ClientEntity(clientId, clientName, ""))
         dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
         dao.saveProfessional(ProfessionalEntity("barber", "João"))
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        dao.saveProfessional(ProfessionalEntity("barber2", "Pedro"))
         dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         for (day in 1..7) {
             dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
         }
@@ -263,6 +266,7 @@ class WhatsAppStaleConfirm05102Test {
             dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dao.saveProfessional(ProfessionalEntity("barber", "João"))
             dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
             val bindings = ConversationBindings(db)
             bindings.observe(chatId, "Renata Lima", now - 30_000L)
             assertTrue(bindings.link(chatId, "client-patha"))
@@ -659,6 +663,7 @@ class WhatsAppStaleConfirm05102Test {
             dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dao.saveProfessional(ProfessionalEntity("barber", "João"))
             dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
             bindings.observe(chatIdA, "Patrícia Gomes", now - 30_000L)
             assertTrue(bindings.link(chatIdA, "client-newer-a"))
             assertTrue(bindings.resume(chatIdA, 0L))

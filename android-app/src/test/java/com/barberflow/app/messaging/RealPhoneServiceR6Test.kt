@@ -540,7 +540,10 @@ class RealPhoneServiceR6Test {
             dao.saveClient(ClientEntity("client-b6", "João Silva", ""))
             dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+            dao.saveProfessional(ProfessionalEntity("barber2", "Pedro"))
             dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
             for (day in 1..7) {
                 dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
             }
@@ -1237,7 +1240,10 @@ class RealPhoneServiceR6Test {
             dao.saveClient(ClientEntity("client-a2", "João Silva", ""))
             dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+            dao.saveProfessional(ProfessionalEntity("barber2", "Pedro"))
             dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
             for (day in 1..7) {
                 dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
             }
@@ -1528,7 +1534,10 @@ class RealPhoneServiceR6Test {
             dao.saveClient(ClientEntity("client-a4a", "Paulo Mendes", ""))
             dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+            dao.saveProfessional(ProfessionalEntity("barber2", "Pedro"))
             dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
             for (day in 1..7) {
                 dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
             }
@@ -1659,7 +1668,10 @@ class RealPhoneServiceR6Test {
             dao.saveClient(ClientEntity("client-a4b", "Tiago Nunes", ""))
             dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+            dao.saveProfessional(ProfessionalEntity("barber2", "Pedro"))
             dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
             for (day in 1..7) {
                 dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
             }
@@ -1789,7 +1801,10 @@ class RealPhoneServiceR6Test {
             dao.saveClient(ClientEntity("client-a4c", "Bruno Farias", ""))
             dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+            dao.saveProfessional(ProfessionalEntity("barber2", "Pedro"))
             dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
             for (day in 1..7) {
                 dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
             }
@@ -1929,7 +1944,10 @@ class RealPhoneServiceR6Test {
             dao.saveClient(ClientEntity("client-a4e", "Lucas Prado", ""))
             dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+            dao.saveProfessional(ProfessionalEntity("barber2", "Pedro"))
             dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
             for (day in 1..7) {
                 dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
             }
@@ -2161,7 +2179,10 @@ class RealPhoneServiceR6Test {
             dao.saveClient(ClientEntity("client-d2", "Fábio Costa", ""))
             dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+            dao.saveProfessional(ProfessionalEntity("barber2", "Pedro"))
             dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
             for (day in 1..7) {
                 dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
             }
@@ -2314,7 +2335,10 @@ class RealPhoneServiceR6Test {
             dao.saveClient(ClientEntity("client-d2c", "Carla Dias", ""))
             dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+            dao.saveProfessional(ProfessionalEntity("barber2", "Pedro"))
             dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
             for (day in 1..7) {
                 dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
             }
@@ -2423,7 +2447,10 @@ class RealPhoneServiceR6Test {
             dao.saveClient(ClientEntity("client-d3b", "Marina Souza", ""))
             dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+            dao.saveProfessional(ProfessionalEntity("barber2", "Pedro"))
             dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
             for (day in 1..7) {
                 dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
             }

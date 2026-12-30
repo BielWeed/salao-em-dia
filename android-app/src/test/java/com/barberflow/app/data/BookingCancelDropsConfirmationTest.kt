@@ -245,7 +245,10 @@ class BookingCancelDropsConfirmationTest {
         dao.saveSettings(BotSettingsEntity(paused = false, timezone = "America/Sao_Paulo"))
         dao.saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
         dao.saveProfessional(ProfessionalEntity("p1", "João"))
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        dao.saveProfessional(ProfessionalEntity("barber2", "Pedro"))
         dao.saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "s1"))
         dao.saveClient(ClientEntity("client-x", "Maria", "+5511999999999"))
         dao.saveWorkingHours(WorkingHoursEntity("wed", "p1", 3, 9 * 60, 18 * 60))
         dao.saveMessagingBinding(MessagingBindingEntity("wa:x", "Maria", "client-x", paused = false, lastSeenAt = now))

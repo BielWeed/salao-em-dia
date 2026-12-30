@@ -34,7 +34,10 @@ class BookingActionsConversationTest {
         db.dao().saveSettings(BotSettingsEntity(paused = false))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro"))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         db.dao().saveClient(ClientEntity("client", "Maria", ""))
         db.dao().saveClient(ClientEntity("other", "Outra pessoa", ""))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))

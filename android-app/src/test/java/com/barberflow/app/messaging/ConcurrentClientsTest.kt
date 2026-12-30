@@ -229,7 +229,10 @@ class ConcurrentClientsTest {
         db.dao().saveSettings(BotSettingsEntity(paused = true))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro"))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
     }
 
@@ -1790,6 +1793,7 @@ class ConcurrentClientsTest {
                     db2.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
                     db2.dao().saveProfessional(ProfessionalEntity("barber", "João"))
                     db2.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+                    db2.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
                     db2.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
                     db2.dao().saveClient(ClientEntity("t45-iso-c2", "Cliente Isolado 2", ""))
                     bindings2.observe(sharedChat, "Cliente Isolado 2", baseClock)
@@ -1919,6 +1923,7 @@ class ConcurrentClientsTest {
                 db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
                 db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
                 db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
 
                 val chat2 = chatId(17, 1)

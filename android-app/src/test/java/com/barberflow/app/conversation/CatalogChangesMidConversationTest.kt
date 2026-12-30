@@ -58,7 +58,10 @@ class CatalogChangesMidConversationTest {
         db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "America/Sao_Paulo"))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 3500L))
         db.dao().saveProfessional(ProfessionalEntity("barber", "Joao"))
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro"))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
         db.dao().saveClient(ClientEntity("client", "Maria", "", source = null, nameConfirmed = true))
         db.dao().saveClient(ClientEntity("other", "Carlos", "", source = null, nameConfirmed = true))
@@ -292,6 +295,7 @@ class CatalogChangesMidConversationTest {
         // Segundo serviço ("Sobrancelha") ordenado após "Corte" para manter 1️⃣ Corte.
         db.dao().saveService(ServiceEntity("eyebrow", "Sobrancelha", 15, 2000L, active = true))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "eyebrow"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "eyebrow"))
 
         // Caso 1: duração alterada em Step.TIME quando o slot de 09:30 deixaria de caber (10:00 ocupado).
         assertTrue(
@@ -392,6 +396,7 @@ class CatalogChangesMidConversationTest {
         // Ordem alfabética: 1️⃣ Barba, 2️⃣ Corte.
         db.dao().saveService(ServiceEntity("beard", "Barba", 20, 2500L, active = true))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "beard")) // Salão: profissional só atende o serviço vinculado
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "beard"))
 
         // Caso A: primeiro serviço desativado antes de entrada inválida -> remapeia 1️⃣ para Corte.
         send("oi", chat = "h2-deact")
@@ -754,6 +759,7 @@ class CatalogChangesMidConversationTest {
         // Caso A: serviço desativado -> enquanto a lista reconstruída estiver PENDING, "1" não remapeia para Corte.
         db.dao().saveService(ServiceEntity("beard", "Barba", 20, 2500L, active = true))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "beard")) // Salão: profissional só atende o serviço vinculado
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "beard"))
         deliver(sendOp("oi", "race-svc").outboxId)
         deliver(sendOp("1", "race-svc").outboxId)
         db.dao().saveService(ServiceEntity("beard", "Barba", 20, 2500L, active = false))

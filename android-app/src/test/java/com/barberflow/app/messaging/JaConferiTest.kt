@@ -14,6 +14,7 @@ class JaConferiTest : BarberWaitingTestBase() {
     private suspend fun listaDeServicos(resultado: () -> SendResult) {
         db.dao().saveService(ServiceEntity("beard", "Barba", 20, 2500))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "beard")) // Salão: profissional só atende o serviço vinculado
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "beard"))
         clientSays("a1", "oi", 0)
         val adaptador = object : MessagingAdapter {
             override suspend fun send(conversationId: String, body: String): SendResult = resultado()

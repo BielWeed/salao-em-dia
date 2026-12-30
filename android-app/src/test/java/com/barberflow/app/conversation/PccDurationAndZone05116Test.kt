@@ -366,6 +366,9 @@ class PccDurationAndZone05116Test {
     @Test(timeout = 30_000)
     fun `invalid timezone in Step TIME reached through flow keeps TIME snapshot intact`() = runBlocking {
         val chat = "chat-tz-time-flow"
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Zeca"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         deliver(send(chat, "oi").outboxId)
         deliver(send(chat, "1").outboxId)
         deliver(send(chat, "1").outboxId)

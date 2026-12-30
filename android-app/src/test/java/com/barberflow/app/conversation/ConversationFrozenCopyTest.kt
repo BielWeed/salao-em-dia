@@ -33,7 +33,10 @@ class ConversationFrozenCopyTest {
         db.dao().saveClient(ClientEntity("client", "Maria", ""))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro"))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("hours", "barber", 3, 540, 1080))
     }
     @After fun cleanup() { db.close() }
@@ -51,7 +54,7 @@ class ConversationFrozenCopyTest {
             "✨ *Vamos agendar seu horário*\n\nQual serviço você deseja?\n\n1️⃣ Corte — R$ 19,90 · 30 min\n\nResponda com o *número* do serviço.\n0️⃣ Menu principal",
             send("1", menusOnly = true).reply)
         assertEquals(
-            "*Boa escolha!* Agora vamos escolher o profissional.\n\nCom quem você quer agendar?\n\n1️⃣ João\n2️⃣ Qualquer disponível\n\nResponda com o *número* do profissional.\n3️⃣ Voltar\n0️⃣ Menu principal",
+            "*Boa escolha!* Agora vamos escolher o profissional.\n\nCom quem você quer agendar?\n\n1️⃣ João\n2️⃣ Pedro\n3️⃣ Qualquer disponível\n\nResponda com o *número* do profissional.\n4️⃣ Voltar\n0️⃣ Menu principal",
             send("1", menusOnly = true).reply)
         assertEquals(
             "📅 *Qual dia fica melhor para você?*\n\n1️⃣ Hoje 16/09\n\nResponda com o *número* do dia.\n2️⃣ Voltar\n0️⃣ Menu principal",
@@ -76,7 +79,7 @@ class ConversationFrozenCopyTest {
             "✨ *Vamos agendar seu horário*\n\nQual serviço você deseja?\n\n1️⃣ Corte — R$ 19,90 · 30 min\n\nResponda com o *número* do serviço.\n0️⃣ Menu principal",
             send("1", menusOnly = false).reply)
         assertEquals(
-            "*Boa escolha!* Agora vamos escolher o profissional.\n\nCom quem você quer agendar?\n\n1️⃣ João\n2️⃣ Qualquer disponível\n\nResponda com o *número* do profissional.\n3️⃣ Voltar\n0️⃣ Menu principal",
+            "*Boa escolha!* Agora vamos escolher o profissional.\n\nCom quem você quer agendar?\n\n1️⃣ João\n2️⃣ Pedro\n3️⃣ Qualquer disponível\n\nResponda com o *número* do profissional.\n4️⃣ Voltar\n0️⃣ Menu principal",
             send("1", menusOnly = false).reply)
         assertEquals(
             "📅 *Qual dia fica melhor para você?*\n\n1️⃣ Hoje 16/09\n\nResponda com o *número* do dia.\n2️⃣ Voltar\n0️⃣ Menu principal",

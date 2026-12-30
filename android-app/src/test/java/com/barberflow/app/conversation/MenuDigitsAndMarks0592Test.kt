@@ -43,7 +43,10 @@ class MenuDigitsAndMarks0592Test {
         dao.saveClient(ClientEntity("client", "Maria", ""))
         dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
         dao.saveProfessional(ProfessionalEntity("barber", "João"))
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        dao.saveProfessional(ProfessionalEntity("barber2", "Pedro"))
         dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         dao.saveWorkingHours(WorkingHoursEntity("hours", "barber", 3, 540, 1080))
     }
 

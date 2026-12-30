@@ -52,7 +52,10 @@ class TextosPtBr05101Test {
         dao.saveClient(ClientEntity("client", "Maria", ""))
         dao.saveService(ServiceEntity("cut", "Corte", 30, 4000))
         dao.saveProfessional(ProfessionalEntity("ana", "Ana"))
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        dao.saveProfessional(ProfessionalEntity("barber2", "Pedro"))
         dao.saveProfessionalService(ProfessionalServiceEntity("ana", "cut"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         dao.saveWorkingHours(WorkingHoursEntity("wh-ana-wed", "ana", 3, 9 * 60, 18 * 60))
     }
 

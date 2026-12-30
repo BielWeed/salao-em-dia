@@ -29,11 +29,13 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
     @Test fun `added service - number typed from the menu on screen keeps the service the client saw`() = runBlocking {
         db.dao().saveService(ServiceEntity("beard", "Barba", 20, 2500))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "beard")) // Salão: profissional só atende o serviço vinculado
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "beard"))
         clientSays("r1", "oi", 0)
         clientSays("r2", "1", 1)
         assertTrue(sent().last(), sent().last().contains("1️⃣ Barba"))
         db.dao().saveService(ServiceEntity("acab", "Acabamento", 10, 1000))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "acab")) // Salão: profissional só atende o serviço vinculado
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "acab"))
         t = clock + 2 * 60_000L
         proc().process(batch(event("r3", "barba", t - 1), event("r4", "1", t)))
         val session = db.dao().conversation(chat)
@@ -43,6 +45,7 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
     @Test fun `deactivated service - number typed from the menu on screen is never silently remapped`() = runBlocking {
         db.dao().saveService(ServiceEntity("beard", "Barba", 20, 2500))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "beard")) // Salão: profissional só atende o serviço vinculado
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "beard"))
         clientSays("d1", "oi", 0)
         clientSays("d2", "1", 1)
         assertTrue(sent().last(), sent().last().contains("1️⃣ Barba"))
@@ -264,6 +267,7 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
             val code = "%02d".format(Locale.ROOT, i)
             db.dao().saveService(ServiceEntity("svc-$code", "Serviço $code", 30, 2000))
             db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "svc-$code")) // Salão: profissional só atende o serviço vinculado
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "svc-$code"))
         }
         clientSays("sp1", "oi", 0)
         clientSays("sp2", "1", 1)
@@ -307,6 +311,7 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
             val code = "%02d".format(Locale.ROOT, i)
             db.dao().saveService(ServiceEntity("svc-$code", "Serviço $code", 30, 2000))
             db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "svc-$code")) // Salão: profissional só atende o serviço vinculado
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "svc-$code"))
         }
         clientSays("sb1", "oi", 0)
         clientSays("sb2", "1", 1)
@@ -784,6 +789,7 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
     @Test fun `failed services menu from main - next 2 shows services instead of picking second service and repeated failure does not loop`() = runBlocking {
         db.dao().saveService(ServiceEntity("shave", "Barba", 20, 2500))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "shave")) // Salão: profissional só atende o serviço vinculado
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "shave"))
         clientSays("fm1", "oi", 0)
         assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
 
@@ -893,6 +899,7 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         // Parte B: rajada no mesmo lote pelo processador (mensagens distintas) avanca todos os menus pendentes.
         db.dao().saveService(ServiceEntity("shave", "Barba", 20, 2500))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "shave")) // Salão: profissional só atende o serviço vinculado
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "shave"))
         val chatB = "wa:" + "b".repeat(64)
         linkedChat(chatB, "client-b", "Rafael Souza")
         clientSays("bub0", "oi", 2, chatId = chatB)
@@ -930,6 +937,7 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
     @Test fun `pending services menu from previous batch does not let 2 pick second service and shows services instead`() = runBlocking {
         db.dao().saveService(ServiceEntity("shave", "Barba", 20, 2500))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "shave")) // Salão: profissional só atende o serviço vinculado
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "shave"))
         clientSays("ps0", "oi", 0)
         assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
 
@@ -1645,6 +1653,7 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
     @Test fun `three separate batches 1 then 2 then 1 with first two deferred send one service list and next number selects`() = runBlocking {
         db.dao().saveService(ServiceEntity("beard", "Barba", 20, 2500))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "beard")) // Salão: profissional só atende o serviço vinculado
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "beard"))
         clientSays("ts0", "oi", 0)
         assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
         val before = sent().size

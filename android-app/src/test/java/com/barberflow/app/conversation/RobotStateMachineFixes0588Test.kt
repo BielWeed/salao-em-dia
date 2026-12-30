@@ -98,6 +98,9 @@ class RobotStateMachineFixes0588Test {
 
     @Test fun `invalid input on unchanged DATE menu preserves delivered outboxId and avoids undelivered loop after send failure`() = runBlocking {
         val chat = "chat-date-same"
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Zeca"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "manicure"))
         deliver(send(chat, "oi", preservePendingPrompt = true).outboxId)
         deliver(send(chat, "1", preservePendingPrompt = true).outboxId)
         deliver(send(chat, "1", preservePendingPrompt = true).outboxId)
@@ -124,6 +127,9 @@ class RobotStateMachineFixes0588Test {
 
     @Test fun `invalid input on changed DATE menu saves new snapshot and binds rebuiltOutboxId`() = runBlocking {
         val chat = "chat-date-changed"
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Zeca"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "manicure"))
         deliver(send(chat, "oi", preservePendingPrompt = true).outboxId)
         deliver(send(chat, "1", preservePendingPrompt = true).outboxId)
         deliver(send(chat, "1", preservePendingPrompt = true).outboxId)
@@ -145,6 +151,9 @@ class RobotStateMachineFixes0588Test {
 
     @Test fun `invalid input on unchanged TIME menu preserves delivered outboxId and avoids undelivered loop after send failure`() = runBlocking {
         val chat = "chat-time-same"
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Zeca"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "manicure"))
         deliver(send(chat, "oi", preservePendingPrompt = true).outboxId)
         deliver(send(chat, "1", preservePendingPrompt = true).outboxId)
         deliver(send(chat, "1", preservePendingPrompt = true).outboxId)
@@ -171,6 +180,9 @@ class RobotStateMachineFixes0588Test {
 
     @Test fun `invalid input on changed TIME menu saves new snapshot and binds rebuiltOutboxId`() = runBlocking {
         val chat = "chat-time-changed"
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Zeca"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "manicure"))
         deliver(send(chat, "oi", preservePendingPrompt = true).outboxId)
         deliver(send(chat, "1", preservePendingPrompt = true).outboxId)
         deliver(send(chat, "1", preservePendingPrompt = true).outboxId)
@@ -431,6 +443,9 @@ class RobotStateMachineFixes0588Test {
         dao.saveService(ServiceEntity("svc-dirty", "Corte\n*VIP*", 30, 4000))
         dao.saveProfessional(ProfessionalEntity("pro-dirty", "Ana\r*Paula*"))
         dao.saveProfessionalService(ProfessionalServiceEntity("pro-dirty", "svc-dirty"))
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        dao.saveProfessional(ProfessionalEntity("barber2", "Zeca"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "svc-dirty"))
         dao.saveWorkingHours(WorkingHoursEntity("wh-pro-dirty", "pro-dirty", 3, 9 * 60, 18 * 60))
         val aptStart = now + 3 * 3_600_000L
         dao.insertAppointment(
@@ -509,6 +524,9 @@ class RobotStateMachineFixes0588Test {
         dao.saveService(ServiceEntity("svc-dirty-flow", "Corte\n*VIP*", 30, 4000))
         dao.saveProfessional(ProfessionalEntity("pro-dirty-flow", "Ana\r*Paula*"))
         dao.saveProfessionalService(ProfessionalServiceEntity("pro-dirty-flow", "svc-dirty-flow"))
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        dao.saveProfessional(ProfessionalEntity("barber2", "Zeca"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "svc-dirty-flow"))
         dao.saveWorkingHours(WorkingHoursEntity("wh-pro-dirty-flow", "pro-dirty-flow", 3, 9 * 60, 18 * 60))
 
         val chat = "chat-confirm-reschedule-dirty"

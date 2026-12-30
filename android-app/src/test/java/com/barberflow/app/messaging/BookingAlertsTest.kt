@@ -97,7 +97,10 @@ class BookingAlertsTest {
         db.dao().saveClient(ClientEntity("client", "João Silva", ""))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "Marcos"))
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro"))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
         bindings.observe(chat, "Contato", start)
         assertTrue(bindings.link(chat, "client"))
@@ -477,6 +480,7 @@ class BookingAlertsTest {
             dbRace.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dbRace.dao().saveProfessional(ProfessionalEntity("barber", "Marcos"))
             dbRace.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+            dbRace.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
             dbRace.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
             val at = epoch("2026-09-16", "14:00")
             val appointment = AppointmentEntity("bk-race", "client", "barber", "cut", at, at + 30 * 60_000L, "CONFIRMED")

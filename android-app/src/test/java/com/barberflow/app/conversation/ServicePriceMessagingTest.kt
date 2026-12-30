@@ -201,7 +201,7 @@ class ServicePriceMessagingTest {
         // Tag inválida na mesma linha de {{price}} continua rejeitada.
         val invalidOnPriceLine = "*Serviço:* {{service}}\n{{price}} {{secret}}"
         val rejected = MessageTemplates.render("confirmed_details", invalidOnPriceLine, baseValues)
-        assertTrue(rejected.contains("📅 *Dia:* quarta, 16/09/2026"))
+        assertTrue(rejected.contains("📅 *Dia:* 16/09/2026"))
 
         // Valor vindo do cliente contendo "{{price}}" nunca é interpretado ou removido.
         assertEquals(
@@ -254,6 +254,9 @@ class ServicePriceMessagingTest {
             db.dao().saveService(ServiceEntity("svc-long", longService, 30, 3500L))
             db.dao().saveProfessional(ProfessionalEntity("pro-long", longProf))
             db.dao().saveProfessionalService(ProfessionalServiceEntity("pro-long", "svc-long")) // Salão: profissional só atende o serviço vinculado
+            // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+            db.dao().saveProfessional(ProfessionalEntity("barber2", "Zeca"))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "svc-long"))
             db.dao().saveWorkingHours(WorkingHoursEntity("wed", "pro-long", 3, 9 * 60, 18 * 60))
             db.dao().saveWorkingHours(WorkingHoursEntity("thu", "pro-long", 4, 9 * 60, 18 * 60))
 
@@ -381,6 +384,9 @@ class ServicePriceMessagingTest {
             db.dao().saveService(ServiceEntity("svc-120", exactService, 30, 3500L))
             db.dao().saveProfessional(ProfessionalEntity("pro-120", exactProf))
             db.dao().saveProfessionalService(ProfessionalServiceEntity("pro-120", "svc-120")) // Salão: profissional só atende o serviço vinculado
+            // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+            db.dao().saveProfessional(ProfessionalEntity("barber2", "Zeca"))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "svc-120"))
             db.dao().saveWorkingHours(WorkingHoursEntity("wed", "pro-120", 3, 9 * 60, 18 * 60))
 
             var seq = 0

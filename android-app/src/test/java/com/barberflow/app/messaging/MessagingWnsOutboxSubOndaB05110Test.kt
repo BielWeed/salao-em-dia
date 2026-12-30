@@ -220,7 +220,10 @@ class MessagingWnsOutboxSubOndaB05110Test {
         dao.saveClient(ClientEntity(clientId, "Ana", "", nameConfirmed = nameConfirmed))
         dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
         dao.saveProfessional(ProfessionalEntity("barber", "João"))
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        dao.saveProfessional(ProfessionalEntity("barber2", "Pedro"))
         dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         for (day in 1..7) {
             dao.saveWorkingHours(WorkingHoursEntity("wh-$day", "barber", day, 0, 24 * 60))
         }

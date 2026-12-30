@@ -63,11 +63,29 @@ class ProfessionalServicesConversationTest {
         assertTrue(servicesReply.contains("2️⃣ Manicure"))
         assertFalse("Serviço sem profissional não pode aparecer no menu:\n$servicesReply", servicesReply.contains("Pedicure"))
 
-        // Escolhe Manicure (opção 2) -> apenas Ana + Qualquer disponível (nunca Bia).
-        val prosReply = send("2").reply!!
-        assertTrue(prosReply.contains("1️⃣ Ana"))
-        assertTrue(prosReply.contains("2️⃣ Qualquer disponível"))
-        assertFalse("Bia não faz Manicure e não pode aparecer:\n$prosReply", prosReply.contains("Bia"))
+        // Só Ana faz Manicure: o robô não pergunta com quem e já mostra os dias dela.
+        val days = send("2")
+        assertEquals(Step.DATE, days.session.step)
+        assertEquals("ana", days.session.professional)
+        assertFalse("Bia não faz Manicure e não pode aparecer:\n${days.reply}", days.reply!!.contains("Bia"))
+        assertFalse(days.reply!!.contains("Qualquer disponível"))
+    }
+
+    @Test fun `single professional skips the question, back returns to services and booking keeps her`() = runBlocking {
+        listOf("oi", "1").forEach { send(it) }
+        assertEquals(Step.DATE, send("2").session.step) // Manicure, só Ana
+        val back = send("voltar")
+        assertEquals(Step.SERVICE, back.session.step)
+        assertTrue(back.reply!!.contains("2️⃣ Manicure"))
+
+        assertEquals(Step.DATE, send("2").session.step)
+        assertEquals(Step.TIME, send("1").session.step)
+        val review = send("1")
+        assertEquals(Step.REVIEW, review.session.step)
+        assertTrue("O nome aparece na conferência:\n${review.reply}", review.reply!!.contains("Ana"))
+        val confirmed = send("1")
+        assertEquals(Step.COMPLETE, confirmed.session.step)
+        assertEquals("ana", db.dao().appointment(requireNotNull(confirmed.bookingId))!!.professionalId)
     }
 
     @Test fun `qualquer never offers days or books an ineligible professional`() = runBlocking {
@@ -77,10 +95,13 @@ class ProfessionalServicesConversationTest {
                 AppointmentEntity("ana-0930", "other", "ana", "manicure", now + 30 * minute, now + 60 * minute, "CONFIRMED"),
             ),
         )
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Zeca"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "manicure"))
         send("oi")
         send("1")
         send("2") // Manicure
-        val dateMenu = send("2") // Qualquer disponível (1=Ana, 2=Qualquer)
+        val dateMenu = send("3") // Qualquer disponível (1=Ana, 2=Zeca, 3=Qualquer)
         assertEquals(Step.DATE, dateMenu.session.step)
         assertTrue(dateMenu.reply!!.contains("1️⃣ Hoje 16/09"))
         assertFalse("Quinta só tem Bia (que não faz Manicure):\n${dateMenu.reply}", dateMenu.reply!!.contains("17/09"))
@@ -110,13 +131,17 @@ class ProfessionalServicesConversationTest {
     }
 
     @Test fun `removing link while professional menu is open refuses stale choice and returns to start without empty menu`() = runBlocking {
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Zeca"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "manicure"))
         send("oi")
         send("1")
-        val menu = send("2") // Manicure -> 1=Ana, 2=Qualquer disponível
+        val menu = send("2") // Manicure -> 1=Ana, 2=Zeca, 3=Qualquer disponível
         assertEquals(Step.PROFESSIONAL, menu.session.step)
 
-        // Remove vínculo de Ana com Manicure enquanto o menu está aberto.
+        // Remove os dois vínculos com Manicure enquanto o menu está aberto.
         replaceServicesForProfessional(db, "ana", emptyList())
+        replaceServicesForProfessional(db, "barber2", emptyList())
 
         val refused = send("1")
         assertEquals(Step.START, refused.session.step)
@@ -128,7 +153,7 @@ class ProfessionalServicesConversationTest {
 
     @Test fun `removing link while choosing the day returns to start instead of empty days`() = runBlocking {
         // Entra até DATE para Manicure com Ana; o dono tira o vínculo antes de a cliente escolher o dia.
-        listOf("oi", "1", "2", "1").forEach { send(it) }
+        listOf("oi", "1", "2").forEach { send(it) }
         replaceServicesForProfessional(db, "ana", emptyList())
 
         val refused = send("1")
@@ -138,9 +163,13 @@ class ProfessionalServicesConversationTest {
     }
 
     @Test fun `any professional loses the only link while choosing the day returns to start instead of empty days`() = runBlocking {
-        // Manicure -> 1=Ana, 2=Qualquer disponível. A cliente escolhe "Qualquer"; o dono tira o único vínculo.
-        listOf("oi", "1", "2", "2").forEach { send(it) }
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Zeca"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "manicure"))
+        // Manicure -> 1=Ana, 2=Zeca, 3=Qualquer disponível. A cliente escolhe "Qualquer"; o salão tira os vínculos.
+        listOf("oi", "1", "2", "3").forEach { send(it) }
         replaceServicesForProfessional(db, "ana", emptyList())
+        replaceServicesForProfessional(db, "barber2", emptyList())
 
         val refused = send("1")
         assertEquals(Step.START, refused.session.step)
@@ -151,7 +180,7 @@ class ProfessionalServicesConversationTest {
 
     @Test fun `removing link before review confirmation refuses and returns to start`() = runBlocking {
         // Entra até REVIEW para Manicure com Ana.
-        listOf("oi", "1", "2", "1", "1", "1").forEach { send(it) }
+        listOf("oi", "1", "2", "1", "1").forEach { send(it) }
         replaceServicesForProfessional(db, "ana", emptyList())
 
         val refused = send("1")

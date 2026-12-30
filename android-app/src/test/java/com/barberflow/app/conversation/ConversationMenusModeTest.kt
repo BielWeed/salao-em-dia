@@ -34,7 +34,10 @@ class ConversationMenusModeTest {
         db.dao().saveClient(ClientEntity("client", "Maria", ""))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro"))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("hours", "barber", 3, 540, 1080))
         db.dao().saveConversationPreferences(ConversationPreferencesEntity(menusOnly = true))
     }
@@ -188,6 +191,7 @@ class ConversationMenusModeTest {
             val code = "%02d".format(java.util.Locale.ROOT, i)
             db.dao().saveService(ServiceEntity("svc-$code", "Serviço $code " + "X".repeat(289), 30, 3500))
             db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "svc-$code")) // Salão: profissional só atende o serviço vinculado
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "svc-$code"))
         }
         send("oi")
         val services = send("1")

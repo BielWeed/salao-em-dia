@@ -61,8 +61,11 @@ class ConversationRobotDefectsTest {
         db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "America/Sao_Paulo"))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        // Segunda pessoa, sem expediente: com uma só o robô não pergunta com quem agendar.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro"))
         // No salão cada profissional só atende os serviços vinculados a ela.
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
         db.dao().saveClient(ClientEntity("client", "Maria", "", source = null, nameConfirmed = true))
         db.dao().saveClient(ClientEntity("other", "Carlos", "", source = null, nameConfirmed = true))
@@ -682,6 +685,7 @@ class ConversationRobotDefectsTest {
         // fica vazio se a profissional sai com o menu de PROFISSIONAIS já aberto (escolha velha recusada).
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990, active = true))
         db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         for (style in ConversationStyles.presetIds) {
             db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = style))
             val chat = "chat-t2-prof-$style"
