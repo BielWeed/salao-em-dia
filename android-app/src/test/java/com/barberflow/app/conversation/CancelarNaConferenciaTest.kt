@@ -78,7 +78,7 @@ class CancelarNaConferenciaTest {
     private suspend fun rescheduleReview() { says("0", "2", "1", "1", "3", "2"); assertEquals("REVIEW/RESCHEDULE", session().step + "/" + session().mode) }
     private suspend fun cancelReview() { says("0", "2", "1", "2"); assertEquals("REVIEW/CANCEL", session().step + "/" + session().mode) }
 
-    private val wantsToCancel = listOf("cancelar", "Cancelar!", "quero cancelar", "não quero remarcar, quero cancelar", "pode desmarcar")
+    private val wantsToCancel = listOf("cancelar", "Cancelar!", "quero cancelar", "não quero remarcar, quero cancelar", "pode desmarcar", "cancele por favor", "desisti", "não quero mais")
 
     @Test fun `cancelling at the reschedule review says that 1 only changes the time`() = runBlocking {
         book()
@@ -119,6 +119,17 @@ class CancelarNaConferenciaTest {
         assertNull(result("1", burst = true).reply)
         assertEquals(before, booking())
         assertEquals("REVIEW", session().step)
+    }
+
+    @Test fun `cancel sent right after a greeting still leaves an answer that says what 1 does`() = runBlocking {
+        book()
+        val before = booking()
+        rescheduleReview()
+        val answer = requireNotNull(result("opa", burst = true).reply)
+        assertTrue(answer, answer.startsWith("Olá!\n\nSeu horário ainda *não foi mudado*. Para *mudar* o horário, responda *1*."))
+        assertNull(result("quero cancelar", burst = true).reply)
+        assertNull(result("1", burst = true).reply)
+        assertEquals(before, booking())
     }
 
     @Test fun `rescheduling at the cancel review says that 1 cancels`() = runBlocking {

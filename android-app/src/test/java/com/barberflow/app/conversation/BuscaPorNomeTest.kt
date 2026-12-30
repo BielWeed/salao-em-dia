@@ -332,7 +332,7 @@ class BuscaPorNomeTest {
         send("manicure"); assertGreeted("profissional")
         send("carla"); assertGreeted("dia")
         send("2"); assertGreeted("hora")
-        send("1"); assertGreeted("conferencia", says = "Seu horário ainda *não está marcado*. Para confirmar, responda *1*.\n\n")
+        send("1"); assertGreeted("conferencia", says = "Seu horário ainda *não está marcado*. Para *marcar*, responda *1*.\n\n")
         send("obrigada")
         assertTrue(bookings().isEmpty())
         send("1")
@@ -366,7 +366,7 @@ class BuscaPorNomeTest {
         val before = bookings().single()
         for (text in listOf("0", "2", "1", "1", "3", "2")) send(text)
         assertEquals("REVIEW", step())
-        assertGreeted("conferencia da mudanca", says = "Seu horário ainda *não foi mudado*. Para confirmar, responda *1*.\n\n")
+        assertGreeted("conferencia da mudanca", says = "Seu horário ainda *não foi mudado*. Para *mudar* o horário, responda *1*.\n\n")
         assertEquals(before, bookings().single())
     }
 }
