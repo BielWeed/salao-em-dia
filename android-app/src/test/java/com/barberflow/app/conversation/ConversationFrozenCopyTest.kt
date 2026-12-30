@@ -60,10 +60,10 @@ class ConversationFrozenCopyTest {
             "⏰ *Escolha o melhor horário:*\n\n$timeLines\n\nResponda com o *número* do horário.\n🔟 Voltar\n0️⃣ Menu principal",
             send("1", menusOnly = true).reply)
         assertEquals(
-            "📅 *Confira os detalhes antes de confirmar:*\n\n*Serviço:* Corte\n*Profissional:* João\n*Dia:* 16/09/2026\n*Hora:* 09:30\n\n1️⃣ *Confirmar*\n2️⃣ *Corrigir*\n0️⃣ Menu principal",
+            "📅 *Confira os detalhes antes de confirmar:*\n\n*Serviço:* Corte\n*Profissional:* João\n*Dia:* quarta, 16/09/2026\n*Hora:* 09:30\n\n1️⃣ *Confirmar*\n2️⃣ *Corrigir*\n0️⃣ Menu principal",
             send("1", menusOnly = true).reply)
         assertEquals(
-            "✅ *Horário confirmado*, *Maria*! Te esperamos por aqui.\n\n📅 *Dia:* 16/09/2026\n⏰ *Hora:* 09:30\n✨ *Serviço:* Corte\n💰 *Valor total:* R$ 19,90\n⏱️ *Duração:* cerca de 30 min (termina por volta de 10:00)\n👤 *Profissional:* João\n\nSe precisar mudar, volte ao menu principal e escolha *2* para remarcar ou cancelar.\n0️⃣ Menu principal",
+            "✅ *Horário confirmado*, *Maria*! Te esperamos por aqui.\n\n📅 *Dia:* quarta, 16/09/2026\n⏰ *Hora:* 09:30\n✨ *Serviço:* Corte\n💰 *Valor total:* R$ 19,90\n⏱️ *Duração:* cerca de 30 min (termina por volta de 10:00)\n👤 *Profissional:* João\n\nSe precisar mudar, volte ao menu principal e escolha *2* para remarcar ou cancelar.\n0️⃣ Menu principal",
             send("1", menusOnly = true).reply)
     }
 
@@ -85,10 +85,10 @@ class ConversationFrozenCopyTest {
             "⏰ *Escolha o melhor horário:*\n\n$timeLines\n\nResponda com o *número* do horário.\n🔟 Voltar\n0️⃣ Menu principal",
             send("1", menusOnly = false).reply)
         assertEquals(
-            "📅 *Confira os detalhes antes de confirmar:*\n\n*Serviço:* Corte\n*Profissional:* João\n*Dia:* 16/09/2026\n*Hora:* 09:30\n\n1️⃣ *Confirmar*\n2️⃣ *Corrigir*\n0️⃣ Menu principal",
+            "📅 *Confira os detalhes antes de confirmar:*\n\n*Serviço:* Corte\n*Profissional:* João\n*Dia:* quarta, 16/09/2026\n*Hora:* 09:30\n\n1️⃣ *Confirmar*\n2️⃣ *Corrigir*\n0️⃣ Menu principal",
             send("1", menusOnly = false).reply)
         assertEquals(
-            "✅ *Horário confirmado*, *Maria*! Te esperamos por aqui.\n\n📅 *Dia:* 16/09/2026\n⏰ *Hora:* 09:30\n✨ *Serviço:* Corte\n💰 *Valor total:* R$ 19,90\n⏱️ *Duração:* cerca de 30 min (termina por volta de 10:00)\n👤 *Profissional:* João\n\nSe precisar mudar, volte ao menu principal e escolha *2* para remarcar ou cancelar.\n0️⃣ Menu principal",
+            "✅ *Horário confirmado*, *Maria*! Te esperamos por aqui.\n\n📅 *Dia:* quarta, 16/09/2026\n⏰ *Hora:* 09:30\n✨ *Serviço:* Corte\n💰 *Valor total:* R$ 19,90\n⏱️ *Duração:* cerca de 30 min (termina por volta de 10:00)\n👤 *Profissional:* João\n\nSe precisar mudar, volte ao menu principal e escolha *2* para remarcar ou cancelar.\n0️⃣ Menu principal",
             send("1", menusOnly = false).reply)
     }
 

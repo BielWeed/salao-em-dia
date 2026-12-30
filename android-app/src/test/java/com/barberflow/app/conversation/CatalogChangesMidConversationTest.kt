@@ -584,7 +584,7 @@ class CatalogChangesMidConversationTest {
         val reviewA = send("1", chat = "h4-date")
         assertEquals(Step.REVIEW, reviewA.session.step)
         assertTrue(reviewA.reply!!.contains("*Profissional:* João Silva"))
-        assertTrue(reviewA.reply!!.contains("*Dia:* 16/09/2026"))
+        assertTrue(reviewA.reply!!.contains("*Dia:* quarta, 16/09/2026"))
         assertTrue(reviewA.reply!!.contains("*Hora:* 09:30"))
 
         val confirmedA = send("1", chat = "h4-date")

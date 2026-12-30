@@ -818,6 +818,10 @@ class PersistentConversationCoordinator(
                 Step.SERVICE -> servicesMenu(conversationId, now, menusOnly)
                     .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
                 Step.PROFESSIONAL -> invalidSelectedServiceTransition(conversationId, clientId, now, back.session, menu, menusOnly)
+                    // Com uma só profissional a pergunta não existiu: voltar dela seria repetir os mesmos dias.
+                    ?: onlyProfessionalFor(back.session.service.orEmpty())?.let {
+                        servicesMenu(conversationId, now, menusOnly).let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
+                    }
                     ?: professionalsMenu(
                         conversationId,
                         now,
@@ -923,7 +927,17 @@ class PersistentConversationCoordinator(
                     ).copy(menuRebuilt = rebuiltChanged || !canSelectFromMenu)
                 } else if (services.none { serviceChoice(it) == selected }) {
                     staleServiceTransition(conversationId, now, menusOnly)
-                } else professionalsMenu(conversationId, now, engine.handle(current, selected.id).session, selected, menusOnly)
+                } else {
+                    val chosen = engine.handle(current, selected.id).session
+                    val only = onlyProfessionalFor(selected.id)
+                    if (only == null) {
+                        professionalsMenu(conversationId, now, chosen, selected, menusOnly)
+                    } else {
+                        // Só uma pessoa faz: perguntar "Ana ou Qualquer disponível" não muda nada. O nome aparece na conferência.
+                        saveMenu(conversationId, now, MenuSnapshot("ACTIVE", service = selected, professional = professionalChoice(only)))
+                        engine.handle(chosen, only.id)
+                    }
+                }
             }
             Step.PROFESSIONAL -> {
                 invalidSelectedServiceTransition(conversationId, clientId, now, current, menu, menusOnly)?.let { return it }
@@ -2032,6 +2046,9 @@ class PersistentConversationCoordinator(
         )
     }
 
+    private suspend fun onlyProfessionalFor(serviceId: String): ProfessionalEntity? =
+        eligibleProfessionalsForService(serviceId).singleOrNull()
+
     private suspend fun candidateProfessionalIds(
         professionalId: String,
         serviceId: String?,
@@ -3005,7 +3022,7 @@ class PersistentConversationCoordinator(
         )
     }
     private fun displayDate(date: String?): String = try {
-        LocalDate.parse(date).format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+        dateWithWeekday(LocalDate.parse(date))
     } catch (_: java.time.DateTimeException) { "data a conferir" }
     private suspend fun businessZone(): ZoneId? {
         val raw = db.dao().settingsValue()?.timezone?.trim().orEmpty()

@@ -56,13 +56,13 @@ class PaymentMessagingTest {
     fun `barbearia mode keeps confirmed details byte identical across all presets`() = runBlocking {
         val expectedDetails = mapOf(
             ConversationStyles.PADRAO to
-                "📅 *Dia:* 16/09/2026\n⏰ *Hora:* 09:30\n✨ *Serviço:* Corte\n💰 *Valor total:* R$ 35\n⏱️ *Duração:* cerca de 30 min (termina por volta de 10:00)\n👤 *Profissional:* João\n\nSe precisar mudar, responda *menu* e escolha *2* para remarcar ou cancelar.",
+                "📅 *Dia:* quarta, 16/09/2026\n⏰ *Hora:* 09:30\n✨ *Serviço:* Corte\n💰 *Valor total:* R$ 35\n⏱️ *Duração:* cerca de 30 min (termina por volta de 10:00)\n👤 *Profissional:* João\n\nSe precisar mudar, responda *menu* e escolha *2* para remarcar ou cancelar.",
             ConversationStyles.FORMAL to
-                "*Dia:* 16/09/2026\n*Hora:* 09:30\n*Serviço:* Corte\n*Valor total:* R$ 35\n*Duração:* cerca de 30 min (termina por volta de 10:00)\n*Profissional:* João\n\nCaso precise alterar, responda *menu* e escolha *2* para remarcar ou cancelar.",
+                "*Dia:* quarta, 16/09/2026\n*Hora:* 09:30\n*Serviço:* Corte\n*Valor total:* R$ 35\n*Duração:* cerca de 30 min (termina por volta de 10:00)\n*Profissional:* João\n\nCaso precise alterar, responda *menu* e escolha *2* para remarcar ou cancelar.",
             ConversationStyles.DESCONTRAIDO to
-                "📅 *Dia:* 16/09/2026\n⏰ *Hora:* 09:30\n✨ *Serviço:* Corte\n💰 *Valor total:* R$ 35\n⏱️ *Duração:* cerca de 30 min (termina por volta de 10:00)\n👤 *Profissional:* João\n\nSe precisar mudar, manda *menu* e escolhe *2* pra remarcar ou cancelar.",
+                "📅 *Dia:* quarta, 16/09/2026\n⏰ *Hora:* 09:30\n✨ *Serviço:* Corte\n💰 *Valor total:* R$ 35\n⏱️ *Duração:* cerca de 30 min (termina por volta de 10:00)\n👤 *Profissional:* João\n\nSe precisar mudar, manda *menu* e escolhe *2* pra remarcar ou cancelar.",
             ConversationStyles.ENXUTO to
-                "*Dia:* 16/09/2026\n*Hora:* 09:30\n*Serviço:* Corte\n*Valor total:* R$ 35\n*Duração:* cerca de 30 min (termina por volta de 10:00)\n*Profissional:* João\n\nPara mudar, responda *menu* e escolha *2*.",
+                "*Dia:* quarta, 16/09/2026\n*Hora:* 09:30\n*Serviço:* Corte\n*Valor total:* R$ 35\n*Duração:* cerca de 30 min (termina por volta de 10:00)\n*Profissional:* João\n\nPara mudar, responda *menu* e escolha *2*.",
         )
 
         // O robô só fala por números: a mesma confirmação, com o fecho que aponta o menu principal e a opção 0.

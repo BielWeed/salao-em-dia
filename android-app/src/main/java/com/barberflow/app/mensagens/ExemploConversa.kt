@@ -5,6 +5,7 @@ import com.barberflow.app.conversation.MenuChoice
 import com.barberflow.app.conversation.MenuCopy
 import com.barberflow.app.conversation.MenuSnapshot
 import com.barberflow.app.conversation.MessageTemplates
+import com.barberflow.app.conversation.dateWithWeekday
 import com.barberflow.app.conversation.formatServiceDetail
 import com.barberflow.app.conversation.formatServiceDuration
 import com.barberflow.app.conversation.formatServicePrice
@@ -33,7 +34,6 @@ data class BalaoExemplo(
 
 private val EXEMPLO_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
 private val EXEMPLO_DAY_MONTH_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM", EXEMPLO_LOCALE)
-private val EXEMPLO_FULL_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy", EXEMPLO_LOCALE)
 
 private const val SAMPLE_CLIENT_NAME = "Carla"
 private const val SAMPLE_SERVICE_NAME = "Escova"
@@ -115,7 +115,7 @@ fun exemploConversa(
     val doisDias = hoje.plusDays(2)
     val tresDias = hoje.plusDays(3)
     val dateIso = amanha.toString()
-    val dateDisplay = amanha.format(EXEMPLO_FULL_DATE_FORMATTER)
+    val dateDisplay = dateWithWeekday(amanha)
 
     val withEmojis = ConversationStyles.usesDecorativeEmojis(selection.stylePresetId)
     val samplePrice = formatServicePrice(SAMPLE_SERVICE_PRICE_CENTS)

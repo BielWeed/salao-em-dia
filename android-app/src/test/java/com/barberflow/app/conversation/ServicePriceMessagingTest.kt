@@ -201,7 +201,7 @@ class ServicePriceMessagingTest {
         // Tag inválida na mesma linha de {{price}} continua rejeitada.
         val invalidOnPriceLine = "*Serviço:* {{service}}\n{{price}} {{secret}}"
         val rejected = MessageTemplates.render("confirmed_details", invalidOnPriceLine, baseValues)
-        assertTrue(rejected.contains("📅 *Dia:* 16/09/2026"))
+        assertTrue(rejected.contains("📅 *Dia:* quarta, 16/09/2026"))
 
         // Valor vindo do cliente contendo "{{price}}" nunca é interpretado ou removido.
         assertEquals(

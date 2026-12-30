@@ -50,6 +50,12 @@ object MenuCopy {
     }
 }
 
+private val WEEKDAY_NAMES = listOf("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
+
+/** "quinta, 17/09/2026": o dia da semana é o que a cliente confere primeiro. */
+internal fun dateWithWeekday(date: java.time.LocalDate): String =
+    "${WEEKDAY_NAMES[date.dayOfWeek.value - 1]}, " + date.format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+
 /** Joins the screen bands (question, options, instruction) with a newline, skipping blank bands. */
 internal fun joinBands(vararg bands: String): String = bands.filter { it.isNotBlank() }.joinToString("\n")
 

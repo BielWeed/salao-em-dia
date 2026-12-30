@@ -108,8 +108,8 @@ class ExemploConversaTest {
             hoje = LocalDate.of(2026, 12, 16),
         )
         assertTrue(baloes[7].texto.contains("1️⃣ Amanhã 17/12"))
-        assertTrue(baloes[11].texto.contains("*Dia:* 17/12/2026"))
-        assertTrue(baloes.last().texto.contains("📅 *Dia:* 17/12/2026"))
+        assertTrue(baloes[11].texto.contains("*Dia:* quinta, 17/12/2026"))
+        assertTrue(baloes.last().texto.contains("📅 *Dia:* quinta, 17/12/2026"))
     }
 
     @Test

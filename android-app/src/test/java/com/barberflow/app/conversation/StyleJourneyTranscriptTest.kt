@@ -438,7 +438,7 @@ class StyleJourneyTranscriptTest {
         val review = requireNotNull(driver.send("2"))
         assertTrue(review.contains("*Serviço:* Corte"))
         assertTrue(review.contains("*Profissional:* Rafa"))
-        assertTrue(review.contains("*Dia:* 15/09/2026"))
+        assertTrue(review.contains("*Dia:* terça, 15/09/2026"))
         assertTrue(review.contains("*Hora:* 11:30"))
         assertTrue(review.contains("1️⃣ *Confirmar*"))
 
@@ -516,7 +516,7 @@ class StyleJourneyTranscriptTest {
             "[${spec.id} J3] Revisão deve conter exatamente o horário '$displayedTime' exibido na tela:\n$review",
             review.contains("*Hora:* $displayedTime"),
         )
-        assertTrue(review.contains("*Dia:* 16/09/2026"))
+        assertTrue(review.contains("*Dia:* quarta, 16/09/2026"))
         assertTrue(review.contains("*Profissional:* Leo"))
 
         val confirmed = requireNotNull(driver.send("1"))
@@ -722,7 +722,7 @@ class StyleJourneyTranscriptTest {
         assertTrue(review.contains("*Novo horário:*"))
         assertTrue(review.contains("*Serviço:* Barba"))
         assertTrue(review.contains("*Profissional:* Rafa"))
-        assertTrue(review.contains("*Dia:* 16/09/2026"))
+        assertTrue(review.contains("*Dia:* quarta, 16/09/2026"))
         assertTrue(review.contains("*Hora:* 09:00"))
 
         // 1 = Confirmar

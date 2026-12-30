@@ -427,7 +427,7 @@ class BotCommunicationPolishTest {
 
             val review = send("1", chat = chat).reply!!
             val confirmed = send("1", chat = chat).reply!!
-            assertTrue(confirmed.contains("*Dia:* 16/09/2026"))
+            assertTrue(confirmed.contains("*Dia:* quarta, 16/09/2026"))
             assertTrue(confirmed.contains("*Hora:* 09:30"))
 
             // Reschedule
@@ -547,7 +547,7 @@ class BotCommunicationPolishTest {
         assertTrue("Deve listar horários de amanhã:\n${tomorrowSlots.reply}", tomorrowSlots.reply!!.contains("1️⃣ 09:00"))
         val reviewB = send("1", chat = "chat-b", clientId = "client-b")
         assertEquals(Step.REVIEW, reviewB.session.step)
-        assertTrue(reviewB.reply!!.contains("*Dia:* 17/09/2026"))
+        assertTrue(reviewB.reply!!.contains("*Dia:* quinta, 17/09/2026"))
         val doneB = send("1", chat = "chat-b", clientId = "client-b")
         assertEquals(Step.COMPLETE, doneB.session.step)
         assertEquals(2, db.dao().appointments().first().size)

@@ -79,7 +79,7 @@ class ConversationEditableCopyTest {
         listOf("oi", "1", "1", "1", "1", "1").forEach { send(it) }
         val confirmed = send("1").reply!!
         assertTrue(confirmed.contains("✅ *Horário confirmado*"))
-        assertTrue(confirmed.contains("📅 *Dia:* 16/09/2026"))
+        assertTrue(confirmed.contains("📅 *Dia:* quarta, 16/09/2026"))
         assertFalse(confirmed.contains("Corte marcado com João!"))
 
         send("menu"); send("2"); send("1"); send("2")
