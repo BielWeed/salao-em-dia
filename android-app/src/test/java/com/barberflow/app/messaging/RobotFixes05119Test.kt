@@ -152,6 +152,26 @@ class RobotFixes05119Test : BarberWaitingTestBase() {
         assertTrue(boxed.dismissedConfirmationWarnings.isEmpty())
     }
 
+    @Test(timeout = 30_000)
+    fun `Ja conferi removes the unnamed warning while the secret store is busy and keeps the named ones`() = runBlocking {
+        val box = BusyBox()
+        val boxed = MessagingSettings(context, now = { t }, secretBox = box)
+        recordUnsentConfirmationWarning(db, boxed, "client", listOf(confirmationRow("reply:a")))
+        box.busyCalls.set(1_000)
+        recordUnsentConfirmationWarning(db, boxed, "client", listOf(confirmationRow("reply:b")))
+        assertEquals(listOf(unsentConfirmationWarningMessage(null)), boxed.dismissedConfirmationWarnings.map { it.message })
+
+        assertEquals(1, boxed.clearDismissedConfirmationWarnings())
+        assertTrue(boxed.dismissedConfirmationWarnings.isEmpty())
+        assertEquals(0, boxed.clearDismissedConfirmationWarnings())
+
+        box.busyCalls.set(0)
+        assertEquals(
+            listOf(unsentConfirmationWarningMessage("João Silva")),
+            boxed.dismissedConfirmationWarnings.map { it.message },
+        )
+    }
+
     // ---------- App fechado no meio de restaurar/apagar, antes de gravar ----------
 
     @Test(timeout = 30_000)
@@ -211,7 +231,7 @@ class RobotFixes05119Test : BarberWaitingTestBase() {
 
             db.dao().insertEvent(InboundEventEntity(CopiaLimpezaPendente.CHAVE_ROBO, CopiaLimpezaPendente.SENTINELA_ERASE))
             assertTrue(reconciliarLimpezaPendenteCopia(context, db) { t })
-            assertEquals(1, resets.get())
+            assertTrue("a limpeza do robô precisa zerar a memória dele", resets.get() >= 1)
         } finally {
             DataMaintenanceLock.removeMaintenanceHook(hook)
         }

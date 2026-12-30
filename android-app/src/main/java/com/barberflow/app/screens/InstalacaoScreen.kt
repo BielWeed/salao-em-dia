@@ -137,7 +137,7 @@ private const val PRIVACY_POLICY_FALLBACK_MESSAGE = "Abra no navegador: bielweed
 internal const val PIX_KEY_CHECK_ERROR_MESSAGE = "Não foi possível conferir a chave Pix. Toque aqui para verificar."
 /** Mesmo arquivo e chave de [MessagingSettings] (`MessagingSettings.kt:194` e `:1029`, privada lá). */
 private const val MESSAGING_SAFETY_PREFS = "messaging_safety"
-private const val MESSAGING_DISMISSED_CONFIRMATIONS_KEY = "op_dismissed_confirmations"
+private val MESSAGING_CONFIRMATION_WARNING_KEYS = setOf("op_dismissed_confirmations", "op_unnamed_warning_ids")
 internal const val OUTBOX_FLOW_RETRY_DELAY_MS = 1_000L
 
 internal data class DeviceHealthSnapshot(
@@ -299,7 +299,7 @@ internal fun InstalacaoScreen(
         val registered: Pair<SharedPreferences, SharedPreferences.OnSharedPreferenceChangeListener>? = try {
             val prefs = appContext.getSharedPreferences(MESSAGING_SAFETY_PREFS, Context.MODE_PRIVATE)
             val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-                if (key == null || key == MESSAGING_DISMISSED_CONFIRMATIONS_KEY) {
+                if (key == null || key in MESSAGING_CONFIRMATION_WARNING_KEYS) {
                     deviceRefresh.trySend(Unit)
                 }
             }

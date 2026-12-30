@@ -745,7 +745,12 @@ class MessagingSettings internal constructor(
         val existing = when (val readResult = readDismissedConfirmationWarningsResult()) {
             is DismissedReadResult.Loaded -> readResult.items
             DismissedReadResult.Corrupted -> emptyList()
-            DismissedReadResult.TemporarilyUnavailable -> return@synchronized 0
+            DismissedReadResult.TemporarilyUnavailable -> {
+                // Cofre ocupado: a lista com nomes fica guardada; sai só o aviso sem nome, o único que a tela mostrou.
+                if (unnamedConfirmationWarning() == null) return@synchronized 0
+                check(preferences.edit().remove(KEY_UNNAMED_WARNING_IDS).remove(KEY_UNNAMED_WARNING_AT).commit())
+                return@synchronized 1
+            }
         }
         val unnamed = unnamedConfirmationWarning()
         if (existing.isEmpty() && unnamed == null && !preferences.contains(KEY_DISMISSED_CONFIRMATIONS)) {
