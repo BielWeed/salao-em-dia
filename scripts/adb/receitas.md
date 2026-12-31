@@ -93,7 +93,7 @@ Formato de cada receita: Objetivo / Pré-requisitos / Comandos / Verificação d
 
 ## R16 — Stack Linux+GUI+ZCode no celular (20/09/2026)
 - Arquitetura: Termux (bot Baileys detached, `bash /sdcard/phone-stack/01-start-bot.sh`, pid em ~/.bot-logs/bot.pid) + Debian proot (XFCE + TigerVNC + noVNC). Scripts em /sdcard/phone-stack/ (fonte: projeto/termux/phone-stack/).
-- GUI: `bash /sdcard/phone-stack/12-start-gui.sh` → Chrome do celular em `http://127.0.0.1:6080/vnc.html?autoconnect=1`, senha VNC `bf2026` (usuário Debian `xfce-user`/`bf2026`).
+- GUI: `bash /sdcard/phone-stack/12-start-gui.sh` → Chrome do celular em `http://127.0.0.1:6080/vnc.html?autoconnect=1`. Nenhuma senha se escreve aqui: o repositório é público.
 - ZCode 3.14.0 arm64 (.deb oficial zcode.z.ai) instalado no Debian; lançar: `bash /sdcard/phone-stack/04b-run-zcode.sh` (wrapper /usr/local/bin/start-zcode com --no-sandbox --disable-gpu, DISPLAY=:1).
 - Controle agente→celular: `input text` + keyevent 62/66 no Termux (apenas `bash /sdcard/...sh`); leitura = screenshot; entrega = adb push. Ctrl+C NÃO chega (keycombination falha); parar foreground = force-stop com.termux.
 - Bloqueios HyperOS encontrados: instalar APK via ADB = INSTALL_FAILED_USER_RESTRICTED (precisa toggle "Instalar via USB" do dono); pm disable-user idem. Termux:X11 APK ficou bloqueado → rota noVNC no Chrome (funciona sem APK nenhum).

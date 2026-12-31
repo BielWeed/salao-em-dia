@@ -3,7 +3,8 @@
 M=/root/.markers
 L=/root/install-debian.log
 id xfce-user >/dev/null 2>&1 || useradd -m -s /bin/bash xfce-user
-echo "xfce-user:bf2026" | chpasswd
+# senha sorteada na hora: o acesso de administrador nao usa senha (sudoers abaixo)
+echo "xfce-user:$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' \n')" | chpasswd
 echo "xfce-user ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/xfce-user
 chmod 440 /etc/sudoers.d/xfce-user
 export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8

@@ -3,7 +3,8 @@
 M=/root/.markers
 L=/root/install-debian.log
 id xfce-user >/dev/null 2>&1 || useradd -m -s /bin/bash xfce-user
-echo "xfce-user:bf2026" | chpasswd
+# senha sorteada na hora: o acesso de administrador nao usa senha (sudoers abaixo)
+echo "xfce-user:$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' \n')" | chpasswd
 echo "xfce-user ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/xfce-user
 chmod 440 /etc/sudoers.d/xfce-user
 export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
@@ -13,7 +14,7 @@ apt-get install -y xfce4 xfce4-terminal dbus-x11 sudo wget \
   tigervnc-standalone-server novnc websockify >> $L 2>&1 \
   && echo "[OK] xfce4-vnc-novnc" >> $M || echo "[FAIL] xfce4-vnc-novnc" >> $M
 # senha VNC do usuario + xstartup
-su - xfce-user -c 'mkdir -p ~/.vnc && printf "bf2026\nn\n" | vncpasswd -f > ~/.vnc/passwd && chmod 600 ~/.vnc/passwd'
+head -c 4 /dev/urandom | od -An -tx1 | tr -d ' ' | su - xfce-user -c 'mkdir -p ~/.vnc && vncpasswd -f > ~/.vnc/passwd && chmod 600 ~/.vnc/passwd'
 su - xfce-user -c 'cat > ~/.vnc/xstartup <<EOF
 #!/bin/sh
 unset SESSION_MANAGER
