@@ -1005,7 +1005,7 @@ internal fun ClientesTela(
                 }
             },
             onCancelar = { if (!isBusyNow()) bloquearChave = null },
-            confirmarHabilitado = !hostOrExecBusy && !carregando,
+            confirmarHabilitado = !hostOrExecBusy,
         )
     }
 

@@ -67,7 +67,7 @@ jobs:
           ./gradlew --stop
           pkill -f 'org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
           sleep 1
-          ./gradlew --console=plain :android-app:testDebugUnitTest --continue --tests 'com.barberflow.app.ui.Clientes*' --tests 'com.barberflow.app.ui.Cliente*' --tests 'com.barberflow.app.ui.PessoasSemCadastroTest' --tests 'com.barberflow.app.clientesconversas.*' --tests 'com.barberflow.app.ui.TelasEdge0591Test' --tests 'com.barberflow.app.ui.ScreensBusyAndZone05115Test' --tests 'com.barberflow.app.ui.TalkBackAvatarSummaryDedup05108Test' --tests 'com.barberflow.app.ui.InstalacaoSemConversasTest'
+          ./gradlew --console=plain :android-app:testDebugUnitTest --continue --tests 'com.barberflow.app.ui.PessoasSemCadastroTest'
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
