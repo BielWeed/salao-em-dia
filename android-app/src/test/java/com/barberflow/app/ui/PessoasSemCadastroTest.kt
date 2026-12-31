@@ -271,6 +271,29 @@ class PessoasSemCadastroTest : ClientesTelaHarness() {
     }
 
     @Test
+    fun `the open question coming back from a rotation blocks nobody until the clients are read`() {
+        semear(listOf(andre), listOf(conversaAndre, ana))
+        abrirTela()
+        abrirSemCadastro()
+        tocar(nodeWithDescription("Bloquear Ana Paula"), "Bloquear Ana Paula")
+        // Enquanto a pergunta estava aberta a Ana virou cliente; ao girar, as conversas chegam antes dos clientes.
+        runBlocking { db.dao().saveMessagingBinding(ana.copy(clientId = andre.id)) }
+        dados = lerDados().copy(clients = emptyList(), clientsLoaded = false)
+        girar()
+        mostraUnmerged("Bloquear Ana Paula?")
+        assertTrue(clickableWithText("Bloquear").config.contains(SemanticsProperties.Disabled))
+        // O toque direto na ação passa por cima do botão apagado: nem assim pode gravar.
+        clicar("Bloquear")
+        repeat(3) { settle() }
+        assertFalse(binding(ana.conversationId)!!.blocked)
+        mostraUnmerged("Bloquear Ana Paula?")
+        dados = lerDados()
+        repeat(2) { settle() }
+        naoMostraUnmerged("Bloquear Ana Paula?")
+        assertFalse(binding(ana.conversationId)!!.blocked)
+    }
+
+    @Test
     fun `the person who becomes a client with the question open takes the question away`() {
         semear(listOf(andre), listOf(conversaAndre, ana))
         abrirTela()
