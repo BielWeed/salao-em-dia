@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.barberflow.app.screens.CarregandoIndicador
 import com.barberflow.app.screens.groupedClientsCardItem
 import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.maiorPalavraPx
@@ -139,7 +140,9 @@ internal fun PessoasSemCadastroPagina(
                         modifier = Modifier.padding(start = MARGEM, end = MARGEM, bottom = 16.dp),
                     )
                 }
-            } else if (!carregando) {
+            } else if (carregando) {
+                item(key = "carregando") { CarregandoIndicador(Modifier.padding(horizontal = MARGEM)) }
+            } else {
                 item(key = "vazio") {
                     Column(Modifier.padding(horizontal = MARGEM, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(

@@ -135,7 +135,7 @@ class PerfTelasRestantes05104Test : ClientesTelaHarness() {
     }
 
     @Test(timeout = 30_000)
-    fun `clientesTela atualiza itensCartao clienteEmEdicao e remocao sem staleness quando AppData muda`() {
+    fun `clientesTela atualiza a lista clienteEmEdicao e remocao sem staleness quando AppData muda`() {
         val andreRenomeado = andre.copy(name = "André Renomeado")
         var state by mutableStateOf(
             appDataVazio().copy(
@@ -154,10 +154,10 @@ class PerfTelasRestantes05104Test : ClientesTelaHarness() {
             )
         }
 
-        mostraUnmerged("André Souza", "+55 34 99877-1203")
+        mostraUnmerged("André Souza", "1 escreveu no WhatsApp")
         naoMostraUnmerged("Bruno Lima")
 
-        // itensCartao acompanha inclusão e renomeação em AppData sem staleness.
+        // A lista acompanha inclusão e renomeação em AppData sem staleness.
         state = state.copy(clients = listOf(andreRenomeado, bruno))
         settle()
         mostraUnmerged("André Renomeado", "Bruno Lima")

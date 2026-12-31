@@ -625,7 +625,8 @@ internal fun ClientesTela(
             }
         }
         if (paginaAberta) PessoasSemCadastroPagina(
-            linhas = modelo.queEscreveram,
+            // Conversas e clientes são lidos à parte: sem os clientes, um cliente de verdade pareceria sem cadastro por um instante.
+            linhas = if (carregando) emptyList() else modelo.queEscreveram,
             // Sem as conversas lidas ainda não se sabe quem pediu atendimento: a frase não pode dizer que o robô responde todas.
             // Se a leitura falhou, cada pessoa já vem "não conferida" e a página usa a frase neutra.
             robo = if (roboAgora == RoboAgora.RESPONDE && !conversasDecididas) RoboAgora.CONFERINDO else roboAgora,
@@ -1430,7 +1431,7 @@ private fun WaitingForBarberRow(
 }
 
 @Composable
-private fun CarregandoIndicador(modifier: Modifier = Modifier) {
+internal fun CarregandoIndicador(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),

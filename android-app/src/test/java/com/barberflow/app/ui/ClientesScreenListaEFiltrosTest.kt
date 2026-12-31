@@ -377,13 +377,15 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         clicarLinha("+55 34 98811-0022")
         clicar("Desbloquear")
         esperar("desbloqueou") { binding(estranhoBloqueado.conversationId)?.blocked == false }
-        // Sem cadastrado nem bloqueado os filtros somem: a tela tem de voltar para Todos, com a pessoa à vista.
+        // Sem cadastrado nem bloqueado os filtros somem: a tela tem de voltar para Todos, com a pessoa no cartão.
         esperar("a tela voltou para Todos") {
             allUnmergedNodes().any { it.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == "Buscar por nome ou telefone" }
         }
-        mostraUnmerged("+55 34 98811-0022")
+        mostra("Pessoas sem cadastro", "1 escreveu no WhatsApp")
         naoMostra("Ninguém bloqueado", "Bloquear dos contatos")
         assertNull("os filtros sumiram porque não há o que filtrar", nodeWithDescriptionOrNull("Todos"))
+        abrirSemCadastro()
+        mostraUnmerged("+55 34 98811-0022")
     }
 
     @Test
