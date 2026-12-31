@@ -992,7 +992,7 @@ internal fun ClientesTela(
             destrutiva = true,
             ocupado = hostOrExecBusy,
             onConfirmar = {
-                if (isBusyNow() || carregando) return@ConfirmacaoPilula
+                if (isBusyNow()) return@ConfirmacaoPilula
                 bloquearChave = null
                 val ids = conversasParaBloquear(linhaParaBloquear, data.messagingBindings)
                 val nome = linhaParaBloquear.nome
