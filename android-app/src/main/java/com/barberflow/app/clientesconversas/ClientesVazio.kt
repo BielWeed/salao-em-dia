@@ -58,6 +58,7 @@ internal fun ClientesVazioTodos(
     onCadastrarAMao: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    texto: String = ClientesTextos.VAZIO_TODOS_TEXTO,
 ) {
     val cores = MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth().padding(top = 36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -68,7 +69,7 @@ internal fun ClientesVazioTodos(
             Icon(Icons.Outlined.Contacts, contentDescription = null, tint = cores.onPrimaryContainer, modifier = Modifier.size(32.dp))
         }
         Titulo(ClientesTextos.VAZIO_TODOS_TITULO, tamanho = 20.sp, modifier = Modifier.padding(top = 20.dp))
-        Texto(ClientesTextos.VAZIO_TODOS_TEXTO, tamanho = 15.sp, linha = 22.sp, modifier = Modifier.padding(top = 10.dp, start = 16.dp, end = 16.dp))
+        Texto(texto, tamanho = 15.sp, linha = 22.sp, modifier = Modifier.padding(top = 10.dp, start = 16.dp, end = 16.dp))
         BotaoPrincipal(
             texto = ClientesTextos.LINK_TRAZER_DOS_CONTATOS,
             icone = Icons.Outlined.Contacts,

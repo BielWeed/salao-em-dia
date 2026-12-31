@@ -224,13 +224,13 @@ class TalkBackAvatarSummaryDedup05108Test : ClientesHarness() {
             marcador = false,
             estado = ConversaEstado.RoboResponde,
             iniciais = null,
-            segundaLinha = "Escreveu há 5 min · não é cliente",
+            segundaLinha = "Escreveu há 5 min · sem cadastro",
             icone = null,
             terceiraLinha = null,
             data = "09:05",
             dataDeHoje = false,
         )
-        val expectedDesc = "+55 34 99877-1203, Escreveu há 5 min · não é cliente, 09:05"
+        val expectedDesc = "+55 34 99877-1203, Escreveu há 5 min · sem cadastro, 09:05"
 
         for (escala in listOf(1.0f, 2.0f)) {
             mostrar(fontScale = escala) {
@@ -260,7 +260,7 @@ class TalkBackAvatarSummaryDedup05108Test : ClientesHarness() {
                     node.boundsInRoot.center.let { it.x in caixa.left..caixa.right && it.y in caixa.top..caixa.bottom }
             }.flatMap { node -> node.config[SemanticsProperties.Text].map { it.text } }
             assertEquals(
-                setOf("+55 34 99877-1203", "Escreveu há 5 min · não é cliente", "09:05"),
+                setOf("+55 34 99877-1203", "Escreveu há 5 min · sem cadastro", "09:05"),
                 unmergedTexts.toSet(),
             )
 

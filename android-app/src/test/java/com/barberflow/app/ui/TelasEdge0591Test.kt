@@ -87,15 +87,16 @@ class TelasEdge0591Test : ClientesTelaHarness() {
         )
         semear(conversas = listOf(desconhecido))
         abrirTela()
+        abrirSemCadastro()
         mostraUnmerged("Thiago")
 
         clicarLinha("Thiago")
-        mostra(ClientesTextos.escreveuNaoECliente("às 12:00"))
+        mostra(ClientesTextos.semCadastro(ClientesTextos.escreveu("às 12:00")))
 
         dados = requireNotNull(dados).copy(zone = ZoneId.of("America/Manaus"))
         settle()
 
-        mostra(ClientesTextos.escreveuNaoECliente("às 11:00"))
-        naoMostra(ClientesTextos.escreveuNaoECliente("às 12:00"))
+        mostra(ClientesTextos.semCadastro(ClientesTextos.escreveu("às 11:00")))
+        naoMostra(ClientesTextos.semCadastro(ClientesTextos.escreveu("às 12:00")))
     }
 }

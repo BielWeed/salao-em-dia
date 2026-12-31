@@ -78,19 +78,14 @@ internal data class ClientesModelo(
     val comVoce: Int?,
     val bloqueados: Int?,
     val mostraFiltros: Boolean,
-    /** Só em Todos: quem escreveu e não é cliente, do mais recente para o mais antigo (D3), já filtrado pela busca. */
+    /** Só em Todos: as pessoas sem cadastro, da mais recente para a mais antiga (D3), já filtradas pela busca. */
     val queEscreveram: List<ClienteLinhaModelo>,
-    /** "Ver todos que escreveram (N)": só quando há mais de um (D6). */
-    val verTodos: String?,
     /** As linhas do filtro escolhido (em Todos: os clientes; os que escreveram ficam em [queEscreveram]). */
     val linhas: List<ClienteLinhaModelo>,
     val vazio: VazioClientes?,
     /** "2 resultados em Todos": só com busca (com `erro`, não em Com você). */
     val resultados: String?,
-) {
-    /** O que o cartão "Escreveram e não são clientes" mostra fechado: só o mais recente. */
-    val queEscreveramNoResumo: List<ClienteLinhaModelo> get() = queEscreveram.take(1)
-}
+)
 
 /**
  * O cadastro provisório do robô (criado na primeira mensagem, nome ainda não confirmado) que tem conversa conta como
@@ -138,7 +133,7 @@ internal class PessoaBase(
     val bloqueado: Boolean,
     val marcador: Boolean,
     val iniciais: String?,
-    /** Telefone, origem ou "Escreveu… · não é cliente": o que a segunda linha diz quando não foge do normal. */
+    /** Telefone, origem ou "Escreveu…": o que a segunda linha diz quando não foge do normal. */
     val basico: String,
     /** "Hoje, 09:30" ou "Veio 28 nov" (só cliente). */
     val dataVisita: String?,
@@ -287,7 +282,7 @@ internal class IndiceClientes internal constructor(
                 }
             }
 
-            val basico = e.basicoFixo ?: ClientesTextos.escreveuNaoECliente(
+            val basico = e.basicoFixo ?: ClientesTextos.escreveu(
                 quandoEscreveuComDiaPrecomputado(e.lastSeenAt, now, e.ultimaConversaDia, today),
             )
             PessoaBase(
@@ -411,7 +406,8 @@ internal class ClientesBase internal constructor(
         }
 
         val semConversas = erro || conversasCarregando
-        val semLinhas = linhas.isEmpty() && queEscreveram.isEmpty()
+        // Sem busca, quem não tem cadastro fica no cartão próprio: a lista de Todos é só de clientes e pode estar vazia com gente lá.
+        val semLinhas = linhas.isEmpty() && (queEscreveram.isEmpty() || !buscando)
         val vazio = when {
             erro -> VazioClientes.ERRO
             conversasCarregando && filtro == FiltroClientes.COM_VOCE -> null
@@ -429,9 +425,9 @@ internal class ClientesBase internal constructor(
             atendendoAgora = atendendoAgora,
             comVoce = if (semConversas) null else totalComVoce,
             bloqueados = if (erro) null else totalBloqueados,
-            mostraFiltros = erro || cadastrados > 0 || totalBloqueados > 0,
+            // Com alguém esperando a dona os filtros ficam mesmo sem nenhum cliente: Com você é onde essa pessoa aparece.
+            mostraFiltros = erro || cadastrados > 0 || totalBloqueados > 0 || totalComVoce > 0,
             queEscreveram = queEscreveram,
-            verTodos = if (queEscreveram.size > 1) ClientesTextos.verTodosQueEscreveram(queEscreveram.size) else null,
             linhas = linhas,
             vazio = vazio,
             // Com você depende das conversas: sem a leitura delas, "0 resultados" afirmaria um vazio que ninguém conferiu.
@@ -809,8 +805,9 @@ private fun PessoaBase.paraLinha(filtro: FiltroClientes, zone: ZoneId): ClienteL
             val selo = estado.seloTodos(zone)
             segunda = selo ?: basico
             icone = if (selo != null) estado.icone else null
-            terceira = null
-            data = if (naoECliente) dataConversa else dataVisita
+            // Sem cadastro, o estado especial ("Pediu o barbeiro") não esconde quando a pessoa escreveu.
+            terceira = basico.takeIf { naoECliente && selo != null }
+            data = if (naoECliente) null else dataVisita
             hoje = !naoECliente && dataVisitaHoje
         }
         FiltroClientes.COM_VOCE -> {
@@ -821,7 +818,8 @@ private fun PessoaBase.paraLinha(filtro: FiltroClientes, zone: ZoneId): ClienteL
             hoje = false
         }
         FiltroClientes.BLOQUEADOS -> {
-            segunda = basico
+            // Aqui os dois se misturam: quem escreveu sem ser cliente diz isso.
+            segunda = if (naoECliente && !marcador) ClientesTextos.semCadastro(basico) else basico
             icone = null
             terceira = null
             // Quem escreveu e foi bloqueado não mostra a hora (tela 03); o cliente mostra a última visita.
@@ -865,11 +863,11 @@ private fun quandoEscreveuComDiaPrecomputado(epochMs: Long, now: Long, dia: Loca
     return when (dia) {
         hoje -> "há ${diff / HORA_MS} h"
         hoje.minusDays(1) -> "ontem"
-        else -> "em ${formatShortDayMonth(dia, hoje.year)}"
+        else -> formatShortDayMonth(dia, hoje.year)
     }
 }
 
-/** "agora", "há 5 min", "há 2 h", "ontem" ou "em 28 nov" (ou "antes", se a conversa não tem hora): completa "Escreveu … · não é cliente". */
+/** "agora", "há 5 min", "há 2 h", "ontem" ou "28 nov" (ou "antes", se a conversa não tem hora): completa "Escreveu …". */
 internal fun quandoEscreveu(epochMs: Long, now: Long, zone: ZoneId): String {
     // Conversa de verdade sempre tem hora; sem ela (dado antigo), não inventa um horário.
     if (epochMs <= 0L) return "antes"
@@ -883,6 +881,6 @@ internal fun quandoEscreveu(epochMs: Long, now: Long, zone: ZoneId): String {
     return when (dia) {
         hoje -> "há ${diff / HORA_MS} h"
         hoje.minusDays(1) -> "ontem"
-        else -> "em ${formatShortDayMonth(dia, hoje.year)}"
+        else -> formatShortDayMonth(dia, hoje.year)
     }
 }

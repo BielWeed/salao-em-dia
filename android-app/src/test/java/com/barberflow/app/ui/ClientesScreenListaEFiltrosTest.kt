@@ -32,10 +32,9 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         abrirTela()
         mostra(
             "4 CADASTRADOS", "Clientes", "Instalação", "Robô ligado · atendendo 2 agora",
-            "Trazer dos contatos", "Ver todos que escreveram (3)", "Novo cliente",
+            "Trazer dos contatos", "Pessoas sem cadastro", "3 escreveram no WhatsApp", "Novo cliente",
         )
         mostraUnmerged(
-            "+55 34 99877-1203", "Escreveu há 5 min · não é cliente",
             "André Souza", "(34) 99811-2020", "Veio 28 nov", "Bruno Lima", "Com você · volta 09:58", "Veio 3 dez",
             "Renato Dias", "Rodrigo Alves", "Bloqueado",
         )
@@ -48,13 +47,12 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         // Os números dos filtros são os totais: Com você = Bruno, Renato e Thiago; Bloqueados = Rodrigo e o número bloqueado.
         assertNotNull(nodeWithDescriptionOrNull("Com você, 3"))
         assertNotNull(nodeWithDescriptionOrNull("Bloqueados, 2"))
-        // Quem escreveu e não é cliente: só o mais recente aparece; o resto fica atrás do "Ver todos".
-        naoMostraUnmerged("Thiago", "+55 34 99102-7744", "+55 34 98811-0022")
-        naoMostra("Mostrar menos")
+        // A lista é só de clientes: quem escreveu sem ser cliente fica atrás do cartão.
+        naoMostraUnmerged("Thiago", "+55 34 99877-1203", "+55 34 99102-7744", "+55 34 98811-0022")
 
         val ordem = listOf(
             topo("4 CADASTRADOS"), topo("Robô ligado · atendendo 2 agora"), dicaBusca.boundsInRoot.top,
-            topoDaDescricao("Todos"), topo("Trazer dos contatos"), topoDaLinha("+55 34 99877-1203"), topo("Ver todos que escreveram (3)"),
+            topoDaDescricao("Todos"), topo("Pessoas sem cadastro"), topo("Trazer dos contatos"),
             topoDaLinha("André Souza"), topoDaLinha("Bruno Lima"), topoDaLinha("Renato Dias"), topoDaLinha("Rodrigo Alves"),
         )
         assertEquals("a tela devia seguir a ordem do desenho; tops: $ordem", ordem.sorted(), ordem)
@@ -62,19 +60,19 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
     }
 
     @Test
-    fun `ver todos que escreveram opens the strangers in the card and mostrar menos folds them`() {
+    fun `the card opens the page with everybody without registration and only them`() {
         semearElenco()
         abrirTela()
-        clicar("Ver todos que escreveram (3)")
-        mostraUnmerged("+55 34 99877-1203", "+55 34 99102-7744", "Thiago")
-        mostra("Mostrar menos")
-        naoMostra("Ver todos que escreveram (3)")
-        assertTrue("os clientes continuam abaixo", topoDaLinha("Thiago") < topoDaLinha("André Souza"))
+        abrirSemCadastro()
+        mostraUnmerged("+55 34 99877-1203", "Thiago", "+55 34 99102-7744")
+        naoMostraUnmerged("André Souza", "+55 34 98811-0022")
+        val ordem = listOf(topoDaLinha("+55 34 99877-1203"), topoDaLinha("Thiago"), topoDaLinha("+55 34 99102-7744"))
+        assertEquals("da mais recente para a mais antiga; tops: $ordem", ordem.sorted(), ordem)
 
-        clicar("Mostrar menos")
+        tocar(nodeWithDescription("Voltar"), "Voltar")
         naoMostraUnmerged("Thiago", "+55 34 99102-7744")
-        naoMostra("Mostrar menos")
-        mostra("Ver todos que escreveram (3)")
+        mostra("3 escreveram no WhatsApp")
+        mostraUnmerged("André Souza")
     }
 
     // ---- Tela 02: Com você -------------------------------------------------------------------------------------------------
@@ -90,7 +88,7 @@ class ClientesScreenListaEFiltrosTest : ClientesScreenTestBase() {
         )
         textoSolto("Buscar em Com você")
         naoMostraUnmerged("André Souza", "Rodrigo Alves")
-        naoMostra("Trazer dos contatos", "Ver todos que escreveram (3)")
+        naoMostra("Trazer dos contatos", "Pessoas sem cadastro")
         assertTrue(filtroSelecionado("Com você, 3") == true)
         // A ordem do robô: quem não volta sozinho primeiro, depois por quem volta mais cedo.
         assertTrue(topoDaLinha("Renato Dias") < topoDaLinha("Thiago"))

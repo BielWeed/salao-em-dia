@@ -67,7 +67,7 @@ class ClienteLinhaNomeLetraTest : ClientesHarness() {
     fun `short name is never cut at 2_0x on a narrow screen`() = nome(2.0f)
 
     private fun telefone(escala: Float) {
-        mostrarLinha(linha("+55 34 99877-1203", "Escreveu há 5 min · não é cliente", "09:05", naoECliente = true), escala)
+        mostrarLinha(linha("+55 34 99877-1203", "Escreveu há 5 min · sem cadastro", "09:05", naoECliente = true), escala)
         confereInteiro(textoSolto("+55 34 99877-1203"), "telefone ${escala}x")
     }
 
@@ -78,7 +78,7 @@ class ClienteLinhaNomeLetraTest : ClientesHarness() {
 
     @Test
     fun `at normal size the date stays on the name line`() {
-        mostrarLinha(linha("+55 34 99877-1203", "Escreveu há 5 min · não é cliente", "09:05", naoECliente = true), 1f)
+        mostrarLinha(linha("+55 34 99877-1203", "Escreveu há 5 min · sem cadastro", "09:05", naoECliente = true), 1f)
         val nome = textoSolto("+55 34 99877-1203").boundsInRoot
         val data = textoSolto("09:05").boundsInRoot
         assertTrue("a data fica ao lado: $nome x $data", data.left >= nome.right && data.top < nome.bottom)

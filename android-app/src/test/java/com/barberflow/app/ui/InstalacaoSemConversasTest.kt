@@ -384,6 +384,9 @@ class InstalacaoSemConversasTest : ShellHarness() {
         // 3) Toque duplo em "Bloquear" (agora é alguém que não é cliente).
         tentativas = 0
         while (texts(activity).any { it == "Corrigir conversa" || it == "Separar" } && tentativas++ < 40) { Thread.sleep(25); settle() }
+        activity.shows("Pessoas sem cadastro")
+        activity.click("Pessoas sem cadastro")
+        repeat(2) { settle() }
         activity.showsUnmerged("Lucas Zap")
         activity.clickLinha("Lucas Zap")
         activity.shows("Bloquear")

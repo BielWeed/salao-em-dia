@@ -237,7 +237,7 @@ class ClientesSheetsGuards05113Test : ClientesSheetHarness() {
             appointmentsLoaded = true,
             storeZoneLoaded = false,
         )
-        assertEquals("Escreveu há 15 min · não é cliente", naoClienteSemFuso.subtitulos.single())
+        assertEquals("Escreveu há 15 min · sem cadastro", naoClienteSemFuso.subtitulos.single())
         assertFalse("não formata às HH:mm no fuso fallback", naoClienteSemFuso.subtitulos.single().contains("às 02:30"))
         assertFalse("não formata às HH:mm no fuso SP", naoClienteSemFuso.subtitulos.single().contains("às 23:30"))
     }

@@ -260,7 +260,7 @@ class ClienteDetalheModeloTest {
         val estranho = conversa("e1", "+55 34 99877-1203", null, lastSeenAt = at("09:05"))
         val d = detalhe(Mundo(emptyList(), listOf(estranho)), "+55 34 99877-1203", quando = at("09:10"))
         assertFalse(d.podeEditar)
-        assertEquals(listOf("Escreveu há 5 min · não é cliente"), d.subtitulos)
+        assertEquals(listOf("Escreveu há 5 min · sem cadastro"), d.subtitulos)
         assertEquals(ClientesTextos.STATUS_RESPONDE_TITULO, d.status.titulo)
         assertEquals(ClientesTextos.STATUS_RESPONDE_NOVO_TEXTO, d.status.texto)
         assertEquals(estranho.conversationId, d.jaTenhoConversaId)
@@ -272,7 +272,7 @@ class ClienteDetalheModeloTest {
     fun `thiago com voce not a client says escreveu as 08 40 and volta as 09 40 and still offers devolver`() {
         val thiago = conversa("t1", "Thiago", null, lastSeenAt = at("08:40"), paused = true, pausedAt = at("08:40"))
         val d = detalhe(Mundo(emptyList(), listOf(thiago)), "Thiago")
-        assertEquals(listOf("Escreveu às 08:40 · não é cliente"), d.subtitulos)
+        assertEquals(listOf("Escreveu às 08:40 · sem cadastro"), d.subtitulos)
         assertEquals("Você respondeu no WhatsApp. O robô volta sozinho às 09:40.", d.status.texto)
         assertEquals(thiago.conversationId, d.devolverConversaId)
         assertEquals(thiago.conversationId, d.jaTenhoConversaId)
@@ -524,7 +524,7 @@ class ClienteDetalheModeloTest {
         assertEquals(listOf(convCaio.conversationId, marcCaio.conversationId), dSemCliente.desbloquearConversaIds)
         assertEquals(ClientesTextos.STATUS_BLOQUEADO_TEXTO, dSemCliente.status.texto)
         assertFalse(dSemCliente.desbloquearPedeConfirmacao)
-        assertEquals(listOf("Escreveu há 20 min · não é cliente"), dSemCliente.subtitulos)
+        assertEquals(listOf("Escreveu há 20 min · sem cadastro"), dSemCliente.subtitulos)
 
         // Cliente confirmado com 1 conversa bloqueada + marcador sem cliente: texto de 1 conversa, NO WHATSAPP sem o marcador.
         val rodrigo = cliente("Rodrigo Alves", "(34) 99258-6610")
@@ -563,7 +563,7 @@ class ClienteDetalheModeloTest {
 
         val visitanteAntigo = conversa("v1", "Otávio", null, lastSeenAt = at("11:00", "2025-12-15"))
         assertEquals(
-            listOf("Escreveu em 15 dez 2025 · não é cliente"),
+            listOf("Escreveu 15 dez 2025 · sem cadastro"),
             detalhe(Mundo(emptyList(), listOf(visitanteAntigo)), "Otávio").subtitulos,
         )
     }
@@ -591,7 +591,7 @@ class ClienteDetalheModeloTest {
     fun `non-client in com voce with zero lastSeenAt shows antes instead of epoch hour 21 00`() {
         val corrigidaSemHora = conversa("z1", "Visitante Sem Hora", null, lastSeenAt = 0L, paused = true, pausedAt = 0L)
         val dCorrigida = detalhe(Mundo(emptyList(), listOf(corrigidaSemHora)), "Visitante Sem Hora")
-        assertEquals(listOf("Escreveu antes · não é cliente"), dCorrigida.subtitulos)
+        assertEquals(listOf("Escreveu antes · sem cadastro"), dCorrigida.subtitulos)
         assertFalse(dCorrigida.subtitulos.single().contains("21:00"))
 
         val pedidoSemHora = conversa("z2", "Pedido Sem Hora", null, lastSeenAt = 0L, paused = false, pausedAt = 0L)
@@ -599,7 +599,7 @@ class ClienteDetalheModeloTest {
             Mundo(emptyList(), listOf(pedidoSemHora), listOf(humana(pedidoSemHora, at("09:06")))),
             "Pedido Sem Hora",
         )
-        assertEquals(listOf("Escreveu antes · não é cliente"), dPedido.subtitulos)
+        assertEquals(listOf("Escreveu antes · sem cadastro"), dPedido.subtitulos)
         assertFalse(dPedido.subtitulos.single().contains("21:00"))
     }
 }

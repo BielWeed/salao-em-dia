@@ -487,7 +487,7 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
     }
 
     @Test(timeout = 30_000)
-    fun `ClientesTela disables LinhaAtalho while host busy and reenables when idle`() {
+    fun `ClientesTela disables the sem cadastro card while host busy and reenables when idle`() {
         val day = LocalDate.of(2031, 2, 3)
         val fakeNow = epochAt(day, 9, 10, zone = saoPaulo)
         clientesNowEpochMs = { fakeNow }
@@ -515,41 +515,21 @@ class ScreensBusyAndZone05115Test : ClientesHarness() {
             }
         }
 
-        val expandBusy = clickableWithText("Ver todos que escreveram (3)")
-        assertFalse("LinhaAtalho deve desabilitar com host.busy=true", expandBusy.isEnabled())
-        invokeOnClickDirectly(expandBusy)
-        mostra("Ver todos que escreveram (3)")
-        naoMostra("Mostrar menos")
+        val cardBusy = clickableWithText("Pessoas sem cadastro")
+        assertFalse("o cartão deve desabilitar com host.busy=true", cardBusy.isEnabled())
+        invokeOnClickDirectly(cardBusy)
+        mostra("3 escreveram no WhatsApp")
         naoMostraUnmerged("Thiago")
 
         busy = false
         Snapshot.sendApplyNotifications()
         settle()
 
-        val expandIdle = clickableWithText("Ver todos que escreveram (3)")
-        assertTrue("LinhaAtalho deve habilitar com host.busy=false", expandIdle.isEnabled())
-        tocar(expandIdle, "Ver todos que escreveram (3)")
-        mostra("Mostrar menos")
+        val cardIdle = clickableWithText("Pessoas sem cadastro")
+        assertTrue("o cartão deve habilitar com host.busy=false", cardIdle.isEnabled())
+        tocar(cardIdle, "Pessoas sem cadastro")
         mostraUnmerged("Thiago")
-
-        busy = true
-        Snapshot.sendApplyNotifications()
-        settle()
-
-        val foldBusy = clickableWithText("Mostrar menos")
-        assertFalse("Mostrar menos deve desabilitar com host.busy=true", foldBusy.isEnabled())
-        invokeOnClickDirectly(foldBusy)
-        mostra("Mostrar menos")
-        mostraUnmerged("Thiago")
-
-        busy = false
-        Snapshot.sendApplyNotifications()
-        settle()
-
-        clicar("Mostrar menos")
-        mostra("Ver todos que escreveram (3)")
-        naoMostra("Mostrar menos")
-        naoMostraUnmerged("Thiago")
+        naoMostra("3 escreveram no WhatsApp")
     }
 
     @Test(timeout = 30_000)

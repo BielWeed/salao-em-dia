@@ -403,7 +403,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         semear(listOf(bruno), listOf(estranho))
         abrir("+55 34 99877-1203")
         mostra(
-            "+55 34 99877-1203", "Escreveu há 5 min · não é cliente", "Respondendo",
+            "+55 34 99877-1203", "Escreveu há 5 min · sem cadastro", "Respondendo",
             "Na próxima mensagem, o robô pergunta o nome e cadastra.", "É um cliente que já tenho", "Bloquear",
         )
         naoMostra("Editar", "NO WHATSAPP", "Devolver ao robô")
@@ -426,7 +426,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         semear(emptyList(), listOf(thiago))
         abrir("Thiago")
         mostra(
-            "Escreveu às 08:40 · não é cliente", "Você respondeu no WhatsApp. O robô volta sozinho às 09:40.",
+            "Escreveu às 08:40 · sem cadastro", "Você respondeu no WhatsApp. O robô volta sozinho às 09:40.",
             "Devolver ao robô", "É um cliente que já tenho", "Bloquear",
         )
         naoMostra("Editar")

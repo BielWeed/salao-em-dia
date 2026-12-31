@@ -74,14 +74,14 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
         val rafaelC = conversa("e3", "Rafael Lima", null, lastSeenAt = at("08:30"))
         semear(listOf(andre), listOf(conversaAndre, rafaelA, rafaelB, rafaelC))
         abrirTela()
-        mostra("Ver todos que escreveram (3)")
+        mostra("Pessoas sem cadastro", "3 escreveram no WhatsApp")
         buscar("Rafael")
-        mostra("3 resultados em Todos")
+        mostra("3 resultados em Todos", "Pessoas sem cadastro")
         mostraUnmerged("Rafael Dias", "Rafael Souza", "Rafael Lima")
-        naoMostra("Ver todos que escreveram (3)")
+        naoMostra("3 escreveram no WhatsApp")
         naoMostraUnmerged("André Souza")
         buscar("")
-        mostra("Ver todos que escreveram (3)")
+        mostra("3 escreveram no WhatsApp")
         mostraUnmerged("André Souza")
         naoMostraUnmerged("Rafael Souza")
     }
@@ -276,19 +276,17 @@ class ClientesScreenComVoceERebindTest : ClientesScreenTestBase() {
     }
 
     @Test(timeout = 30_000)
-    fun `the request that falls to todos for lack of clients opens who wrote so the one waiting is not behind ver todos`() {
-        // Sem cadastrados nem bloqueados os filtros somem e o pedido cai em Todos. Três pessoas escreveram e nenhuma é cliente:
-        // a que espera (Thiago) é a segunda mais recente e ficaria atrás do "Ver todos que escreveram (3)".
+    fun `with no clients at all the com voce request still shows the one waiting`() {
+        // Três pessoas escreveram e nenhuma é cliente: quem espera (Thiago) não pode ficar escondido atrás do cartão.
         semear(emptyList(), listOf(estranho, estranhoDeOntem, thiago))
         abrirTela()
-        // Controle: sem o pedido só a mais recente aparece e as outras ficam atrás do atalho.
-        mostra("Ver todos que escreveram (3)")
-        naoMostraUnmerged("+55 34 99102-7744")
-        naoMostra("Mostrar menos")
+        // Controle: sem o pedido só há o cartão.
+        mostra("3 escreveram no WhatsApp")
+        naoMostraUnmerged("Thiago", "+55 34 99102-7744")
         pedidoComVoce = true
-        esperar("a lista de quem escreveu abriu sozinha") { texts().contains("Mostrar menos") }
-        mostraUnmerged("Thiago", "+55 34 99877-1203", "+55 34 99102-7744")
-        naoMostra("Ver todos que escreveram (3)")
+        esperar("o filtro Com você ficou escolhido") { nodeWithDescriptionOrNull("Com você, 1") != null && filtroSelecionado("Com você, 1") == true }
+        mostraUnmerged("Thiago")
+        naoMostraUnmerged("+55 34 99877-1203", "+55 34 99102-7744", "Pessoas sem cadastro")
         assertEquals(1, pedidosAtendidos.get())
     }
 

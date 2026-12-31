@@ -62,7 +62,7 @@ class ClienteLinhaTest : ClientesHarness() {
     private val marcos = linha("Marcos Silva", "MS", "2 conversas neste cliente", ConversaIcone.BALOES, "Resolva em Corrigir", "Ontem")
     private val renato = linha("Renato Dias", "RD", "Você corrigiu a conversa", ConversaIcone.RELOGIO, "Só volta quando você devolver", "08:20")
     private val thiago = linha("Thiago", null, "Você respondeu", ConversaIcone.RELOGIO, "Volta sozinho às 09:40", "08:40", naoECliente = true)
-    private val novo = linha("+55 34 99877-1203", null, "Escreveu há 5 min · não é cliente", data = "09:05", naoECliente = true)
+    private val novo = linha("+55 34 99877-1203", null, "Escreveu há 5 min · sem cadastro", data = "09:05", naoECliente = true)
     private val rodrigo = linha("Rodrigo Alves", "RA", "(34) 99258-6610", data = "Veio 14 out", bloqueado = true)
 
     @Composable
@@ -153,7 +153,7 @@ class ClienteLinhaTest : ClientesHarness() {
             no.config.getOrNull(SemanticsProperties.Text).orEmpty().isNotEmpty() &&
                 no.boundsInRoot.center.let { it.x in caixaNovo.left..caixaNovo.right && it.y in caixaNovo.top..caixaNovo.bottom }
         }.flatMap { it.config[SemanticsProperties.Text].map { t -> t.text } }
-        assertEquals(setOf("+55 34 99877-1203", "Escreveu há 5 min · não é cliente", "09:05"), textosDentro.toSet())
+        assertEquals(setOf("+55 34 99877-1203", "Escreveu há 5 min · sem cadastro", "09:05"), textosDentro.toSet())
         capturar("t5c-01-uma-pessoa-e-clientes")
     }
 
@@ -207,7 +207,7 @@ class ClienteLinhaTest : ClientesHarness() {
     fun `the longest second line of the drawing fits one line and keeps the row at 72dp`() {
         mostrarLinhas(novo)
         val caixa = caixaDa(novo.nome)
-        val segunda = unmergedTextInside("Escreveu há 5 min · não é cliente", caixa)
+        val segunda = unmergedTextInside("Escreveu há 5 min · sem cadastro", caixa)
         assertEquals("a segunda linha do desenho cabe em uma linha só", 1, linhasDe(segunda).lineCount)
         assertEquals(72f, linhaWithNome(novo.nome).heightDp(), 0.6f)
     }

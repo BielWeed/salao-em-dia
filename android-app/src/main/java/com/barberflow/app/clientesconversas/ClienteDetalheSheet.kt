@@ -298,7 +298,7 @@ internal fun montarDetalhe(
             storeZoneLoaded = storeZoneLoaded,
         ),
         devolverConversaId = devolver,
-        bloquearConversaIds = ativas.map { it.conversationId },
+        bloquearConversaIds = conversasParaBloquear(linha, bindings),
         desbloquearConversaIds = bloqueadas.map { it.conversationId },
         desbloquearPedeConfirmacao = bloqueadas.any { !isContactPreBlock(it) } && ativas.any { !isContactPreBlock(it) },
         bloquearAntes = bloquearAntes,
@@ -306,6 +306,12 @@ internal fun montarDetalhe(
         dicaSemConversa = if (cliente != null && semConversa && origem !is OrigemCliente.Contatos) ClientesTextos.DICA_SEM_CONVERSA else null,
         whatsapp = whatsapp,
     )
+}
+
+/** As conversas que Bloquear atinge: as ATIVAS desta pessoa. É a mesma conta na ficha e na página Pessoas sem cadastro. */
+internal fun conversasParaBloquear(linha: ClienteLinhaModelo, bindings: List<MessagingBindingEntity>): List<String> {
+    val porId = bindings.associateBy { it.conversationId }
+    return linha.conversationIds.filter { porId[it]?.blocked == false }
 }
 
 /** Outra pessoa (cliente trazido dos contatos ou conversa) já tem esse nome no WhatsApp, ou o app não sabe o nome: não dá para bloquear por nome. */
@@ -355,7 +361,7 @@ private fun subtitulos(
         } else {
             quandoEscreveu(real.lastSeenAt, now, zone)
         }
-        return listOf(ClientesTextos.escreveuNaoECliente(quando))
+        return listOf(ClientesTextos.semCadastro(ClientesTextos.escreveu(quando)))
     }
     val origem = when (decodeOrigem(cliente.source)) {
         OrigemCliente.Manual -> ClientesTextos.ORIGEM_MANUAL

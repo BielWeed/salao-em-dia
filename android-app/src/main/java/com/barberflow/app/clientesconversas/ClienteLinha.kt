@@ -199,9 +199,15 @@ private fun Data(linha: ClienteLinhaModelo, texto: String, modifier: Modifier = 
     )
 }
 
-/** Segunda linha: o selo de estado (ícone com significado fixo + texto) ou, sem ícone, só o texto em cinza. */
+/**
+ * Segunda linha: o selo de estado (ícone com significado fixo + texto) ou, sem ícone, só o texto em cinza.
+ *
+ * [ajustaPalavra] falso: o texto só quebra de linha, sem encolher para a maior palavra caber. É obrigatório dentro de
+ * [com.barberflow.app.ui.AoLadoOuEmbaixo], que pergunta a largura mínima do conteúdo: o BoxWithConstraints do ajuste não
+ * responde a essa pergunta e derruba a tela com letra grande.
+ */
 @Composable
-private fun Selo(texto: String, icone: ConversaIcone?, medidor: TextMeasurer) {
+internal fun Selo(texto: String, icone: ConversaIcone?, medidor: TextMeasurer, ajustaPalavra: Boolean = true) {
     val cores = MaterialTheme.colorScheme
     val (corIcone, corTexto, peso) = when (icone) {
         ConversaIcone.MAO, ConversaIcone.INTERROGACAO, ConversaIcone.BALOES, ConversaIcone.ALERTA ->
@@ -230,7 +236,7 @@ private fun Selo(texto: String, icone: ConversaIcone?, medidor: TextMeasurer) {
             )
             Spacer(Modifier.width(4.dp))
         }
-        if (densidade.fontScale > 1f) {
+        if (ajustaPalavra && densidade.fontScale > 1f) {
             BoxWithConstraints(Modifier.weight(1f)) {
                 val larguraPx = constraints.maxWidth
                 val estilo = remember(texto, estiloBase, larguraPx, densidade, medidor) {
@@ -249,7 +255,7 @@ private fun Selo(texto: String, icone: ConversaIcone?, medidor: TextMeasurer) {
                 text = texto,
                 style = estiloBase,
                 color = corTexto,
-                maxLines = 3,
+                maxLines = if (ajustaPalavra) 3 else Int.MAX_VALUE,
                 overflow = TextOverflow.Ellipsis,
             )
         }

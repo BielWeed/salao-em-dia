@@ -89,7 +89,7 @@ class ClienteEditarSheetTest : ClientesSheetHarness() {
         clicar("Remover cliente")
         mostra(
             "Remover Gustavo Reis?",
-            "Ele sai de Clientes. Se escrever de novo, volta a aparecer como “não é cliente” e o robô pergunta o nome.",
+            "Ele sai de Clientes. Se escrever de novo, volta a aparecer em “Pessoas sem cadastro” e o robô pergunta o nome.",
             "Cancelar", "Remover",
         )
         assertNotNull("só perguntar não remove", clienteNoBanco(gustavo.id))

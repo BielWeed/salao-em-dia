@@ -145,7 +145,7 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
     fun `with no registered clients strangers stay visible with NaoConferido and an open sheet does not close on failure`() {
         semear(emptyList(), listOf(estranho, thiago))
         abrirTela()
-        clicar(ClientesTextos.verTodosQueEscreveram(2))
+        abrirSemCadastro()
         mostraUnmerged("Thiago", "Com você · volta 09:40")
         tocar(nodeWithDescription(linhaNaTela("Thiago")), "Thiago")
         mostra(ClientesTextos.STATUS_COM_VOCE_TITULO, ClientesTextos.BOTAO_DEVOLVER)
@@ -157,19 +157,22 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         mostra("Thiago", ClientesTextos.STATUS_NAO_CONFERIDO_TITULO, ClientesTextos.STATUS_NAO_CONFERIDO_TEXTO)
         naoMostra(ClientesTextos.BOTAO_DEVOLVER, ClientesTextos.STATUS_COM_VOCE_TITULO)
 
-        // Fecha a folha para conferir a lista embaixo do cartão 02d.
+        // Fecha a folha para conferir a página embaixo do cartão 02d.
         telaVisivel = false
         settle()
         telaVisivel = true
         settle()
-        mostra(ClientesTextos.ERRO_TITULO, ClientesTextos.verTodosQueEscreveram(2))
+        abrirSemCadastro()
+        mostra(ClientesTextos.ERRO_TITULO, ClientesTextos.SEM_CADASTRO_NAO_CONFERIDO)
         mostraUnmerged("+55 34 99877-1203")
         assertTrue("o cartão vem antes de quem escreveu", topo(ClientesTextos.ERRO_TITULO) < topoDaLinha("+55 34 99877-1203"))
-        clicar(ClientesTextos.verTodosQueEscreveram(2))
-        assertEquals("+55 34 99877-1203, Escreveu há 5 min · não é cliente, 09:05", linhaNaTela("+55 34 99877-1203"))
-        assertEquals("Thiago, Escreveu há 30 min · não é cliente, 08:40", linhaNaTela("Thiago"))
-        naoMostra(ClientesTextos.VAZIO_TODOS_TITULO)
+        assertEquals("+55 34 99877-1203, Escreveu há 5 min", linhaNaTela("+55 34 99877-1203"))
+        assertEquals("Thiago, Escreveu há 30 min", linhaNaTela("Thiago"))
         naoMostraUnmerged("Com você · volta 09:40")
+        // Na lista, o erro continua no alto e o cartão das pessoas vem depois.
+        tocar(nodeWithDescription("Voltar"), "Voltar")
+        assertTrue(topo(ClientesTextos.ERRO_TITULO) < topo(ClientesTextos.SEM_CADASTRO_TITULO))
+        naoMostra(ClientesTextos.VAZIO_TODOS_TITULO)
     }
 
     @Test
