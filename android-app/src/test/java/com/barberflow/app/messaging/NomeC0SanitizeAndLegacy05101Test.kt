@@ -241,7 +241,7 @@ class NomeC0SanitizeAndLegacy05101Test {
     // ---- Eixo 4: clientesconversas/ClientesModelo.kt ------------------------------------------------------
 
     @Test(timeout = 30_000)
-    fun `ClientesModelo keeps filter bar hidden without clients or blocked even when non-clients wait in Com voce`() {
+    fun `ClientesModelo shows the filter bar without clients or blocked only when non-clients wait in Com voce`() {
         val now = at("09:10")
         val strangerPaused = MessagingBindingEntity(
             conversationId = chatId("s1"),
@@ -283,8 +283,8 @@ class NomeC0SanitizeAndLegacy05101Test {
         assertEquals(0, comNaoClientes.cadastrados)
         assertEquals(0, comNaoClientes.bloqueados)
         assertEquals(2, comNaoClientes.comVoce)
-        assertFalse(
-            "sem cadastrados nem bloqueados, mostraFiltros fica falso para ClientesScreen cair em Todos abrindo Quem escreveu",
+        assertTrue(
+            "com alguém esperando, os filtros ficam: Com você é onde essa pessoa aparece",
             comNaoClientes.mostraFiltros,
         )
         assertEquals(listOf("Amanda", "Thiago"), comNaoClientes.linhas.map { it.nome })
