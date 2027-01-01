@@ -203,8 +203,10 @@ class EncaixeScreenTest : ShellHarness() {
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s-barba", "Barba", 30, 2_500L))
                 db.dao().saveService(ServiceEntity("s-corte", "Corte", 40, 4_000L))
+                db.dao().saveService(ServiceEntity("s-completo", "Completo", 60, 6_000L))
                 db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s-barba")) // Salão: profissional só atende o serviço vinculado
                 db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s-corte")) // Salão: profissional só atende o serviço vinculado
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s-completo"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", wednesday.dayOfWeek.value, 9 * 60, 12 * 60))
                 db.dao().insertAppointment(
                     AppointmentEntity("a-am", "c-busy", "p1", "s-corte", epoch(9, 0), epoch(9, 40), "CONFIRMED"),
@@ -226,8 +228,12 @@ class EncaixeScreenTest : ShellHarness() {
             activity.click("Corte · 40 min · R$ 40")
             activity.shows("Horários livres de Rafael", "09:40", "09:40 às 10:20")
 
-            // Ao trocar para Barba (30 min), que não tem horário de grade neste dia, limpa sem erro.
+            // Barba (30 min) também começa quando o atendimento das 09:00 termina.
             activity.click("Barba · 30 min · R$ 25")
+            activity.shows("Horários livres de Rafael", "09:40 às 10:10")
+
+            // Ao trocar para Completo (60 min), que não cabe em nenhum espaço deste dia, limpa sem erro.
+            activity.click("Completo · 60 min · R$ 60")
             activity.shows("Sem horários livres neste dia. Escolha outra data ou outro profissional.")
             activity.doesNotShow("09:40", "Horário indisponível. Confira expediente e conflitos.")
 
@@ -252,12 +258,13 @@ class EncaixeScreenTest : ShellHarness() {
     @Config(sdk = [34], qualifiers = "w360dp-h900dp")
     @Test(timeout = 30_000)
     fun `with encaixe switched off Agenda ignores a longer service that this professional does not do`() {
-        // Só do Salão: 40 min caberiam no intervalo das 09:40, mas é um serviço que ela não faz.
+        // Só do Salão: agora são 09:31 e a escova (40 min) caberia às 09:40, mas é um serviço que ela não faz.
+        // A manicure (30 min) só teria 10:00, que cruza a pausa das 10:20.
         val zone = ZoneId.of("America/Sao_Paulo")
         val wednesday = LocalDate.of(2031, 2, 5)
         fun epoch(hour: Int, minute: Int): Long =
             LocalDateTime.of(wednesday, LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
-        val fakeNow = epoch(8, 0)
+        val fakeNow = epoch(9, 31)
         agendaNowEpochMs = { fakeNow }
         salvarPermitirEncaixe(context, false)
         try {
@@ -269,7 +276,7 @@ class EncaixeScreenTest : ShellHarness() {
                 db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s-mao"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", wednesday.dayOfWeek.value, 9 * 60, 12 * 60))
                 db.dao().insertAppointment(
-                    AppointmentEntity("a-am", "c-busy", "p1", "s-mao", epoch(9, 0), epoch(9, 40), "CONFIRMED"),
+                    AppointmentEntity("a-am", "c-busy", "p1", "s-mao", epoch(9, 0), epoch(9, 30), "CONFIRMED"),
                 )
                 db.dao().saveTimeBlock(TimeBlockEntity("blk-pm", "p1", epoch(10, 20), epoch(11, 0), "Pausa"))
             }

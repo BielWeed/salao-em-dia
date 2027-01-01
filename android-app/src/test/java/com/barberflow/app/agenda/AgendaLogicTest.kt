@@ -775,7 +775,7 @@ class AgendaLogicTest {
         // Encaixe 09:30–09:50 e agendamento 10:15–10:45:
         // - Buraco 09:00–09:30: grade de 20 min tem 09:00 -> bookingTime = 09:00
         // - Buraco 09:50–10:15 (25 min): grade de 20 min (09:40 e 10:00) cruza os limites -> fallback bookingTime = 09:50
-        // - Buraco 10:45–12:00: primeiro da grade dentro é 11:00 -> bookingTime = 11:00
+        // - Buraco 10:45–12:00: abre no fim do agendamento -> bookingTime = 10:45
         val encaixe = appointment("a-enc", start = LocalTime.of(9, 30), durationMinutes = 20, serviceId = beard.id)
         val nextBooking = appointment("a-1015", start = LocalTime.of(10, 15), durationMinutes = 30, serviceId = cut.id)
         val allAppointments = listOf(encaixe, nextBooking)
@@ -806,7 +806,7 @@ class AgendaLogicTest {
             listOf(
                 AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 0), LocalTime.of(9, 30), rafael.id, LocalTime.of(9, 0)),
                 AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 50), LocalTime.of(10, 15), rafael.id, LocalTime.of(9, 50)),
-                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(10, 45), LocalTime.of(12, 0), rafael.id, LocalTime.of(11, 0)),
+                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(10, 45), LocalTime.of(12, 0), rafael.id, LocalTime.of(10, 45)),
             ),
             freeRows,
         )
@@ -839,18 +839,19 @@ class AgendaLogicTest {
         val thirtyMin = 30 * 60_000L
         val nowMs = epochMs(wednesday, LocalTime.of(8, 0))
         val wh = listOf(hours("wh", startHour = 9, endHour = 13))
+        // Buraco 09:47..10:18: 30 min só cabe às 09:47 ou 09:48; o horário oferecido, 09:50, já não cabe.
         val blocks = listOf(
             TimeBlockEntity(
                 id = "b1",
                 professionalId = rafael.id,
                 startsAtEpochMs = epochMs(wednesday, LocalTime.of(9, 15)),
-                endsAtEpochMs = epochMs(wednesday, LocalTime.of(9, 45)),
+                endsAtEpochMs = epochMs(wednesday, LocalTime.of(9, 47)),
                 reason = "Pausa 1",
             ),
             TimeBlockEntity(
                 id = "b2",
                 professionalId = rafael.id,
-                startsAtEpochMs = epochMs(wednesday, LocalTime.of(10, 20)),
+                startsAtEpochMs = epochMs(wednesday, LocalTime.of(10, 18)),
                 endsAtEpochMs = epochMs(wednesday, LocalTime.of(12, 0)),
                 reason = "Pausa 2",
             ),
@@ -891,7 +892,7 @@ class AgendaLogicTest {
 
         assertEquals(
             listOf(
-                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 45), LocalTime.of(10, 20), rafael.id, LocalTime.of(9, 45)),
+                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 47), LocalTime.of(10, 18), rafael.id, LocalTime.of(9, 47)),
                 AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(12, 0), LocalTime.of(13, 0), rafael.id, LocalTime.of(12, 0)),
             ),
             withEncaixeOn,
@@ -1306,6 +1307,29 @@ class AgendaLogicTest {
     }
 
     @Test
+    fun `buildDayTimeline with encaixe off tests every active service and not only the shortest`() {
+        // Hoje às 09:31, sem ocupação antes: 09:40 só existe na grade do serviço de 40 min (o de 30 tem 10:00).
+        fun freeRows(busyFrom: LocalTime, vararg minutes: Long) = buildDayTimeline(
+            dayAppointments = emptyList(),
+            date = wednesday,
+            focusedProfessionalId = rafael.id,
+            activeServiceDurationsMs = minutes.map { it * 60_000L },
+            nowEpochMs = epochMs(wednesday, LocalTime.of(9, 31)),
+            zone = zone,
+            workingHours = listOf(hours("wh", startHour = 9, endHour = 12)),
+            blocks = listOf(TimeBlockEntity("b", rafael.id, epochMs(wednesday, busyFrom), epochMs(wednesday, LocalTime.of(12, 0)), "Ocupado")),
+            allAppointments = emptyList(),
+            permitirEncaixe = false,
+        ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
+        fun row(until: LocalTime) = listOf(AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 31), until, rafael.id, LocalTime.of(9, 40)))
+
+        assertTrue(freeRows(LocalTime.of(10, 20), 30).isEmpty())
+        assertEquals(row(LocalTime.of(10, 20)), freeRows(LocalTime.of(10, 20), 30, 40))
+        // Os dois cabem: vale o mais cedo entre os serviços, não o do mais curto.
+        assertEquals(row(LocalTime.of(10, 45)), freeRows(LocalTime.of(10, 45), 30, 40))
+    }
+
+    @Test
     fun `buildDayTimeline with encaixe off shows gap fitting any active service grid and picks earliest grid bookingTime`() {
         val thirtyMin = 30 * 60_000L
         val fortyMin = 40 * 60_000L
@@ -1314,7 +1338,7 @@ class AgendaLogicTest {
         val wh = listOf(hours("wh", startHour = 9, endHour = 12))
 
         // Barba 30 min e Corte 40 min; ocupado 09:00..09:40 e 10:20..12:00.
-        // 09:40..10:20 não tem slot na grade de 30 min (09:30 e 10:00 conflitam), mas tem 09:40 na grade de 40 min.
+        // 09:40..10:20 abre no fim de uma ocupação: serve para os dois.
         val busyBlocks = listOf(
             TimeBlockEntity("b-am", rafael.id, epochMs(wednesday, LocalTime.of(9, 0)), epochMs(wednesday, LocalTime.of(9, 40)), "Ocupado 1"),
             TimeBlockEntity("b-pm", rafael.id, epochMs(wednesday, LocalTime.of(10, 20)), epochMs(wednesday, LocalTime.of(12, 0)), "Ocupado 2"),
@@ -1338,7 +1362,7 @@ class AgendaLogicTest {
             encaixeOffWithCut40,
         )
 
-        // Sem o serviço de 40 min ativo (só 30 min e 45 min), nenhum serviço tem horário de grade em 09:40..10:20.
+        // Sem o serviço de 40 min ativo (só 30 min e 45 min), o de 30 ainda começa às 09:40, fora da grade dele (09:30, 10:00).
         val encaixeOffWithoutCut40 = buildDayTimeline(
             dayAppointments = emptyList(),
             date = wednesday,
@@ -1351,10 +1375,9 @@ class AgendaLogicTest {
             allAppointments = emptyList(),
             permitirEncaixe = false,
         ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
-        assertTrue(encaixeOffWithoutCut40.isEmpty())
+        assertEquals(encaixeOffWithCut40, encaixeOffWithoutCut40)
 
-        // No intervalo 09:35..10:30, 30 min tem 10:00 e 40 min tem 09:40: com encaixe desligado bookingTime é 09:40 (o primeiro).
-        // Com encaixe ligado, nada muda em relação ao comportamento anterior (usa a grade do serviço mais curto: 10:00).
+        // No intervalo 09:35..10:30, o primeiro horário é o fim da ocupação (09:35), antes das grades de 30 (10:00) e de 40 (09:40).
         val overlappingGridBlocks = listOf(
             TimeBlockEntity("g-1", rafael.id, epochMs(wednesday, LocalTime.of(9, 0)), epochMs(wednesday, LocalTime.of(9, 35)), "Ocupado 1"),
             TimeBlockEntity("g-2", rafael.id, epochMs(wednesday, LocalTime.of(10, 30)), epochMs(wednesday, LocalTime.of(12, 0)), "Ocupado 2"),
@@ -1373,7 +1396,7 @@ class AgendaLogicTest {
         ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
         assertEquals(
             listOf(
-                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 35), LocalTime.of(10, 30), rafael.id, LocalTime.of(9, 40)),
+                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 35), LocalTime.of(10, 30), rafael.id, LocalTime.of(9, 35)),
             ),
             encaixeOffEarliest,
         )
@@ -1392,15 +1415,15 @@ class AgendaLogicTest {
         ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
         assertEquals(
             listOf(
-                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 35), LocalTime.of(10, 30), rafael.id, LocalTime.of(10, 0)),
+                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 35), LocalTime.of(10, 30), rafael.id, LocalTime.of(9, 35)),
             ),
             encaixeOnUnchanged,
         )
 
-        // No intervalo 09:45..10:25, nenhuma das grades (30 min ou 40 min) cabe: some sem encaixe e fica com encaixe.
+        // No intervalo 09:47..10:18, nem a grade nem o fim arredondado (09:50) cabem: some sem encaixe e fica com encaixe.
         val noGridBlocks = listOf(
-            TimeBlockEntity("n-1", rafael.id, epochMs(wednesday, LocalTime.of(9, 0)), epochMs(wednesday, LocalTime.of(9, 45)), "Ocupado 1"),
-            TimeBlockEntity("n-2", rafael.id, epochMs(wednesday, LocalTime.of(10, 25)), epochMs(wednesday, LocalTime.of(12, 0)), "Ocupado 2"),
+            TimeBlockEntity("n-1", rafael.id, epochMs(wednesday, LocalTime.of(9, 0)), epochMs(wednesday, LocalTime.of(9, 47)), "Ocupado 1"),
+            TimeBlockEntity("n-2", rafael.id, epochMs(wednesday, LocalTime.of(10, 18)), epochMs(wednesday, LocalTime.of(12, 0)), "Ocupado 2"),
         )
         assertTrue(
             buildDayTimeline(
@@ -1418,7 +1441,7 @@ class AgendaLogicTest {
         )
         assertEquals(
             listOf(
-                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 45), LocalTime.of(10, 25), rafael.id, LocalTime.of(9, 45)),
+                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 47), LocalTime.of(10, 18), rafael.id, LocalTime.of(9, 47)),
             ),
             buildDayTimeline(
                 dayAppointments = emptyList(),

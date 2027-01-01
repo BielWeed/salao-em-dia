@@ -178,6 +178,7 @@ class FreeSlotsTest {
             listOf(
                 LocalTime.of(9, 0),
                 LocalTime.of(10, 0),
+                LocalTime.of(11, 15),
                 LocalTime.of(11, 30),
             ),
             slots,
@@ -251,6 +252,7 @@ class FreeSlotsTest {
             listOf(
                 LocalTime.of(9, 0),
                 LocalTime.of(10, 0),
+                LocalTime.of(11, 15),
                 LocalTime.of(11, 30),
             ),
             slots,
@@ -661,7 +663,7 @@ class FreeSlotsTest {
 
         // Confirma explicitamente o bloqueio de 09:00 e 09:30 pelo agendamento que começou 3 dias antes.
         assertEquals(
-            listOf(LocalTime.of(10, 0), LocalTime.of(10, 30), LocalTime.of(11, 30)),
+            listOf(LocalTime.of(9, 45), LocalTime.of(10, 0), LocalTime.of(10, 30), LocalTime.of(11, 30)),
             historyIndex.freeSlots(wednesday, thirtyMin, now, zone, joao),
         )
         // Folga de dia inteiro esconde quinta-feira de João.

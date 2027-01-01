@@ -59,22 +59,20 @@ class ServicoDemoradoFreeSlotsTest {
         return screens
     }
 
-    // ---- defeito: hoje falham ----
-
     @Test
-    fun `defeito - manicure das 9h nao some com o sabado da progressiva`() {
+    fun `manicure das 9h nao some com o sabado da progressiva`() {
         val free = slots(listOf(hours(9, 14)), listOf(booked(t(9), t(9, 40))))
         assertTrue("livre das 9:40 às 14:00, mas ofereceu $free", t(9, 40) in free)
     }
 
     @Test
-    fun `defeito - quatro horas com horario no meio da manha deixa a tarde`() {
+    fun `quatro horas com horario no meio da manha deixa a tarde`() {
         val free = slots(listOf(hours(8, 18)), listOf(booked(t(11), t(12, 30))), durationMs = 240 * 60_000L)
         assertTrue("livre das 12:30 às 18:00, mas ofereceu $free", t(12, 30) in free)
     }
 
     @Test
-    fun `defeito - dois servicos seguidos deixam a progressiva comecar no fim deles`() {
+    fun `dois servicos seguidos deixam a progressiva comecar no fim deles`() {
         val free = slots(
             listOf(hours(9, 14)),
             listOf(booked(t(9), t(9, 40), serviceId = "escova"), booked(t(9, 40), t(10, 40), serviceId = "hidratacao")),
@@ -83,20 +81,20 @@ class ServicoDemoradoFreeSlotsTest {
     }
 
     @Test
-    fun `defeito - folga curta na abertura nao some com o dia`() {
+    fun `folga curta na abertura nao some com o dia`() {
         val pause = TimeBlockEntity("folga", ana, at(t(9)), at(t(9, 30)), "Folga")
         val free = slots(listOf(hours(9, 14)), blocks = listOf(pause))
         assertTrue("livre das 9:30 às 14:00, mas ofereceu $free", t(9, 30) in free)
     }
 
     @Test
-    fun `defeito - hoje com a agenda vazia ainda oferece depois da abertura`() {
+    fun `hoje com a agenda vazia ainda oferece depois da abertura`() {
         val free = slots(listOf(hours(9, 14)), now = at(t(9, 5)))
         assertTrue("são 9:05 e está livre até as 14:00, mas não ofereceu nada", free.isNotEmpty())
     }
 
     @Test
-    fun `defeito - cada profissional tem o proprio comeco`() {
+    fun `cada profissional tem o proprio comeco`() {
         val working = listOf(hours(9, 14), hours(9, 14, bia))
         val appointments = listOf(booked(t(9), t(9, 40)), booked(t(9), t(10, 30), bia))
         val anaFree = slots(working, appointments)
@@ -107,7 +105,7 @@ class ServicoDemoradoFreeSlotsTest {
     }
 
     @Test
-    fun `defeito - tela da dona oferece o comeco do espaco livre`() {
+    fun `tela da dona oferece o comeco do espaco livre`() {
         val free = bookingFreeSlots(
             saturday,
             ServiceEntity("prog", "Progressiva", 180, 25_000),
@@ -122,22 +120,71 @@ class ServicoDemoradoFreeSlotsTest {
         assertTrue("Novo agendamento ofereceu $free", t(9, 40) in free)
     }
 
-    // ---- controles: passam hoje e têm de continuar passando ----
-
     @Test
-    fun `controle - dia futuro vazio continua com a mesma grade`() {
+    fun `dia futuro vazio continua com a mesma grade`() {
         assertEquals(listOf(t(9), t(12), t(15)), slots(listOf(hours(9, 18))))
         assertEquals(listOf(t(9)), slots(listOf(hours(9, 14))))
     }
 
     @Test
-    fun `controle - espaco menor que o servico continua sem horario`() {
+    fun `espaco menor que o servico continua sem horario`() {
         assertEquals(emptyList<LocalTime>(), slots(listOf(hours(9, 14)), listOf(booked(t(10), t(11, 1)))))
     }
 
     @Test
-    fun `controle - horario de outra profissional nao ocupa nem cria comeco`() {
+    fun `horario de outra profissional nao ocupa nem cria comeco`() {
         val working = listOf(hours(9, 18), hours(9, 18, bia))
         assertEquals(listOf(t(9), t(12), t(15)), slots(working, listOf(booked(t(9), t(9, 40), bia))))
+    }
+
+    // Só do Salão: o expediente que termina às 24:00 continua na madrugada do dia seguinte.
+
+    private fun overnight(nextDayUntilHour: Int = 2) = listOf(
+        WorkingHoursEntity("noite", ana, saturday.dayOfWeek.value, 18 * 60, 24 * 60),
+        WorkingHoursEntity("madrugada", ana, saturday.plusDays(1).dayOfWeek.value, 0, nextDayUntilHour * 60),
+    )
+
+    private fun bookedUntil(startMs: Long, endMs: Long) =
+        AppointmentEntity("a-$startMs", "cli", ana, "manicure", startMs, endMs, "CONFIRMED")
+
+    @Test
+    fun `progressiva comeca no fim da marcacao e atravessa a meia-noite`() {
+        // Sem a marcação a grade é 18:00 e 21:00 (até 0:00); das 22:40 cabe até 1:40.
+        assertEquals(listOf(t(18), t(21)), slots(overnight()))
+        assertEquals(listOf(t(22, 40)), slots(overnight(), listOf(booked(t(19), t(22, 40)))))
+        assertEquals("22:40 + 3 h passaria da 1:00", emptyList<LocalTime>(), slots(overnight(1), listOf(booked(t(19), t(22, 40)))))
+    }
+
+    @Test
+    fun `marcacao que acaba na madrugada nao cria horario no dia anterior`() {
+        val sunday = saturday.plusDays(1)
+        val crossing = bookedUntil(at(t(21)), at(t(0, 30), sunday))
+        assertEquals(listOf(t(18)), slots(overnight(8), listOf(crossing)))
+        // O fim das 0:30 é do domingo, e lá aparece.
+        val onSunday = freeSlots(sunday, progressiva, dayBefore, zone, overnight(8), emptyList(), listOf(crossing), ana)
+        assertEquals(listOf(t(0, 30), t(3)), onSunday)
+    }
+
+    @Test
+    fun `hoje as 23h40 a proxima meia hora ja e amanha e nao entra hoje`() {
+        assertEquals(emptyList<LocalTime>(), slots(overnight(8), now = at(t(23, 40))))
+        // Às 23:10 ainda há 23:30, que vai até as 2:30.
+        assertEquals(listOf(t(23, 30)), slots(overnight(8), now = at(t(23, 10))))
+    }
+
+    @Test
+    fun `remarcar as 23h40 nao joga a meia hora seguinte para o mesmo dia`() {
+        val busy = listOf(booked(t(18), t(23, 40)))
+        fun excluding(start: LocalTime) =
+            freeSlots(saturday, progressiva, dayBefore, zone, overnight(8), emptyList(), busy, ana, at(start))
+        assertEquals(listOf(t(23, 40)), excluding(t(20)))
+        assertEquals(emptyList<LocalTime>(), excluding(t(23, 40)))
+    }
+
+    @Test
+    fun `grade conta os passos desde a abertura tambem na virada do dia`() {
+        val index = FreeSlotsIndex(overnight(), emptyList(), listOf(booked(t(19), t(22, 40))))
+        assertTrue(index.isGridStart(saturday, t(21), progressiva, zone, ana))
+        assertFalse(index.isGridStart(saturday, t(22, 40), progressiva, zone, ana))
     }
 }

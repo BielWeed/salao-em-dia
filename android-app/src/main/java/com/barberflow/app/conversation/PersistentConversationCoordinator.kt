@@ -2039,7 +2039,9 @@ class PersistentConversationCoordinator(
                 val (preferred, others) = professionals.partition {
                     snapshot.offers(it.id, date, time, durationMs, now, confirmZone)
                 }
-                preferred + others
+                // Início solto (fim de uma marcação, próxima meia hora) só fica com quem não o tem na grade se ninguém tiver.
+                val (onGrid, loose) = preferred.partition { snapshot.isGridStart(it.id, date, time, durationMs, confirmZone) }
+                onGrid + loose + others
             } else {
                 professionals
             }
@@ -3164,6 +3166,9 @@ class PersistentConversationCoordinator(
             if (durationMs <= 0L) return false
             return time in slotIndex.freeSlots(date, durationMs, now, zone, professionalId, excludedStartEpochMs)
         }
+
+        fun isGridStart(professionalId: String, date: LocalDate, time: LocalTime, durationMs: Long, zone: ZoneId): Boolean =
+            index?.isGridStart(date, time, durationMs, zone, professionalId) == true
     }
 
     private suspend fun slotSnapshot(

@@ -88,7 +88,7 @@ class ServicoDemoradoConversaTest {
     }
 
     @Test
-    fun `controle - sabado vazio marca a progressiva as nove`() = runBlocking {
+    fun `sabado vazio marca a progressiva as nove`() = runBlocking {
         val days = askAnyProfessional()
         assertEquals(days.reply, Step.DATE, days.session.step)
         val times = send("1")
@@ -100,7 +100,7 @@ class ServicoDemoradoConversaTest {
     }
 
     @Test
-    fun `defeito - robo oferece o sabado e marca com quem tem espaco`() = runBlocking {
+    fun `robo oferece o sabado e marca com quem tem espaco`() = runBlocking {
         // Ana só fica livre às 12:00 (não cabem 3 horas); Bia fica livre às 9:40.
         occupy(anaUntil = LocalTime.of(12, 0), biaUntil = LocalTime.of(9, 40))
         val days = askAnyProfessional()
