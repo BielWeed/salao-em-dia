@@ -18,6 +18,14 @@ import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -28,7 +36,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.time.Instant
 
 /**
  * O pedido do barbeiro pelo caminho de envio INTEIRO, sem montar contexto a mao (decisao do dono, 18/12/2026):
@@ -70,7 +77,11 @@ class BarberRequestFullSendPathTest {
         .mapNotNull { RemoteInput.getResultsFromIntent(it)?.getCharSequence("reply")?.toString() }
 
     /** O adaptador de producao, montado como `WhatsAppNotificationService.processOperationalAttempt` o monta. */
-    private fun adapterFor(live: StatusBarNotification, batch: OperationalBatch) = OperationalAndroidAdapter(
+    private fun adapterFor(
+        live: StatusBarNotification,
+        batch: OperationalBatch,
+        extraPermitted: () -> Boolean = { true },
+    ) = OperationalAndroidAdapter(
         context = context,
         expected = batch,
         notificationKey = live.key,
@@ -84,7 +95,7 @@ class BarberRequestFullSendPathTest {
                 expected = expected,
                 conversationId = batch.identityHash,
                 now = { clock },
-                extraPermitted = { true },
+                extraPermitted = extraPermitted,
                 effect = effect,
             )
         },
@@ -106,10 +117,94 @@ class BarberRequestFullSendPathTest {
     }
 
     @After fun teardown() {
+        OperationalPendingIntentShadow.afterSend = null
         settings.setListenerConnected(false)
         db.close()
         context.deleteDatabase("barber-full-send-path-test.db")
         context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    /**
+     * 01/01/2027: o servico e encerrado com a entrega parada DENTRO da transacao, depois do ultimo acesso ao banco e antes de
+     * `sendStarted`. O Room devolve o cancelamento na hora e a entrega segue sozinha; [permittedAfterStop] diz se ela ainda envia.
+     * O despachante so pode decidir depois que ela termina: quem garante isso e o `withContext(sendContext)` em volta do adaptador.
+     * Devolve o lote, ja com a entrega terminada.
+     */
+    private suspend fun stopServiceInsideDelivery(permittedAfterStop: Boolean): Pair<StatusBarNotification, OperationalBatch> {
+        val live = liveNotification(Notification.MessagingStyle.Message("atendente", clock - 1_000L, client))
+        val batch = requireNotNull(OperationalNotificationParser.parse(live.packageName, 7, live.notification))
+        bindings.observe(batch.identityHash, "Cliente", clock - 60_000L)
+        assertTrue(bindings.link(batch.identityHash, "client"))
+        assertTrue(bindings.resume(batch.identityHash, 0))
+        val insideDelivery = CountDownLatch(1)
+        val callerGaveUp = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val real = adapterFor(live, batch, extraPermitted = {
+            insideDelivery.countDown()
+            release.await(10, TimeUnit.SECONDS) && permittedAfterStop
+        })
+        val adapter = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String): SendResult =
+                try {
+                    real.send(conversationId, body)
+                } finally {
+                    callerGaveUp.countDown()
+                }
+        }
+        val service = CoroutineScope(Job() + Dispatchers.IO)
+        val running = service.launch { processorFor(adapter).process(batch) }
+        assertTrue("a entrega precisa chegar a transacao", insideDelivery.await(10, TimeUnit.SECONDS))
+        service.cancel()
+        assertTrue("o envio desiste com a entrega ainda presa", callerGaveUp.await(10, TimeUnit.SECONDS))
+        assertTrue("nada saiu ainda", repliesSent().isEmpty())
+        // Se o despachante nao esperasse a entrega, decidiria aqui, lendo "nao comecou", e a mensagem sairia de novo.
+        Thread.sleep(300)
+        release.countDown()
+        running.join()
+        // Sem esperar a devolucao, a entrega solta poderia terminar depois: esta transacao entra na fila do banco atras dela.
+        db.runCommittedTransaction<Unit>({ false }, {}) { }
+        return live to batch
+    }
+
+    private fun processorFor(adapter: MessagingAdapter) = OperationalMessageProcessor(
+        db = db, adapter = adapter, enabled = { !settings.paused }, now = { clock }, onDispatch = { expected = it }, settings = settings,
+    )
+
+    private suspend fun noticeState(batch: OperationalBatch) =
+        db.dao().outboxMessages().single { it.conversationId == batch.identityHash }.state
+
+    @Test(timeout = 60_000)
+    fun `service stopped inside the delivery that still goes out never sends the reply twice`() {
+        runBlocking {
+            val (live, batch) = stopServiceInsideDelivery(permittedAfterStop = true)
+            assertEquals("a entrega solta saiu", listOf(HumanWaiting.CONFIRMATION), repliesSent())
+            processorFor(adapterFor(live, batch)).process(batch)
+            assertEquals("o cliente recebe uma vez so", listOf(HumanWaiting.CONFIRMATION), repliesSent())
+            assertEquals("nunca volta para a fila", "UNCERTAIN", noticeState(batch))
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `service stopped inside a delivery that fails after going out never sends the reply twice`() {
+        runBlocking {
+            OperationalPendingIntentShadow.afterSend = { throw IllegalStateException("depois de entregar") }
+            val (live, batch) = stopServiceInsideDelivery(permittedAfterStop = true)
+            OperationalPendingIntentShadow.afterSend = null
+            processorFor(adapterFor(live, batch)).process(batch)
+            assertEquals("o cliente recebe uma vez so", listOf(HumanWaiting.CONFIRMATION), repliesSent())
+            assertEquals("a dona confere", "UNCERTAIN", noticeState(batch))
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `service stopped inside a delivery that is refused gives the reply back to the queue`() {
+        runBlocking {
+            val (live, batch) = stopServiceInsideDelivery(permittedAfterStop = false)
+            assertTrue(repliesSent().isEmpty())
+            assertEquals("PENDING", noticeState(batch))
+            assertEquals(SendResult.Sent, processorFor(adapterFor(live, batch)).process(batch))
+            assertEquals(listOf(HumanWaiting.CONFIRMATION), repliesSent())
+        }
     }
 
     @Test fun `atendente goes through the real dispatcher and adapter and the confirmation really leaves through the notification reply`() = runBlocking {
