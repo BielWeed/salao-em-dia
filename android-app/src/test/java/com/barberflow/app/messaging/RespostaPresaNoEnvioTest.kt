@@ -14,6 +14,8 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /**
  * 31/12/2026: o serviço encerrado enquanto o robô reivindica a resposta. A transação gravava UNCERTAIN depois de o envio já ter
@@ -72,6 +74,22 @@ class RespostaPresaNoEnvioTest : BarberWaitingTestBase() {
         assertEquals("o cliente recebe uma vez só", listOf(confirmation), sent())
     }
 
+    /**
+     * Encerra o serviço na porta do envio: o withContext junta [OutboxSend] ao contexto, e é aí que este elemento é consultado, depois
+     * da última leitura do banco e antes de o adaptador rodar. Depende de como a biblioteca junta contextos: o teste confere [fired].
+     */
+    private class StopAtSendEntry(private val stop: () -> Unit) : AbstractCoroutineContextElement(StopAtSendEntry) {
+        companion object Key : CoroutineContext.Key<StopAtSendEntry>
+        var fired = false
+        override fun minusKey(key: CoroutineContext.Key<*>): CoroutineContext {
+            if (key === OutboxSend.Key) {
+                fired = true
+                stop()
+            }
+            return super.minusKey(key)
+        }
+    }
+
     private suspend fun assertQueuedAgain(id: String) {
         val row = db.dao().outboxMessage(id)
         assertEquals("$id volta para a fila", "PENDING", row?.state)
@@ -87,6 +105,29 @@ class RespostaPresaNoEnvioTest : BarberWaitingTestBase() {
             proc().process(batch(event("ask", "atendente", t)))
             assertEquals(listOf(confirmation), sent())
             assertEquals("SENT", db.dao().outboxMessage(askId)?.state)
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `servico encerrado bem na entrada do envio devolve a resposta e ela sai uma vez`() {
+        runBlocking {
+            askStaysQueued()
+            val service = CoroutineScope(Job() + Dispatchers.IO)
+            val entry = StopAtSendEntry { service.cancel() }
+            var entered = 0
+            val adapter = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String): SendResult {
+                    entered++
+                    return fake.send(conversationId, body)
+                }
+            }
+            service.launch(entry) { OutboxDispatcher(db, adapter, pauseGate = { false }, now = { t }).dispatch(askId) }.join()
+            assertTrue("o cancelamento precisa cair na entrada do envio", entry.fired)
+            assertEquals("o adaptador não pode ter rodado", 0, entered)
+            assertQueuedAgain(askId)
+            assertEquals(SendResult.Sent, dispatcher().dispatch(askId))
+            proc().process(batch(event("ask", "atendente", t)))
+            assertEquals(listOf(confirmation), sent())
         }
     }
 
