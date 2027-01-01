@@ -1069,7 +1069,7 @@ internal fun canRescheduleAppointment(
 /**
  * Horários livres para remarcar [appointment] em [targetDate]:
  * usa a duração ORIGINAL (`endsAt - startsAt`), exclui o próprio agendamento da checagem de conflitos
- * e remove o exato instante original já ocupado por ele.
+ * e remove o exato instante original já ocupado por ele. Se ele era o único do dia, entra a meia hora seguinte, se couber.
  */
 internal fun rescheduleFreeSlots(
     appointment: AppointmentEntity,

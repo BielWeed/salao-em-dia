@@ -935,8 +935,15 @@ class FreeSlotsTest {
             listOf(LocalTime.of(23, 30)),
             freeSlots(wednesday, thirtyMin, lateNow, zone, hours24x7, emptyList(), emptyList(), joao),
         )
-        assertTrue(freeSlots(wednesday, sixtyMin, lateNow, zone, hours24x7, emptyList(), emptyList(), joao).isEmpty())
-        assertFalse(index.hasAnyFreeSlot(wednesday, sixtyMin, lateNow, zone, joao))
+        // 60 min às 23:15: a próxima meia hora (23:30) ainda é hoje e vai até 00:30.
+        assertEquals(
+            listOf(LocalTime.of(23, 30)),
+            freeSlots(wednesday, sixtyMin, lateNow, zone, hours24x7, emptyList(), emptyList(), joao),
+        )
+        // Às 23:30 a próxima já seria 00:00 de amanhã.
+        val lastNow = epochMs(LocalTime.of(23, 30), wednesday)
+        assertTrue(freeSlots(wednesday, sixtyMin, lastNow, zone, hours24x7, emptyList(), emptyList(), joao).isEmpty())
+        assertFalse(index.hasAnyFreeSlot(wednesday, sixtyMin, lastNow, zone, joao))
     }
 
     @Test

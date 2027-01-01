@@ -774,7 +774,7 @@ class AgendaLogicTest {
         val wh = listOf(hours("wh", startHour = 9, endHour = 12))
         // Encaixe 09:30–09:50 e agendamento 10:15–10:45:
         // - Buraco 09:00–09:30: grade de 20 min tem 09:00 -> bookingTime = 09:00
-        // - Buraco 09:50–10:15 (25 min): grade de 20 min (09:40 e 10:00) cruza os limites -> fallback bookingTime = 09:50
+        // - Buraco 09:50–10:15 (25 min): a grade de 20 min (09:40 e 10:00) cruza os limites; abre no fim do encaixe -> bookingTime = 09:50
         // - Buraco 10:45–12:00: abre no fim do agendamento -> bookingTime = 10:45
         val encaixe = appointment("a-enc", start = LocalTime.of(9, 30), durationMinutes = 20, serviceId = beard.id)
         val nextBooking = appointment("a-1015", start = LocalTime.of(10, 15), durationMinutes = 30, serviceId = cut.id)
@@ -1321,7 +1321,7 @@ class AgendaLogicTest {
             allAppointments = emptyList(),
             permitirEncaixe = false,
         ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
-        fun row(until: LocalTime) = listOf(AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 31), until, rafael.id, LocalTime.of(9, 40)))
+        fun row(until: LocalTime) = listOf(AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 32), until, rafael.id, LocalTime.of(9, 40)))
 
         assertTrue(freeRows(LocalTime.of(10, 20), 30).isEmpty())
         assertEquals(row(LocalTime.of(10, 20)), freeRows(LocalTime.of(10, 20), 30, 40))
@@ -1957,7 +1957,7 @@ class AgendaLogicTest {
                     time = LocalTime.of(8, 1),
                     endTime = LocalTime.MIDNIGHT,
                     professionalId = rafael.id,
-                    bookingTime = LocalTime.of(9, 0),
+                    bookingTime = LocalTime.of(8, 30),
                     endsAtNextDayMidnight = true,
                 ),
             ),

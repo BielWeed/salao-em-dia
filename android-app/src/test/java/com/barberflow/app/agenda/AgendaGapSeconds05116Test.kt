@@ -87,9 +87,10 @@ class AgendaGapSeconds05116Test {
     @Test
     fun `buildDayTimeline with encaixe enabled keeps full-minute fallback bookingTime when no grid slot fits`() {
         val nowMs = epochMs(LocalTime.of(8, 0))
+        // 20 min em 09:36..09:57: a grade (09:20, 09:40) e o fim arredondado (09:40) não cabem.
         val blocks = listOf(
-            TimeBlockEntity("b-pre", pro, epochMs(LocalTime.of(9, 0)), epochMs(LocalTime.of(9, 35)), "Antes"),
-            TimeBlockEntity("b-post", pro, epochMs(LocalTime.of(9, 55)), epochMs(LocalTime.of(12, 0)), "Depois"),
+            TimeBlockEntity("b-pre", pro, epochMs(LocalTime.of(9, 0)), epochMs(LocalTime.of(9, 36)), "Antes"),
+            TimeBlockEntity("b-post", pro, epochMs(LocalTime.of(9, 57)), epochMs(LocalTime.of(12, 0)), "Depois"),
         )
 
         val freeRows = buildDayTimeline(
@@ -107,9 +108,9 @@ class AgendaGapSeconds05116Test {
 
         assertEquals(1, freeRows.size)
         val row = freeRows.single()
-        assertEquals(LocalTime.of(9, 35), row.time)
-        assertEquals(LocalTime.of(9, 55), row.endTime)
-        assertEquals(LocalTime.of(9, 35), row.bookingTime)
+        assertEquals(LocalTime.of(9, 36), row.time)
+        assertEquals(LocalTime.of(9, 57), row.endTime)
+        assertEquals(LocalTime.of(9, 36), row.bookingTime)
         assertEquals(0, row.bookingTime!!.second)
         assertEquals(0, row.bookingTime!!.nano)
     }

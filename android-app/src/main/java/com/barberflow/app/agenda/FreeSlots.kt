@@ -435,6 +435,7 @@ internal class FreeSlotsIndex(
  *   enquanto o atendimento couber inteiro na janela (`start + durationMs <= until`).
  * - Soma o fim de cada ocupação (arredondado para cima em 5 min) e, hoje, a próxima hora cheia ou meia hora
  *   depois de agora, quando o atendimento couber. Dia futuro sem ocupação tem só a grade.
+ * - Com [excludedStartEpochMs] (remarcar), não oferece esse início; se a lista ficaria vazia, entra a meia hora seguinte a ele.
  * - Exige horário estritamente futuro (`start > nowEpochMs`).
  * - Exclui horários locais ambíguos ou inexistentes em transições de horário de verão
  *   (`zone.rules.getValidOffsets(local).size != 1`), espelhando `slot()` do coordenador.
