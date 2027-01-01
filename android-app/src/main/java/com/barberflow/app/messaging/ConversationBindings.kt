@@ -14,6 +14,7 @@ import com.barberflow.app.contatos.separadaEventKey
 import com.barberflow.app.contatos.soltaEventKey
 import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.OutboxSend
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
@@ -145,14 +146,66 @@ class ConversationBindings(
     }
 
     /**
-     * Efeitos pós-commit (`markPruned`, [onLeftWaiting], [notifyCancelledConfirmations]) pela mesma regra de
-     * `AppDatabase.runCommittedTransaction`. Em uso aninhado, os chamadores devem apenas coletar em lista local ou usar no-op.
+     * Garante que efeitos pós-commit (`markPruned`, [onLeftWaiting], [notifyCancelledConfirmations]) rodem
+     * sob [NonCancellable] mesmo se a corrotina for cancelada ao sair de `db.withTransaction` (depois do
+     * commit SQLite), sem envolver a própria transação em [NonCancellable] (preservando timeouts de I/O).
+     *
+     * Como `ready = true` só roda na última linha síncrona de `block` (sem ponto de suspensão antes de
+     * `setTransactionSuccessful`/`endTransaction`) e a recuperação captura apenas [CancellationException],
+     * rollback ou falha SQLite no commit nunca disparam [postCommit]. Essa garantia contra rollback só vale
+     * fora de transação externa (`TransactionElement` ausente); em uso aninhado, os chamadores devem apenas
+     * coletar em lista local ou usar no-op. Se houve cancelamento pós-commit, [postCommit] conclui (eventual
+     * falha vira suprimida para não mascarar o cancelamento) e a exceção original é relançada ao chamador.
      */
     private suspend fun <T> runCommittedTransaction(
         needsPostCommit: (T) -> Boolean,
         postCommit: suspend (T) -> Unit,
         block: suspend () -> T,
-    ): T = db.runCommittedTransaction(needsPostCommit, postCommit, block)
+    ): T {
+        var ready = false
+        var committedValue: T? = null
+        var primaryCancellation: CancellationException? = null
+        val result = try {
+            db.withTransaction {
+                val value = block()
+                committedValue = value
+                ready = true
+                value
+            }
+        } catch (cancelled: CancellationException) {
+            primaryCancellation = cancelled
+            if (!ready) throw cancelled
+            @Suppress("UNCHECKED_CAST")
+            committedValue as T
+        }
+        if (ready && needsPostCommit(result)) {
+            val vmError: VirtualMachineError? = if (primaryCancellation != null) {
+                withContext(NonCancellable) {
+                    try {
+                        postCommit(result)
+                        null
+                    } catch (vm: VirtualMachineError) {
+                        vm
+                    } catch (postError: Throwable) {
+                        addSuppressedToSameClassRoot(primaryCancellation, postError)
+                        null
+                    }
+                }
+            } else {
+                withContext(NonCancellable) {
+                    try {
+                        postCommit(result)
+                        null
+                    } catch (vm: VirtualMachineError) {
+                        vm
+                    }
+                }
+            }
+            if (vmError != null) throw vmError
+        }
+        if (primaryCancellation != null) throw primaryCancellation
+        return result
+    }
 
     suspend fun observe(id: String, label: String, now: Long) {
         // A agenda do celular (se o reconhecimento ou a mudança de rótulo precisar dela) é lida ANTES e FORA da transação:
