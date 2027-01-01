@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.NotificationManager
 import android.content.Context
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BotSettingsEntity
@@ -85,12 +86,15 @@ abstract class BarberWaitingTestBase {
         proc().process(batch(event(id, body, t), chatId = chatId))
     }
 
+    /** Para o teste que precisa acompanhar o banco (ex.: um `setQueryCallback`). */
+    protected open fun prepare(builder: RoomDatabase.Builder<AppDatabase>) = Unit
+
     @Before fun setupBase() = runBlocking {
         context.deleteDatabase(dbName)
         context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
         settings = MessagingSettings(context, now = { t }).apply { operationalEnabled = true; paused = false; setListenerConnected(true) }
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        db = Room.databaseBuilder(context, AppDatabase::class.java, dbName).build()
+        db = Room.databaseBuilder(context, AppDatabase::class.java, dbName).also(::prepare).build()
         bindings = ConversationBindings(db, onLeftWaiting = { BarberRequestAlerts(context).ownerReturned(it) })
         db.dao().saveSettings(BotSettingsEntity(paused = true))
         db.dao().saveClient(ClientEntity("client", "João Silva", ""))
