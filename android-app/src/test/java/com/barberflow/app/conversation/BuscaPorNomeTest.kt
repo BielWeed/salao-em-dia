@@ -246,6 +246,99 @@ class BuscaPorNomeTest {
         }
     }
 
+    private suspend fun bookCut() {
+        val start = now + 24 * 60 * 60_000L
+        db.dao().insertAppointment(AppointmentEntity("mine", "client", "bia", "cut", start, start + 30 * 60_000L, "CONFIRMED"))
+    }
+
+    private suspend fun assertOpensMyBookings(text: String, reply: String?) {
+        assertTrue("$text: $reply", reply.orEmpty().contains("1️⃣ Corte com Bia"))
+        assertEquals(text, "APPOINTMENTS", db.menus().get("chat")?.kind)
+        assertEquals("nada muda só por pedir", listOf("mine"), bookings().filter { it.status == "CONFIRMED" }.map { it.id })
+    }
+
+    @Test fun `asking to change the time opens my bookings and never books another`() = runBlocking {
+        bookCut()
+        val asks = listOf("quero mudar o horário do meu corte", "trocar meu corte pra sexta", "quero mudar meu horário", "passar meu corte pra amanhã", "quero adiar meu corte")
+        for (path in listOf(listOf("menu"), listOf("menu", "1"), listOf("menu", "1", "1"))) for (ask in asks) {
+            for (text in path) send(text)
+            assertOpensMyBookings("$path $ask", send(ask))
+        }
+        send("1")
+        assertEquals("ACTION", db.menus().get("chat")?.kind)
+        send("1")
+        assertEquals("DATE", step())
+        assertEquals("mine", session().targetAppointmentId)
+        assertEquals(1, bookings().size)
+    }
+
+    @Test fun `asking to change the time works as the first message`() = runBlocking {
+        bookCut()
+        assertOpensMyBookings("primeira", send("quero mudar o horário do meu corte"))
+    }
+
+    @Test fun `asking to change the time works after a long silence and a number in the same burst picks nothing`() = runBlocking {
+        send("oi")
+        bookCut()
+        val later = now + 60 * 60_000L
+        // Uma instância só, como no lote de verdade: é ela que sabe quais respostas ainda não saíram.
+        val robot = PersistentConversationCoordinator(db)
+        suspend fun inBurst(id: String, text: String) = robot.process(id, "chat", "client", text, later, preservePendingPrompt = true)
+        assertOpensMyBookings("depois do silêncio", inBurst("later-1", "quero mudar o horário do meu corte").reply)
+        inBurst("later-2", "1")
+        assertEquals("o 1 não viu a lista", "APPOINTMENTS", db.menus().get("chat")?.kind)
+    }
+
+    @Test fun `asking to change the time works right after booking`() = runBlocking {
+        toReview()
+        send("1")
+        assertEquals("COMPLETE", step())
+        val reply = send("quero mudar o horário da minha unha")
+        assertTrue(reply, reply.contains("1️⃣ Manicure com Carla"))
+        assertEquals("APPOINTMENTS", db.menus().get("chat")?.kind)
+        assertEquals(1, bookings().size)
+    }
+
+    @Test fun `without bookings the same words never leave the search or a booking in progress`() = runBlocking {
+        for (text in listOf("menu", "1")) send(text)
+        send("quero mudar o horário do meu corte")
+        assertEquals("SERVICES", db.menus().get("chat")?.kind)
+        for (text in listOf("menu", "1", "1")) send(text)
+        for (text in listOf("quero trocar meu corte", "quero mudar meu horário", "muda pra 2")) {
+            send(text)
+            assertEquals(text, "PROFESSIONAL", step())
+            assertEquals(text, "cut", session().service)
+        }
+    }
+
+    @Test fun `without bookings the first message still gets the greeting and the menu`() = runBlocking {
+        val menu = send("oi")
+        send("menu")
+        db.dao().deleteConversation("chat")
+        assertEquals(menu, send("quero mudar o horário do meu corte"))
+        assertEquals("MAIN", db.menus().get("chat")?.kind)
+        val none = result("quero mudar o horário do meu corte")
+        assertTrue(none.reply!!, none.reply!!.contains("Você ainda não tem próximos horários marcados."))
+        assertTrue("conta no freio de 3", none.unrecognizedInput)
+        assertEquals("MAIN", db.menus().get("chat")?.kind)
+    }
+
+    @Test fun `changing the service or the person keeps the screen where the client is`() = runBlocking {
+        bookCut()
+        for (text in listOf("quero trocar o corte por escova", "quero trocar meu esmalte", "quero mudar meu cabelo", "trocar minha manicure")) {
+            for (path in listOf("menu", "1")) send(path)
+            val reply = send(text)
+            assertEquals("$text: $reply", "SERVICES", db.menus().get("chat")?.kind)
+        }
+        for (text in listOf("menu", "1", "1")) send(text)
+        for (text in listOf("trocar de profissional", "mudar pra Ana", "trocar a Bia pela Ana")) {
+            val reply = send(text)
+            assertEquals("$text: $reply", "PROFESSIONAL", step())
+            assertEquals("$text: $reply", "PROFESSIONALS", db.menus().get("chat")?.kind)
+        }
+        assertEquals(listOf("mine"), bookings().map { it.id })
+    }
+
     @Test fun `a clear yes confirms the new booking`() = runBlocking {
         for (word in listOf("ok", "👍")) {
             toReview()

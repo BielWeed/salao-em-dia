@@ -1,6 +1,8 @@
 package com.barberflow.app.conversation
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -176,6 +178,58 @@ class SalonNameSearchTest {
             assertTrue(text, isAppointmentCommand(text))
         }
         for (text in listOf("escova", "não cancela", "não quero cancelar", "")) assertTrue(text, !isAppointmentCommand(text))
+    }
+
+    private fun asksToMove(text: String) = runBlocking {
+        val services = options(
+            "Corte feminino", "Escova", "Progressiva", "Mechas", "Hidratação", "Manicure", "Pedicure", "Alongamento em gel", "Troca de esmalte",
+            "Design de sobrancelha", "Dia da noiva",
+        )
+        asksToMoveBooking(text) { searchService(it, services) }
+    }
+
+    @Test fun `the usual ways to ask for another time are understood`() {
+        for (text in listOf(
+            "quero mudar o horário da minha unha", "Quero mudar meu horário", "mudar o horário", "muda meu horário por favor", "posso trocar de horário?",
+            "quero trocar minha escova", "trocar minha progressiva pra sexta", "trocar a minha escova de amanhã para sábado", "queria mudar minhas mechas para as 16h",
+            "mudar minha progressiva pra outro dia", "trocar meu cabelo pra mais tarde", "trocar meu horário por outro", "mudar a data das mechas", "alterar meu agendamento",
+            "quero passar minha escova pra sexta", "passar o meu horário para 15:30", "passa minha unha pra semana que vem", "mudar minha escova com a Bia para sexta",
+            "passa o horário da minha escova pra sexta", "trocar minha manicure pra sexta", "mudar minha unha pra amanhã", "quero mudar o dia da minha progressiva",
+            "quero mudar para sexta", "adiar", "quero adiar minha escova", "preciso adiar o meu horário", "remarcar minhas mechas", "quero reagendar",
+            "quero mudar a escova pra sexta", "mudar as mechas de amanhã pra sábado", "mudar minha escova para 15/10", "mudar minha escova pras 16", "mudar os horários",
+            "quero mudar só o horário da minha escova", "muda aí meu horário", "quero mudar nosso horário", "preciso remarcar minha escova pq não vou poder ir",
+            "quero mudar meu horário porque não vou conseguir ir amanhã", "quero mudar o horário da troca de esmalte", "mudar o horário do dia da noiva",
+            "troque meu horário", "muda pra mim o horário", "quero mudar pro dia 20", "não vou conseguir ir amanhã, posso mudar meu horário?",
+            "Bom dia, tudo bem? Queria remarcar meu horário de amanhã, surgiu um imprevisto", "quero remarcar minha escova de amanhã para sexta às 15:30",
+        )) assertTrue(text, asksToMove(text))
+    }
+
+    @Test fun `another service another person or another look is not another time`() {
+        for (text in listOf(
+            // Outro serviço.
+            "quero trocar a escova por corte", "trocar minha escova por progressiva", "trocar minha escova pela progressiva", "mudar minha escova pra hidratação",
+            "trocar manicure por pedicure", "trocar as mechas por luzes", "quero mudar a escova", "quero mudar pro dia da noiva",
+            // Serviço com o próprio verbo no nome.
+            "troca de esmalte", "quero troca de esmalte", "quero marcar troca de esmalte pra sexta", "quero marcar uma troca de esmalte para amanhã", "quero trocar meu esmalte",
+            "quero trocar o esmalte", "trocar o alongamento por esmalte",
+            // Outra pessoa.
+            "trocar de manicure", "quero trocar minha manicure", "trocar minha manicure pela Ana", "mudar para outra manicure", "trocar de profissional", "mudar de cabeleireira pra sexta",
+            "mudar pra Ana", "trocar a Ana pela Bia", "trocar minha profissional", "quero trocar de manicure hoje, que hora ela tem?",
+            // Outro visual.
+            "quero mudar meu cabelo", "mudar a cor do meu cabelo", "mudar a cor do cabelo pra sexta", "quero mudar o visual", "quero mudar minha cor", "mudar minha unha",
+            "mudar o formato da minha unha", "quero mudar meu corte de cabelo", "passar a progressiva no meu cabelo para sexta",
+            // Outro assunto.
+            "mudar meu nome", "quero uma troca", "me passa o horário", "me passa os horários pra sexta", "quero passar minha base", "vou passar aí pra fazer minha unha sexta",
+            "muda pra 2", "troca para o 3", "o valor da escova muda dependendo do dia?", "muda o horário de funcionamento no natal?", "me passa o valor da minha escova pra sexta",
+            "não quero mais mudar meu horário", "não quero remarcar minha escova", "mudar meu horário não",
+            "não quero mudar meu horário", "nunca muda o horário", "quero cancelar minha escova", "escova", "oi", "",
+        )) assertFalse(text, asksToMove(text))
+    }
+
+    @Test fun `without a booking only the time itself can be moved and the service keeps being a search`() = runBlocking {
+        suspend fun asks(text: String) = asksToMoveBooking(text, hasBooking = false) { searchService(it, options("Escova", "Progressiva")) }
+        assertTrue(asks("quero mudar meu horário"))
+        for (text in listOf("quero trocar minha escova", "mudar minha escova pra sexta")) assertFalse(text, asks(text))
     }
 
     @Test fun `without shows only what says without and never what has it`() {

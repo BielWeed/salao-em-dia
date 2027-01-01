@@ -52,7 +52,7 @@ data class ProcessResult(
 )
 
 private val REJECTED_NAME_PREFIXES = listOf(
-    "menu", "voltar", "sair", "cancelar", "agendar", "marcar", "remarcar", "reagendar", "horario",
+    "menu", "voltar", "sair", "cancelar", "agendar", "marcar", "remarcar", "reagendar", "mudar", "muda", "trocar", "troca", "alterar", "passar", "adiar", "horario",
     "atendente", "falar", "reiniciar", "agendamentos", "meus agendamentos", "consultar", "confirmar", "inicio",
     "quero", "queria", "gostaria", "preciso",
     "oi", "ola", "opa", "eai", "e ai",
@@ -475,16 +475,16 @@ class PersistentConversationCoordinator(
         val normalizedInput = normalize(text)
         val commandInput = trimCommandFormatting(normalizedInput)
         val optionNumber = menuOptionNumber(text)
-        val initialMenu = menuInUse(conversationId, current, text, pendingPrompt, now)
+        val initialMenu = menuInUse(conversationId, current, text, pendingPrompt, clientId, now)
         // "Opa" e, no balão seguinte, "quero fazer a unha": o pedido passa na frente da resposta do "opa" ainda na fila.
         val aheadOfQueue = pendingPrompt != null && initialMenu != null &&
-            menuWasShown(conversationId, initialMenu) && asksByName(current, initialMenu, text)
+            menuWasShown(conversationId, initialMenu) && asksByName(current, initialMenu, text, clientId, now)
         // "Sim" escrito só vale como resposta ao que a cliente já recebeu. O número 1 continua com a regra dele. Com algo dela ainda
         // sem resposta ("só muda o horário" e "ok" em dois balões), o "ok" não é um sim à conferência.
         val clearYes = isClearYes(text) && pendingPrompt == null &&
             (!preservePendingPrompt || answersShownMessage(conversationId, initialMenu?.rebuiltOutboxId, sentAt))
         if (pendingPrompt != null && !aheadOfQueue) {
-            if (!isEffectiveInputForCurrentStep(conversationId, current, text, normalizedInput, initialMenu, menusOnly, clearYes)) {
+            if (!isEffectiveInputForCurrentStep(conversationId, current, text, normalizedInput, initialMenu, menusOnly, clearYes, clientId, now)) {
                 return@withTransaction ProcessResult(
                     session = current,
                     reply = null,
@@ -513,6 +513,9 @@ class PersistentConversationCoordinator(
             restart -> null
             timedOut -> if (commandInput in APPOINTMENTS_COMMANDS) {
                 appointmentsMenu(conversationId, clientId, now, menusOnly)
+            } else if (asksToMoveOwnBooking(text, clientId, now)) {
+                // Um número junto na rajada ainda não viu esta lista.
+                appointmentsMenu(conversationId, clientId, now, menusOnly).copy(menuRebuilt = true)
             } else {
                 null
             }
@@ -756,6 +759,8 @@ class PersistentConversationCoordinator(
         menu: MenuSnapshot?,
         menusOnly: Boolean,
         clearYes: Boolean,
+        clientId: String,
+        now: Long,
     ): Boolean {
         val optionNumber = menuOptionNumber(text)
         val commandInput = trimCommandFormatting(input)
@@ -778,8 +783,10 @@ class PersistentConversationCoordinator(
             Step.SERVICE -> when (menu?.kind) {
                 null -> true
                 "MAIN" -> rebuiltMenuReachedClient(conversationId, menu) &&
-                    (optionNumber == 1 || optionNumber == 2 || optionNumber == 3 || commandInput == "agendar")
-                "SERVICES" -> isAppointmentCommand(text) || rebuiltMenuReachedClient(conversationId, menu) && (
+                    (optionNumber == 1 || optionNumber == 2 || optionNumber == 3 || commandInput == "agendar") ||
+                    // "Opa" e, no balão seguinte, "quero mudar meu horário": o pedido vale mais que a resposta do "opa" na fila.
+                    menuWasShown(conversationId, menu) && asksToMoveOwnBooking(text, clientId, now)
+                "SERVICES" -> isAppointmentCommand(text) || asksToMoveOwnBooking(text, clientId, now) || rebuiltMenuReachedClient(conversationId, menu) && (
                     (menu.hasMore && menu.isMoreChoice(text)) ||
                         (menu.hasPrevious && menu.isPreviousChoice(text)) ||
                         menu.isBackChoice(text) ||
@@ -790,7 +797,7 @@ class PersistentConversationCoordinator(
                 else -> false
             }
             Step.PROFESSIONAL -> menu?.kind == "PROFESSIONALS" && (
-                isAppointmentCommand(text) || rebuiltMenuReachedClient(conversationId, menu) && (
+                isAppointmentCommand(text) || asksToMoveOwnBooking(text, clientId, now) || rebuiltMenuReachedClient(conversationId, menu) && (
                     (menu.hasMore && menu.isMoreChoice(text)) ||
                         (menu.hasPrevious && menu.isPreviousChoice(text)) ||
                         menu.isBackChoice(text) ||
@@ -826,10 +833,10 @@ class PersistentConversationCoordinator(
      * A lista que vale para esta mensagem. "Opa", "manicuri" e "manicure" em seguida: a busca de "manicuri" passou na frente do "opa" e
      * ainda não saiu, então "manicure" é lido na lista que a cliente já viu. Número continua esperando a lista nova chegar.
      */
-    private suspend fun menuInUse(conversationId: String, current: Session, text: String, pending: OutboxEntity?, now: Long): MenuSnapshot? {
+    private suspend fun menuInUse(conversationId: String, current: Session, text: String, pending: OutboxEntity?, clientId: String, now: Long): MenuSnapshot? {
         val saved = MenuSnapshot.read(db.menus().get(conversationId))
         val before = saved?.before ?: return saved
-        if (pending == null || pending.id != saved.rebuiltOutboxId || !asksByName(current, before, text)) return saved
+        if (pending == null || pending.id != saved.rebuiltOutboxId || !asksByName(current, before, text, clientId, now)) return saved
         saveMenu(conversationId, now, before)
         return before
     }
@@ -839,14 +846,15 @@ class PersistentConversationCoordinator(
         rebuiltMenuReachedClient(conversationId, menu) && menu.outboxId?.let { db.dao().outboxMessage(it)?.podeTerChegado } == true
 
     /** Diz o nome (certo, parecido ou de mais de um) de um serviço ou profissional da lista [menu]. Cumprimento não é pedido. */
-    private suspend fun asksByName(current: Session, menu: MenuSnapshot, text: String): Boolean {
+    private suspend fun asksByName(current: Session, menu: MenuSnapshot, text: String, clientId: String, now: Long): Boolean {
         val found = when {
             current.step == Step.SERVICE && menu.kind == "SERVICES" -> searchServices(text)
             current.step == Step.PROFESSIONAL && menu.kind == "PROFESSIONALS" ->
                 searchPeople(text, searchablePeople(current.service ?: menu.service?.id.orEmpty(), menu.excludedProfessionalIds))
             else -> return false
         }
-        return found.ids().isNotEmpty() && !isAppointmentCommand(text) && greetingOf(text) == null
+        return found.ids().isNotEmpty() && !isAppointmentCommand(text) && greetingOf(text) == null &&
+            !asksToMoveOwnBooking(text, clientId, now)
     }
 
     private fun deniesSuggestion(menu: MenuSnapshot, text: String): Boolean = menu.suggestion != null && isPlainNo(text)
@@ -1491,9 +1499,24 @@ class PersistentConversationCoordinator(
         if (attendantCommand(input) != null || commandInput in setOf("menu", "reiniciar")) return null
         val snapshot = MenuSnapshot.read(db.menus().get(conversationId))
         // Nas telas de busca, "cancelar" e "remarcar" abrem a lista de agendamentos; o resto é decidido lá, por número.
-        if (isAppointmentCommand(text) &&
-            ((current.step == Step.SERVICE && snapshot?.kind == "SERVICES") || (current.step == Step.PROFESSIONAL && snapshot?.kind == "PROFESSIONALS"))
-        ) {
+        // "Mudar meu horário" também vale no menu principal, na primeira mensagem e logo depois de marcar. Quem não tem horário segue
+        // de onde estava: só o menu principal responde que ainda não há o que mudar.
+        val opensList = when {
+            current.step == Step.SERVICE && snapshot?.kind == "MAIN" -> asksToMove(text, clientId, now)
+            current.step == Step.SERVICE && snapshot?.kind == "SERVICES" || current.step == Step.PROFESSIONAL && snapshot?.kind == "PROFESSIONALS" ->
+                isAppointmentCommand(text) || asksToMoveOwnBooking(text, clientId, now)
+            current.step == Step.START || current.step == Step.COMPLETE -> asksToMoveOwnBooking(text, clientId, now)
+            else -> false
+        }
+        if (opensList) {
+            if (snapshot?.kind == "MAIN" && db.dao().upcoming(clientId, now).isEmpty()) {
+                return Transition(
+                    current,
+                    joinBlocks("Você ainda não tem próximos horários marcados.", MenuCopy.MAIN_LINES, MenuCopy.MAIN_FOOTER),
+                    unrecognizedInput = true,
+                    menuRebuilt = menuUndelivered,
+                )
+            }
             // Um número junto na rajada ainda é da lista de antes, não desta.
             return appointmentsMenu(conversationId, clientId, now, menusOnly).let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
         }
@@ -2525,6 +2548,13 @@ class PersistentConversationCoordinator(
     private suspend fun searchServices(text: String): NameSearch =
         if (menuOptionNumber(text) != null) NameSearch.NotASearch
         else searchService(text, named(offerableActiveServices().map(::serviceChoice)))
+
+    /** "Mudar minha escova" só fala de um horário para quem tem um; para as outras continua sendo busca de serviço. */
+    private suspend fun asksToMove(text: String, clientId: String, now: Long): Boolean =
+        asksToMoveBooking(text, hasBooking = db.dao().upcoming(clientId, now).isNotEmpty(), search = ::searchServices)
+
+    private suspend fun asksToMoveOwnBooking(text: String, clientId: String, now: Long): Boolean =
+        db.dao().upcoming(clientId, now).isNotEmpty() && asksToMoveBooking(text, search = ::searchServices)
 
     /** Salão: só quem faz o serviço escolhido e não foi tirado desta lista por falta de vaga. */
     private suspend fun searchablePeople(serviceId: String, excludedIds: List<String>): List<MenuChoice> {
