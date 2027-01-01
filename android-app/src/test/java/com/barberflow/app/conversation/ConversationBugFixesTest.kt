@@ -204,10 +204,10 @@ class ConversationBugFixesTest {
         assertEquals(Step.DATE, send("1").session.step)
         val times = send("1")
         assertEquals(Step.TIME, times.session.step)
-        // Com duração original de 60 min (09:00..18:00, now=09:00, 11:00 ocupado): 1=10:00, 2=12:00 (não 09:30 / 10:30).
-        assertTrue("Grade deve usar passo de 60 min com 10:00:\n${times.reply}", times.reply!!.contains("1️⃣ 10:00"))
-        assertTrue("Grade deve pular 11:00 e oferecer 12:00:\n${times.reply}", times.reply!!.contains("2️⃣ 12:00"))
-        assertFalse("Grade de remarcação não pode usar nova duração de 30 min (09:30):\n${times.reply}", times.reply!!.contains("09:30"))
+        // Com duração original de 60 min (09:00..18:00, now=09:00, 11:00 é o atual): 1=09:30 (próxima meia hora), 2=10:00, 3=12:00.
+        assertTrue("Hoje começa na próxima meia hora:\n${times.reply}", times.reply!!.contains("1️⃣ 09:30"))
+        assertTrue("Grade deve usar passo de 60 min com 10:00:\n${times.reply}", times.reply!!.contains("2️⃣ 10:00"))
+        assertTrue("Grade deve pular 11:00 e oferecer 12:00:\n${times.reply}", times.reply!!.contains("3️⃣ 12:00"))
         assertFalse("Grade de remarcação não pode usar nova duração de 30 min (10:30):\n${times.reply}", times.reply!!.contains("10:30"))
 
         // Ocupa 10:30..11:00 (conflita com [10:00, 11:00) de 60 min, mas não conflitaria com [10:00, 10:30) de 30 min).
@@ -216,14 +216,14 @@ class ConversationBugFixesTest {
                 AppointmentEntity("mid", "other", "barber", "cut", now + 90 * minute, now + 120 * minute, "CONFIRMED"),
             ),
         )
-        val blockedPick = send("1")
+        val blockedPick = send("2")
         assertEquals(Step.TIME, blockedPick.session.step)
         assertTrue(blockedPick.reply!!.contains("acabou de ser ocupado"))
         assertFalse(blockedPick.reply!!.contains("10:00"))
-        assertTrue(blockedPick.reply!!.contains("1️⃣ 12:00"))
+        assertTrue(blockedPick.reply!!.contains("2️⃣ 12:00"))
 
         // Escolher 12:00 conclui mantendo 60 min (12:00..13:00).
-        assertEquals(Step.REVIEW, send("1").session.step)
+        assertEquals(Step.REVIEW, send("2").session.step)
         val done = send("1")
         assertEquals(Step.COMPLETE, done.session.step)
         val moved = db.dao().appointment("mine60")!!

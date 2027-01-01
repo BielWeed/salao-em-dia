@@ -115,6 +115,31 @@ class AnyProfessionalPrefersOwnGridTest {
     }
 
     @Test
+    fun `next half hour of today goes to whoever has it on the grid`() = runBlocking {
+        // 09:30 está na grade de Bruno. Para André (09:15, 09:45...) é só a próxima meia hora depois de agora (09:20).
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed-a", "pro-a", 3, 9 * 60 + 15, 12 * 60 + 15))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed-b", "pro-b", 3, 9 * 60, 12 * 60))
+        val at = epochMs(LocalTime.of(9, 20))
+        for (text in listOf("oi", "1", "1", "3", "1")) send(text, "half-hour", at = at)
+        assertEquals("09:30", MenuSnapshot.read(db.menus().get("half-hour"))!!.items.first().id)
+        send("1", "half-hour", at = at)
+        assertEquals("pro-b", send("1", "half-hour", at = at).session.professional)
+    }
+
+    @Test
+    fun `end of a booking goes to the barber who becomes free then`() = runBlocking {
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed-a", "pro-a", 3, 9 * 60, 12 * 60))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed-b", "pro-b", 3, 9 * 60, 12 * 60))
+        db.dao().insertAppointment(
+            AppointmentEntity("busy-b", "other", "pro-b", "cut", epochMs(LocalTime.of(9, 0)), epochMs(LocalTime.of(9, 40)), "CONFIRMED"),
+        )
+        reachTimeMenu("end-of-booking", professionalOption = "3")
+        assertEquals(listOf("09:30", "09:40", "10:00"), MenuSnapshot.read(db.menus().get("end-of-booking"))!!.items.take(3).map { it.id })
+        send("2", "end-of-booking")
+        assertEquals("pro-b", send("1", "end-of-booking").session.professional)
+    }
+
+    @Test
     fun `time on both barbers grids still books alphabetically first barber`() = runBlocking {
         // Ambos trabalham 09:00..12:00 -> 10:00 está na grade própria de André e de Bruno.
         db.dao().saveWorkingHours(WorkingHoursEntity("wed-a", "pro-a", 3, 9 * 60, 12 * 60))

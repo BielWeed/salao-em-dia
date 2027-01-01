@@ -330,7 +330,7 @@ class SlotWindowPerformanceAndParityTest {
             val replyPartial = requireNotNull(timesPartial.reply)
             assertFalse("09:30 deve ficar bloqueado pelo agendamento que atravessa o início da janela:\n$replyPartial", replyPartial.contains("09:30"))
             assertFalse("10:00 deve ficar bloqueado pelo agendamento que atravessa o início da janela:\n$replyPartial", replyPartial.contains("10:00"))
-            assertTrue("10:30 deve ser o primeiro horário livre:\n$replyPartial", replyPartial.contains("1️⃣ 10:30"))
+            assertTrue("10:15, o fim do agendamento, deve ser o primeiro horário livre:\n$replyPartial", replyPartial.contains("1️⃣ 10:15"))
 
             // Quando esse mesmo agendamento cobre o expediente inteiro de hoje (até 12:00), Hoje some do dateMenu.
             dao.updateAppointment(crossStart.copy(endsAtEpochMs = epochMs(today, LocalTime.of(12, 0))))
@@ -364,7 +364,7 @@ class SlotWindowPerformanceAndParityTest {
             assertFalse(replyBlock.contains("10:00"))
             assertFalse(replyBlock.contains("10:30"))
             assertFalse(replyBlock.contains("11:00"))
-            assertTrue("Único horário livre após o bloqueio deve ser 11:30:\n$replyBlock", replyBlock.contains("1️⃣ 11:30"))
+            assertTrue("O primeiro horário livre após o bloqueio deve ser 11:15:\n$replyBlock", replyBlock.contains("1️⃣ 11:15"))
         } finally {
             db.close()
         }

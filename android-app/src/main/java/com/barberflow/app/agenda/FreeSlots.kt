@@ -141,6 +141,11 @@ private class BusySchedule(
         return low
     }
 
+    fun isFree(startEpochMs: Long, endEpochMs: Long): Boolean {
+        val next = firstEndingAfter(startEpochMs)
+        return (next >= size || mergedStarts[next] >= endEpochMs) && !hasDegenerateOverlap(startEpochMs, endEpochMs)
+    }
+
     fun hasDegenerateOverlap(startEpochMs: Long, endEpochMs: Long): Boolean {
         for (i in degenerateStarts.indices) {
             if (degenerateStarts[i] < endEpochMs && degenerateEnds[i] > startEpochMs) {
@@ -188,6 +193,40 @@ private class BusySchedule(
     }
 }
 
+private const val MINUTE_MS = 60_000L
+
+/** O fim de uma marcação ou folga vira opção arredondado para cima neste passo: 12:37 oferece 12:40. */
+private const val AFTER_BUSY_STEP_MS = 5 * MINUTE_MS
+
+/** Hoje, no meio do expediente, o começo oferecido é a próxima hora cheia ou meia hora: 12:05 oferece 12:30. */
+private const val AFTER_NOW_STEP_MS = 30 * MINUTE_MS
+
+private const val NO_START = Long.MAX_VALUE
+
+/** Quanto falta de [epochMs] até o próximo múltiplo de [stepMs] no relógio da loja; 0 se já está nele. */
+private fun untilClockStep(epochMs: Long, stepMs: Long, zone: ZoneId): Long {
+    val offsetMs = zone.rules.getOffset(Instant.ofEpochMilli(epochMs)).totalSeconds * 1_000L
+    return Math.floorMod(-(epochMs + offsetMs), stepMs)
+}
+
+/** A hora de [epochMs] no relógio da loja; nulo se cai em outro dia ou na hora que falta ou se repete no horário de verão. */
+private fun clockTimeOn(date: LocalDate, epochMs: Long, zone: ZoneId): LocalTime? {
+    val local = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDateTime()
+    return local.toLocalTime().takeIf { local.toLocalDate() == date && zone.rules.getValidOffsets(local).size == 1 }
+}
+
+/**
+ * Percorre os inícios livres do dia em ordem e sem repetir. Os candidatos são:
+ * 1. a grade: a abertura de cada janela e os passos de [durationMs] a partir dela;
+ * 2. o fim de cada ocupação ([AFTER_BUSY_STEP_MS]);
+ * 3. hoje, no meio da janela, o próximo horário redondo ([AFTER_NOW_STEP_MS]).
+ *
+ * Sem 2 e 3 um serviço demorado some do dia: 240 min das 8h às 18h só testava 8:00 e 12:00. Todo candidato passa pela mesma
+ * checagem de ocupação, então nenhum deles pode cruzar outro horário. Dia futuro sem ocupação tem só a grade.
+ *
+ * Remarcando, [excludedStartEpochMs] é o início atual, que não se oferece. Se era o único do dia, entra o horário redondo
+ * seguinte a ele: o dia não some para quem só quer ir mais tarde.
+ */
 private inline fun scanDaySlots(
     date: LocalDate,
     durationMs: Long,
@@ -203,6 +242,7 @@ private inline fun scanDaySlots(
     val mergedEnds = busy.mergedEnds
     val busySize = busy.size
     val hasDegenerate = busy.degenerateStarts.isNotEmpty()
+    var foundAny = false
     val nextDayStartEpochMs = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
     val firstStart = maxOf(dayWindows.first().first, nowEpochMs)
     var busyIndex = if (busySize > 0) busy.firstEndingAfter(firstStart) else 0
@@ -210,15 +250,31 @@ private inline fun scanDaySlots(
     for ((from, until) in dayWindows) {
         if (from >= nextDayStartEpochMs) break
         if (until - from < durationMs) continue
-        var start = if (from > nowEpochMs) {
-            from
-        } else {
+        var gridStart = from
+        var afterNow = NO_START
+        var endsAfter = from
+        if (from <= nowEpochMs) {
             if (nowEpochMs >= until || until - nowEpochMs <= durationMs) continue
-            val steps = (nowEpochMs - from) / durationMs + 1L
-            from + steps * durationMs
+            gridStart = from + ((nowEpochMs - from) / durationMs + 1L) * durationMs
+            afterNow = nowEpochMs + 1L + untilClockStep(nowEpochMs + 1L, AFTER_NOW_STEP_MS, zone)
+            // Um fim que já passou ainda vale enquanto o arredondado está no futuro (acabou 12:37, agora são 12:38).
+            endsAfter = maxOf(from, nowEpochMs - AFTER_BUSY_STEP_MS)
         }
-        while (until - start >= durationMs) {
-            if (start >= nextDayStartEpochMs) break
+        var endIndex = busy.firstEndingAfter(endsAfter)
+
+        while (true) {
+            val afterBusy = if (endIndex < busySize && mergedEnds[endIndex] < until) {
+                mergedEnds[endIndex] + untilClockStep(mergedEnds[endIndex], AFTER_BUSY_STEP_MS, zone)
+            } else {
+                NO_START
+            }
+            val start = minOf(gridStart, afterNow, afterBusy)
+            if (start >= nextDayStartEpochMs || until - start < durationMs) break
+            if (start == gridStart) gridStart += durationMs
+            if (start == afterNow) afterNow = NO_START
+            if (start == afterBusy) endIndex++
+            if (start <= nowEpochMs) continue
+
             val end = start + durationMs
             while (busyIndex < busySize && mergedEnds[busyIndex] <= start) {
                 busyIndex++
@@ -226,14 +282,21 @@ private inline fun scanDaySlots(
             val occupied = (busyIndex < busySize && mergedStarts[busyIndex] < end) ||
                 (hasDegenerate && busy.hasDegenerateOverlap(start, end))
             if (!occupied && (excludedStartEpochMs == null || start != excludedStartEpochMs)) {
-                val local = Instant.ofEpochMilli(start).atZone(zone).toLocalDateTime()
-                if (local.toLocalDate() == date && zone.rules.getValidOffsets(local).size == 1) {
-                    if (!onValidSlot(local.toLocalTime())) return
+                val time = clockTimeOn(date, start, zone)
+                if (time != null) {
+                    foundAny = true
+                    if (!onValidSlot(time)) return
                 }
             }
-            start = end
         }
     }
+
+    if (foundAny || excludedStartEpochMs == null) return
+    val later = excludedStartEpochMs + 1L + untilClockStep(excludedStartEpochMs + 1L, AFTER_NOW_STEP_MS, zone)
+    val fits = later > nowEpochMs &&
+        dayWindows.any { (from, until) -> excludedStartEpochMs >= from && until - later >= durationMs } &&
+        busy.isFree(later, later + durationMs)
+    if (fits) clockTimeOn(date, later, zone)?.let { onValidSlot(it) }
 }
 
 /**
@@ -329,6 +392,14 @@ internal class FreeSlotsIndex(
         return result
     }
 
+    /** [time] está na grade de [professionalId]: a abertura da janela e os passos de [durationMs] a partir dela. */
+    fun isGridStart(date: LocalDate, time: LocalTime, durationMs: Long, zone: ZoneId, professionalId: String): Boolean {
+        if (durationMs <= 0L) return false
+        val start = unambiguousEpochMs(date, time, zone) ?: return false
+        return dayWindowsFor(date, zone, professionalId)
+            .any { (from, until) -> start in from until until && (start - from) % durationMs == 0L }
+    }
+
     fun hasAnyFreeSlot(
         date: LocalDate,
         durationMs: Long,
@@ -362,6 +433,8 @@ internal class FreeSlotsIndex(
  *   atravessam a meia-noite, emitindo apenas horários de início em [date].
  * - Em cada janela `[from, until]`, percorre candidatos a partir de `from` em passos de [durationMs]
  *   enquanto o atendimento couber inteiro na janela (`start + durationMs <= until`).
+ * - Soma o fim de cada ocupação (arredondado para cima em 5 min) e, hoje, a próxima hora cheia ou meia hora
+ *   depois de agora, quando o atendimento couber. Dia futuro sem ocupação tem só a grade.
  * - Exige horário estritamente futuro (`start > nowEpochMs`).
  * - Exclui horários locais ambíguos ou inexistentes em transições de horário de verão
  *   (`zone.rules.getValidOffsets(local).size != 1`), espelhando `slot()` do coordenador.
@@ -381,6 +454,7 @@ fun freeSlots(
     blocks: List<TimeBlockEntity>,
     appointments: List<AppointmentEntity>,
     professionalId: String,
+    excludedStartEpochMs: Long? = null,
 ): List<LocalTime> {
     if (durationMs <= 0L || professionalId.isBlank()) return emptyList()
 
@@ -419,7 +493,7 @@ fun freeSlots(
 
     val busy = BusySchedule.fromIntervals(normal, degenerate)
     val result = mutableListOf<LocalTime>()
-    scanDaySlots(date, durationMs, nowEpochMs, zone, dayWindows, busy, excludedStartEpochMs = null) { time ->
+    scanDaySlots(date, durationMs, nowEpochMs, zone, dayWindows, busy, excludedStartEpochMs) { time ->
         if (result.lastOrNull() != time) {
             result.add(time)
         }

@@ -1095,10 +1095,8 @@ internal fun rescheduleFreeSlots(
         blocks = blocks,
         appointments = otherAppointments,
         professionalId = appointment.professionalId,
-    ).filter { slot ->
-        val slotEpochMs = LocalDateTime.of(targetDate, slot).atZone(zone).toInstant().toEpochMilli()
-        slotEpochMs != appointment.startsAtEpochMs
-    }
+        excludedStartEpochMs = appointment.startsAtEpochMs,
+    )
 }
 
 /** Filtra clientes por nome ou telefone sem diferenciar acento, maiúscula, máscara, DDI 55, zero de tronco ou 9º dígito. */
