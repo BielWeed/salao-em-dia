@@ -412,10 +412,11 @@ class WaWatchdogActivationPolish0597Test {
         db.dao().saveConversationPreferences(ConversationPreferencesEntity(timeoutMinutes = 30, menusOnly = false))
         val coordinator = PersistentConversationCoordinator(db, operational = true)
 
-        for (raw in listOf("cancelar\u00A0bk-1", "reagendar\u202Fbk-1")) {
+        // Pedir para remarcar já na primeira mensagem abre a lista de horários; o código escrito nunca escolhe o agendamento.
+        for ((raw, firstMenu) in listOf("cancelar\u00A0bk-1" to "MAIN", "reagendar\u202Fbk-1" to "APPOINTMENTS")) {
             val chatStart = "menus-only-start-${seq++}"
             val started = send(coordinator, raw, chatStart)
-            assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chatStart))?.kind)
+            assertEquals(firstMenu, MenuSnapshot.read(db.menus().get(chatStart))?.kind)
             assertEquals(ConversationMode.BOOK, started.session.mode)
             assertNull(started.session.targetAppointmentId)
             assertFalse(started.unrecognizedInput)
