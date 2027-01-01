@@ -204,9 +204,9 @@ class OutboxDispatcher(
                 if (bodyOverwritten) db.dao().setClaimedOutboxBody(id, body)
                 val sendContext = OutboxSend(id, partners.map { it.id })
                 activeSend = sendContext
+                enteredAdapter = true
                 withContext(sendContext) {
                     // Aqui dentro: se o cancelamento barrar a entrada, o adaptador não rodou e a linha volta para a fila.
-                    enteredAdapter = true
                     adapter.send(message.conversationId, body).also { delivered = it }
                 }
             } catch (cancelled: CancellationException) {
