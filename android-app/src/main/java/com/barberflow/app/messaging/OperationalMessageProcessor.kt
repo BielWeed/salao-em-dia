@@ -295,12 +295,6 @@ class OperationalMessageProcessor(
             } else {
                 null
             }
-            if (expiredOutcome != null) {
-                recordUnsentConfirmationWarning(
-                    expiredOutcome.clientId.takeIf { it.isNotBlank() },
-                    expiredOutcome.ids,
-                )
-            }
             val collectedBlindOverdue = maybeCollectBlindOverdue(
                 batch = batch,
                 blindOverdueEvents = blindOverdueEvents,
@@ -3089,13 +3083,19 @@ class OperationalMessageProcessor(
         val ids: List<String>,
     )
 
+    /** Cancela as confirmações vencidas e avisa a dona, mesmo que o serviço seja encerrado durante a gravação. Nulo: nada a avisar. */
     private suspend fun cancelExpiredPendingConfirmations(
         conversationId: String,
         expiredOutboxIds: Set<String>,
-    ): CancelledConfirmations? = db.withTransaction {
+    ): CancelledConfirmations? = db.runCommittedTransaction<CancelledConfirmations?>(
+        needsPostCommit = { it != null },
+        postCommit = { lost ->
+            if (lost != null) recordUnsentConfirmationWarning(lost.clientId.takeIf { it.isNotBlank() }, lost.ids)
+        },
+    ) {
         val dao = db.dao()
         val binding = dao.messagingBinding(conversationId)
-        if (binding?.blocked == true) return@withTransaction null
+        if (binding?.blocked == true) return@runCommittedTransaction null
         val cancelledIds = mutableListOf<String>()
         for (row in dao.pendingConfirmations(conversationId)) {
             if (row.id in expiredOutboxIds &&
@@ -3105,7 +3105,7 @@ class OperationalMessageProcessor(
                 cancelledIds += row.id
             }
         }
-        if (cancelledIds.isEmpty()) return@withTransaction null
+        if (cancelledIds.isEmpty()) return@runCommittedTransaction null
         val clientId = binding?.clientId ?: dao.conversation(conversationId)?.clientId ?: ""
         CancelledConfirmations(clientId, cancelledIds)
     }
