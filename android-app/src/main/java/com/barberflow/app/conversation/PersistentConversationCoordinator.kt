@@ -515,7 +515,7 @@ class PersistentConversationCoordinator(
             restart -> null
             timedOut -> if (commandInput in APPOINTMENTS_COMMANDS) {
                 appointmentsMenu(conversationId, clientId, now, menusOnly)
-            } else if (asksToMoveOwnBooking(text, clientId, now)) {
+            } else if (asksAboutOwnBooking(text, clientId, now)) {
                 // Um número junto na rajada ainda não viu esta lista.
                 appointmentsMenu(conversationId, clientId, now, menusOnly).copy(menuRebuilt = true)
             } else {
@@ -787,7 +787,7 @@ class PersistentConversationCoordinator(
                 "MAIN" -> rebuiltMenuReachedClient(conversationId, menu) &&
                     (optionNumber == 1 || optionNumber == 2 || optionNumber == 3 || commandInput == "agendar") ||
                     // "Opa" e, no balão seguinte, "quero mudar meu horário": o pedido vale mais que a resposta do "opa" na fila.
-                    menuWasShown(conversationId, menu) && asksToMoveOwnBooking(text, clientId, now)
+                    menuWasShown(conversationId, menu) && asksAboutOwnBooking(text, clientId, now)
                 "SERVICES" -> isAppointmentCommand(text) || asksToMoveOwnBooking(text, clientId, now) || rebuiltMenuReachedClient(conversationId, menu) && (
                     (menu.hasMore && menu.isMoreChoice(text)) ||
                         (menu.hasPrevious && menu.isPreviousChoice(text)) ||
@@ -1514,14 +1514,14 @@ class PersistentConversationCoordinator(
         }
         if (attendantCommand(input) != null || commandInput in setOf("menu", "reiniciar")) return null
         val snapshot = MenuSnapshot.read(db.menus().get(conversationId))
-        // Nas telas de busca, "cancelar" e "remarcar" abrem a lista de agendamentos; o resto é decidido lá, por número.
-        // "Mudar meu horário" também vale no menu principal, na primeira mensagem e logo depois de marcar. Quem não tem horário segue
+        // No menu principal e nas telas de busca, "cancelar" e "remarcar" abrem a lista de agendamentos; o resto é decidido lá, por número.
+        // "Mudar meu horário" e "quero cancelar" também valem na primeira mensagem e logo depois de marcar. Quem não tem horário segue
         // de onde estava: só o menu principal responde que ainda não há o que mudar.
         val opensList = when {
-            current.step == Step.SERVICE && snapshot?.kind == "MAIN" -> asksToMove(text, clientId, now)
+            current.step == Step.SERVICE && snapshot?.kind == "MAIN" -> isAppointmentCommand(text) || asksToMove(text, clientId, now)
             current.step == Step.SERVICE && snapshot?.kind == "SERVICES" || current.step == Step.PROFESSIONAL && snapshot?.kind == "PROFESSIONALS" ->
                 isAppointmentCommand(text) || asksToMoveOwnBooking(text, clientId, now)
-            current.step == Step.START || current.step == Step.COMPLETE -> asksToMoveOwnBooking(text, clientId, now)
+            current.step == Step.START || current.step == Step.COMPLETE -> asksAboutOwnBooking(text, clientId, now)
             else -> false
         }
         if (opensList) {
@@ -2571,6 +2571,10 @@ class PersistentConversationCoordinator(
 
     private suspend fun asksToMoveOwnBooking(text: String, clientId: String, now: Long): Boolean =
         db.dao().upcoming(clientId, now).isNotEmpty() && asksToMoveBooking(text, search = ::searchServices)
+
+    /** "Quero cancelar", "mudar meu horário", de quem tem horário marcado. Só abre a lista. */
+    private suspend fun asksAboutOwnBooking(text: String, clientId: String, now: Long): Boolean =
+        isAppointmentCommand(text) && db.dao().upcoming(clientId, now).isNotEmpty() || asksToMoveOwnBooking(text, clientId, now)
 
     /** Salão: só quem faz o serviço escolhido e não foi tirado desta lista por falta de vaga. */
     private suspend fun searchablePeople(serviceId: String, excludedIds: List<String>): List<MenuChoice> {
