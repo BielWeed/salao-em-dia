@@ -208,7 +208,7 @@ class SalonNameSearchTest {
         for (text in listOf(
             "não vou poder ir preciso remarcar", "nao vou conseguir ir amanhã quero remarcar", "preciso remarcar porque não vou poder ir", "não posso ir hoje gostaria de reagendar",
             "não vai dar pra ir porque meu filho está doente preciso remarcar", "não vou conseguir ir remarca pra mim", "quero adiar não consigo ir sexta",
-            "remarcar porque não vou poder ir",
+            "remarcar porque não vou poder ir", "não vai dar pra eu ir preciso remarcar", "não vai dar para eu ir quero remarcar",
         )) assertTrue(text, asksToMove(text))
         for (text in listOf(
             "não quero remarcar", "não vou remarcar", "não vou poder remarcar", "não precisa remarcar", "não sei se quero remarcar", "não vou mais querer remarcar",
