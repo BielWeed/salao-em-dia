@@ -59,6 +59,8 @@ private val REJECTED_NAME_PREFIXES = listOf(
     "bom dia", "boa tarde", "boa noite", "tudo bem",
     "obrigado", "obrigada", "valeu",
     "sim", "nao", "ok",
+    // "Oi, minha linda" fala com o salão. "Linda" e "Flor" sozinhos são nomes.
+    "minha linda", "meu lindo", "minha querida", "meu querido", "minha flor", "meu amor", "meu bem", "meu anjo", "minha amiga", "meu amigo",
 )
 
 private val PEOPLE_ADDRESSED = setOf("amiga", "amigo", "gente", "pessoal", "menina", "meninas", "moca", "moco", "todos", "todas", "a todos", "a todas", "sumida", "sumido")

@@ -373,6 +373,14 @@ class AutoNameAndBookingLimitTest {
         salonServiceSuggestions().forEach { assertNull("serviço não é nome: '${it.name}'", parseClientName(it.name)) }
     }
 
+    @Test fun `parseClientName rejects an affectionate way of calling the salon`() {
+        for (text in listOf(
+            "oi minha linda", "Oi, meu amor", "minha querida", "olá minha flor", "bom dia meu bem", "oi minha linda tudo bem", "meu anjo", "oi minha amiga",
+        )) assertNull("não é nome: '$text'", parseClientName(text))
+        for (name in listOf("Linda", "Flor", "Linda Maria", "Flor Amorim", "Angela")) assertEquals(name, parseClientName(name))
+        assertEquals("Linda", parseClientName("oi, meu nome é Linda"))
+    }
+
     @Test fun `parseClientName keeps real names that look like salon words`() {
         listOf(
             "Ana Penteado", "Cunha", "Luz", "Luzia", "Luzinete", "Escobar", "Pérola", "Pê", "Pê Silva", "Henrique", "Henna", "Morena", "Manhães", "Heloísa", "Lavínia", "Peter", "Pietra", "Maomé", "Manuela", "Umbelina Luzes",
