@@ -16,6 +16,7 @@ import com.barberflow.app.conversation.OutboxDispatcher
 import com.barberflow.app.conversation.PersistentConversationCoordinator
 import com.barberflow.app.conversation.isClearYes
 import com.barberflow.app.conversation.menuOptionNumber
+import com.barberflow.app.conversation.splitGreeting
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.InboundEventEntity
@@ -2708,7 +2709,8 @@ class OperationalMessageProcessor(
 
     /**
      * A cliente escreveu algo que não vai ter resposta. O histórico que o robô já viu (o 1 de uma etapa anterior segue na
-     * notificação) não conta. Um "sim" claro ou o 1 também não, nem a figurinha depois dele: ele mesmo ainda pode valer.
+     * notificação) não conta. Um "sim" claro ou o 1 também não, nem a figurinha ou o "obrigado" depois dele: ele mesmo
+     * ainda pode valer.
      */
     private suspend fun forgetSentBeforeUnanswered(conversationId: String, dropped: List<OperationalEvent>) {
         val clientEvents = dropped.filter(::clientSpoke)
@@ -2716,7 +2718,10 @@ class OperationalMessageProcessor(
         val seen = loadInboundReceivedAtByKeys(db, clientEvents.map { it.eventKey })
         val unseen = clientEvents.filter { it.eventKey !in seen }.sortedBy { it.timestamp }
         val confirmation = unseen.indexOfLast { !it.media && confirms(it) }
-        val last = unseen.filterIndexed { i, event -> if (event.media) confirmation < 0 || i < confirmation else !confirms(event) }.lastOrNull() ?: return
+        val last = unseen.filterIndexed { i, event ->
+            val changesNothing = event.media || splitGreeting(event.body).whole != null
+            !(changesNothing && confirmation in 0 until i) && (event.media || !confirms(event))
+        }.lastOrNull() ?: return
         db.dao().forgetOutboxSentBefore(conversationId, last.timestamp)
     }
 

@@ -2289,6 +2289,33 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         assertOkRefusedAndNextOkBooks("drop")
     }
 
+    @Test fun `a yes dropped with thanks behind it still books when the notification comes back`() = runBlocking {
+        untilReview("thx")
+        t = clock + 8 * 60_000L
+        val one = event("thx-one", "1", t - 1_000L)
+        val thanks = event("thx-end", "obrigado", t)
+        proc().recordOwnerSpeechOfStaleBatch(batch(one, thanks))
+        proc().process(batch(one, thanks))
+        assertEquals(1, db.dao().appointments().first().size)
+    }
+
+    private suspend fun yesThenChangeDropped(tag: String, answer: String) {
+        untilReview(tag)
+        t = clock + 8 * 60_000L
+        proc().recordOwnerSpeechOfStaleBatch(batch(event("$tag-yes", "ok", t - 2_000L), event("$tag-ask", "não, só muda pra 16h", t - 1_000L)))
+        clientSays("$tag-answer", answer, 9)
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertTrue("$answer nao marca", db.dao().appointments().first().isEmpty())
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Confirmar*"))
+        clientSays("$tag-next", answer, 20)
+        assertEquals("COMPLETE", db.dao().conversation(chat)?.step)
+        assertEquals(1, db.dao().appointments().first().size)
+    }
+
+    @Test fun `ok after a yes and a change dropped together never books`() = runBlocking { yesThenChangeDropped("yesask", "ok") }
+
+    @Test fun `1 after a yes and a change dropped together shows the summary again`() = runBlocking { yesThenChangeDropped("yesask1", "1") }
+
     @Test fun `ok dropped with a sticker behind it still books when the notification comes back`() = runBlocking {
         untilReview("back")
         t = clock + 8 * 60_000L
