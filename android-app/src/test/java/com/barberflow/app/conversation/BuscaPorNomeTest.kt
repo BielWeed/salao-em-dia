@@ -284,6 +284,47 @@ class BuscaPorNomeTest {
         }
     }
 
+    @Test fun `asking to cancel opens my bookings as the first message`() = runBlocking {
+        bookCut()
+        assertOpensMyBookings("primeira", send("quero cancelar meu horário"))
+    }
+
+    @Test fun `asking to cancel opens my bookings after a long silence and cancels nothing`() = runBlocking {
+        send("oi")
+        bookCut()
+        val later = now + 60 * 60_000L
+        val robot = PersistentConversationCoordinator(db)
+        suspend fun inBurst(id: String, text: String) = robot.process(id, "chat", "client", text, later, preservePendingPrompt = true)
+        assertOpensMyBookings("depois do silêncio", inBurst("later-1", "preciso desmarcar").reply)
+        inBurst("later-2", "1")
+        assertEquals("o 1 não viu a lista", "APPOINTMENTS", db.menus().get("chat")?.kind)
+        assertEquals("CONFIRMED", db.dao().appointment("mine")?.status)
+    }
+
+    @Test fun `asking to cancel works right after booking and still needs every confirmation`() = runBlocking {
+        toReview()
+        send("1")
+        assertEquals("COMPLETE", step())
+        val reply = send("cancelar")
+        assertTrue(reply, reply.contains("1️⃣ Manicure com Carla"))
+        assertEquals("APPOINTMENTS", db.menus().get("chat")?.kind)
+        assertEquals("CONFIRMED", bookings().single().status)
+        for ((text, status) in listOf("1" to "CONFIRMED", "2" to "CONFIRMED", "1" to "CANCELLED")) {
+            send(text)
+            assertEquals(text, status, bookings().single().status)
+        }
+    }
+
+    @Test fun `asking to cancel as the first message without bookings, or refusing to, still shows the menu`() = runBlocking {
+        send("quero cancelar meu horário")
+        assertEquals("MAIN", db.menus().get("chat")?.kind)
+        toReview()
+        send("1")
+        assertEquals("COMPLETE", step())
+        send("não quero cancelar")
+        assertTrue(db.menus().get("chat")?.kind != "APPOINTMENTS")
+    }
+
     @Test fun `asking to change the time works as the first message`() = runBlocking {
         bookCut()
         assertOpensMyBookings("primeira", send("quero mudar o horário do meu corte"))
