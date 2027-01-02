@@ -92,6 +92,11 @@ private val CLAUSE_END = Regex("[;!?\\n]|[.,](?!\\d)|\\bmas\\b", RegexOption.IGN
 /** "Não quero mais mudar": a recusa fica a até três palavras antes do verbo, ou fecha a frase ("mudar não"). O resto é o motivo: "mudar porque não vou poder ir". */
 private const val REFUSAL_REACH = 3
 private val REFUSALS = setOf("nao", "nem", "nunca", "menos", "exceto")
+/** "Não vou poder ir, preciso remarcar": este "não" é o motivo, desde que ela também peça a mudança com todas as letras. */
+private val CANNOT_COME = setOf("vou", "vai", "posso", "poderei", "consigo", "conseguirei", "da", "deu")
+private val ASKING_FOR_IT = setOf("preciso", "precisava", "quero", "queria", "gostaria", "vou", "posso")
+private val MOVE_ORDERS = setOf("remarca", "remarque", "reagenda", "reagende", "adia", "adie")
+private val DOUBTS = setOf("se", "que")
 internal val REFUSAL_SIGNS = listOf("\uD83D\uDC4E", "❌", "🚫", "🙅")
 private const val EITHER = "ou"
 private const val WITHOUT = "sem"
@@ -174,7 +179,9 @@ private suspend fun clauseAsksToMove(clause: String, hasBooking: Boolean, search
     if (verb < 0) return false
     val rest = words.drop(verb + 1)
     if (words.take(verb).takeLast(REFUSAL_REACH).any { it in REFUSALS } || rest.lastOrNull() in REFUSALS) return false
-    if (words[verb] in MOVE_COMMANDS) return isAppointmentCommand(clause) || rest.any { it in MINE || it in BOOKING_WORDS }
+    if (words[verb] in MOVE_COMMANDS) {
+        return isAppointmentCommand(clause) || rest.any { it in MINE || it in BOOKING_WORDS } || refusalIsTheReason(words, verb)
+    }
     val turn = rest.indices.firstOrNull { i ->
         val next = rest.getOrNull(i + 1)
         rest[i] in TO && next != "mim" || rest[i] in INSTEAD_OF && next != "favor"
@@ -194,6 +201,13 @@ private suspend fun clauseAsksToMove(clause: String, hasBooking: Boolean, search
     if (rest.first() in setOf("de", "do", "da") || subject[head] in NEW_LOOK) return false
     if (!toAnotherTime && (turn < rest.size || !mineFirst || subject.any { it in LOOK_OR_PERSON })) return false
     return hasBooking && found(subject.drop(head).takeWhile { it !in SERVICE_ENDS }, search).ids().isNotEmpty()
+}
+
+/** "Não sei se quero remarcar" e "não vou mais querer remarcar" não pedem nada. */
+private fun refusalIsTheReason(words: List<String>, verb: Int): Boolean {
+    val before = words.take(verb).dropLastWhile { it == "de" }
+    val asks = words[verb] in MOVE_ORDERS || before.isEmpty() || before.last() in ASKING_FOR_IT && before.getOrNull(before.size - 2) !in DOUBTS
+    return asks && words.indices.all { words[it] !in REFUSALS || words[it] == "nao" && words.getOrNull(it + 1) in CANNOT_COME }
 }
 
 private suspend fun found(words: List<String>, search: suspend (String) -> NameSearch): NameSearch =
