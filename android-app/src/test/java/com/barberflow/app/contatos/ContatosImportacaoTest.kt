@@ -3,6 +3,7 @@ package com.barberflow.app.contatos
 import android.content.Context
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.clientesconversas.ClientesAcoes
 import com.barberflow.app.clientesconversas.FiltroClientes
@@ -1637,6 +1638,23 @@ class ContatosImportacaoTest {
         val repetida = cancelaNoMeio.gravar(escolhas) as ResultadoGravacao.Gravado
         assertEquals("repetir só cria quem não tinha sido gravado", 2 - gravados, repetida.recibo.clientesNovos)
         assertEquals(2, clientes.allClients().size)
+    }
+
+    @Test
+    fun `a save that went through with the screen closing still takes the warning out of the phone`() = runBlocking {
+        dao.saveMessagingBinding(conversa("wa:gelo-1", "Distribuidora Gelo"))
+        val escolhas = daTela(listOf(carlos, gelo), cliqueCliente(carlos), cliqueBloquear(gelo))
+        fonte.leitura = lidos(listOf(carlos, gelo))
+        lateinit var tarefa: Deferred<ResultadoGravacao>
+        // O id da cliente é pedido dentro da transação, antes do bloqueio: a tela fecha ali.
+        val fechando = ContatosImportacao(db, fonte, agora = { agora }, novoId = { tarefa.cancel(); "novo" }, onLeftWaiting = { avisos += it })
+        tarefa = async(start = CoroutineStart.LAZY) { fechando.gravar(escolhas) }
+        tarefa.join()
+        assertTrue(tarefa.isCancelled)
+        // Espera a transação solta (sem o conserto ela pode terminar depois): esta entra na fila do banco atrás dela.
+        db.withTransaction { }
+        assertTrue("o bloqueio foi gravado", dao.messagingBinding("wa:gelo-1")!!.blocked)
+        assertEquals("o aviso da conversa bloqueada sai do celular", listOf("wa:gelo-1"), avisos.toList())
     }
 
     @Test
