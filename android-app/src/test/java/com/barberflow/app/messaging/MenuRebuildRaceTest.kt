@@ -2299,6 +2299,16 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         assertEquals(1, db.dao().appointments().first().size)
     }
 
+    @Test fun `a yes dropped with a refusal sign behind it never books when the notification comes back`() = runBlocking {
+        untilReview("sign")
+        t = clock + 8 * 60_000L
+        val one = event("sign-one", "1", t - 1_000L)
+        val refused = event("sign-end", "obrigada ❌", t)
+        proc().recordOwnerSpeechOfStaleBatch(batch(one, refused))
+        proc().process(batch(one, refused))
+        assertTrue(db.dao().appointments().first().isEmpty())
+    }
+
     private suspend fun yesThenChangeDropped(tag: String, answer: String) {
         untilReview(tag)
         t = clock + 8 * 60_000L

@@ -14,6 +14,7 @@ import com.barberflow.app.conversas.safeConversationName
 import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.OutboxDispatcher
 import com.barberflow.app.conversation.PersistentConversationCoordinator
+import com.barberflow.app.conversation.REFUSAL_SIGNS
 import com.barberflow.app.conversation.isClearYes
 import com.barberflow.app.conversation.menuOptionNumber
 import com.barberflow.app.conversation.splitGreeting
@@ -2719,7 +2720,7 @@ class OperationalMessageProcessor(
         val unseen = clientEvents.filter { it.eventKey !in seen }.sortedBy { it.timestamp }
         val confirmation = unseen.indexOfLast { !it.media && confirms(it) }
         val last = unseen.filterIndexed { i, event ->
-            val changesNothing = event.media || splitGreeting(event.body).whole != null
+            val changesNothing = event.media || splitGreeting(event.body).whole != null && REFUSAL_SIGNS.none { it in event.body }
             !(changesNothing && confirmation in 0 until i) && (event.media || !confirms(event))
         }.lastOrNull() ?: return
         db.dao().forgetOutboxSentBefore(conversationId, last.timestamp)
