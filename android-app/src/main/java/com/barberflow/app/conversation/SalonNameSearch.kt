@@ -95,6 +95,7 @@ private val REFUSALS = setOf("nao", "nem", "nunca", "menos", "exceto")
 /** "Não vou poder ir, preciso remarcar": este "não" é o motivo, desde que ela também peça a mudança com todas as letras. */
 private val CANNOT_COME = setOf("vou", "vai", "posso", "poderei", "consigo", "conseguirei", "da", "deu")
 private val ASKING_FOR_IT = setOf("preciso", "precisava", "quero", "queria", "gostaria", "vou", "posso")
+private val COMING = setOf("ir", "vir", "comparecer", "chegar")
 private val MOVE_ORDERS = setOf("remarca", "remarque", "reagenda", "reagende", "adia", "adie")
 private val DOUBTS = setOf("se", "que")
 internal val REFUSAL_SIGNS = listOf("\uD83D\uDC4E", "❌", "🚫", "🙅")
@@ -203,11 +204,13 @@ private suspend fun clauseAsksToMove(clause: String, hasBooking: Boolean, search
     return hasBooking && found(subject.drop(head).takeWhile { it !in SERVICE_ENDS }, search).ids().isNotEmpty()
 }
 
-/** "Não sei se quero remarcar" e "não vou mais querer remarcar" não pedem nada. */
+/** "Não vou poder ir" é motivo; "não vai ser preciso remarcar", "remarcar não dá" e "não sei se quero remarcar" não pedem nada. */
 private fun refusalIsTheReason(words: List<String>, verb: Int): Boolean {
     val before = words.take(verb).dropLastWhile { it == "de" }
-    val asks = words[verb] in MOVE_ORDERS || before.isEmpty() || before.last() in ASKING_FOR_IT && before.getOrNull(before.size - 2) !in DOUBTS
-    return asks && words.indices.all { words[it] !in REFUSALS || words[it] == "nao" && words.getOrNull(it + 1) in CANNOT_COME }
+    val asks = words[verb] in MOVE_ORDERS || before.isEmpty() || before.last() in ASKING_FOR_IT && before.takeLast(REFUSAL_REACH).none { it in DOUBTS }
+    return asks && words.indices.all { i ->
+        words[i] !in REFUSALS || words[i] == "nao" && words.getOrNull(i + 1) in CANNOT_COME && words.drop(i + 2).take(REFUSAL_REACH).any { it in COMING }
+    }
 }
 
 private suspend fun found(words: List<String>, search: suspend (String) -> NameSearch): NameSearch =
