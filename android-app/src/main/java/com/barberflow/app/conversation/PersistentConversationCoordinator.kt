@@ -1462,7 +1462,13 @@ class PersistentConversationCoordinator(
                     val booking = current.targetAppointmentId?.let { db.dao().appointment(it) }
                     val shown = menu?.target
                     if (booking == null || shown == null || !validBooking(booking, clientId, now) || !bookingMatchesChoice(booking, shown)) {
-                        return staleAppointment(conversationId, menusOnly).copy(unrecognizedInput = true)
+                        // Já com o menu na tela: o "2" da cliente vale na hora, e quem segue sem escolher continua contando no freio de 3.
+                        return mainMenu(conversationId, now, engine).copy(
+                            reply = joinBlocks("Esse agendamento mudou ou não está disponível.", MenuCopy.MAIN_LINES, MenuCopy.MAIN_FOOTER),
+                            messageKey = null,
+                            unrecognizedInput = true,
+                            menuRebuilt = true,
+                        )
                     }
                 }
                 val otherWish = if (menusOnly && reviewTransition.unrecognizedInput) otherWishAtReview(current.mode, text) else null
