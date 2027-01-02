@@ -401,6 +401,23 @@ class PessoasSemCadastroTest : ClientesTelaHarness() {
     }
 
     @Test
+    fun `the card and the search do not count a real client while the clients are still being read`() {
+        semear(listOf(andre), listOf(conversaAndre, ana))
+        abrirTela()
+        mostraUnmerged("1 escreveu no WhatsApp")
+        dados = lerDados().copy(clients = emptyList(), clientsLoaded = false)
+        girar()
+        naoMostraUnmerged("2 escreveram no WhatsApp", "André Souza")
+        dados = lerDados()
+        repeat(2) { settle() }
+        mostraUnmerged("1 escreveu no WhatsApp", "André Souza")
+        buscar("André")
+        dados = lerDados().copy(clients = emptyList(), clientsLoaded = false)
+        girar()
+        naoMostraUnmerged("Pessoas sem cadastro", "André Souza")
+    }
+
+    @Test
     fun `search finds both kinds and puts who has no registration under the title`() {
         val anaCliente = cliente("Ana Clara")
         semear(listOf(anaCliente, andre), listOf(ana))

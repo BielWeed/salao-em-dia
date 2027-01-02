@@ -2289,6 +2289,18 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         assertOkRefusedAndNextOkBooks("drop")
     }
 
+    @Test fun `a yes dropped with thanks behind it still books when the notification comes back`() = runBlocking {
+        for ((tag, yes) in listOf("thx" to "1")) {
+            untilReview(tag)
+            t = clock + 8 * 60_000L
+            val one = event("$tag-one", yes, t - 1_000L)
+            val thanks = event("$tag-end", "obrigado", t)
+            proc().recordOwnerSpeechOfStaleBatch(batch(one, thanks))
+            proc().process(batch(one, thanks))
+            assertEquals(1, db.dao().appointments().first().size)
+        }
+    }
+
     @Test fun `ok dropped with a sticker behind it still books when the notification comes back`() = runBlocking {
         untilReview("back")
         t = clock + 8 * 60_000L
