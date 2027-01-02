@@ -1457,6 +1457,14 @@ class PersistentConversationCoordinator(
                     menusOnly -> engine.invalid(current, reviewCta)
                     else -> engine.handle(current, text)
                 }
+                // A dona pode ter cancelado ou mudado pelo app depois do resumo: aí não há o que confirmar, e "ainda não foi cancelado" seria falso.
+                if (menusOnly && reviewTransition.unrecognizedInput && current.mode != ConversationMode.BOOK) {
+                    val booking = current.targetAppointmentId?.let { db.dao().appointment(it) }
+                    val shown = menu?.target
+                    if (booking == null || shown == null || !validBooking(booking, clientId, now) || !bookingMatchesChoice(booking, shown)) {
+                        return staleAppointment(conversationId, menusOnly).copy(unrecognizedInput = true)
+                    }
+                }
                 val otherWish = if (menusOnly && reviewTransition.unrecognizedInput) otherWishAtReview(current.mode, text) else null
                 if (otherWish != null) {
                     reviewTransition.copy(reply = joinBlocks(otherWish, reviewCta), messageKey = null)

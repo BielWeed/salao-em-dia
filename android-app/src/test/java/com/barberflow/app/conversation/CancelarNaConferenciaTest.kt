@@ -183,6 +183,23 @@ class CancelarNaConferenciaTest {
         assertEquals(before, booking())
     }
 
+    @Test fun `a booking the owner already cancelled is never said to be still on`() = runBlocking {
+        for (text in listOf("cancelar", "surgiu um imprevisto", "valeu")) for (review in listOf<suspend () -> Unit>({ cancelReview() }, { rescheduleReview() })) {
+            db.openHelper.writableDatabase.execSQL("DELETE FROM appointments")
+            db.dao().deleteConversation("chat")
+            db.menus().delete("chat")
+            book()
+            review()
+            assertTrue(BookingStore(db).cancel(booking().id))
+            val result = result(text)
+            val reply = requireNotNull(result.reply)
+            assertTrue("$text: $reply", reply.contains("Esse agendamento mudou ou não está disponível."))
+            assertFalse("$text: $reply", reply.contains("ainda *não foi"))
+            assertTrue("conta no freio de 3", result.unrecognizedInput)
+            assertEquals("CANCELLED", booking().status)
+        }
+    }
+
     @Test fun `it still counts against another robot and other texts keep the usual answer`() = runBlocking {
         book()
         rescheduleReview()
