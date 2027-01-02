@@ -272,6 +272,18 @@ class BuscaPorNomeTest {
         assertEquals(1, bookings().size)
     }
 
+    @Test fun `saying why she cannot come still opens my bookings`() = runBlocking {
+        bookCut()
+        for (path in listOf(emptyList(), listOf("menu"), listOf("menu", "1"), listOf("menu", "1", "1"))) {
+            for (ask in listOf("não vou poder ir preciso remarcar", "preciso remarcar porque não vou poder ir")) {
+                for (text in path) send(text)
+                assertOpensMyBookings("$path $ask", send(ask))
+                db.dao().deleteConversation("chat")
+                db.menus().delete("chat")
+            }
+        }
+    }
+
     @Test fun `asking to change the time works as the first message`() = runBlocking {
         bookCut()
         assertOpensMyBookings("primeira", send("quero mudar o horário do meu corte"))

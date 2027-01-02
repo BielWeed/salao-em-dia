@@ -204,6 +204,17 @@ class SalonNameSearchTest {
         )) assertTrue(text, asksToMove(text))
     }
 
+    @Test fun `the reason for not coming is not a refusal to reschedule`() {
+        for (text in listOf(
+            "não vou poder ir preciso remarcar", "nao vou conseguir ir amanhã quero remarcar", "preciso remarcar porque não vou poder ir", "não posso ir hoje gostaria de reagendar",
+            "não vai dar pra ir porque meu filho está doente preciso remarcar", "não vou conseguir ir remarca pra mim", "quero adiar não consigo ir sexta",
+        )) assertTrue(text, asksToMove(text))
+        for (text in listOf(
+            "não quero remarcar", "não vou remarcar", "não vou poder remarcar", "não precisa remarcar", "não sei se quero remarcar", "não vou mais querer remarcar",
+            "não acho que preciso remarcar", "não quero cancelar nem remarcar", "quero remarcar não", "não vou poder ir mas não precisa remarcar", "nunca consigo ir quero remarcar",
+        )) assertFalse(text, asksToMove(text))
+    }
+
     @Test fun `another service another person or another look is not another time`() {
         for (text in listOf(
             // Outro serviço.
